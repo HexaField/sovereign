@@ -1051,7 +1051,7 @@ export function createClaudeCodeBackend(
       // Run context filter (Layer 1)
       let filtered: unknown | null = null
       if (state?.contextFilter) {
-        filtered = state.contextFilter.filterToolOutput(toolName, inp.tool_response)
+        filtered = state.contextFilter.filterToolOutput(toolName, inp.tool_response, inp.tool_input)
       }
       // Measure filter savings — works for both string and structured returns.
       // When the filter returns an object, JSON.stringify gives the comparable

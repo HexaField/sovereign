@@ -277,6 +277,7 @@ export const schema = {
             enabled: { type: 'boolean' },
             trimThresholdBytes: { type: 'number', minimum: 0 },
             trimMaxLines: { type: 'number', minimum: 1 },
+            searchTrimBytes: { type: 'number', minimum: 0 },
             dedupMinBytes: { type: 'number', minimum: 0 },
             stripSignatures: { type: 'boolean' }
           },

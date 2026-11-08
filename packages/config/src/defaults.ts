@@ -150,6 +150,7 @@ export const defaults: SovereignConfig = {
       enabled: true,
       trimThresholdBytes: 8192,
       trimMaxLines: 100,
+      searchTrimBytes: 4096,
       dedupMinBytes: 1024,
       stripSignatures: true
     },

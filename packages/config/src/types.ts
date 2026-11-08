@@ -257,10 +257,12 @@ export interface SovereignConfig {
     /** Layer 1: real-time PostToolUse hook trims/deduplicates tool results. */
     filter: {
       enabled: boolean
-      /** Tool results above this byte count get trimmed (head + tail). */
+      /** Tool results above this byte count get trimmed. File reads and dumps keep their head up to it; other output keeps head + tail. */
       trimThresholdBytes: number
-      /** Maximum lines kept after trimming. */
+      /** Maximum lines kept when head + tail trimming. */
       trimMaxLines: number
+      /** Search results (Grep, grep, rg) keep their head up to this byte count. */
+      searchTrimBytes: number
       /** Content blocks at or above this size participate in dedup. */
       dedupMinBytes: number
       /** Strip model signature blocks from tool outputs. */
