@@ -50,7 +50,10 @@ describe('agents.list', () => {
 })
 
 describe('harnesses', () => {
-  function harnessSetup(defaults: SubagentDefaults = { model: 'claude-model', timeoutMinutes: 30 }) {
+  function harnessSetup(
+    defaults: SubagentDefaults = { model: 'claude-model', timeoutMinutes: 30 },
+    thread?: { subagentHarness?: string; subagentBackend?: string; subagentModel?: string }
+  ) {
     const spawnSubagent = vi.fn(async () => 'child-1')
     const stopSubagent = vi.fn(async () => {})
     const listSubagents = vi.fn(async () => [{ sessionKey: 'claude-child', label: 'c', status: 'working' }])
@@ -67,11 +70,16 @@ describe('harnesses', () => {
     const profiles = {
       claude: { adapter: 'claude' as const },
       opus: { adapter: 'claude' as const, model: 'claude-opus-x' },
+      local: { adapter: 'local-llm' as const },
       devin: { adapter: 'devin' as const, model: 'swe-2-high' }
     }
+    const threadManager = thread
+      ? { get: (id: string) => (id === 'parent' ? { id: 'parent', ...thread } : undefined) }
+      : undefined
     const deps = buildSovereignMcpDeps({
       routing: { forSession: () => backend, forKind: () => backend, all: () => [{ backend }] },
       subagentDefaults: () => defaults,
+      ...(threadManager ? { threadManager } : {}),
       harnesses: { runner, profiles: () => profiles }
     } as any)
     return { deps, runner, spawnSubagent, stopSubagent, listSubagents }
@@ -176,6 +184,67 @@ describe('harnesses', () => {
     await deps.agents!.stop('claude-child')
     expect(stopSubagent).toHaveBeenCalledWith('claude-child')
     expect(deps.agents!.harnesses!()).toEqual(['claude: Claude Code', 'devin: devin'])
+  })
+
+  // Thread config is authoritative: thread subagentHarness > mapped legacy
+  // subagentBackend > the call's arg > global default > claude.
+  it('a thread subagentHarness picks the run harness, even over the call arg', async () => {
+    const { deps, runner, spawnSubagent } = harnessSetup({}, { subagentHarness: 'devin' })
+    await deps.agents!.spawn('parent', { task: 't', cwd: '/w' })
+    expect(runner.spawn).toHaveBeenCalledWith('parent', expect.objectContaining({ harness: 'devin' }))
+    await deps.agents!.spawn('parent', { task: 't', cwd: '/w', harness: 'opus' })
+    expect(runner.spawn).toHaveBeenCalledTimes(2)
+    expect(spawnSubagent).not.toHaveBeenCalled()
+  })
+
+  it('the call arg beats the global default', async () => {
+    const { deps, runner, spawnSubagent } = harnessSetup({ harness: 'claude', backend: 'claude-code' })
+    await deps.agents!.spawn('parent', { task: 't', cwd: '/w', harness: 'devin' })
+    expect(runner.spawn).toHaveBeenCalledWith('parent', expect.objectContaining({ harness: 'devin' }))
+    await deps.agents!.spawn('parent', { task: 't', harness: 'opus' })
+    expect(spawnSubagent).toHaveBeenLastCalledWith(
+      'parent',
+      expect.objectContaining({ model: { provider: '', model: 'claude-opus-x' } })
+    )
+  })
+
+  it('a legacy subagentBackend reads as the profile with the matching adapter', async () => {
+    const { deps, spawnSubagent } = harnessSetup({}, { subagentBackend: 'claude-code' })
+    await deps.agents!.spawn('parent', { task: 't' })
+    expect(spawnSubagent).toHaveBeenCalledTimes(1)
+    // And the local-llm kind maps to the local profile, which still spawns on the backend.
+    const local = harnessSetup({}, { subagentBackend: 'local-llm' })
+    await local.deps.agents!.spawn('parent', { task: 't' })
+    expect(local.spawnSubagent).toHaveBeenCalledTimes(1)
+    expect(local.runner.spawn).not.toHaveBeenCalled()
+  })
+
+  it('an explicit subagentHarness beats the legacy field; the field still wins over global defaults', async () => {
+    const { deps, runner } = harnessSetup(
+      { harness: 'claude' },
+      { subagentHarness: 'devin', subagentBackend: 'local-llm' }
+    )
+    await deps.agents!.spawn('parent', { task: 't', cwd: '/w' })
+    expect(runner.spawn).toHaveBeenCalledWith('parent', expect.objectContaining({ harness: 'devin' }))
+    const legacy = harnessSetup({ harness: 'devin' }, { subagentBackend: 'local-llm' })
+    await legacy.deps.agents!.spawn('parent', { task: 't' })
+    expect(legacy.spawnSubagent).toHaveBeenCalledTimes(1)
+    expect(legacy.runner.spawn).not.toHaveBeenCalled()
+  })
+
+  it('a thread subagentHarness of a non-claude profile runs on the harness runner', async () => {
+    const { deps, runner, spawnSubagent } = harnessSetup({}, { subagentHarness: 'devin' })
+    await deps.agents!.spawn('parent', { task: 't', cwd: '/w', model: 'swe-2-medium' })
+    expect(runner.spawn).toHaveBeenCalledWith(
+      'parent',
+      expect.objectContaining({ harness: 'devin', model: 'swe-2-medium' })
+    )
+    expect(spawnSubagent).not.toHaveBeenCalled()
+  })
+
+  it('an unknown thread subagentHarness is rejected like an unknown arg', async () => {
+    const { deps } = harnessSetup({}, { subagentHarness: 'nope' })
+    await expect(deps.agents!.spawn('parent', { task: 't' })).rejects.toThrow(/unknown harness nope/)
   })
 })
 

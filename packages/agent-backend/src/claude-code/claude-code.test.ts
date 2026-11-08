@@ -70,24 +70,6 @@ describe('claude-code/createClaudeCodeBackend', () => {
     }
   })
 
-  it('declares the right capabilities', () => {
-    const backend = createClaudeCodeBackend(
-      { dataDir, cwd, agentDir: join(dataDir, 'agent') },
-      { sdkQuery: stubSdkQuery() }
-    )
-    const caps = backend.capabilities()
-    expect(caps).toMatchObject({
-      subagents: 'native',
-      cron: 'sovereign-managed',
-      steering: false,
-      followUp: false,
-      compaction: 'automatic-only',
-      toolStreaming: true,
-      deviceIdentity: false,
-      multiProvider: false
-    })
-  })
-
   it('getDeviceInfo returns a local entry tagged with backendKind', () => {
     const backend = createClaudeCodeBackend(
       { dataDir, cwd, agentDir: join(dataDir, 'agent') },

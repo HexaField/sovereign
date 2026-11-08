@@ -48,6 +48,7 @@ export const defaults: SovereignConfig = {
     // Codex, OpenCode and Pi need a model endpoint, so they get profiles once one is configured.
     harnesses: {
       claude: { adapter: 'claude' },
+      local: { adapter: 'local-llm' },
       devin: {
         adapter: 'devin',
         model: 'swe-2-high',
@@ -57,6 +58,7 @@ export const defaults: SovereignConfig = {
         mcp: true
       }
     },
+    defaultHarness: 'claude',
     endpoints: {}
   },
   summary: {

@@ -58,7 +58,7 @@ export interface RoutingBackend {
   registry: SessionsRegistry
 }
 
-const ALL_KINDS: AgentBackendKind[] = ['pi', 'claude-code', 'local-llm']
+const ALL_KINDS: AgentBackendKind[] = ['claude-code', 'local-llm', 'harness']
 
 export function createBackend(config: MultiBackendConfig): RoutingBackend {
   if (!config.enabled.includes(config.default)) {

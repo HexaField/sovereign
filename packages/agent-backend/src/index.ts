@@ -28,7 +28,6 @@ export type {
   AgentBackend,
   AgentBackendKind,
   AgentBackendEvents,
-  BackendCapabilities,
   BackendConnectionStatus,
   CreateSessionOptions,
   ContextBudget,
@@ -43,7 +42,6 @@ export type {
 // Claude Code adapter
 export {
   createClaudeCodeBackend,
-  claudeCodeConfigFromStore,
   claudeCodeConfigGetter,
   createSovereignMcpServer,
   createPersonalityCompiler,
@@ -70,9 +68,6 @@ export {
   createInferenceClient
 } from './local-llm/index.js'
 export type { LocalLlmBackend, LocalLlmConfig, InferenceClient, InferenceClientConfig } from './local-llm/index.js'
-
-// History log
-export { readHistoryLog } from './history-log.js'
 
 // Metrics
 export { createMetricsAccumulator } from './metrics.js'

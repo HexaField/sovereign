@@ -426,24 +426,7 @@ export function createChatRoutes(
 
     // Replay cached live state for in-progress work
     const live = chatModule.getLiveState(threadId)
-    let activeStatus = live.status
-    if (!activeStatus || activeStatus === 'idle') {
-      // Check gateway for real agent status — fire-and-forget, don't block SSE
-      const backendAny = backend as any
-      if (typeof backendAny.listGatewaySessions === 'function') {
-        backendAny
-          .listGatewaySessions()
-          .then((sessions: any[]) => {
-            const sessionKey = chatModule.resolveSessionKey(threadId)
-            const match = sessions.find((s: any) => s.key === sessionKey)
-            if (match && match.agentStatus && match.agentStatus !== 'idle') {
-              send('status', { status: match.agentStatus, threadId })
-              chatModule.ensurePolling(threadId, match.agentStatus)
-            }
-          })
-          .catch(() => {})
-      }
-    }
+    const activeStatus = live.status
     if (activeStatus && activeStatus !== 'idle') {
       send('status', { status: activeStatus, threadId })
       if (live.work?.length) {

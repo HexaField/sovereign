@@ -57,7 +57,9 @@ export interface ThreadManager {
     workspaceIds?: string[]
     contextWindow?: number
     presence?: 'internal' | 'gateway'
+    harness?: string
     subagentBackend?: string
+    subagentHarness?: string
     subagentModel?: string
     model?: string
   }): ThreadInfo
@@ -81,8 +83,12 @@ export interface ThreadManager {
       contextWindow?: number
       /** Set to `'internal'` or `'gateway'` to assign a role; pass `null` to clear. */
       presence?: 'internal' | 'gateway' | null
+      /** Set to a harness profile name to bind the thread; `null` to clear. */
+      harness?: string | null
       /** Set to a backend kind string to override subagent backend; `null` to clear. */
       subagentBackend?: string | null
+      /** Set to a harness profile name for subagents; `null` to clear. Supersedes `subagentBackend`. */
+      subagentHarness?: string | null
       /** Set to a model id to override subagent model; `null` to clear. */
       subagentModel?: string | null
       /** Set the thread's preferred model; `null` to clear. */

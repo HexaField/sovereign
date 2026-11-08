@@ -48,7 +48,6 @@ function createMockBackend(): AgentBackend & { _handlers: Map<string, Array<(...
     status: vi.fn(() => 'connected' as BackendConnectionStatus),
     sendMessage: vi.fn(async () => {}),
     abort: vi.fn(async () => {}),
-    switchSession: vi.fn(async () => {}),
     createSession: vi.fn(async (_label?: string) => `session-${Date.now()}`),
     getHistory: vi.fn(async () => ({ turns: [], hasMore: false })),
     getFullHistory: vi.fn(async () => []),
@@ -57,16 +56,6 @@ function createMockBackend(): AgentBackend & { _handlers: Map<string, Array<(...
       handlers.get(event)!.push(handler as (...args: unknown[]) => void)
     }),
     off: vi.fn(),
-    capabilities: vi.fn(() => ({
-      subagents: 'native' as const,
-      cron: 'backend-managed' as const,
-      steering: false,
-      followUp: false,
-      compaction: 'automatic-only' as const,
-      toolStreaming: true,
-      deviceIdentity: true,
-      multiProvider: true
-    })),
     listSessions: vi.fn(async () => []),
     listSubagents: vi.fn(async () => []),
     getSessionMeta: vi.fn(async () => null),
@@ -249,12 +238,6 @@ describe('§2.4 Chat Module (Server)', () => {
     )
   })
 
-  it('MUST proxy chat.session.switch to backend.switchSession(sessionKey)', async () => {
-    const { threadId, sessionKey } = await chatModule.handleSessionCreate()
-    await chatModule.handleSessionSwitch(threadId)
-    expect(backend.switchSession).toHaveBeenCalledWith(sessionKey)
-  })
-
   it('MUST proxy chat.session.create to backend — creates thread and derives session key', async () => {
     const result = await chatModule.handleSessionCreate('test-label')
     expect(threadManager.create).toHaveBeenCalledWith({ label: 'test-label' })
@@ -430,12 +413,6 @@ describe('§2.4 Chat Module (Server)', () => {
     expect(threadManager.create).toHaveBeenCalledWith({ label: 'my-thread' })
     expect(result.sessionKey).toBeTruthy()
     expect(chatModule.getSessionKeyForThread(result.threadId)).toBe(result.sessionKey)
-  })
-
-  it('MUST look up backend session key for given thread key on chat.session.switch', async () => {
-    const { threadId, sessionKey } = await chatModule.handleSessionCreate()
-    await chatModule.handleSessionSwitch(threadId)
-    expect(backend.switchSession).toHaveBeenCalledWith(sessionKey)
   })
 
   it('MUST persist session mapping to {dataDir}/chat/session-map.json using atomic write', async () => {

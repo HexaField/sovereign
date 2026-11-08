@@ -39,7 +39,6 @@ import type {
 import type {
   AgentBackend,
   AgentBackendKind,
-  BackendCapabilities,
   BackendConnectionStatus,
   ContextBudget,
   ContextManagementStatus,
@@ -628,10 +627,6 @@ export function createClaudeCodeBackend(
   // Active-sessions index — written through on every status transition + subagent hook (R8).
   const activeSessions = deps.activeSessions
 
-  function lookupThreadKey(sessionKey: string): string | undefined {
-    return deps.registry?.lookupSession?.(sessionKey) ? sessionKey : undefined
-  }
-
   /** Mark a session as active in the liveness index. Idempotent. */
   function markActive(state: ClaudeSessionState, reason: string): void {
     // An agents_spawn child never resumes after a restart: the parent gets a
@@ -670,10 +665,6 @@ export function createClaudeCodeBackend(
   function markIdle(state: ClaudeSessionState): void {
     activeSessions?.remove(state.sessionKey)
   }
-
-  // Reference suppression — kept for future use when chat module needs to
-  // resolve thread keys from session keys directly.
-  void lookupThreadKey
 
   // Internal subscription: every emission that changes durable state is
   // mirrored to disk so a restart resumes from the last transition (R1–R3).
@@ -1880,11 +1871,6 @@ export function createClaudeCodeBackend(
     emitter.emit('chat.status', { sessionKey, status: 'idle' })
   }
 
-  async function switchSession(_sessionKey: string) {
-    // No-op. Formerly updated the global activeSessionKey; session attribution
-    // now flows through per-instance MCP deps via the ?session= URL parameter.
-  }
-
   async function getHistory(
     sessionKey: string,
     opts?: { before?: number; limit?: number }
@@ -2101,19 +2087,6 @@ export function createClaudeCodeBackend(
       }
     }
     return null
-  }
-
-  function capabilities(): BackendCapabilities {
-    return {
-      subagents: 'native',
-      cron: 'sovereign-managed',
-      steering: false,
-      followUp: false,
-      compaction: 'automatic-only',
-      toolStreaming: true,
-      deviceIdentity: false,
-      multiProvider: false
-    }
   }
 
   async function listSessions(filter?: { kind?: SessionKind; parentKey?: string }): Promise<SessionSummary[]> {
@@ -3019,14 +2992,12 @@ export function createClaudeCodeBackend(
     status,
     sendMessage,
     abort,
-    switchSession,
     createSession,
     getHistory,
     getFullHistory,
     getArchivedHistory,
     on: emitter.on,
     off: emitter.off,
-    capabilities,
     listSessions,
     listSubagents,
     getSessionMeta,

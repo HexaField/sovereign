@@ -20,7 +20,10 @@ const forwardHandler = {
 }
 
 /** In-memory stub of the AgentBackend surface needed by thread routes. */
-function createStubBackend(initial: Record<string, SessionMeta> = {}): AgentBackend {
+function createStubBackend(
+  initial: Record<string, SessionMeta> = {},
+  kind: AgentBackend['kind'] = 'claude-code'
+): AgentBackend {
   const sessionMetas = new Map<string, SessionMeta>(Object.entries(initial))
   let availableModels: { models: string[]; defaultModel: string | null } = { models: [], defaultModel: null }
 
@@ -28,28 +31,17 @@ function createStubBackend(initial: Record<string, SessionMeta> = {}): AgentBack
   const noopAsync = async () => {}
 
   const backend: AgentBackend = {
-    kind: 'claude-code',
+    kind,
     connect: noopAsync,
     disconnect: noopAsync,
     status: () => 'connected',
     sendMessage: noopAsync,
     abort: noopAsync,
-    switchSession: noopAsync,
     createSession: async () => 'session-key',
     getHistory: async () => ({ turns: [], hasMore: false }),
     getFullHistory: async () => [],
     on: noop as any,
     off: noop as any,
-    capabilities: () => ({
-      subagents: 'native',
-      cron: 'backend-managed',
-      steering: false,
-      followUp: false,
-      compaction: 'automatic-only',
-      toolStreaming: true,
-      deviceIdentity: true,
-      multiProvider: true
-    }),
     listSessions: async () => [],
     listSubagents: async () => [],
     getSessionMeta: async (sessionKey: string) => sessionMetas.get(sessionKey) ?? null,
@@ -422,6 +414,167 @@ describe('Thread Routes — Context Management Health (Layers 1/2/3)', () => {
       dedupBytesReclaimed: 512
     })
     expect(res.body.layer2).toMatchObject({ enabled: true, recycleCount: 3, lastRecycleAt })
+  })
+})
+
+/**
+ * The harness profile is the one selector for a thread's backend and its
+ * subagents' backend. `PATCH /api/threads/:key` takes `harness` (a profile
+ * name, validated + rebound like PATCH /backend) and `subagentHarness`
+ * (any profile name; '' clears). A thread carrying only the legacy
+ * `subagentBackend` field reads as the profile whose adapter matches.
+ */
+describe('Thread Routes — harness profiles', () => {
+  let app: ReturnType<typeof express>
+  let dataDir: string
+  let tm: ThreadManager
+  let claude: AgentBackend
+  let local: AgentBackend
+  let created: Array<{ kind: string; label?: string; opts?: { seedHistory?: unknown[] } }>
+  let bindings: Array<{ threadKey: string; backendKind: string }>
+
+  const profiles = {
+    claude: { adapter: 'claude' as const },
+    local: { adapter: 'local-llm' as const },
+    devin: { adapter: 'devin' as const, model: 'swe-2-high' }
+  }
+
+  function routingStub() {
+    const byKind: Record<string, AgentBackend> = { 'claude-code': claude, 'local-llm': local }
+    return {
+      all: () => [
+        { kind: 'claude-code' as const, backend: claude },
+        { kind: 'local-llm' as const, backend: local }
+      ],
+      default: () => claude,
+      forSession: () => claude,
+      forKind: (kind: string) => byKind[kind],
+      bindThread: (record: { threadKey: string; sessionKey: string; backendKind: string }) => {
+        bindings.push(record)
+        return record
+      },
+      connectAll: async () => {},
+      disconnectAll: async () => {}
+    }
+  }
+
+  beforeEach(() => {
+    dataDir = makeTmpDir()
+    tm = createThreadManager(createEventBus(dataDir), dataDir)
+    created = []
+    bindings = []
+    claude = createStubBackend()
+    local = createStubBackend({}, 'local-llm')
+    for (const [kind, b] of [
+      ['claude-code', claude],
+      ['local-llm', local]
+    ] as const) {
+      b.createSession = async (label, opts) => {
+        created.push({ kind, label, opts })
+        return 'session-key'
+      }
+    }
+    app = express()
+    app.use(express.json())
+    app.use(
+      createThreadRoutes(tm, forwardHandler as any, {
+        backend: routingStub() as any,
+        harnesses: {
+          profiles: () => profiles,
+          endpoints: () => ({}),
+          defaultName: () => 'claude'
+        }
+      })
+    )
+  })
+
+  it('GET /api/harnesses lists every profile with its thread capability', async () => {
+    const res = await request(app).get('/api/harnesses')
+    expect(res.status).toBe(200)
+    expect(res.body.harnesses).toEqual([
+      { name: 'claude', adapter: 'claude', thread: true, subagent: true },
+      { name: 'local', adapter: 'local-llm', thread: true, subagent: true },
+      { name: 'devin', adapter: 'devin', model: 'swe-2-high', thread: false, subagent: true }
+    ])
+  })
+
+  it('GET /api/models?harness=<name> serves the mapped backend for a thread-capable profile', async () => {
+    ;(local as any).__setAvailableModels({ models: ['qwen3'], defaultModel: 'qwen3' })
+    const res = await request(app).get('/api/models?harness=local')
+    expect(res.status).toBe(200)
+    expect(res.body.models).toEqual(['qwen3'])
+  })
+
+  it('GET /api/models?harness=<name> serves the profile model for a runner-only profile', async () => {
+    const res = await request(app).get('/api/models?harness=devin')
+    expect(res.status).toBe(200)
+    expect(res.body.models).toEqual(['swe-2-high'])
+    expect(res.body.defaultModel).toBe('swe-2-high')
+  })
+
+  it('PATCH /api/threads/:key {harness} stores the profile and rebinds the thread with its history seeded', async () => {
+    const thread = tm.create({ label: 'h' })
+    const res = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'local' })
+    expect(res.status).toBe(200)
+    expect(tm.get(thread.id)?.harness).toBe('local')
+    expect(created).toEqual([
+      { kind: 'local-llm', label: 'h', opts: expect.objectContaining({ threadKey: thread.id }) }
+    ])
+    expect(bindings).toEqual([{ threadKey: thread.id, sessionKey: thread.id, backendKind: 'local-llm' }])
+  })
+
+  it('PATCH /api/threads/:key {harness} rejects an unknown profile', async () => {
+    const thread = tm.create({ label: 'h' })
+    const res = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'nope' })
+    expect(res.status).toBe(400)
+    expect(tm.get(thread.id)?.harness).toBeUndefined()
+    expect(created).toEqual([])
+  })
+
+  it('PATCH /api/threads/:key {harness} rejects a profile that cannot run a thread', async () => {
+    const thread = tm.create({ label: 'h' })
+    const res = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'devin' })
+    expect(res.status).toBe(400)
+    expect(res.body.error).toMatch(/devin/)
+    expect(tm.get(thread.id)?.harness).toBeUndefined()
+  })
+
+  it('PATCH /api/threads/:key {subagentHarness} stores, rejects unknown, and clears on empty string', async () => {
+    const thread = tm.create({ label: 'h' })
+    expect((await request(app).patch(`/api/threads/${thread.id}`).send({ subagentHarness: 'devin' })).status).toBe(200)
+    expect(tm.get(thread.id)?.subagentHarness).toBe('devin')
+    expect((await request(app).patch(`/api/threads/${thread.id}`).send({ subagentHarness: 'nope' })).status).toBe(400)
+    expect(tm.get(thread.id)?.subagentHarness).toBe('devin')
+    expect((await request(app).patch(`/api/threads/${thread.id}`).send({ subagentHarness: '' })).status).toBe(200)
+    expect(tm.get(thread.id)?.subagentHarness).toBeUndefined()
+  })
+
+  it('a legacy subagentBackend reads as the profile whose adapter matches (never rewritten)', async () => {
+    const thread = tm.create({ label: 'h', subagentBackend: 'claude-code' })
+    const res = await request(app).get(`/api/threads/${thread.id}`)
+    expect(res.body.thread.subagentHarness).toBe('claude')
+    // The stored record keeps the legacy field — reads map it, nothing rewrites it.
+    expect(tm.get(thread.id)?.subagentBackend).toBe('claude-code')
+    expect(tm.get(thread.id)?.subagentHarness).toBeUndefined()
+  })
+
+  it('a legacy subagentBackend of local-llm maps to the local profile', async () => {
+    const thread = tm.create({ label: 'h', subagentBackend: 'local-llm' })
+    const res = await request(app).get(`/api/threads/${thread.id}`)
+    expect(res.body.thread.subagentHarness).toBe('local')
+  })
+
+  it('setting subagentHarness supersedes a stored legacy subagentBackend', async () => {
+    const thread = tm.create({ label: 'h', subagentBackend: 'claude-code' })
+    await request(app).patch(`/api/threads/${thread.id}`).send({ subagentHarness: 'devin' })
+    const res = await request(app).get(`/api/threads/${thread.id}`)
+    expect(res.body.thread.subagentHarness).toBe('devin')
+  })
+
+  it('GET /api/threads/:key reports the harness bound through the registry', async () => {
+    const thread = tm.create({ label: 'h' })
+    const res = await request(app).get(`/api/threads/${thread.id}`)
+    expect(res.body.thread.harness).toBe('claude')
   })
 })
 

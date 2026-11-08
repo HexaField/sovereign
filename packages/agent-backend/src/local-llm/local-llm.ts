@@ -12,7 +12,6 @@ import type {
   AgentBackend,
   AgentBackendKind,
   AgentStatus,
-  BackendCapabilities,
   BackendConnectionStatus,
   ContextBudget,
   CreateSessionOptions,
@@ -1676,12 +1675,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     state.abortController?.abort()
   }
 
-  async function switchSession(_sessionKey: string): Promise<void> {
-    // No server-side "active session" concept for local-llm — every session
-    // is independently addressable by key on every call. Explicit no-op
-    // (rather than omitting the method) to document that intentionally.
-  }
-
   async function createSession(label?: string, opts?: CreateSessionOptions): Promise<string> {
     const sessionKey = opts?.threadKey?.trim() || randomUUID()
     const state = ensureSession(sessionKey, {
@@ -1876,19 +1869,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     const oldestTimestamp = page.length > 0 ? page[0].timestamp : undefined
 
     return { turns: page, hasMore, oldestTimestamp, archiveCount: archives.length }
-  }
-
-  function capabilities(): BackendCapabilities {
-    return {
-      subagents: 'sovereign-orchestrated',
-      cron: 'sovereign-managed',
-      steering: false,
-      followUp: false,
-      compaction: 'on-demand',
-      toolStreaming: true,
-      deviceIdentity: false,
-      multiProvider: true
-    }
   }
 
   async function listSessions(filter?: { kind?: SessionKind; parentKey?: string }): Promise<SessionSummary[]> {
@@ -2287,14 +2267,12 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     status,
     sendMessage,
     abort,
-    switchSession,
     createSession,
     getHistory,
     getArchivedHistory,
     getFullHistory,
     on: emitter.on,
     off: emitter.off,
-    capabilities,
     listSessions,
     listSubagents,
     spawnSubagent,

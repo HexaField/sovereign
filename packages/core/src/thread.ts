@@ -63,10 +63,22 @@ export interface ThreadInfo {
    *  At most one thread carries each role. See `plans/presence-thread-spec.md`. */
   presence?: 'internal' | 'gateway'
   /**
-   * Default backend kind for subagents spawned from this thread.
-   * When set, `agents_spawn` routes to this backend unless the caller
-   * provides an explicit `backend` override. Unset = inherit the parent
-   * session's backend (existing behaviour).
+   * Harness profile this thread runs on (a name in `agentBackend.harnesses`).
+   * The profile's adapter maps to the backend kind the session binds to.
+   * Unset = the backend bound through the sessions registry (the default).
+   */
+  harness?: string
+  /**
+   * Harness profile for subagents spawned from this thread. When set,
+   * `agents_spawn` routes to it unless the call passes an explicit `harness`.
+   * Unset = inherit the global subagent defaults (else `claude`).
+   */
+  subagentHarness?: string
+  /**
+   * @deprecated Legacy name for `subagentHarness` holding a backend kind
+   * ('claude-code' | 'local-llm'). Still honoured on read — it maps to the
+   * configured profile whose adapter matches — but new writes use
+   * `subagentHarness`, which supersedes this field.
    */
   subagentBackend?: string
   /**

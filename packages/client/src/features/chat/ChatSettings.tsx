@@ -102,15 +102,26 @@ export function ChatSettingsButton() {
   const [ad4mLoaded, setAd4mLoaded] = createSignal(false)
   const [watchInput, setWatchInput] = createSignal('')
   const [watchSaving, setWatchSaving] = createSignal(false)
-  const [availableBackends, setAvailableBackends] = createSignal<Array<{ kind: string; status: string }>>([])
+  const [harnesses, setHarnesses] = createSignal<
+    Array<{ name: string; adapter: string; model?: string; thread: boolean; subagent: boolean }>
+  >([])
   const [currentBackend, setCurrentBackend] = createSignal<string | null>(null)
-  const [backendSaving, setBackendSaving] = createSignal(false)
-  const [subagentBackend, setSubagentBackend] = createSignal<string | null>(null)
+  const [currentHarness, setCurrentHarness] = createSignal<string | null>(null)
+  const [harnessSaving, setHarnessSaving] = createSignal(false)
+  const [subagentHarness, setSubagentHarness] = createSignal<string | null>(null)
+  const [subagentDefault, setSubagentDefault] = createSignal<string | null>(null)
   const [subagentModel, setSubagentModel] = createSignal<string | null>(null)
   const [subagentSaving, setSubagentSaving] = createSignal(false)
   const [subagentModels, setSubagentModels] = createSignal<string[]>([])
   let containerRef!: HTMLDivElement
   let dropdownRef!: HTMLDivElement
+
+  // The profile the thread's subagents run on: the explicit subagentHarness,
+  // else the global subagent default (Inherit), else claude — the same chain
+  // agents_spawn resolves server-side.
+  const effectiveSubagentHarness = () => subagentHarness() ?? subagentDefault() ?? 'claude'
+  const effectiveSubagentAdapter = () =>
+    harnesses().find((h) => h.name === effectiveSubagentHarness())?.adapter ?? 'claude'
 
   const fetchData = async () => {
     const key = threadKey()
@@ -120,10 +131,10 @@ export function ChatSettingsButton() {
       // Fetch session info, thread data, and backends in parallel.
       // Models + efforts depend on the thread's backendKind (from session-info),
       // so we fetch those after we know the backend.
-      const [infoRes, threadRes, backendsRes] = await Promise.all([
+      const [infoRes, threadRes, harnessesRes] = await Promise.all([
         fetch(`/api/threads/${encodeURIComponent(key)}/session-info`),
         fetch(`/api/threads/${encodeURIComponent(key)}`),
-        fetch('/api/backends')
+        fetch('/api/harnesses')
       ])
       let resolvedBackend: string | null = null
       if (infoRes.ok) {
@@ -137,16 +148,24 @@ export function ChatSettingsButton() {
           resolvedBackend = data.backendKind
         }
       }
-      if (backendsRes?.ok) {
-        const data = await backendsRes.json()
-        setAvailableBackends(data.backends ?? [])
-        if (!currentBackend() && data.defaultBackend) setCurrentBackend(data.defaultBackend)
+      if (harnessesRes?.ok) {
+        const data = await harnessesRes.json()
+        setHarnesses(data.harnesses ?? [])
+        setSubagentDefault(data.subagentDefault ?? null)
+      }
+      if (threadRes.ok) {
+        const data = await threadRes.json()
+        setContextWindowSize(data.thread?.contextWindow)
+        setCurrentHarness(data.thread?.harness ?? null)
+        setSubagentHarness(data.thread?.subagentHarness ?? null)
+        setSubagentModel(data.thread?.subagentModel ?? null)
       }
 
-      // Fetch models + efforts for the thread's actual backend
+      // Fetch models + efforts for the thread's harness (its backend for efforts)
+      const harnessParam = currentHarness() ? `?harness=${encodeURIComponent(currentHarness()!)}` : ''
       const backendParam = resolvedBackend ? `?backend=${encodeURIComponent(resolvedBackend)}` : ''
       const [modelsRes, effortsRes] = await Promise.all([
-        fetch(`/api/models${backendParam}`),
+        fetch(`/api/models${harnessParam || backendParam}`),
         fetch(`/api/efforts${backendParam}`)
       ])
       if (modelsRes.ok) {
@@ -161,23 +180,19 @@ export function ChatSettingsButton() {
         setDefaultEffort(data.defaultEffort ?? null)
         if (!selectedEffort() && data.defaultEffort) setSelectedEffort(data.defaultEffort)
       }
-      if (threadRes.ok) {
-        const data = await threadRes.json()
-        setContextWindowSize(data.thread?.contextWindow)
-        setSubagentBackend(data.thread?.subagentBackend ?? null)
-        setSubagentModel(data.thread?.subagentModel ?? null)
-        // Fetch models for the subagent backend (if configured and different from main)
-        if (data.thread?.subagentBackend) {
-          try {
-            const subModelsRes = await fetch(`/api/models?backend=${encodeURIComponent(data.thread.subagentBackend)}`)
-            if (subModelsRes.ok) {
-              const subData = await subModelsRes.json()
-              setSubagentModels(subData.models ?? [])
-            }
-          } catch {
-            /* ignore */
+      // The subagent model row only applies to claude-adapter profiles.
+      if (effectiveSubagentAdapter() === 'claude') {
+        try {
+          const subModelsRes = await fetch(`/api/models?harness=${encodeURIComponent(effectiveSubagentHarness())}`)
+          if (subModelsRes.ok) {
+            const subData = await subModelsRes.json()
+            setSubagentModels(subData.models ?? [])
           }
+        } catch {
+          /* ignore */
         }
+      } else {
+        setSubagentModels([])
       }
     } catch {
       /* ignore */
@@ -285,23 +300,25 @@ export function ChatSettingsButton() {
     setTimeout(() => setActionFeedback(''), 2000)
   }
 
-  const handleBackendSwitch = async (backend: string) => {
+  const handleHarnessSwitch = async (harness: string) => {
     const key = threadKey()
-    if (!key || !backend) return
-    setBackendSaving(true)
+    if (!key || !harness) return
+    setHarnessSaving(true)
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}/backend`, {
+      const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ backend })
+        body: JSON.stringify({ harness })
       })
       if (res.ok) {
-        setCurrentBackend(backend)
-        setActionFeedback('Backend updated')
-        // Re-fetch models + efforts for the new backend
+        setCurrentHarness(harness)
+        setActionFeedback('Harness updated')
+        // Re-fetch models for the new harness (efforts follow the mapped backend)
+        const adapter = harnesses().find((h) => h.name === harness)?.adapter
+        const kind = adapter === 'local-llm' ? 'local-llm' : 'claude-code'
         const [modelsRes, effortsRes] = await Promise.all([
-          fetch(`/api/models?backend=${encodeURIComponent(backend)}`),
-          fetch(`/api/efforts?backend=${encodeURIComponent(backend)}`)
+          fetch(`/api/models?harness=${encodeURIComponent(harness)}`),
+          fetch(`/api/efforts?backend=${encodeURIComponent(kind)}`)
         ])
         if (modelsRes.ok) {
           const data = await modelsRes.json()
@@ -315,33 +332,32 @@ export function ChatSettingsButton() {
           setDefaultEffort(data.defaultEffort ?? null)
         }
       } else {
-        setActionFeedback('Failed to switch backend')
+        setActionFeedback('Failed to switch harness')
       }
     } catch {
       setActionFeedback('Failed')
     }
-    setBackendSaving(false)
+    setHarnessSaving(false)
     setTimeout(() => setActionFeedback(''), 2000)
   }
 
-  const handleSubagentBackendSwitch = async (backend: string) => {
+  const handleSubagentHarnessSwitch = async (harness: string) => {
     const key = threadKey()
     if (!key) return
     setSubagentSaving(true)
-    const value = backend || null // empty string → clear
     try {
       const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ subagentBackend: value })
+        body: JSON.stringify({ subagentHarness: harness || '' })
       })
       if (res.ok) {
-        setSubagentBackend(value)
-        setActionFeedback(value ? 'Subagent backend updated' : 'Subagent backend cleared')
-        // Refresh model list for the new subagent backend
-        if (value) {
+        setSubagentHarness(harness || null)
+        setActionFeedback(harness ? 'Subagent harness updated' : 'Subagent harness cleared')
+        // Refresh the model list only when the effective profile is claude-adapter.
+        if (effectiveSubagentAdapter() === 'claude') {
           try {
-            const modelsRes = await fetch(`/api/models?backend=${encodeURIComponent(value)}`)
+            const modelsRes = await fetch(`/api/models?harness=${encodeURIComponent(effectiveSubagentHarness())}`)
             if (modelsRes.ok) {
               const data = await modelsRes.json()
               setSubagentModels(data.models ?? [])
@@ -354,7 +370,7 @@ export function ChatSettingsButton() {
           setSubagentModel(null)
         }
       } else {
-        setActionFeedback('Failed to update subagent backend')
+        setActionFeedback('Failed to update subagent harness')
       }
     } catch {
       setActionFeedback('Failed')
@@ -572,11 +588,11 @@ export function ChatSettingsButton() {
               <Show when={!loading() && info()}>
                 {(i) => (
                   <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
-                    {/* Backend Selector — shown when multiple backends are enabled */}
-                    <Show when={availableBackends().length > 1}>
+                    {/* Harness Selector — the thread's profile, above Model */}
+                    <Show when={harnesses().filter((h) => h.thread).length > 0}>
                       <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
                         <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                          Backend
+                          Harness
                         </span>
                         <select
                           class="text-xs"
@@ -586,17 +602,17 @@ export function ChatSettingsButton() {
                             border: '1px solid var(--c-border)',
                             'border-radius': '6px',
                             padding: '2px 8px',
-                            cursor: backendSaving() ? 'wait' : 'pointer',
-                            opacity: backendSaving() ? '0.6' : '1'
+                            cursor: harnessSaving() ? 'wait' : 'pointer',
+                            opacity: harnessSaving() ? '0.6' : '1'
                           }}
-                          disabled={backendSaving()}
-                          value={currentBackend() ?? ''}
-                          onChange={(e) => void handleBackendSwitch(e.currentTarget.value)}
+                          disabled={harnessSaving()}
+                          value={currentHarness() ?? ''}
+                          onChange={(e) => void handleHarnessSwitch(e.currentTarget.value)}
                         >
-                          <For each={availableBackends()}>
-                            {(b) => (
-                              <option value={b.kind} selected={b.kind === currentBackend()}>
-                                {b.kind}
+                          <For each={harnesses().filter((h) => h.thread)}>
+                            {(h) => (
+                              <option value={h.name} selected={h.name === currentHarness()}>
+                                {h.name}
                               </option>
                             )}
                           </For>
@@ -821,8 +837,8 @@ export function ChatSettingsButton() {
                       </Show>
                     </div>
 
-                    {/* Subagent Routing — backend + model for spawned subagents */}
-                    <Show when={availableBackends().length > 0}>
+                    {/* Subagent Routing — harness + model for spawned subagents */}
+                    <Show when={harnesses().length > 0}>
                       <div
                         style={{
                           'padding-top': '8px',
@@ -840,7 +856,7 @@ export function ChatSettingsButton() {
                         </span>
                         <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
                           <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                            Backend
+                            Harness
                           </span>
                           <select
                             class="text-xs"
@@ -854,20 +870,20 @@ export function ChatSettingsButton() {
                               opacity: subagentSaving() ? '0.6' : '1'
                             }}
                             disabled={subagentSaving()}
-                            value={subagentBackend() ?? ''}
-                            onChange={(e) => void handleSubagentBackendSwitch(e.currentTarget.value)}
+                            value={subagentHarness() ?? ''}
+                            onChange={(e) => void handleSubagentHarnessSwitch(e.currentTarget.value)}
                           >
-                            <option value="">Inherit (parent)</option>
-                            <For each={availableBackends()}>
-                              {(b) => (
-                                <option value={b.kind} selected={b.kind === subagentBackend()}>
-                                  {b.kind}
+                            <option value="">Inherit</option>
+                            <For each={harnesses()}>
+                              {(h) => (
+                                <option value={h.name} selected={h.name === subagentHarness()}>
+                                  {h.name}
                                 </option>
                               )}
                             </For>
                           </select>
                         </div>
-                        <Show when={subagentBackend() && subagentModels().length > 0}>
+                        <Show when={effectiveSubagentAdapter() === 'claude' && subagentModels().length > 0}>
                           <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
                             <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
                               Model

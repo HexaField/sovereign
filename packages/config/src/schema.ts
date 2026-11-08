@@ -133,7 +133,7 @@ export const schema = {
           additionalProperties: {
             type: 'object',
             properties: {
-              adapter: { type: 'string', enum: ['claude', 'devin', 'codex', 'opencode', 'pi'] },
+              adapter: { type: 'string', enum: ['claude', 'local-llm', 'devin', 'codex', 'opencode', 'pi'] },
               bin: { type: 'string' },
               model: { type: 'string' },
               endpoint: { type: 'string' },
@@ -149,6 +149,7 @@ export const schema = {
             additionalProperties: false
           }
         },
+        defaultHarness: { type: 'string' },
         endpoints: {
           type: 'object',
           additionalProperties: {

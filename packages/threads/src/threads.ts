@@ -84,7 +84,9 @@ function projectToV2(raw: any, orgToMembrane: Map<string, string>): ThreadInfo {
     workspaceIds,
     entities: raw.entities ?? [],
     contextWindow: typeof raw.contextWindow === 'number' && raw.contextWindow > 0 ? raw.contextWindow : undefined,
+    harness: typeof raw.harness === 'string' ? raw.harness : undefined,
     subagentBackend: typeof raw.subagentBackend === 'string' ? raw.subagentBackend : undefined,
+    subagentHarness: typeof raw.subagentHarness === 'string' ? raw.subagentHarness : undefined,
     subagentModel: typeof raw.subagentModel === 'string' ? raw.subagentModel : undefined,
     model: typeof raw.model === 'string' ? raw.model : undefined,
     pinnedRepoPath: typeof raw.pinnedRepoPath === 'string' ? raw.pinnedRepoPath : undefined,
@@ -200,7 +202,9 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     workspaceIds?: string[]
     contextWindow?: number
     presence?: 'internal' | 'gateway'
+    harness?: string
     subagentBackend?: string
+    subagentHarness?: string
     subagentModel?: string
     model?: string
   }): ThreadInfo {
@@ -228,7 +232,9 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       entities: opts.entities ?? [],
       contextWindow: opts.contextWindow,
       presence: opts.presence,
+      harness: opts.harness,
       subagentBackend: opts.subagentBackend,
+      subagentHarness: opts.subagentHarness,
       subagentModel: opts.subagentModel,
       ...(opts.model ? { model: opts.model } : {}),
       lastActivity: now,
@@ -288,7 +294,9 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       workspaceIds?: string[]
       contextWindow?: number
       presence?: 'internal' | 'gateway' | null
+      harness?: string | null
       subagentBackend?: string | null
+      subagentHarness?: string | null
       subagentModel?: string | null
       model?: string | null
       pinnedRepoPath?: string | null
@@ -304,9 +312,20 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       if (patch.pinnedRepoPath === null) delete thread.pinnedRepoPath
       else thread.pinnedRepoPath = patch.pinnedRepoPath
     }
+    if (patch.harness !== undefined) {
+      if (patch.harness === null) delete thread.harness
+      else thread.harness = patch.harness
+    }
     if (patch.subagentBackend !== undefined) {
       if (patch.subagentBackend === null) delete thread.subagentBackend
       else thread.subagentBackend = patch.subagentBackend
+    }
+    if (patch.subagentHarness !== undefined) {
+      if (patch.subagentHarness === null) delete thread.subagentHarness
+      else thread.subagentHarness = patch.subagentHarness
+      // The new selector supersedes the legacy field; a legacy value left in
+      // place would keep winning reads even after a clear.
+      delete thread.subagentBackend
     }
     if (patch.subagentModel !== undefined) {
       if (patch.subagentModel === null) delete thread.subagentModel

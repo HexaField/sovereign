@@ -14,7 +14,7 @@ import type express from 'express'
 import type http from 'node:http'
 import type https from 'node:https'
 import type { WebSocketServer } from 'ws'
-import { trustedAuthorsOf, type EventBus } from '@sovereign/core'
+import { harnessNameForBackendKind, trustedAuthorsOf, type EventBus } from '@sovereign/core'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 
 import { createSummaryService, createSummaryRoutes } from '@sovereign/summary'
@@ -1514,7 +1514,20 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       cronService,
       askUserQuestionStore,
       getContextManagementConfig: () =>
-        configStore.get<SovereignConfig['contextManagement']>('contextManagement') ?? cfg.contextManagement
+        configStore.get<SovereignConfig['contextManagement']>('contextManagement') ?? cfg.contextManagement,
+      harnesses: {
+        profiles: () => configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses') ?? {},
+        endpoints: () => configStore.get<SovereignConfig['agentBackend']['endpoints']>('agentBackend.endpoints') ?? {},
+        defaultName: () => configStore.get<string>('agentBackend.defaultHarness') ?? 'claude',
+        subagentDefault: () => {
+          const name = configStore.get<string>('agentBackend.subagentDefaults.harness')
+          if (name) return name
+          const legacy = configStore.get<string>('agentBackend.subagentDefaults.backend')
+          if (!legacy) return undefined
+          const profiles = configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses') ?? {}
+          return harnessNameForBackendKind(legacy, profiles)
+        }
+      }
     })
   )
 

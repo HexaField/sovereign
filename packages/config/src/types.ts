@@ -15,7 +15,8 @@ export interface ModelEndpoint {
 
 /** A named, ready-to-run harness for `agents_spawn`. */
 export interface HarnessProfile {
-  adapter: 'claude' | 'devin' | 'codex' | 'opencode' | 'pi'
+  /** 'claude' runs a Claude Code subagent; 'local-llm' the local backend's; the rest run through the harness runner. */
+  adapter: 'claude' | 'local-llm' | 'devin' | 'codex' | 'opencode' | 'pi'
   /** The CLI; default the adapter's binary name on PATH, then in ~/.local/bin. */
   bin?: string
   /** Model id the harness passes on. Claude: optional, after the thread's and the global subagent model. */
@@ -136,6 +137,8 @@ export interface SovereignConfig {
     }
     /** Harness profiles `agents_spawn` can run a task in, by name (its `harness`). */
     harnesses: Record<string, HarnessProfile>
+    /** Profile a new thread binds to when the request names none. Default 'claude'. */
+    defaultHarness?: string
     /** Model endpoints harness profiles point at, by name. */
     endpoints: Record<string, ModelEndpoint>
   }

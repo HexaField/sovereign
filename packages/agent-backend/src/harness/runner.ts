@@ -245,6 +245,7 @@ export function describeProfiles(
 ): string[] {
   return Object.entries(profiles).map(([name, p]) => {
     if (p.adapter === 'claude') return `${name}: Claude Code (default subagent), cloud, MCP yes`
+    if (p.adapter === 'local-llm') return `${name}: local-llm (Sovereign local backend)`
     const mcp = p.mcp !== false && adapters[p.adapter]?.mcp !== false ? 'yes' : 'no'
     const model = p.model ? `, model ${p.model}` : ''
     const where = p.endpoint

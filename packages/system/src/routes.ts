@@ -255,11 +255,8 @@ export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): Ro
       if (!info) continue
       devices.push({
         deviceId: info.deviceId,
-        publicKey: info.publicKey,
         name: 'This Device',
         connectionStatus: info.connectionStatus,
-        gatewayUrl: info.gatewayUrl,
-        reconnectAttempt: info.reconnectAttempt,
         backendKind: info.backendKind,
         isCurrent: true
       })

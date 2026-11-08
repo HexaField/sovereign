@@ -6,7 +6,6 @@ import type {
   AgentBackend,
   AgentBackendEvents,
   AgentBackendKind,
-  BackendCapabilities,
   ContextBudget,
   ParsedTurn,
   ReasoningEffort,
@@ -48,9 +47,6 @@ export function routingAsBackend(routing: RoutingBackend): AgentBackend {
     async abort(sessionKey) {
       await forSession(sessionKey).abort(sessionKey)
     },
-    async switchSession(sessionKey) {
-      await forSession(sessionKey).switchSession(sessionKey)
-    },
     async createSession(label, opts) {
       return await def().createSession(label, opts)
     },
@@ -73,9 +69,6 @@ export function routingAsBackend(routing: RoutingBackend): AgentBackend {
     },
     off<K extends keyof AgentBackendEvents>(event: K, handler: (data: AgentBackendEvents[K]) => void) {
       routing.off(event, handler)
-    },
-    capabilities(): BackendCapabilities {
-      return def().capabilities()
     },
     async listSessions(filter?: { kind?: SessionKind; parentKey?: string }): Promise<SessionSummary[]> {
       const out: SessionSummary[] = []
@@ -123,10 +116,46 @@ export function routingAsBackend(routing: RoutingBackend): AgentBackend {
     async getContextBudget(sessionKey): Promise<ContextBudget | null> {
       return await forSession(sessionKey).getContextBudget(sessionKey)
     },
+    async recycleSession(sessionKey, opts) {
+      const b = forSession(sessionKey)
+      if (!b.recycleSession) return null
+      return await b.recycleSession(sessionKey, opts)
+    },
+    async getContextManagementStatus(sessionKey) {
+      const b = forSession(sessionKey)
+      if (!b.getContextManagementStatus) return null
+      return await b.getContextManagementStatus(sessionKey)
+    },
+    async getMcpStatus(sessionKey) {
+      const b = forSession(sessionKey)
+      if (!b.getMcpStatus) return []
+      return await b.getMcpStatus(sessionKey)
+    },
+    async reconnectMcp(sessionKey) {
+      const b = forSession(sessionKey)
+      if (!b.reconnectMcp) return { reconnected: [], failed: [] }
+      return await b.reconnectMcp(sessionKey)
+    },
+    async setSessionContextWindow(sessionKey, contextWindow) {
+      const b = forSession(sessionKey)
+      if (!b.setSessionContextWindow) return
+      await b.setSessionContextWindow(sessionKey, contextWindow)
+    },
     async spawnSubagent(parentSessionKey, opts) {
       const b = forSession(parentSessionKey)
       if (!b.spawnSubagent) throw new Error(`Backend ${b.kind} does not support spawnSubagent`)
       return await b.spawnSubagent(parentSessionKey, opts)
+    },
+    async stopSubagent(childKey) {
+      const b = forSession(childKey)
+      if (!b.stopSubagent) throw new Error(`Backend ${b.kind} does not support stopSubagent`)
+      await b.stopSubagent(childKey)
+    },
+    getDeviceInfo() {
+      return def().getDeviceInfo?.() ?? null
+    },
+    ownsSession(sessionKey) {
+      return routing.all().some((inst) => inst.backend.ownsSession?.(sessionKey))
     },
     getSessionFilePath(sessionKey) {
       return forSession(sessionKey).getSessionFilePath?.(sessionKey) ?? null

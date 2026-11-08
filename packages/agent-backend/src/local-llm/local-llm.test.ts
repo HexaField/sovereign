@@ -134,14 +134,6 @@ describe('local-llm backend: session lifecycle', () => {
     expect(key).toBe('my-thread-id')
   })
 
-  it('capabilities() reports sovereign-orchestrated subagent support', () => {
-    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
-    const caps = backend.capabilities()
-    expect(caps.subagents).toBe('sovereign-orchestrated')
-    expect(caps.multiProvider).toBe(true)
-    expect(caps.toolStreaming).toBe(true)
-  })
-
   it('listSubagents returns empty when no subagents exist', async () => {
     const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
     await backend.createSession('t')

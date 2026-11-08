@@ -3,19 +3,8 @@
 // the subagent card, view and lists read a harness run as they read a Claude
 // Code subagent. A run takes no messages; abort stops it.
 
-import { unwrapThreadId, type AgentBackend, type BackendCapabilities, type SessionSummary } from '@sovereign/core'
+import { unwrapThreadId, type AgentBackend, type SessionSummary } from '@sovereign/core'
 import type { HarnessRunner, HarnessRunRecord } from './runner.js'
-
-const CAPABILITIES: BackendCapabilities = {
-  subagents: 'unsupported',
-  cron: 'sovereign-managed',
-  steering: false,
-  followUp: false,
-  compaction: 'automatic-only',
-  toolStreaming: false,
-  deviceIdentity: false,
-  multiProvider: false
-}
 
 export function isHarnessSessionKey(key: string): boolean {
   return key.startsWith('harness-')
@@ -43,7 +32,6 @@ export function createHarnessBackend(runner: HarnessRunner): AgentBackend {
     async abort(sessionKey) {
       if (runner.has(sessionKey)) await runner.stop(sessionKey)
     },
-    async switchSession() {},
     async createSession() {
       throw new Error('harness runs start through agents_spawn')
     },
@@ -59,7 +47,6 @@ export function createHarnessBackend(runner: HarnessRunner): AgentBackend {
     },
     on: runner.on,
     off: runner.off,
-    capabilities: () => CAPABILITIES,
     async listSessions(filter) {
       if (filter?.kind && filter.kind !== 'subagent') return []
       return ofParent(filter?.parentKey).map(

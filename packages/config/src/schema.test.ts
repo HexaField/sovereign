@@ -42,7 +42,9 @@ describe('Config Schema', () => {
     })
 
     it('accepts harness profiles and model endpoints, and rejects bad ones', () => {
-      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual(['claude', 'devin'])
+      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual(['claude', 'local', 'devin'])
+      expect(defaults.agentBackend.harnesses.local).toEqual({ adapter: 'local-llm' })
+      expect(defaults.agentBackend.defaultHarness).toBe('claude')
       expect(defaults.agentBackend.harnesses.devin).toEqual({
         adapter: 'devin',
         model: 'swe-2-high',

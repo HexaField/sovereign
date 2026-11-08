@@ -1,7 +1,7 @@
 // Public surface of the Claude Code adapter.
 
 export { createClaudeCodeBackend, type ClaudeCodeBackend, type ClaudeCodeBackendDeps } from './claude-code.js'
-export { claudeCodeConfigFromStore, claudeCodeConfigGetter } from './config.js'
+export { claudeCodeConfigGetter } from './config.js'
 export {
   createSovereignMcpServer,
   SUBAGENT_SOVEREIGN_TOOLS,

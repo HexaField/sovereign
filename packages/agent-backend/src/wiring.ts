@@ -3,7 +3,7 @@
 // returning concrete refs the entry point binds to chat/threads/scheduler.
 
 import fs from 'node:fs'
-import type { EventBus, AgentBackendKind } from '@sovereign/core'
+import { harnessNameForBackendKind, type EventBus, type AgentBackendKind } from '@sovereign/core'
 import type { ConfigStore, HarnessProfile, ModelEndpoint } from '@sovereign/config'
 import { createBackend } from './factory.js'
 import { routingAsBackend } from './routing-as-backend.js'
@@ -194,7 +194,10 @@ export function makePresenceAwareAppendResolver(
   },
   /** Late-bound resolver for global subagent defaults (resolved at call time,
    *  not wiring time, so config changes take effect without a restart). */
-  getSubagentDefaults?: () => { backend?: string | null; model?: string | null }
+  getSubagentDefaults?: () => { backend?: string | null; model?: string | null; harness?: string | null },
+  /** Late-bound resolver for the configured harness profiles — maps the legacy
+   *  backend-kind fields to the profile whose adapter matches. */
+  getHarnessProfiles?: () => Record<string, { adapter: string }>
 ): ((sessionKey: string) => string | undefined) | undefined {
   const base = makeMembraneAppendResolver(membraneManager, threadManager)
   return (sessionKey: string): string | undefined => {
@@ -243,22 +246,28 @@ export function makePresenceAwareAppendResolver(
     if (threadKey && threadManager) {
       const thread = threadManager.get(threadKey)
       const defaults = getSubagentDefaults?.()
-      const effBackend = thread?.subagentBackend ?? defaults?.backend
+      const profiles = getHarnessProfiles?.() ?? {}
+      const effHarness =
+        thread?.subagentHarness ??
+        harnessNameForBackendKind(thread?.subagentBackend, profiles) ??
+        defaults?.harness ??
+        harnessNameForBackendKind(defaults?.backend, profiles)
       const effModel = thread?.subagentModel ?? defaults?.model
-      if (effBackend || effModel) {
+      if (effHarness || effModel) {
         const lines: string[] = ['# Subagent Routing Configuration']
-        const source = thread?.subagentBackend || thread?.subagentModel ? 'per-thread' : 'global default'
+        const source =
+          thread?.subagentHarness || thread?.subagentBackend || thread?.subagentModel ? 'per-thread' : 'global default'
         lines.push(
           `This thread has ${source} subagent routing configured. It governs Sovereign's \`agents_spawn\`, the way to delegate work to a subagent.`
         )
-        if (effBackend) {
-          lines.push(`- \`agents_spawn\` backend: \`${effBackend}\``)
+        if (effHarness) {
+          lines.push(`- \`agents_spawn\` harness: \`${effHarness}\``)
         }
         if (effModel) {
           lines.push(`- \`agents_spawn\` model: \`${effModel}\``)
         }
         lines.push(
-          'Once `agents_spawn` returns, the harness enforces this routing — explicit backend/model parameters cannot override it. Thread config > global config > model request.'
+          'Once `agents_spawn` returns, the harness enforces this routing — explicit harness/model parameters cannot override it. Thread config > global config > model request.'
         )
         parts.push(lines.join('\n'))
       }
@@ -427,7 +436,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
               memoryFile: input.presenceMemoryFile,
               knowledgeFile: input.presenceKnowledgeFile
             },
-            subagentDefaults
+            subagentDefaults,
+            () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
           ),
           metrics
         })
@@ -459,7 +469,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
               memoryFile: input.presenceMemoryFile,
               knowledgeFile: input.presenceKnowledgeFile
             },
-            subagentDefaults
+            subagentDefaults,
+            () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
           ),
           subagentPromptFile: input.configDir ? `${input.configDir}/SUBAGENT.md` : undefined,
           globalPersonalityFile: globalPersonalityPath,

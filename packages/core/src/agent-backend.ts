@@ -44,8 +44,48 @@ export type AgentStatus = 'idle' | 'working' | 'thinking'
 /**
  * Identifies which concrete backend implementation owns a session/event.
  * Sovereign supports multiple backends concurrently (one per thread).
+ * A stored record may still name the retired `'pi'` kind — readers treat an
+ * unknown kind as "route to the default backend" (see the factory's
+ * resolveBackend fallback); the kind itself is no longer selectable.
  */
-export type AgentBackendKind = 'pi' | 'claude-code' | 'local-llm' | 'harness'
+export type AgentBackendKind = 'claude-code' | 'local-llm' | 'harness'
+
+/**
+ * The thread-capable backend kind a harness profile's adapter maps to, or
+ * null when the adapter cannot run a thread yet (an ACP thread backend lands
+ * in a later stream — this is the single place to extend).
+ */
+export function threadBackendKindFor(profile: { adapter: string } | null | undefined): AgentBackendKind | null {
+  if (!profile) return null
+  if (profile.adapter === 'claude') return 'claude-code'
+  if (profile.adapter === 'local-llm') return 'local-llm'
+  return null
+}
+
+/** The adapter id that serves a thread backend kind — the inverse of `threadBackendKindFor`. */
+export function harnessAdapterForBackendKind(kind: string | null | undefined): string | null {
+  if (kind === 'claude-code') return 'claude'
+  if (kind === 'local-llm') return 'local-llm'
+  return null
+}
+
+/**
+ * The configured profile name whose adapter serves a backend kind — how a
+ * thread's legacy `subagentBackend` (a kind string) reads as a harness
+ * profile. Falls back to the conventional default profile names when no
+ * profile of that adapter is configured.
+ */
+export function harnessNameForBackendKind(
+  kind: string | null | undefined,
+  profiles: Record<string, { adapter: string }>
+): string | undefined {
+  const adapter = harnessAdapterForBackendKind(kind)
+  if (!adapter) return undefined
+  return (
+    Object.keys(profiles).find((name) => profiles[name]?.adapter === adapter) ??
+    (adapter === 'claude' ? 'claude' : adapter === 'local-llm' ? 'local' : undefined)
+  )
+}
 
 /**
  * A single unit of agent work: tool call, result, thinking block, or system event.
@@ -203,7 +243,7 @@ export interface TokenUsage {
 /**
  * Classification of a session as exposed by a backend.
  */
-export type SessionKind = 'main' | 'thread' | 'cron' | 'subagent' | 'event-agent' | 'unknown'
+export type SessionKind = 'main' | 'thread' | 'cron' | 'subagent' | 'unknown'
 
 /**
  * Lightweight summary of a backend session — used for listing UIs.
@@ -305,7 +345,7 @@ export interface SessionMeta {
  * Detailed context-budget report for the system view.
  */
 export interface ContextBudget {
-  source: 'gateway' | 'mock' | 'sovereign'
+  source: 'mock' | 'sovereign'
   generatedAt: number
   provider?: string
   model?: string
@@ -327,10 +367,7 @@ export interface ContextBudget {
 export interface DeviceInfo {
   backendKind: AgentBackendKind
   deviceId: string
-  publicKey?: string
   connectionStatus: string
-  gatewayUrl?: string
-  reconnectAttempt?: number
 }
 
 /**
@@ -367,7 +404,6 @@ export interface SpawnSubagentOptions {
   cwd?: string
   model?: { provider: string; model: string }
   thinkingLevel?: string
-  toolAllowlist?: string[]
   timeoutMs?: number
 }
 
@@ -410,20 +446,6 @@ export interface McpServerStatus {
 }
 
 /**
- * Declared capabilities of a backend — drives routing and feature toggles.
- */
-export interface BackendCapabilities {
-  subagents: 'native' | 'sovereign-orchestrated' | 'unsupported'
-  cron: 'backend-managed' | 'sovereign-managed'
-  steering: boolean
-  followUp: boolean
-  compaction: 'on-demand' | 'automatic-only'
-  toolStreaming: boolean
-  deviceIdentity: boolean
-  multiProvider: boolean
-}
-
-/**
  * Abstract interface for agent backend implementations.
  * The server proxies between the client and this interface.
  */
@@ -441,8 +463,6 @@ export interface AgentBackend {
   sendMessage(sessionKey: string, text: string, attachments?: Attachment[]): Promise<void>
   /** Abort in-progress generation for a session */
   abort(sessionKey: string): Promise<void>
-  /** Switch to / activate a session */
-  switchSession(sessionKey: string): Promise<void>
   /** Create a new session */
   createSession(label?: string, opts?: CreateSessionOptions): Promise<string>
   /** Get conversation history for a session, optionally paginated.
@@ -464,9 +484,6 @@ export interface AgentBackend {
   on<K extends keyof AgentBackendEvents>(event: K, handler: (data: AgentBackendEvents[K]) => void): void
   /** Unregister a callback */
   off<K extends keyof AgentBackendEvents>(event: K, handler: (data: AgentBackendEvents[K]) => void): void
-
-  /** Declared capabilities — drives Sovereign routing. */
-  capabilities(): BackendCapabilities
 
   /** List sessions managed by this backend. Replaces direct sessions.json reads. */
   listSessions(filter?: { kind?: SessionKind; parentKey?: string }): Promise<SessionSummary[]>

@@ -856,7 +856,6 @@ export function initChatStore(_threadKey: Accessor<string>, wsStore?: WsStore): 
       questionsTeardown = null
       if (key) {
         connectSSE(key)
-        ws?.send({ type: 'chat.session.switch', threadKey: key } as any)
         if (ws) questionsTeardown = initQuestionsStore(key, ws)
       } else {
         disconnectSSE()
