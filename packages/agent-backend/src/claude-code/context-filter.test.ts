@@ -339,6 +339,27 @@ describe('ContextFilter', () => {
     })
   })
 
+  describe('codegraph results', () => {
+    it('leaves a large codegraph_explore result whole in every shape, and still stubs a repeat', () => {
+      const text = manyLines(trimMaxLines * 4)
+      const tool = 'mcp__codegraph__codegraph_explore'
+      expect(createContextFilter().filterToolOutput(tool, text)).toBeNull()
+      expect(createContextFilter().filterToolOutput(tool, [{ type: 'text', text }])).toBeNull()
+      expect(createContextFilter().filterToolOutput(tool, { content: [{ type: 'text', text }] })).toBeNull()
+
+      const filter = createContextFilter()
+      expect(filter.filterToolOutput(tool, text)).toBeNull()
+      expect(filter.filterToolOutput(tool, text)).toMatch(/^\[duplicate content/)
+    })
+
+    it('still trims other MCP tools', () => {
+      const text = manyLines(trimMaxLines * 4)
+      expect(createContextFilter().filterToolOutput('mcp__semble__search', text)).toContain(
+        'lines trimmed by context filter'
+      )
+    })
+  })
+
   describe('content array (Agent/Task)', () => {
     it('trims a large text block inside Agent content', () => {
       const filter = createContextFilter()

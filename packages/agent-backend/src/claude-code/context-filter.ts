@@ -35,7 +35,11 @@ const SEARCH_COMMAND = /(?:^|[;&|(]\s*)(?:grep|egrep|rg|git\s+grep)\s/
 const FILE_COMMAND = /(?:^|[;&|(]\s*)(?:sed\s+-n|cat|head|nl)\s/
 
 /** How a tool result is cut when over its limit. */
-export type OutputKind = 'file' | 'search' | 'other'
+export type OutputKind = 'file' | 'search' | 'other' | 'whole'
+
+/** Tools that bound their own output to what the call asked for: never trimmed, only deduplicated.
+ *  A cut codegraph_explore result loses the source it was called for. */
+const WHOLE_OUTPUT_TOOL = /^mcp__codegraph__/
 
 /** The output kind of a Bash command. */
 export function bashOutputKind(command: string): OutputKind {
@@ -158,6 +162,7 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
   function filterText(text: string, kind: OutputKind = 'other'): string {
     let filtered = stripSignatures(text)
     filtered = dedup(filtered)
+    if (kind === 'whole') return filtered
     filtered = kind === 'other' ? trimLargeOutput(filtered) : cutHead(filtered, kind)
     return filtered
   }
@@ -269,13 +274,13 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
    * changed. Handles the common SDK pattern where tool_response carries
    * fields like `content`, `output`, `result`, or `text` as strings.
    */
-  function filterGenericObject(output: Record<string, unknown>): unknown | null {
+  function filterGenericObject(output: Record<string, unknown>, kind: OutputKind = 'other'): unknown | null {
     let changed = false
     const result = { ...output }
     for (const key of Object.keys(output)) {
       const val = output[key]
       if (typeof val === 'string') {
-        const filtered = filterText(val)
+        const filtered = filterText(val, kind)
         if (filtered !== val) {
           result[key] = filtered
           changed = true
@@ -283,7 +288,7 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
       } else if (Array.isArray(val)) {
         // Content array — `[{ type: 'text', text: '...' }, ...]`
         const copy = [...val]
-        if (filterContentArray(copy)) {
+        if (filterContentArray(copy, kind)) {
           result[key] = copy
           changed = true
         }
@@ -296,12 +301,12 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
    * Filter an array of content blocks in place. Returns true when at
    * least one block changed.
    */
-  function filterContentArray(blocks: unknown[]): boolean {
+  function filterContentArray(blocks: unknown[], kind: OutputKind = 'other'): boolean {
     let changed = false
     for (let i = 0; i < blocks.length; i++) {
       const block = blocks[i] as Record<string, unknown> | null
       if (!block || block.type !== 'text' || typeof block.text !== 'string') continue
-      const filtered = filterText(block.text as string)
+      const filtered = filterText(block.text as string, kind)
       if (filtered !== block.text) {
         blocks[i] = { ...block, text: filtered }
         changed = true
@@ -322,20 +327,23 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
   function filterToolOutput(toolName: string, output: unknown, input?: unknown): unknown | null {
     if (!cfg.enabled) return null
 
+    const kind: OutputKind = WHOLE_OUTPUT_TOOL.test(toolName) ? 'whole' : 'other'
+
     // String output — MCP tool results arrive as plain strings.
     if (typeof output === 'string') {
-      const filtered = filterText(output)
+      const filtered = filterText(output, kind)
       return filtered !== output ? filtered : null
     }
 
     // Structured content array — `[{ type: 'text', text: '...' }, ...]`
     if (Array.isArray(output)) {
       const copy = [...output]
-      return filterContentArray(copy) ? copy : null
+      return filterContentArray(copy, kind) ? copy : null
     }
 
     // Structured tool-output objects (Bash, Read, Grep, Edit, etc.).
     if (typeof output === 'object' && output !== null) {
+      if (kind === 'whole') return filterGenericObject(output as Record<string, unknown>, kind)
       return filterStructuredOutput(
         toolName,
         output as Record<string, unknown>,
