@@ -8,9 +8,8 @@
 //
 // The rules it enforces for every harness:
 // 1. The cwd's real path lies under the profile's allowedRoots, and never in a
-//    private directory (~/.sovereign, ~/workspaces/hexafield, Sovereign's data
-//    and config dirs) unless the endpoint is local and the harness calls no
-//    service of its own.
+//    private directory (~/.sovereign, Sovereign's data and config dirs) unless
+//    the endpoint is local and the harness calls no service of its own.
 // 2. The env is an allowlist, plus the endpoint key (from the secret store,
 //    under ENDPOINT_KEY_ENV), plus the profile's extraEnv.
 // 3. `sandbox: 'bwrap'` runs the CLI read-only over / with credential and
@@ -52,8 +51,8 @@ export const HARNESS_ADAPTERS: Record<string, HarnessAdapter> = {
   pi: piAdapter
 }
 
-/** Never a harness cwd unless the run stays local: Sovereign's own data and the private repos. */
-export const PRIVATE_ROOTS = ['~/.sovereign', '~/workspaces/hexafield']
+/** Never a harness cwd unless the run stays local: Sovereign's own data and notes. */
+export const PRIVATE_ROOTS = ['~/.sovereign']
 
 /** Credentials and logins, masked under bwrap (home-relative). */
 const CREDENTIAL_PATHS = [

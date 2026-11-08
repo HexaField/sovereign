@@ -52,7 +52,7 @@ export const defaults: SovereignConfig = {
         adapter: 'devin',
         model: 'swe-2-high',
         sandbox: 'harness',
-        allowedRoots: ['~/workspaces/coasys'],
+        allowedRoots: ['~/workspaces'],
         configFile: '~/.config/devin/executor.json',
         mcp: true
       }

@@ -458,7 +458,7 @@ The `PATCH /api/threads/:key/model` route and `update()` were already correct â€
 "harnesses": {
   "claude": { "adapter": "claude" },
   "devin":  { "adapter": "devin", "model": "swe-2-high", "sandbox": "harness",
-              "allowedRoots": ["~/workspaces/coasys"], "configFile": "~/.config/devin/executor.json", "mcp": true },
+              "allowedRoots": ["~/workspaces"], "configFile": "~/.config/devin/executor.json", "mcp": true },
   // examples, not defaults:
   "pi-local":  { "adapter": "pi", "endpoint": "studio", "model": "qwen3-coder", "allowedRoots": ["~/workspaces"] },
   "oc-cloud":  { "adapter": "opencode", "endpoint": "cloud", "model": "some/model", "allowedRoots": ["~/workspaces/coasys"] }
@@ -472,7 +472,7 @@ The `PATCH /api/threads/:key/model` route and `update()` were already correct â€
 - Profile fields: `adapter` (`claude` \| `devin` \| `codex` \| `opencode` \| `pi`), `bin`, `model`, `endpoint`, `sandbox` (`harness` \| `bwrap` \| `none`, default `bwrap`), `allowedRoots`, `mcp` (default true), `configFile`, `extraArgs`, `extraEnv`, `timeoutMinutes`. Types, defaults and schema live in `packages/config/src/{types,defaults,schema}.ts`, and all three change together.
 - The defaults are `claude` and `devin`; `endpoints` defaults to `{}`. Codex, OpenCode and Pi need an endpoint (their per-run config dirs hide the user's own logins), so they get profiles only once one is configured.
 - An endpoint names its key by **secret name** (`apiKeySecret`, a key in the secret store `data/secrets.json`), never the key itself. The runner reads it at spawn and passes it only in the child's env as `SOVEREIGN_ENDPOINT_API_KEY`. Config files the adapters write reference that variable (`{env:â€¦}`, `env_key`, Pi's env-var-name `apiKey`), so the key is never written to disk. A missing secret fails the spawn.
-- `local: true` marks an endpoint whose requests stay on the user's machines. Only a local endpoint with a non-remote adapter may run in a private root (`~/.sovereign`, `~/workspaces/hexafield`, `PRIVATE_ROOTS`).
+- `local: true` marks an endpoint whose requests stay on the user's machines. Only a local endpoint with a non-remote adapter may run in a private root (`~/.sovereign`, `PRIVATE_ROOTS`; Sovereign's data and config dirs are refused too). Every repo under `~/workspaces` is an ordinary root: a profile's `allowedRoots` decides (Devin's default is all of `~/workspaces`).
 - The config is read at each spawn, so a change applies to the next run without a restart.
 
 ### Runner rules (in code, every non-claude run)

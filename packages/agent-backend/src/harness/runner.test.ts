@@ -52,9 +52,9 @@ describe('resolveHarnessCwd', () => {
   })
 
   it('refuses private directories through `..`, symlinks and a wide allowlist', () => {
-    expect(() => guard('~/workspaces/coasys/../hexafield/sovereign')).toThrow(/private/)
+    expect(() => guard('~/workspaces/coasys/../../.sovereign/data')).toThrow(/private/)
     const link = path.join(home, 'workspaces', 'coasys', 'sneaky')
-    fs.symlinkSync(path.join(home, 'workspaces', 'hexafield', 'sovereign'), link)
+    fs.symlinkSync(path.join(home, '.sovereign', 'data'), link)
     expect(() => guard(link)).toThrow(/private/)
     expect(() => guard('~/.sovereign/data', { allowedRoots: ['~'] })).toThrow(/private/)
     expect(() => guard('~/workspaces/coasys/ad4m', { deniedRoots: [path.join(home, 'workspaces', 'coasys')] })).toThrow(
@@ -62,13 +62,20 @@ describe('resolveHarnessCwd', () => {
     )
   })
 
-  it('allows a private directory when the run stays local', () => {
-    const wide = { allowedRoots: ['~/workspaces'], privateOk: true }
-    expect(guard('~/workspaces/hexafield/sovereign', wide)).toBe(
+  it('treats every workspace as allowed when the profile names it: only ~/.sovereign is private', () => {
+    expect(guard('~/workspaces/hexafield/sovereign', { allowedRoots: ['~/workspaces'] })).toBe(
       path.join(home, 'workspaces', 'hexafield', 'sovereign')
     )
+  })
+
+  it('allows a private directory when the run stays local', () => {
+    expect(guard('~/.sovereign/data', { allowedRoots: ['~'], privateOk: true })).toBe(
+      path.join(home, '.sovereign', 'data')
+    )
     // Still only under the profile's own roots.
-    expect(() => guard('~/.sovereign/data', wide)).toThrow(/allowedRoots/)
+    expect(() => guard('~/.sovereign/data', { allowedRoots: ['~/workspaces'], privateOk: true })).toThrow(
+      /allowedRoots/
+    )
   })
 
   it('refuses a cwd that does not exist or is not a directory', () => {
@@ -400,9 +407,11 @@ describe('createHarnessRunner', () => {
     expect(delivered[1][1]).toMatch(/timed out/)
   })
 
-  it('keeps a private repo away from cloud endpoints and allows it on a local one', async () => {
+  it('keeps ~/.sovereign away from cloud endpoints and allows it on a local one', async () => {
     const r = make()
-    const priv = path.join(home, 'workspaces', 'hexafield', 'sovereign')
+    profiles.cloud.allowedRoots = ['~']
+    profiles.local.allowedRoots = ['~']
+    const priv = path.join(home, '.sovereign', 'data')
     await expect(r.spawn('p', { harness: 'cloud', task: 't', cwd: priv })).rejects.toThrow(/private/)
     await r.spawn('p', { harness: 'local', task: 't', cwd: priv })
     await until(() => delivered.length === 1)

@@ -9,7 +9,7 @@ export interface ModelEndpoint {
   /** Name of the key in Sovereign's secret store (data/secrets.json); never the key itself. */
   apiKeySecret?: string
   /** True when a request never leaves the user's machines. Only a local
-   *  endpoint may run in a private directory (~/.sovereign, ~/workspaces/hexafield). */
+   *  endpoint may run in a private directory (~/.sovereign). */
   local: boolean
 }
 
