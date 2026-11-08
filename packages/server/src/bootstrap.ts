@@ -1503,8 +1503,10 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     }
   })
   app.use(
+    // The tracker keeps every repo a thread touched, removed worktrees included:
+    // only those still on disk get git context.
     createThreadGitRoutes(gitCliInstance, async (threadId) => {
-      return repoTracker.getRepos(threadId)
+      return repoTracker.getRepos(threadId).filter((repo) => fs.existsSync(repo))
     })
   )
   app.use(

@@ -4,7 +4,41 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createGitCli, type GitCli } from './git.js'
+import { createGitCli, createLimiter, type GitCli } from './git.js'
+
+describe('createLimiter', () => {
+  it('runs at most max tasks at once, starts waiters in FIFO order, and frees the slot of a failed task', async () => {
+    const run = createLimiter(2)
+    let active = 0
+    let peak = 0
+    const started: number[] = []
+    const gates = Array.from({ length: 5 }, () => {
+      let open!: (fail: boolean) => void
+      const done = new Promise<boolean>((r) => (open = r))
+      return { open, done }
+    })
+    const results = gates.map((g, i) =>
+      run(async () => {
+        started.push(i)
+        peak = Math.max(peak, ++active)
+        const fail = await g.done
+        active--
+        if (fail) throw new Error(`task ${i}`)
+        return i
+      }).catch((e: Error) => e.message)
+    )
+    const tick = () => new Promise((r) => setImmediate(r))
+    await tick()
+    expect(started).toEqual([0, 1])
+    gates[0].open(true) // a failure frees its slot
+    await tick()
+    expect(started).toEqual([0, 1, 2])
+    for (const g of gates.slice(1)) g.open(false)
+    expect(await Promise.all(results)).toEqual(['task 0', 1, 2, 3, 4])
+    expect(started).toEqual([0, 1, 2, 3, 4])
+    expect(peak).toBe(2)
+  })
+})
 
 const execFileAsync = promisify(execFile)
 

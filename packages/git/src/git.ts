@@ -4,8 +4,31 @@ import type { GitStatus, FileChange, CommitInfo } from './types.js'
 
 const execFileAsync = promisify(execFile)
 
+/** Runs at most `max` tasks at once; later ones wait in FIFO order. A failed task frees its slot. */
+export function createLimiter(max: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let running = 0
+  const waiting: Array<() => void> = []
+  return async (fn) => {
+    // A finishing task hands its slot straight to the next waiter.
+    if (running >= max) await new Promise<void>((resolve) => waiting.push(resolve))
+    else running++
+    try {
+      return await fn()
+    } finally {
+      const next = waiting.shift()
+      if (next) next()
+      else running--
+    }
+  }
+}
+
+// Each spawn blocks the event loop while Node forks the server process, so
+// a burst of git calls (one thread can touch dozens of repos) starved every
+// request. Four at a time keeps the server responsive.
+const gitSlot = createLimiter(4)
+
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, { cwd, maxBuffer: 10 * 1024 * 1024 })
+  const { stdout } = await gitSlot(() => execFileAsync('git', args, { cwd, maxBuffer: 10 * 1024 * 1024 }))
   return stdout
 }
 
