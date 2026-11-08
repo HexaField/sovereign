@@ -448,3 +448,9 @@ describe('pi adapter', () => {
     expect(piAdapter.report('\u001b[1mFixed.\u001b[0m\n', '')).toBe('Fixed.')
   })
 })
+
+describe('devinAdapter.rulesFile', () => {
+  it('is the user-level AGENTS.md under the XDG_CONFIG_HOME the adapter sets (<run dir>/config)', () => {
+    expect(devinAdapter.rulesFile).toBe('config/devin/AGENTS.md')
+  })
+})

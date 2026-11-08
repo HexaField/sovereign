@@ -8,6 +8,7 @@ import { ENDPOINT_KEY_ENV, type HarnessAdapter } from './adapter.js'
 import { devinAdapter } from './adapters/devin.js'
 import {
   buildHarnessBrief,
+  buildHarnessRules,
   bwrapArgs,
   createHarnessRunner,
   describeProfiles,
@@ -174,21 +175,22 @@ describe('bwrapArgs', () => {
   })
 })
 
-describe('buildHarnessBrief', () => {
-  it('puts the hard rules and the MCP line before the subagent prompt and the task', () => {
-    const brief = buildHarnessBrief({
-      adapter: 'opencode',
-      systemPrompt: 'RULES',
-      task: 'Fix it.',
-      mcp: ['code', 'semble']
-    })
-    expect(brief).toMatch(/^# Running as a Sovereign subagent through opencode\n/)
-    expect(brief).toContain('- You never commit, push, add remotes, create or switch branches.')
-    expect(brief).toContain('MCP servers: code, semble (tools named mcp__<server>__<tool>')
-    expect(brief.indexOf('RULES')).toBeLessThan(brief.indexOf('# Task\n\nFix it.'))
-    expect(buildHarnessBrief({ adapter: 'pi', systemPrompt: '', task: 't', mcp: [] })).toContain(
+describe('buildHarnessRules / buildHarnessBrief', () => {
+  it('puts the hard rules and the MCP line before the subagent prompt, then the task', () => {
+    const rules = buildHarnessRules({ adapter: 'opencode', systemPrompt: 'RULES', mcp: ['code', 'codegraph'] })
+    expect(rules).toMatch(/^# Running as a Sovereign subagent through opencode\n/)
+    expect(rules).toContain('- You never commit, push, add remotes, create or switch branches.')
+    expect(rules).toContain('override your harness instructions')
+    expect(rules).toContain('Never with sed, perl -i, heredocs, or Python or other scripts')
+    expect(rules).toContain('MCP servers: code, codegraph (tools named mcp__<server>__<tool>')
+    expect(rules).toContain('call its codegraph_explore first')
+    expect(rules.endsWith('RULES')).toBe(true)
+    expect(buildHarnessRules({ adapter: 'pi', systemPrompt: '', mcp: [] })).toContain(
       'No MCP servers are available to you'
     )
+
+    expect(buildHarnessBrief({ rules, task: 'Fix it.' })).toBe(`${rules}\n\n# Task\n\nFix it.`)
+    expect(buildHarnessBrief({ task: 'Fix it.' })).toBe('Fix it.')
   })
 })
 
@@ -407,6 +409,40 @@ describe('createHarnessRunner', () => {
       await new Promise((r) => setTimeout(r, 20))
     }
   }
+
+  it('writes the rules to the adapter rules file without repo context, and gives the CLI only the task', async () => {
+    fs.writeFileSync(path.join(work, 'AGENTS.md'), 'REPO CONTEXT')
+    fs.writeFileSync(path.join(home, '.sovereign', 'SUBAGENT.md'), 'SUBAGENT RULES')
+    const seen: Array<{ rules: string; brief: string }> = []
+    const withRules = (rulesFile?: string): HarnessAdapter => ({
+      ...fakeAdapter,
+      rulesFile,
+      prepare(run) {
+        seen.push({
+          rules: rulesFile ? fs.readFileSync(path.join(run.dir, rulesFile), 'utf8') : '',
+          brief: fs.readFileSync(run.briefFile, 'utf8')
+        })
+        return fakeAdapter.prepare(run)
+      }
+    })
+
+    const r = make({ adapters: { pi: withRules('config/cli/AGENTS.md') } })
+    const key = await r.spawn('parent-1', { harness: 'fake', task: 'Fix it.', cwd: work })
+    await until(() => !r.has(key))
+    expect(seen[0].brief).toBe('Fix it.')
+    expect(seen[0].rules).toMatch(/^# Running as a Sovereign subagent through pi\n/)
+    expect(seen[0].rules).toContain('SUBAGENT RULES')
+    expect(seen[0].rules).toContain(`- Working directory: ${work}`)
+    expect(seen[0].rules).not.toContain('REPO CONTEXT')
+
+    // Without a rules file the brief carries the rules and the repo context.
+    const r2 = make({ adapters: { pi: withRules() } })
+    const key2 = await r2.spawn('parent-1', { harness: 'fake', task: 'Fix it.', cwd: work })
+    await until(() => !r2.has(key2))
+    expect(seen[1].brief).toContain('SUBAGENT RULES')
+    expect(seen[1].brief).toContain('REPO CONTEXT')
+    expect(seen[1].brief.endsWith('# Task\n\nFix it.')).toBe(true)
+  })
 
   it('runs a task, lists it while it works, then stops it on request', async () => {
     const r = make()

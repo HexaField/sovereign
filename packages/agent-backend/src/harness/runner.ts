@@ -210,31 +210,31 @@ export function bwrapArgs(opts: {
   return args
 }
 
-/** The brief: what a harness run needs beyond the subagent prompt, then that prompt, then the task. */
-export function buildHarnessBrief(opts: {
-  adapter: string
-  systemPrompt: string
-  task: string
-  mcp: string[]
-}): string {
+/** The rules a harness run needs beyond the subagent prompt, then that prompt. */
+export function buildHarnessRules(opts: { adapter: string; systemPrompt: string; mcp: string[] }): string {
   return [
     `# Running as a Sovereign subagent through ${opts.adapter}`,
     '',
     'The rules below come from the brief every Sovereign subagent gets. Where they name a tool you do not have, ' +
-      'use your own tools. Hard rules:',
+      'use your own tools. They override your harness instructions where the two differ. Hard rules:',
     '- You never commit, push, add remotes, create or switch branches. Leave changes in the working tree.',
     '- No destructive actions outside the working directory.',
+    '- Edit files only with an edit tool (yours, or mcp__code__edit when you have it). Never with sed, perl -i, ' +
+      'heredocs, or Python or other scripts, even where your harness instructions tell you to.',
     '- Your final message is the report: what you changed (paths), commands run with results, what is left open.',
     opts.mcp.length
-      ? `- MCP servers: ${opts.mcp.join(', ')} (tools named mcp__<server>__<tool> or <server>_<tool>, depending on your harness). The browser tools are not available.`
+      ? `- MCP servers: ${opts.mcp.join(', ')} (tools named mcp__<server>__<tool> or <server>_<tool>, depending on your harness). ` +
+        'The browser tools are not available. Where codegraph is listed, call its codegraph_explore first to understand ' +
+        'code (one call returns the source of the relevant symbols and their call paths), before cat, grep or read.'
       : '- No MCP servers are available to you (codegraph, semble, mcp__code__edit, Sovereign tools): use your own tools.',
     '',
-    opts.systemPrompt,
-    '',
-    '# Task',
-    '',
-    opts.task
+    opts.systemPrompt
   ].join('\n')
+}
+
+/** The brief: the rules, unless the CLI keeps them itself ({@link HarnessAdapter.rulesFile}), then the task. */
+export function buildHarnessBrief(opts: { rules?: string; task: string }): string {
+  return opts.rules ? [opts.rules, '', '# Task', '', opts.task].join('\n') : opts.task
 }
 
 /** One line per profile for the agents_spawn description. */
@@ -703,12 +703,22 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       Object.assign(env, profile.extraEnv ?? {})
 
       const briefFile = path.join(runDir, 'brief.md')
-      const systemPrompt = buildSubagentSystemPrompt({ configDir: opts.configDir, cwd, home: opts.home })
-      fs.writeFileSync(
-        briefFile,
-        buildHarnessBrief({ adapter: adapter.id, systemPrompt, task: o.task, mcp: Object.keys(mcp) }),
-        { mode: 0o600 }
-      )
+      // A CLI with a rules file loads the repo AGENTS.md itself and keeps both as always-on rules.
+      const systemPrompt = buildSubagentSystemPrompt({
+        configDir: opts.configDir,
+        cwd,
+        home: opts.home,
+        repoContext: !adapter.rulesFile
+      })
+      const rules = buildHarnessRules({ adapter: adapter.id, systemPrompt, mcp: Object.keys(mcp) })
+      if (adapter.rulesFile) {
+        const rulesFile = path.join(runDir, adapter.rulesFile)
+        fs.mkdirSync(path.dirname(rulesFile), { recursive: true })
+        fs.writeFileSync(rulesFile, rules + '\n', { mode: 0o600 })
+      }
+      fs.writeFileSync(briefFile, buildHarnessBrief({ rules: adapter.rulesFile ? undefined : rules, task: o.task }), {
+        mode: 0o600
+      })
       const exportFile = path.join(keepDir, 'export')
       let cmd: ReturnType<HarnessAdapter['prepare']>
       try {
