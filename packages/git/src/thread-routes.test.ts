@@ -50,10 +50,23 @@ function makeApp(gitCli: GitCli, resolveRepos: ThreadRepoResolver) {
   return app
 }
 
+const tmpDirs: string[] = []
+// The git-context route skips repo paths that do not exist on disk, so tests
+// point the resolver at real directories.
+function tmpRepo(prefix = 'repo-'): string {
+  const dir = fs.mkdtempSync(join(tmpdir(), prefix))
+  tmpDirs.push(dir)
+  return dir
+}
+afterEach(() => {
+  while (tmpDirs.length) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true })
+})
+
 describe('GET /api/threads/:threadId/git-context: shared and cached builds', () => {
   it('runs one build for concurrent requests and reuses it within the TTL', async () => {
     const cli = mockGitCli()
-    const app = express().use(createThreadGitRoutes(cli, () => ['/home/user/project'], { contextTtlMs: 60_000 }))
+    const dir = tmpRepo()
+    const app = express().use(createThreadGitRoutes(cli, () => [dir], { contextTtlMs: 60_000 }))
     await Promise.all([
       request(app).get('/api/threads/t1/git-context'),
       request(app).get('/api/threads/t2/git-context')
@@ -65,28 +78,23 @@ describe('GET /api/threads/:threadId/git-context: shared and cached builds', () 
 
   it('builds again once the TTL has passed', async () => {
     const cli = mockGitCli()
-    const app = express().use(createThreadGitRoutes(cli, () => ['/home/user/project'], { contextTtlMs: 0 }))
+    const dir = tmpRepo()
+    const app = express().use(createThreadGitRoutes(cli, () => [dir], { contextTtlMs: 0 }))
     await request(app).get('/api/threads/t1/git-context')
     await request(app).get('/api/threads/t1/git-context')
     expect(cli.status).toHaveBeenCalledTimes(2)
   })
 
   it('skips repos no longer on disk, making no git calls for them', async () => {
-    const existing = fs.mkdtempSync(join(tmpdir(), 'repo-exists-'))
-    try {
-      const cli = mockGitCli()
-      const app = express().use(
-        createThreadGitRoutes(cli, () => ['/repo/gone-from-disk', existing], { contextTtlMs: 0 })
-      )
-      const res = await request(app).get('/api/threads/t1/git-context')
-      expect(res.status).toBe(200)
-      expect(res.body.contexts).toHaveLength(1)
-      expect(res.body.contexts[0].repoRoot).toBe(existing)
-      expect(cli.status).toHaveBeenCalledTimes(1)
-      expect(cli.status).toHaveBeenCalledWith(existing)
-    } finally {
-      fs.rmSync(existing, { recursive: true, force: true })
-    }
+    const cli = mockGitCli()
+    const existing = tmpRepo()
+    const app = express().use(createThreadGitRoutes(cli, () => ['/repo/gone-from-disk', existing], { contextTtlMs: 0 }))
+    const res = await request(app).get('/api/threads/t1/git-context')
+    expect(res.status).toBe(200)
+    expect(res.body.contexts).toHaveLength(1)
+    expect(res.body.contexts[0].repoRoot).toBe(existing)
+    expect(cli.status).toHaveBeenCalledTimes(1)
+    expect(cli.status).toHaveBeenCalledWith(existing)
   })
 })
 
@@ -99,14 +107,15 @@ describe('GET /api/threads/:threadId/git-context', () => {
   })
 
   it('returns git context for a feature branch', async () => {
-    const app = makeApp(mockGitCli(), () => ['/home/user/project'])
+    const dir = tmpRepo('project-')
+    const app = makeApp(mockGitCli(), () => [dir])
     const res = await request(app).get('/api/threads/t1/git-context')
     expect(res.status).toBe(200)
     expect(res.body.contexts).toHaveLength(1)
 
     const ctx = res.body.contexts[0]
-    expect(ctx.repoRoot).toBe('/home/user/project')
-    expect(ctx.repoName).toBe('project')
+    expect(ctx.repoRoot).toBe(dir)
+    expect(ctx.repoName).toBe(dir.split('/').pop())
     expect(ctx.branch).toBe('feat-branch')
     expect(ctx.baseBranch).toBe('main')
     expect(ctx.aheadBy).toBe(5)
@@ -129,7 +138,7 @@ describe('GET /api/threads/:threadId/git-context', () => {
         untracked: []
       })
     })
-    const app = makeApp(cli, () => ['/home/user/project'])
+    const app = makeApp(cli, () => [tmpRepo()])
     const res = await request(app).get('/api/threads/t1/git-context')
 
     const ctx = res.body.contexts[0]
@@ -139,19 +148,21 @@ describe('GET /api/threads/:threadId/git-context', () => {
   })
 
   it('returns contexts for multiple repos', async () => {
-    const app = makeApp(mockGitCli(), () => ['/home/user/repo-a', '/home/user/repo-b'])
+    const a = tmpRepo('repo-a-')
+    const b = tmpRepo('repo-b-')
+    const app = makeApp(mockGitCli(), () => [a, b])
     const res = await request(app).get('/api/threads/t1/git-context')
     expect(res.status).toBe(200)
     expect(res.body.contexts).toHaveLength(2)
-    expect(res.body.contexts[0].repoRoot).toBe('/home/user/repo-a')
-    expect(res.body.contexts[1].repoRoot).toBe('/home/user/repo-b')
+    expect(res.body.contexts[0].repoRoot).toBe(a)
+    expect(res.body.contexts[1].repoRoot).toBe(b)
   })
 
   it('parses HTTPS remote URLs', async () => {
     const cli = mockGitCli({
       remoteUrl: vi.fn().mockResolvedValue('https://github.com/owner/repo.git')
     })
-    const app = makeApp(cli, () => ['/home/user/project'])
+    const app = makeApp(cli, () => [tmpRepo()])
     const res = await request(app).get('/api/threads/t1/git-context')
 
     expect(res.body.contexts[0].remote).toEqual({
@@ -163,7 +174,7 @@ describe('GET /api/threads/:threadId/git-context', () => {
 
   it('handles missing remote gracefully', async () => {
     const cli = mockGitCli({ remoteUrl: vi.fn().mockResolvedValue(null) })
-    const app = makeApp(cli, () => ['/home/user/project'])
+    const app = makeApp(cli, () => [tmpRepo()])
     const res = await request(app).get('/api/threads/t1/git-context')
 
     expect(res.body.contexts[0].remote).toBeUndefined()
@@ -185,12 +196,14 @@ describe('GET /api/threads/:threadId/git-context', () => {
         })
       })
     })
-    const app = makeApp(cli, () => ['/bad-repo', '/good-repo'])
+    const bad = tmpRepo('bad-')
+    const good = tmpRepo('good-')
+    const app = makeApp(cli, () => [bad, good])
     const res = await request(app).get('/api/threads/t1/git-context')
     expect(res.status).toBe(200)
     // First repo errored → null → filtered out; second repo succeeds
     expect(res.body.contexts).toHaveLength(1)
-    expect(res.body.contexts[0].repoRoot).toBe('/good-repo')
+    expect(res.body.contexts[0].repoRoot).toBe(good)
   })
 })
 
@@ -328,7 +341,8 @@ describe('GitHub PR lookup', () => {
     // contextTtlMs 0 forces a fresh build per request; the PR lookup must still
     // be served from its own five-minute cache.
     const cli = mockGitCli({ remoteUrl: vi.fn().mockResolvedValue('git@github.com:pr-owner-x/pr-repo-x.git') })
-    const app = express().use(createThreadGitRoutes(cli, () => ['/home/user/pr-repo'], { contextTtlMs: 0 }))
+    const dir = tmpRepo('pr-repo-')
+    const app = express().use(createThreadGitRoutes(cli, () => [dir], { contextTtlMs: 0 }))
 
     await request(app).get('/api/threads/t1/git-context')
     await request(app).get('/api/threads/t1/git-context')

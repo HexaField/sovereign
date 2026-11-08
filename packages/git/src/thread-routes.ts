@@ -2,6 +2,7 @@
 // then expose context and diff endpoints the UI diff viewer consumes.
 
 import { Router, type Request, type Response } from 'express'
+import fs from 'node:fs'
 import type { GitCli } from './git.js'
 import type { ThreadGitContext, FileChange, CommitInfo } from './types.js'
 
@@ -181,7 +182,9 @@ export function createThreadGitRoutes(
   // Returns git context for all repos the thread's workspace contains.
   router.get('/api/threads/:threadId/git-context', async (req: Request, res: Response) => {
     const threadId = req.params.threadId
-    const repoPaths = await resolveRepos(threadId)
+    // The tracker records every repo a thread ever touched, removed worktrees
+    // included. Skip those gone from disk — recorded history is never deleted.
+    const repoPaths = (await resolveRepos(threadId)).filter((repoRoot) => fs.existsSync(repoRoot))
     if (!repoPaths.length) {
       return res.json({ contexts: [] })
     }

@@ -180,11 +180,11 @@ export function createGitCli(): GitCli {
     },
 
     async push(cwd: string): Promise<void> {
-      await execFileAsync('git', ['push'], { cwd })
+      await gitSlot(() => execFileAsync('git', ['push'], { cwd }))
     },
 
     async pull(cwd: string): Promise<void> {
-      await execFileAsync('git', ['pull'], { cwd })
+      await gitSlot(() => execFileAsync('git', ['pull'], { cwd }))
     },
 
     async branches(cwd: string): Promise<string[]> {
