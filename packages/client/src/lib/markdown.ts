@@ -1,5 +1,6 @@
 // Markdown rendering with link, image customization, and workspace-aware file chips
 
+import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { createSignal } from 'solid-js'
 import { activeWorkspace } from '../features/workspace/store.js'
@@ -455,4 +456,20 @@ export function escapeHtml(text: string): string {
   const div = document.createElement('div')
   div.textContent = text
   return div.innerHTML
+}
+
+/** Remove script, event handlers, javascript: URLs and every other active
+ *  content from rendered HTML. DOMPurify, not regexes: remote issue bodies
+ *  and files are untrusted, and pattern stripping misses nested or unclosed
+ *  tags, iframes, objects and SVG handlers. */
+export function sanitizeHtml(html: string): string {
+  if (!html) return ''
+  return DOMPurify.sanitize(html, { ADD_ATTR: ['target'] })
+}
+
+/** Process raw markdown text into sanitized HTML — the only safe way to
+ *  render markdown (files, remote issue bodies, chat) into innerHTML. */
+export function processMarkdown(text: string): string {
+  if (!text) return ''
+  return sanitizeHtml(renderMarkdown(text))
 }

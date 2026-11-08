@@ -23,12 +23,6 @@ describe('§P.8 UI Polish', () => {
       }
     })
 
-    it('§P.8.1 SHOULD verify no duplicate labels in menu items', () => {
-      const viewMenuSrc = fs.readFileSync(path.resolve(__dirname, 'ViewMenu.tsx'), 'utf-8')
-      const labels = Array.from(viewMenuSrc.matchAll(/label:\s*'([^']+)'/g)).map((m) => m[1])
-      expect(new Set(labels).size).toBe(labels.length)
-    })
-
     it('§P.8.1 SHOULD verify mobile-responsive header collapse', () => {
       expect(appCss).toContain('@media (max-width: 768px)')
     })

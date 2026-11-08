@@ -2,6 +2,7 @@
 // Ported from voice-ui HealthTimeline.tsx, adapted for Sovereign architecture
 
 import { type Component, createSignal, onMount, onCleanup, For, Show } from 'solid-js'
+import { formatDuration as sharedFormatDuration } from '../../lib/format.js'
 
 export interface HealthEvent {
   type: string
@@ -44,12 +45,7 @@ function relativeTime(iso: string): string {
 }
 
 function formatDuration(ms: number): string {
-  const s = Math.floor(ms / 1000)
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  if (h > 0) return `${h}h ${m}m`
-  if (m > 0) return `${m}m ${s % 60}s`
-  return `${s}s`
+  return sharedFormatDuration(ms, 'hms')
 }
 
 const typeIcons: Record<string, string> = {
@@ -271,7 +267,9 @@ const HealthTimeline: Component = () => {
                 style={{ background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' }}
               >
                 <div class="text-2xl font-bold">
-                  {(d().stats.avgCronDurationMs ?? 0) > 0 ? `${((d().stats.avgCronDurationMs ?? 0) / 1000).toFixed(1)}s` : '—'}
+                  {(d().stats.avgCronDurationMs ?? 0) > 0
+                    ? `${((d().stats.avgCronDurationMs ?? 0) / 1000).toFixed(1)}s`
+                    : '—'}
                 </div>
                 <div class="text-[10px] tracking-wider uppercase opacity-60">Avg Cron Duration</div>
               </div>

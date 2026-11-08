@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js'
 
-export const [unreadNotificationCount, setUnreadNotificationCount] = createSignal(0)
+const [, setUnreadNotificationCount] = createSignal(0)
 
 let pollInterval: ReturnType<typeof setInterval> | null = null
 
@@ -21,11 +21,4 @@ export function startNotificationPolling(): void {
 
   fetchCount()
   pollInterval = setInterval(fetchCount, 15_000)
-}
-
-export function stopNotificationPolling(): void {
-  if (pollInterval) {
-    clearInterval(pollInterval)
-    pollInterval = null
-  }
 }

@@ -1,6 +1,7 @@
 import { createSignal, For, Show, createMemo, type JSX } from 'solid-js'
 import type { WorkItem } from '@sovereign/core'
 import { renderMarkdown } from '../../lib/markdown.js'
+import { formatDuration as sharedFormatDuration } from '../../lib/format.js'
 import {
   ReadIcon,
   WriteIcon,
@@ -258,11 +259,7 @@ export function summarizeWork(items: WorkItem[]): string {
 }
 
 export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`
-  const seconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(seconds / 60)
-  if (minutes > 0) return `${minutes}m ${seconds % 60}s`
-  return `${seconds}s`
+  return sharedFormatDuration(ms, 'ms')
 }
 
 export function shouldCollapse(content: string): boolean {

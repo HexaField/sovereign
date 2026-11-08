@@ -11,7 +11,6 @@ export interface WorkspaceContext {
 
 // §3.3 — Sidebar tab types
 export type SidebarTab =
-  | 'files'
   | 'git'
   | 'diff'
   | 'planning'
@@ -107,10 +106,8 @@ export function setActiveSidebarTab(tab: SidebarTab): void {
 // §7.3 — Mobile workspace tab types
 export type MobileTab =
   | 'files'
-  | 'chat'
   | 'git'
   | 'diff'
-  | 'threads'
   | 'planning'
   | 'planning-dag'
   | 'notifications'
@@ -369,10 +366,6 @@ function loadFromStorage(): WorkspaceContext | null {
   return null
 }
 
-function saveToStorage(_ctx: WorkspaceContext | null): void {
-  // No-op — workspace is persisted in URL, not localStorage
-}
-
 const initial = loadFromStorage() || {
   orgId: '_global',
   orgName: 'Global',
@@ -390,7 +383,6 @@ export function setActiveWorkspace(orgId: string, orgName?: string): void {
     activeProjectName: null
   }
   _setActiveWorkspace(ctx)
-  saveToStorage(ctx)
   syncViewToUrl(activeView(), orgId)
   switchWorkspaceThreads(orgId)
 }
@@ -417,7 +409,6 @@ export function syncWorkspaceForThread(orgId: string, orgName?: string): void {
     activeProjectName: null
   }
   _setActiveWorkspace(ctx)
-  saveToStorage(ctx)
   syncViewToUrl(activeView(), orgId)
   setActiveOrgIdForThreads(orgId)
   fetchThreadsForOrg(orgId)
@@ -472,7 +463,6 @@ export function setActiveProject(projectId: string, projectName?: string): void 
     activeProjectName: projectName || projectId
   }
   _setActiveWorkspace(ctx)
-  saveToStorage(ctx)
 }
 
 /** @internal — for testing */

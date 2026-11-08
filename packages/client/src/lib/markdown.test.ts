@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { describe, it, expect, beforeAll, vi } from 'vitest'
-import { renderMarkdown, setWorkspaceFilesForTests } from './markdown.js'
+import { renderMarkdown, setWorkspaceFilesForTests, sanitizeHtml, processMarkdown } from './markdown.js'
 
 // Access internal module state for testing tilde expansion.
 // The workspace file cache populates absoluteToRelative, which getHomeDir()
@@ -243,5 +244,63 @@ describe('file chip — paths known to the workspace', () => {
     expect(chipFor('The data sits in `sdk-auth-tree-2026-10.json`.')).toBe(
       `${ROOT}/membranes/coasys/plans/sdk-auth-tree-2026-10.json`
     )
+  })
+})
+
+describe('sanitizeHtml', () => {
+  it('strips script tags', () => {
+    expect(sanitizeHtml('<script>alert(1)</script><p>safe</p>')).toBe('<p>safe</p>')
+  })
+
+  it('strips event handler attributes', () => {
+    const out = sanitizeHtml('<img src=x onerror=alert(1)>')
+    expect(out).not.toContain('onerror')
+    expect(out).not.toContain('alert')
+  })
+
+  it('strips javascript: hrefs', () => {
+    const out = sanitizeHtml('<a href="javascript:alert(1)">x</a>')
+    expect(out).not.toContain('javascript:')
+  })
+
+  // Pattern stripping missed each of these.
+  it.each([
+    ['an unclosed script', '<p>a</p><script>alert(1)'],
+    ['a split script tag', '<scr<script></script>ipt>alert(1)</script>'],
+    ['an iframe', '<iframe src="https://evil.example"></iframe>'],
+    ['an object', '<object data="https://evil.example/x.swf"></object>'],
+    ['an svg handler', '<svg><animate onbegin=alert(1) attributeName=x dur=1s></animate></svg>'],
+    ['a data: html link', '<a href="data:text/html,<script>alert(1)</script>">x</a>'],
+    ['a form action', '<form action="javascript:alert(1)"><button>x</button></form>']
+  ])('removes %s', (_name, html) => {
+    const out = sanitizeHtml(html)
+    expect(out).not.toMatch(/<script|<iframe|<object|onbegin|javascript:|data:text\/html/i)
+  })
+
+  it('keeps file chips and external links as rendered', () => {
+    const chip =
+      '<span class="file-chip" data-file-path="a.ts" title="a.ts">📄 a.ts<button class="file-chip-copy" data-copy-path="a.ts" title="Copy path">⧉</button></span>'
+    expect(sanitizeHtml(chip)).toBe(chip)
+    const link = '<a href="https://x.example" target="_blank" rel="noopener noreferrer">x</a>'
+    expect(sanitizeHtml(link)).toBe(link)
+  })
+})
+
+describe('processMarkdown', () => {
+  it('renders markdown', () => {
+    expect(processMarkdown('**bold**')).toContain('<strong>bold</strong>')
+  })
+
+  it('does not let an inline img onerror through', () => {
+    const out = processMarkdown('before\n\n<img src=x onerror=alert(1)>\n\nafter')
+    expect(out).not.toContain('onerror')
+    expect(out).not.toContain('alert(1)')
+    expect(out).toContain('before')
+  })
+
+  it('does not let a script tag through', () => {
+    const out = processMarkdown('text\n\n<script>alert(1)</script>')
+    expect(out).not.toMatch(/<script/i)
+    expect(out).toContain('text')
   })
 })

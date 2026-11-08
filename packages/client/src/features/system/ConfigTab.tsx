@@ -1,6 +1,11 @@
 // Config Tab — all configuration: architecture, membranes, modules, personality+hooks, settings
 
 import { createSignal, onMount, For, Show, type Component } from 'solid-js'
+import {
+  formatBytes as sharedFormatBytes,
+  formatRelativeTime as sharedFormatRelativeTime,
+  formatUptime as sharedFormatUptime
+} from '../../lib/format.js'
 
 // ── Shared data types ────────────────────────────────────────────────────────
 
@@ -86,23 +91,15 @@ function statusDot(s: string) {
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1_048_576) return `${(bytes / 1024).toFixed(0)} KB`
-  return `${(bytes / 1_048_576).toFixed(0)} MB`
+  return sharedFormatBytes(bytes, { maxUnit: 'MB', precision: 0 })
 }
 
 function formatRelativeTime(ms: number): string {
-  const diff = Date.now() - ms
-  if (diff < 60_000) return 'just now'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`
-  return new Date(ms).toLocaleDateString()
+  return sharedFormatRelativeTime(ms, { style: 'simple' })
 }
 
 function formatUptime(s: number): string {
-  const h = Math.floor(s / 3600),
-    m = Math.floor((s % 3600) / 60)
-  return h > 0 ? `${h}h ${m}m` : `${m}m`
+  return sharedFormatUptime(s, { withDays: false })
 }
 
 // ── Section wrapper ──────────────────────────────────────────────────────────
