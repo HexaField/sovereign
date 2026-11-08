@@ -84,9 +84,9 @@ import { createContextFilter } from './context-filter.js'
 import type { ContextFilterConfig } from './context-filter.js'
 import type { DeviceInfo } from '@sovereign/core'
 import type { ActiveSessions } from '../active-sessions.js'
-import { parseCozempicOutput, parseCozempicTokens } from './cozempic-parser.js'
+import { parseCozempicOutput } from './cozempic-parser.js'
 import { recycleWanted } from './recycle-gate.js'
-import { stubSupersededInstructions, trimJsonlToLastCompaction } from './jsonl-trim.js'
+import { stubAgedBulk, stubSupersededInstructions, trimJsonlToLastCompaction } from './jsonl-trim.js'
 import {
   archiveJsonlBeforeRecycle,
   archiveRawToolOutput,
@@ -2729,14 +2729,22 @@ export function createClaudeCodeBackend(
     archiveJsonlBeforeRecycle(dataDir, state.backendSessionId, state.sessionFile)
 
     // 5. Prune the JSONL. First keep only the newest copy of each injected
-    //    instructions file (CLAUDE.md), then cozempic, falling back to native.
+    //    instructions file (CLAUDE.md) and stub old images and bulky tool
+    //    inputs (which cozempic leaves), then cozempic, falling back to native.
     let stubbedChars = 0
+    let stubbedImages = 0
     try {
       stubbedChars = stubSupersededInstructions(state.sessionFile)
     } catch (e) {
       console.warn('[context-recycle] instructions stub failed:', e)
     }
-    let cozTokens: { before: number; after: number } | undefined
+    try {
+      const bulk = stubAgedBulk(state.sessionFile)
+      stubbedChars += bulk.chars
+      stubbedImages = bulk.images
+    } catch (e) {
+      console.warn('[context-recycle] aged bulk stub failed:', e)
+    }
     let method: 'cozempic' | 'native' = 'native'
     const rx = recycleCfg?.prescription ?? 'standard'
 
@@ -2748,7 +2756,6 @@ export function createClaudeCodeBackend(
         encoding: 'utf-8'
       })
       method = 'cozempic'
-      cozTokens = parseCozempicTokens(cozStdout)
 
       // Record context strategy metrics from cozempic output
       if (deps.metrics && cozStdout) {
@@ -2791,19 +2798,19 @@ export function createClaudeCodeBackend(
       console.warn('[context-recycle] compact-boundary trim failed:', e)
     }
 
-    // 6. Estimate the post-recycle prompt. The JSONL's usage entries still
-    //    hold pre-prune values. Cozempic reports tokens before and after: much
-    //    of what it strips from the file (envelopes, metadata) is never sent,
-    //    so the byte ratio understates the token cut. Stubbed instructions
-    //    count at ~4 characters a token; without cozempic, fall back to bytes.
+    // 6. Estimate the post-recycle prompt from what Sovereign stubbed: text at
+    //    ~4 characters a token; an image at a fixed ~1,600 tokens, an estimate
+    //    of the API's per-image cost (width × height / 750 for a ~1.2-megapixel
+    //    screenshot), not its base64 length. Cozempic's own Before/After is a
+    //    characters-per-token guess: it claimed a 52 % cut where the API
+    //    measured 0.3 %, and set a floor far below the real prompt (so recycles
+    //    repeated, freeing nothing). Its real effect counts once the next call
+    //    measures the fill: the gate lowers the floor to it. Without cozempic,
+    //    fall back to bytes.
     const postBytes = fs.existsSync(state.sessionFile) ? fs.statSync(state.sessionFile).size : 0
-    const afterStub = Math.max(0, preTokens - Math.round(stubbedChars / 4))
+    const afterStub = Math.max(0, preTokens - Math.round(stubbedChars / 4) - stubbedImages * 1_600)
     const postTokens =
-      cozTokens && cozTokens.before > 0
-        ? Math.round(afterStub * (cozTokens.after / cozTokens.before))
-        : preBytes > 0
-          ? Math.round(preTokens * (postBytes / preBytes))
-          : 0
+      method === 'cozempic' ? afterStub : preBytes > 0 ? Math.round(preTokens * (postBytes / preBytes)) : 0
 
     // 7. Reset filter dedup state and stamp the recycle time.
     state.contextFilter?.reset()

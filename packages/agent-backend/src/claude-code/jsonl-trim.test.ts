@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { stubSupersededInstructions, trimJsonlToLastCompaction } from './jsonl-trim.js'
+import { stubAgedBulk, stubSupersededInstructions, trimJsonlToLastCompaction } from './jsonl-trim.js'
 
 // Helpers to build realistic JSONL lines.
 function entry(uuid: string, type: string, subtype?: string, parent?: string): string {
@@ -250,5 +250,150 @@ describe('stubSupersededInstructions', () => {
     const once = readFileSync(file, 'utf-8')
     expect(stubSupersededInstructions(file)).toBe(0)
     expect(readFileSync(file, 'utf-8')).toBe(once)
+  })
+})
+
+describe('stubAgedBulk', () => {
+  let dir: string
+  let file: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'jsonl-bulk-'))
+    file = join(dir, 'session.jsonl')
+  })
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(5_000) } }
+  const prompt = (uuid: string) =>
+    JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: `prompt ${uuid}` } })
+  const toolResult = (uuid: string, id: string) =>
+    JSON.stringify({
+      type: 'user',
+      uuid,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text: 'shot' }, image] }]
+      }
+    })
+  const toolUse = (uuid: string, id: string, name: string, input: unknown) =>
+    JSON.stringify({
+      type: 'assistant',
+      uuid,
+      message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] }
+    })
+  const lines = (f: string) =>
+    readFileSync(f, 'utf-8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+  const big = 'x'.repeat(2_000)
+
+  /** An old block (turn 1), then `recent` more user prompts, then a recent block. */
+  function transcript(recent: number): string {
+    return (
+      [
+        prompt('p0'),
+        toolUse('a-old', 'tu-old', 'Write', { file_path: '/a.ts', content: big }),
+        toolResult('r-old', 'tu-old'),
+        toolUse('e-old', 'tu-edit', 'Edit', { file_path: '/b.ts', old_string: 'short', new_string: big }),
+        toolUse('b-old', 'tu-bash', 'Bash', { command: big }),
+        toolUse('s-old', 'tu-spawn', 'mcp__sovereign__agents_spawn', { prompt: big, opts: { brief: big, n: 3 } }),
+        ...Array.from({ length: recent }, (_, i) => prompt(`p${i + 1}`)),
+        toolUse('a-new', 'tu-new', 'Write', { file_path: '/c.ts', content: big }),
+        toolResult('r-new', 'tu-new')
+      ].join('\n') + '\n'
+    )
+  }
+
+  it('stubs images in tool results older than the threshold and keeps recent ones', () => {
+    writeFileSync(file, transcript(40))
+    const res = stubAgedBulk(file, { oldAfterTurns: 40 })
+    const out = lines(file)
+    const old = out.find((e) => e.uuid === 'r-old').message.content[0]
+    expect(old.tool_use_id).toBe('tu-old')
+    expect(old.content).toEqual([
+      { type: 'text', text: 'shot' },
+      { type: 'text', text: '[image omitted: older than 40 turns]' }
+    ])
+    expect(out.find((e) => e.uuid === 'r-new').message.content[0].content[1]).toEqual(image)
+    // Images are counted, not measured; `chars` is the text cut from tool inputs.
+    expect(res.images).toBe(1)
+    expect(res.chars).toBe(5 * (2_000 - (300 + '… [trimmed: older than 40 turns]'.length)))
+  })
+
+  it('cuts long text blocks in old tool results with list content (cozempic stubs only string content)', () => {
+    writeFileSync(
+      file,
+      [
+        prompt('p0'),
+        JSON.stringify({
+          type: 'user',
+          uuid: 'r-list',
+          message: {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: 'tu-l', content: [{ type: 'text', text: big }] }]
+          }
+        }),
+        ...Array.from({ length: 40 }, (_, i) => prompt(`p${i + 1}`))
+      ].join('\n') + '\n'
+    )
+    const res = stubAgedBulk(file, { oldAfterTurns: 40 })
+    const block = lines(file).find((e) => e.uuid === 'r-list').message.content[0]
+    expect(block.tool_use_id).toBe('tu-l')
+    expect(block.content[0].text).toBe('x'.repeat(300) + '… [trimmed: older than 40 turns]')
+    expect(res.chars).toBe(2_000 - (300 + '… [trimmed: older than 40 turns]'.length))
+  })
+
+  it('cuts long strings in old bulky tool inputs, keeping every key, and leaves short values and recent ones', () => {
+    writeFileSync(file, transcript(40))
+    stubAgedBulk(file, { oldAfterTurns: 40 })
+    const out = lines(file)
+    const cut = 'x'.repeat(300) + '… [trimmed: older than 40 turns]'
+    const input = (uuid: string) => out.find((e) => e.uuid === uuid).message.content[0]
+
+    expect(input('a-old')).toMatchObject({ id: 'tu-old', name: 'Write', input: { file_path: '/a.ts', content: cut } })
+    expect(input('e-old').input).toEqual({ file_path: '/b.ts', old_string: 'short', new_string: cut })
+    expect(input('s-old').input).toEqual({ prompt: cut, opts: { brief: cut, n: 3 } })
+    expect(input('b-old').input.command).toBe(cut)
+    expect(input('a-new').input.content).toBe(big)
+  })
+
+  it('leaves entries within the threshold alone', () => {
+    const content = transcript(39)
+    writeFileSync(file, content)
+    expect(stubAgedBulk(file, { oldAfterTurns: 40 })).toEqual({ chars: 0, images: 0 })
+    expect(readFileSync(file, 'utf-8')).toBe(content)
+  })
+
+  it('counts user prompts as turns, not tool_result messages', () => {
+    const content =
+      [
+        prompt('p0'),
+        toolResult('r-old', 'tu-old'),
+        ...Array.from({ length: 50 }, (_, i) => toolResult(`r${i}`, `t${i}`)),
+        prompt('p1')
+      ].join('\n') + '\n'
+    writeFileSync(file, content)
+    expect(stubAgedBulk(file, { oldAfterTurns: 40 }).images).toBe(0)
+    expect(readFileSync(file, 'utf-8')).toBe(content)
+  })
+
+  it('is idempotent and changes nothing else', () => {
+    writeFileSync(file, transcript(40))
+    const before = lines(file)
+    stubAgedBulk(file, { oldAfterTurns: 40 })
+    const once = readFileSync(file, 'utf-8')
+    expect(stubAgedBulk(file, { oldAfterTurns: 40 })).toEqual({ chars: 0, images: 0 })
+    expect(readFileSync(file, 'utf-8')).toBe(once)
+
+    const after = lines(file)
+    expect(after.map((e) => e.uuid)).toEqual(before.map((e) => e.uuid))
+    const untouched = ['p0', 'p1', 'p40', 'a-new', 'r-new']
+    for (const uuid of untouched) {
+      expect(after.find((e) => e.uuid === uuid)).toEqual(before.find((e) => e.uuid === uuid))
+    }
   })
 })
