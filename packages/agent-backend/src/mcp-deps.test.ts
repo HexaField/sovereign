@@ -221,6 +221,19 @@ describe('sessions.send', () => {
     expect(sendMessage).toHaveBeenCalledWith(T, 'hi')
     await expect(deps.sessions!.send('aaaa1111', 'hi')).rejects.toThrow(/matches 2 threads/)
     await expect(deps.sessions!.send('deadbeef', 'hi')).rejects.toThrow(/no thread or session/)
+    // A stored record from an old hidden session under the short key does not win over the thread.
+    const ghostDeps = buildSovereignMcpDeps({
+      routing: {
+        forSession: () => ({ sendMessage }),
+        registry: {
+          getByThread: (id: string) => (id === T.slice(0, 8) ? { sessionKey: id, threadKey: id } : undefined),
+          getBySession: () => undefined
+        }
+      },
+      threadManager: { get: (id: string) => threads.find((t) => t.id === id), list: () => threads }
+    } as any)
+    await ghostDeps.sessions!.send(T.slice(0, 8), 'again')
+    expect(sendMessage).toHaveBeenLastCalledWith(T, 'again')
     // A full id with no thread (a subagent's key) still goes through.
     await deps.sessions!.send('bbbbbbbb-0000-4000-8000-000000000003', 'hi')
     expect(sendMessage).toHaveBeenLastCalledWith('bbbbbbbb-0000-4000-8000-000000000003', 'hi')

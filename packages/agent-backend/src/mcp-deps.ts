@@ -101,8 +101,11 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
     if (sessionKey.startsWith('agent:') && !sessionKey.startsWith('agent:main:thread:')) return sessionKey
     const id = unwrapThreadId(sessionKey)
     const record = routing.registry.getByThread(id) ?? routing.registry.getBySession(id)
-    // A record can still name the legacy form: it resolves to the same bare key
-    if (record) return unwrapThreadId(record.sessionKey)
+    // A record can still name the legacy form: it resolves to the same bare key.
+    // A record left by an old hidden session (no parent, no thread) does not count.
+    const threads = input.threadManager
+    const orphan = record && threads && !record.parentSessionKey && !threads.get(unwrapThreadId(record.threadKey ?? id))
+    if (record && !orphan) return unwrapThreadId(record.sessionKey)
     return completeThreadId(id)
   }
 
