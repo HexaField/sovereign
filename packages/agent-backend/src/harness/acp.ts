@@ -204,10 +204,33 @@ export interface AcpEnd {
   error?: string
 }
 
+// A retryable `session/prompt` error (the provider's windowed rate limit ends
+// every run on the account in the same second): wait out the reset the message
+// states, then prompt the same session to continue. Any other error, and a
+// retryable error past these bounds, still ends the run.
+const RETRYABLE_FLAG = 'cognition.ai/retryable'
+const RATE_LIMIT_RE = /rate limit/i
+const RESET_IN_RE = /reset in (\d+) seconds/i
+/** Past the stated reset; 60 s is the whole wait when none is stated. */
+const RETRY_GRACE_S = 5
+const RETRY_FALLBACK_S = 60
+const RETRY_MAX_S = 15 * 60
+/** Give up after this many waits in a row, or this much total waiting. */
+const RETRY_MAX_WAITS = 10
+const RETRY_MAX_TOTAL_S = 60 * 60
+const CONTINUE_PROMPT = 'Continue the task from where you stopped.'
+
+const retryableError = (error: any): boolean =>
+  error?.data?.[RETRYABLE_FLAG] === true || RATE_LIMIT_RE.test(String(error?.message ?? ''))
+const retryWaitSeconds = (message: string): number => {
+  const reset = RESET_IN_RE.exec(message)
+  return Math.min(reset ? Number(reset[1]) + RETRY_GRACE_S : RETRY_FALLBACK_S, RETRY_MAX_S)
+}
+
 export interface AcpSession {
   /** Feed one line of the agent's stdout. */
   line(line: string): void
-  /** `session/cancel`: the prompt then ends with stopReason `cancelled`. */
+  /** `session/cancel`: the prompt then ends with stopReason `cancelled`. A cancel during a rate-limit wait ends at once. */
   cancel(): void
 }
 
@@ -223,22 +246,36 @@ export function startAcpSession(opts: {
   mcpServers: AcpMcpServer[]
   onUpdate: (update: any) => void
   onEnd: (end: AcpEnd) => void
+  /** A retryable prompt error is being waited out: how long, which wait, and the provider's message. */
+  onWait?: (info: { seconds: number; attempt: number; message: string }) => void
 }): AcpSession {
   let nextId = 0
   let sessionId: string | undefined
   let ended = false
-  const waiting = new Map<number, (result: any) => void>()
+  let waits = 0
+  let waitedSeconds = 0
+  let waitTimer: ReturnType<typeof setTimeout> | undefined
+  const waiting = new Map<number, { method: string; done: (result: any) => void }>()
   const send = (m: object) => opts.write(JSON.stringify({ jsonrpc: '2.0', ...m }))
-  const request = (method: string, params: object, then: (result: any) => void) => {
+  const request = (method: string, params: object, done: (result: any) => void) => {
     const id = ++nextId
-    waiting.set(id, then)
+    waiting.set(id, { method, done })
     send({ id, method, params })
   }
   const end = (e: AcpEnd) => {
     if (ended) return
     ended = true
+    if (waitTimer) {
+      clearTimeout(waitTimer)
+      waitTimer = undefined
+    }
     opts.onEnd(e)
   }
+
+  const sendPrompt = (text: string) =>
+    request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }, (p) =>
+      end({ stopReason: String(p?.stopReason ?? 'end_turn') })
+    )
 
   request(
     'initialize',
@@ -250,9 +287,7 @@ export function startAcpSession(opts: {
     () =>
       request('session/new', { cwd: opts.cwd, mcpServers: opts.mcpServers }, (r) => {
         sessionId = String(r?.sessionId ?? '')
-        request('session/prompt', { sessionId, prompt: [{ type: 'text', text: opts.prompt }] }, (p) =>
-          end({ stopReason: String(p?.stopReason ?? 'end_turn') })
-        )
+        sendPrompt(opts.prompt)
       })
   )
 
@@ -281,14 +316,38 @@ export function startAcpSession(opts: {
       } else if (m?.method === 'session/update') {
         opts.onUpdate(m.params?.update)
       } else if (m?.id !== undefined && waiting.has(m.id)) {
-        const then = waiting.get(m.id)!
+        const { method, done } = waiting.get(m.id)!
         waiting.delete(m.id)
-        if (m.error) end({ error: String(m.error.message ?? JSON.stringify(m.error)) })
-        else then(m.result)
+        if (!m.error) {
+          done(m.result)
+          return
+        }
+        const message = String(m.error.message ?? JSON.stringify(m.error))
+        if (method === 'session/prompt' && retryableError(m.error)) {
+          const seconds = retryWaitSeconds(message)
+          if (waits < RETRY_MAX_WAITS && waitedSeconds + seconds <= RETRY_MAX_TOTAL_S) {
+            waits += 1
+            waitedSeconds += seconds
+            opts.onWait?.({ seconds, attempt: waits, message })
+            waitTimer = setTimeout(() => {
+              waitTimer = undefined
+              sendPrompt(CONTINUE_PROMPT)
+            }, seconds * 1000)
+            waitTimer.unref?.()
+            return
+          }
+        }
+        end({ error: message })
       }
     },
 
     cancel() {
+      if (waitTimer) {
+        clearTimeout(waitTimer)
+        waitTimer = undefined
+        end({ stopReason: 'cancelled' })
+        return
+      }
       if (sessionId && !ended) send({ method: 'session/cancel', params: { sessionId } })
     }
   }

@@ -49,7 +49,8 @@ describe('Config Schema', () => {
         sandbox: 'harness',
         allowedRoots: ['~/workspaces'],
         configFile: '~/.config/devin/executor.json',
-        mcp: true
+        mcp: true,
+        maxConcurrent: 4
       })
       expect(defaults.agentBackend.endpoints).toEqual({})
       const ab = defaults.agentBackend
