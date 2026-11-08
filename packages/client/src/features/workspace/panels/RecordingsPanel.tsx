@@ -1,5 +1,6 @@
 import { createSignal, createEffect, on, onCleanup, Show, For, type Component } from 'solid-js'
 import { activeWorkspace } from '../store.js'
+import { formatDuration as sharedFormatDuration, formatBytes as sharedFormatBytes } from '../../../lib/format.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -32,16 +33,11 @@ export interface RecordingItem {
 // ── Helpers ──────────────────────────────────────────────────────────
 
 export function formatDuration(ms: number): string {
-  const secs = Math.floor(ms / 1000)
-  const mins = Math.floor(secs / 60)
-  const rem = secs % 60
-  return `${mins}:${rem.toString().padStart(2, '0')}`
+  return sharedFormatDuration(ms, 'clock')
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return sharedFormatBytes(bytes, { maxUnit: 'MB' })
 }
 
 function formatDate(iso: string): string {

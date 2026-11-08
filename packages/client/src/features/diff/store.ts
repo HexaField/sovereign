@@ -1,6 +1,5 @@
 import { createSignal } from 'solid-js'
-
-const BASE = typeof import.meta !== 'undefined' ? (import.meta as any).env?.BASE_URL || '/' : '/'
+import { apiFetch, BASE } from '../../lib/api.js'
 
 export interface DiffFile {
   path: string
@@ -49,7 +48,7 @@ const [diffViewMode, setDiffViewMode] = createSignal<DiffViewMode>('unified')
 // ── Fetch helpers ───────────────────────────────────────────────────────
 export async function fetchGitContext(threadId: string): Promise<ThreadGitContext[] | null> {
   try {
-    const res = await fetch(`${BASE}api/threads/${encodeURIComponent(threadId)}/git-context`)
+    const res = await apiFetch(`api/threads/${encodeURIComponent(threadId)}/git-context`)
     if (!res.ok) return null
     const data = await res.json()
     return data.contexts ?? null
@@ -81,7 +80,7 @@ export async function fetchFileDiff(
 // ── Pin/unpin repo to thread ────────────────────────────────────────────
 export async function pinRepoToThread(threadId: string, repoPath: string): Promise<boolean> {
   try {
-    const res = await fetch(`${BASE}api/threads/${encodeURIComponent(threadId)}`, {
+    const res = await apiFetch(`api/threads/${encodeURIComponent(threadId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pinnedRepoPath: repoPath })
@@ -94,7 +93,7 @@ export async function pinRepoToThread(threadId: string, repoPath: string): Promi
 
 export async function unpinRepoFromThread(threadId: string): Promise<boolean> {
   try {
-    const res = await fetch(`${BASE}api/threads/${encodeURIComponent(threadId)}`, {
+    const res = await apiFetch(`api/threads/${encodeURIComponent(threadId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pinnedRepoPath: null })
@@ -107,20 +106,13 @@ export async function unpinRepoFromThread(threadId: string): Promise<boolean> {
 
 export async function fetchThreadPinnedRepo(threadId: string): Promise<string | null> {
   try {
-    const res = await fetch(`${BASE}api/threads/${encodeURIComponent(threadId)}`)
+    const res = await apiFetch(`api/threads/${encodeURIComponent(threadId)}`)
     if (!res.ok) return null
     const data = await res.json()
     return data.thread?.pinnedRepoPath ?? null
   } catch {
     return null
   }
-}
-
-// ── Actions ─────────────────────────────────────────────────────────────
-export function clearDiffSelection(): void {
-  setSelectedFile(null)
-  setSelectedRepo(null)
-  setSelectedCommit(null)
 }
 
 export {

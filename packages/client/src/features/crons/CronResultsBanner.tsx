@@ -2,6 +2,10 @@
 import { createSignal, createEffect, onMount, Show, For } from 'solid-js'
 import type { WsStore } from '../../ws/ws-store.js'
 import { threadKey } from '../threads/store.js'
+import {
+  formatRelativeTime as sharedFormatRelativeTime,
+  formatDuration as sharedFormatDuration
+} from '../../lib/format.js'
 
 export interface CronRunResult {
   jobId: string
@@ -104,21 +108,11 @@ async function fetchChannelStatus(): Promise<void> {
 
 function formatTime(ts: number): string {
   if (!ts) return ''
-  const d = new Date(ts)
-  const now = Date.now()
-  const diffMs = now - ts
-
-  if (diffMs < 60_000) return 'just now'
-  if (diffMs < 3600_000) return `${Math.round(diffMs / 60_000)}m ago`
-  if (diffMs < 86400_000) return `${Math.round(diffMs / 3600_000)}h ago`
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return sharedFormatRelativeTime(ts, { style: 'rounded' })
 }
 
 function formatDuration(ms?: number): string {
-  if (!ms) return ''
-  if (ms < 1000) return `${ms}ms`
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
-  return `${Math.round(ms / 60_000)}m`
+  return sharedFormatDuration(ms ?? 0, 'roundedMin')
 }
 
 function truncate(s: string, max: number): string {

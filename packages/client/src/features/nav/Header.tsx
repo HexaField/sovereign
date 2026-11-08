@@ -15,24 +15,6 @@ const WorkspaceHeaderContent = lazy(() =>
 import { SummaryBubble } from '../chat/SummaryBubble.js'
 import { TtsToggle } from '../chat/TtsToggle.js'
 
-// ── Exported helpers (used by tests) ─────────────────────────────────
-export const VIEW_MODES = ['chat', 'voice', 'dashboard', 'recording'] as const
-
-export function getViewModeIcon(mode: string): string {
-  const icons: Record<string, string> = { chat: 'chat', voice: 'voice', dashboard: 'dashboard', recording: 'recording' }
-  return icons[mode] || 'list'
-}
-
-export function getViewModeLabel(mode: string): string {
-  const labels: Record<string, string> = {
-    chat: 'Chat',
-    voice: 'Voice',
-    dashboard: 'Dashboard',
-    recording: 'Recordings'
-  }
-  return labels[mode] || mode
-}
-
 // ── Agent-context tab bar ───────────────────────────────────────────
 
 const AGENT_TAB_DEFS: Array<{ tab: AgentTab; label: string }> = [

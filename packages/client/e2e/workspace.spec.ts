@@ -5,7 +5,7 @@ test.describe('Workspace View — Layout & Core', () => {
 
     await page.goto('/')
     await page.waitForLoadState('networkidle')
-    await page.keyboard.press('Meta+2')
+
     // Wait for sidebar tab bar to appear (workspace loaded)
     await expect(page.getByRole('button', { name: 'Files' }).first()).toBeVisible()
   })

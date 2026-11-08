@@ -1,5 +1,5 @@
 import { Component, createResource, Show, For } from 'solid-js'
-import { marked } from 'marked'
+import { processMarkdown } from '../../../lib/markdown.js'
 import { closePlanningView } from '../store.js'
 
 export interface IssueDetailData {
@@ -56,11 +56,7 @@ async function fetchIssueDetail(params: {
 }
 
 function renderMarkdown(md: string): string {
-  try {
-    return marked.parse(md, { async: false }) as string
-  } catch {
-    return md
-  }
+  return processMarkdown(md)
 }
 
 const stateColors: Record<string, string> = {

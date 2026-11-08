@@ -2,6 +2,7 @@
 
 import { createSignal, onMount, onCleanup, For, Show, type Component } from 'solid-js'
 import { ClockIcon } from '../../ui/icons.js'
+import { formatRelativeTime as sharedFormatRelativeTime, formatTokens as sharedFormatTokens } from '../../lib/format.js'
 import { createThreadActions } from '../threads/thread-actions.js'
 import { ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
 
@@ -51,11 +52,7 @@ function membraneColor(id: string, membranes: MembraneOption[]): string {
 }
 
 function formatRelativeTime(ms: number): string {
-  const diff = Date.now() - ms
-  if (diff < 60_000) return 'just now'
-  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}m ago`
-  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}h ago`
-  return new Date(ms).toLocaleDateString()
+  return sharedFormatRelativeTime(ms, { style: 'simple' })
 }
 
 function contextPct(meta: SessionMeta | null): number {
@@ -64,9 +61,7 @@ function contextPct(meta: SessionMeta | null): number {
 }
 
 function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
+  return sharedFormatTokens(n)
 }
 
 function contextBarColor(pct: number): string {

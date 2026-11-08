@@ -1,23 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { clearDiffSelection, selectedFile, setSelectedFile, selectedRepo, setSelectedRepo } from './store.js'
-
-describe('diff store', () => {
-  beforeEach(() => {
-    clearDiffSelection()
-  })
-
-  it('clearDiffSelection resets all selection state', () => {
-    setSelectedFile('src/foo.ts')
-    setSelectedRepo('/home/user/project')
-    expect(selectedFile()).toBe('src/foo.ts')
-    expect(selectedRepo()).toBe('/home/user/project')
-
-    clearDiffSelection()
-
-    expect(selectedFile()).toBe(null)
-    expect(selectedRepo()).toBe(null)
-  })
-})
 
 describe('fetchGitContext', () => {
   beforeEach(() => {

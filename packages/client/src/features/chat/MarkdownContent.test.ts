@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest'
 import { sanitizeHtml, detectLanguage, processMarkdown, copyToClipboard, MarkdownContent } from './MarkdownContent.js'
 
