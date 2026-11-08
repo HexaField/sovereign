@@ -83,6 +83,9 @@ export interface LocalLlmBackend extends AgentBackend {
 export interface LocalLlmBackendDeps {
   /** Sovereign data dir. Session state persists under `{dataDir}/agent-backend/local-llm-state/`. */
   dataDir: string
+  /** Whether `key` is a thread the UI shows. When set, a session with no
+   *  parent runs only under a thread key. Unset (tests): no check. */
+  isThread?: (key: string) => boolean
   /** Override the inference client used by every session (tests). Defaults to a real HTTP client per session. */
   inferenceClient?: InferenceClient
   /** Optional shared sessions registry — mirrors session bindings into the
@@ -1647,6 +1650,9 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     text: string,
     attachments?: import('@sovereign/core').Attachment[]
   ): Promise<void> {
+    // A session with no parent is a thread's: never start one no one can see.
+    if (deps.isThread && !sessions.get(sessionKey)?.parentSessionKey && !deps.isThread(sessionKey))
+      throw new Error(`local-llm: ${sessionKey} is not a thread; refusing to start a session no one can see`)
     const state = ensureSession(sessionKey)
     state.pendingQueue.push({ text, attachments })
     if (state.processing) return // already draining — the new message will be picked up in order

@@ -310,6 +310,12 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
   // agents_spawn with a non-claude harness profile (Devin, Codex, OpenCode, Pi):
   // CLI runs that routing serves as subagent sessions (harness/backend.ts), so
   // their cards, views and parent messages are a Claude subagent's.
+  // A session with no parent runs only under a thread the UI shows: the backends
+  // refuse any other key, so nothing can start or resume a hidden session.
+  // Without a thread manager (tests, embedded uses) there is nothing to check against.
+  const threadManagerForGuard = input.threadManager
+  const isThread = threadManagerForGuard ? (key: string) => !!threadManagerForGuard.get(key) : undefined
+
   const harnessProfiles = () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
   const harnessClaudeConfig = claudeCodeConfigGetter(configStore, dataDir, input.configDir)
   const harnessRunner = createHarnessRunner({
@@ -387,6 +393,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
         const orgRoots = () => orgManager.listOrgs().map((o) => o.path)
         const cc = createClaudeCodeBackend(claudeCodeConfigGetter(configStore, dataDir, input.configDir, orgRoots), {
           sovereignMcpServer,
+          isThread,
           registry: {
             upsertSession(record) {
               sessionsRegistry.upsert({ ...record, backendKind: 'claude-code' })
@@ -431,6 +438,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
         return createLocalLlmBackend(localLlmConfigGetter(configStore, dataDir), {
           metrics,
           dataDir,
+          isThread,
           registry: {
             upsertSession(record: Record<string, unknown>) {
               sessionsRegistry.upsert({ ...record, backendKind: 'local-llm' } as never)

@@ -303,6 +303,10 @@ export interface ClaudeCodeBackend extends AgentBackend {
 export interface ClaudeCodeBackendDeps {
   /** Sovereign-native MCP server registered into every session. Optional for tests. */
   sovereignMcpServer?: McpSdkServerConfigWithInstance
+  /** Whether `key` is a thread the UI shows. When set, a session with no
+   *  parent runs only under a thread key: nothing can start or resume a
+   *  session no one can see. Unset (tests): no check. */
+  isThread?: (key: string) => boolean
   /** Registry callbacks used to persist + look up sessions/subagents. Optional for tests. */
   registry?: {
     upsertSession(record: {
@@ -599,6 +603,17 @@ export function createClaudeCodeBackend(
     }
   }
   rehydrate()
+  // Sessions on disk that belong to no thread and no parent: inert now (every
+  // start goes through assertVisible), named once so they can be cleared.
+  if (deps.isThread) {
+    const hidden = [...internal.sessions.values()].filter(
+      (s) => !s.parentSessionKey && !deps.isThread!(bareId(s.sessionKey))
+    )
+    if (hidden.length)
+      console.warn(
+        `[claude-code] ${hidden.length} stored sessions belong to no thread and will not run: ${hidden.map((s) => s.sessionKey).join(', ')}`
+      )
+  }
 
   // Active-sessions index — written through on every status transition + subagent hook (R8).
   const activeSessions = deps.activeSessions
@@ -1708,6 +1723,7 @@ export function createClaudeCodeBackend(
       threadKey: opts?.threadKey,
       backendSessionId
     })
+    assertVisible(sessionKey, opts?.parentSessionKey)
     const state = ensureSessionState({
       sessionKey,
       backendSessionId,
@@ -1769,14 +1785,25 @@ export function createClaudeCodeBackend(
 
   /** The session's state, built the way the first message builds it when
    *  none is in memory yet — so a setting made before that message sticks. */
+  /** A session without a parent is a thread's: refuse any other key, so no
+   *  caller (a truncated id, a stale record, a typo) starts a hidden session. */
+  function assertVisible(sessionKey: string, parentSessionKey: string | undefined): void {
+    if (parentSessionKey || !deps.isThread || deps.isThread(bareId(sessionKey))) return
+    throw new Error(`claude-code: ${sessionKey} is not a thread; refusing to start a session no one can see`)
+  }
+
   function sessionStateFor(sessionKey: string): ClaudeSessionState {
     const live = internal.sessions.get(sessionKey)
-    if (live) return live
+    if (live) {
+      assertVisible(sessionKey, live.parentSessionKey)
+      return live
+    }
     // Registry-driven resume: if Sovereign already persisted this key,
     // pick up the original backendSessionId so the SDK resumes the same
     // session instead of starting a fresh one. Also rehydrate the model
     // preference so model switches survive restarts.
     const existing = deps.registry?.lookupSession?.(sessionKey)
+    assertVisible(sessionKey, existing?.parentSessionKey)
     const state = ensureSessionState({
       sessionKey,
       backendSessionId: existing?.backendSessionId ?? randomUUID(),

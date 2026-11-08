@@ -119,6 +119,33 @@ describe('claude-code/createClaudeCodeBackend', () => {
     }
   })
 
+  it('never starts a hidden session: a session with no parent must be a thread', async () => {
+    const upserts: any[] = []
+    const backend = createClaudeCodeBackend(
+      { dataDir, cwd, agentDir: join(dataDir, 'agent') },
+      {
+        sdkQuery: stubSdkQuery(),
+        isThread: (key) => key === 'real-thread',
+        registry: {
+          upsertSession: (r) => upserts.push(r),
+          lookupSession: (sk) => upserts.find((u) => u.sessionKey === sk) ?? null
+        }
+      }
+    )
+    // A truncated thread id once started a second session no one could see.
+    await expect(backend.sendMessage('real-thr', 'hi')).rejects.toThrow(/not a thread/)
+    expect(upserts.find((u) => u.sessionKey === 'real-thr')).toBeUndefined()
+    // A persisted record for a non-thread key (one made before this rule) is not resumed either.
+    upserts.push({ sessionKey: 'ghost', backendSessionId: 'b-ghost', threadKey: 'ghost' })
+    await expect(backend.sendMessage('ghost', 'hi')).rejects.toThrow(/not a thread/)
+    await expect(backend.sendMessage('real-thread', 'hi')).resolves.toBeUndefined()
+    // createSession binds only to a thread, or to a parent.
+    await expect(backend.createSession('x', { threadKey: 'no-such-thread', kind: 'thread' })).rejects.toThrow(
+      /not a thread/
+    )
+    await expect(backend.createSession('x', {})).rejects.toThrow(/not a thread/)
+  })
+
   it('toolPolicy can deny a tool via PreToolUse', async () => {
     const upserts: any[] = []
     let policyContext: any = null
