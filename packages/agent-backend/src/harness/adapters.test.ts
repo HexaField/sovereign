@@ -66,13 +66,67 @@ describe('harnessMcpServers', () => {
   })
 })
 
+/** A fake `devin`: `acp --help` prints the subcommand's usage, or (an older CLI) the main help. */
+function fakeDevin(withAcp: boolean): string {
+  const bin = path.join(tmp, withAcp ? 'devin' : 'devin-old')
+  const usage = withAcp ? 'Usage: devin acp [OPTIONS]' : 'Usage: devin [OPTIONS] [PROMPT]'
+  fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = acp ] && echo "${usage}"\nexit 0\n`, { mode: 0o755 })
+  return bin
+}
+
 describe('devin adapter', () => {
-  it('runs print mode with the executor config, own sandbox, model, export and a per-run MCP config', () => {
+  it('runs `devin acp` with the executor config and model, the brief as the prompt and the MCP set for session/new', () => {
     const configFile = path.join(tmp, 'executor.json')
     fs.writeFileSync(configFile, '{}')
-    const r = run({ adapter: 'devin', model: 'swe-2-high', sandbox: 'harness', configFile, extraArgs: ['--x'] })
+    fs.writeFileSync(path.join(tmp, 'run-brief.md'), 'The brief.')
+    const r = run(
+      { adapter: 'devin', model: 'swe-2-high', sandbox: 'harness', configFile, extraArgs: ['--x'] },
+      { bin: fakeDevin(true), briefFile: path.join(tmp, 'run-brief.md') }
+    )
     const cmd = devinAdapter.prepare(r)
-    expect(cmd.command).toBe('/opt/bin/x')
+    expect(cmd.command).toBe(r.bin)
+    // Global flags go before the subcommand; `--sandbox` does nothing in ACP mode, DEVIN_SANDBOX does.
+    expect(cmd.args).toEqual(['--config', configFile, '--x', 'acp', '--model', 'swe-2-high'])
+    expect(cmd.env).toEqual({
+      PATH: '/usr/bin',
+      HOME: '/h',
+      XDG_CONFIG_HOME: path.join(r.dir, 'config'),
+      DEVIN_SANDBOX: 'true'
+    })
+    expect(cmd.acp).toEqual({
+      prompt: 'The brief.',
+      mcpServers: [
+        { name: 'codegraph', command: 'codegraph', args: ['serve', '--mcp'], env: [] },
+        {
+          name: 'code',
+          command: 'node',
+          args: ['mcp.js', '--edit-roots', '/w/repo'],
+          env: [{ name: 'A', value: 'b' }]
+        },
+        { type: 'http', name: 'sovereign', url: 'http://localhost:5801/api/mcp/subagent', headers: [] }
+      ]
+    })
+    expect(cmd.notice).toBeUndefined()
+    // ACP mode checks no workspace trust and reads no MCP config file.
+    expect(fs.existsSync(path.join(r.home, '.local', 'share', 'devin'))).toBe(false)
+    expect(fs.existsSync(path.join(r.dir, 'config', 'devin', 'mcp_config.json'))).toBe(false)
+    const bwrapped = devinAdapter.prepare(
+      run({ adapter: 'devin', model: 'm', configFile }, { bin: fakeDevin(true), briefFile: r.briefFile })
+    )
+    expect(bwrapped.env.DEVIN_SANDBOX).toBeUndefined()
+  })
+
+  it('falls back to print mode, saying so, for a CLI without acp: executor config, own sandbox, model, export and a per-run MCP config', () => {
+    const configFile = path.join(tmp, 'executor.json')
+    fs.writeFileSync(configFile, '{}')
+    const r = run(
+      { adapter: 'devin', model: 'swe-2-high', sandbox: 'harness', configFile, extraArgs: ['--x'] },
+      { bin: fakeDevin(false) }
+    )
+    const cmd = devinAdapter.prepare(r)
+    expect(cmd.command).toBe(r.bin)
+    expect(cmd.acp).toBeUndefined()
+    expect(cmd.notice).toMatch(/has no acp subcommand: running devin -p/)
     expect(cmd.args).toEqual([
       '--config',
       configFile,
@@ -102,7 +156,7 @@ describe('devin adapter', () => {
   it('leaves out --sandbox under bwrap, writes an empty MCP set without MCP, and needs its executor config', () => {
     const configFile = path.join(tmp, 'executor.json')
     fs.writeFileSync(configFile, '{}')
-    const r = run({ adapter: 'devin', model: 'swe-2-medium', configFile }, { mcp: {} })
+    const r = run({ adapter: 'devin', model: 'swe-2-medium', configFile }, { mcp: {}, bin: fakeDevin(false) })
     expect(devinAdapter.prepare(r).args).not.toContain('--sandbox')
     expect(JSON.parse(fs.readFileSync(path.join(r.dir, 'config', 'devin', 'mcp_config.json'), 'utf8'))).toEqual({
       mcpServers: {}

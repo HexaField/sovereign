@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { HarnessProfile, ModelEndpoint } from '@sovereign/config'
+import { acpMcpServers } from './acp.js'
 import { ENDPOINT_KEY_ENV, type HarnessAdapter } from './adapter.js'
 import { devinAdapter } from './adapters/devin.js'
 import {
@@ -236,11 +237,88 @@ const fakeAdapter: HarnessAdapter = {
   textStdout: true
 }
 
+/**
+ * A fake ACP server (`devin acp`): newline JSON-RPC on stdio, logging what it
+ * is sent to .acp-log in its cwd. Its prompt streams a thought, a plan, a
+ * message, an exec call (asking permission; its output on the in_progress
+ * update), two more messages around a thought, then ends the turn. The brief
+ * picks a variant: GATE waits for .acp-go after the call, HANG waits for
+ * session/cancel, REFUSE ends on `refusal`.
+ */
+const FAKE_ACP = `#!${process.execPath}
+const fs = require('fs')
+const log = (m) => fs.appendFileSync('.acp-log', JSON.stringify(m) + '\\n')
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n')
+const up = (update) => send({ method: 'session/update', params: { sessionId: 's1', update } })
+const say = (kind, text) => up({ sessionUpdate: kind, content: { type: 'text', text } })
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const asked = {}
+let promptId
+let brief = ''
+async function prompt() {
+  say('agent_thought_chunk', 'Plan: ')
+  say('agent_thought_chunk', 'run the tests.')
+  up({ sessionUpdate: 'plan', entries: [{ content: 'Run the tests', status: 'in_progress' }] })
+  say('agent_message_chunk', 'Fixing it.')
+  up({ sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Run npm test', kind: 'execute', status: 'pending',
+    rawInput: { command: 'npm test' }, _meta: { 'cognition.ai/inferenceToolName': 'exec' } })
+  const reply = await new Promise((resolve) => {
+    asked['perm-1'] = resolve
+    send({ id: 'perm-1', method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: 'c1' },
+      options: [{ optionId: 'no', kind: 'reject_once', name: 'No' }, { optionId: 'yes', kind: 'allow_once', name: 'Yes' }] } })
+  })
+  log({ permission: reply })
+  up({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'in_progress',
+    content: [{ type: 'content', content: { type: 'text', text: '1 passed' } }] })
+  up({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' })
+  if (brief.includes('HANG')) return
+  if (brief.includes('GATE')) while (!fs.existsSync('.acp-go')) await sleep(20)
+  say('agent_message_chunk', 'Test ')
+  say('agent_message_chunk', 'passes.')
+  say('agent_thought_chunk', 'Done; report.')
+  say('agent_message_chunk', '## Report\\n\\nFixed the bug.')
+  send({ id: promptId, result: { stopReason: brief.includes('REFUSE') ? 'refusal' : 'end_turn' } })
+}
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line)
+  if (m.method === 'initialize') send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } })
+  else if (m.method === 'session/new') {
+    log({ cwd: m.params.cwd, mcpServers: m.params.mcpServers })
+    send({ id: m.id, result: { sessionId: 's1' } })
+  } else if (m.method === 'session/prompt') {
+    promptId = m.id
+    brief = m.params.prompt[0].text
+    prompt()
+  } else if (m.method === 'session/cancel') {
+    log({ cancel: m.params.sessionId })
+    send({ id: promptId, result: { stopReason: 'cancelled' } })
+  } else if (!m.method && asked[m.id]) asked[m.id](m.result)
+}).on('close', () => process.exit(0))
+`
+
+const acpAdapter: HarnessAdapter = {
+  id: 'pi',
+  bin: 'fake-acp',
+  remote: false,
+  mcp: true,
+  ownSandbox: false,
+  prepare(run) {
+    return {
+      command: run.bin,
+      args: [],
+      env: run.env,
+      acp: { prompt: fs.readFileSync(run.briefFile, 'utf8'), mcpServers: acpMcpServers(run.mcp) }
+    }
+  },
+  report: () => 'not used by an ACP run'
+}
+
 const EVENT_NAMES = [
   'session.info',
   'subagent.spawned',
   'chat.status',
   'chat.stream',
+  'chat.work',
   'chat.turn',
   'subagent.completed',
   'subagent.failed'
@@ -651,6 +729,143 @@ describe('createHarnessRunner', () => {
     expect(second.record(key)).toMatchObject({ status: 'failed', error: 'cut off by a Sovereign restart' })
     const turns = second.history(key)!
     expect(turns[turns.length - 1].content).toMatch(/cut off by a Sovereign restart/)
+  })
+
+  describe('an ACP harness', () => {
+    beforeEach(() => {
+      fs.writeFileSync(path.join(bin, 'fake-acp'), FAKE_ACP, { mode: 0o755 })
+    })
+    const acpLog = () =>
+      fs
+        .readFileSync(path.join(work, '.acp-log'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l))
+    const live = (key: string) =>
+      events
+        .filter((e) => e.data.sessionKey === key && (e.name === 'chat.stream' || e.name === 'chat.work'))
+        .map((e) =>
+          e.name === 'chat.stream'
+            ? ['text', e.data.text]
+            : [e.data.work.type, e.data.work.name ?? null, e.data.work.input ?? e.data.work.output]
+        )
+    const toolCalls = (turns: any[]) =>
+      turns.flatMap((t) => t.workItems.filter((w: any) => w.type === 'tool_call').map((w: any) => w.name))
+
+    it('streams messages apart, thoughts as thinking and tool calls as work items, then delivers the last message', async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'Fix the bug.', cwd: work, label: 'fix' })
+      await until(() => delivered.length === 1)
+      expect(live(key)).toEqual([
+        ['thinking', null, 'Plan: '],
+        ['thinking', null, 'Plan: run the tests.'],
+        ['tool_call', 'plan', JSON.stringify({ entries: [{ content: 'Run the tests', status: 'in_progress' }] })],
+        ['tool_result', null, '- [~] Run the tests'],
+        ['text', 'Fixing it.'],
+        // Text before a tool call moves into the work list as narration, as a Claude subagent's does.
+        ['thinking', null, 'Fixing it.'],
+        ['tool_call', 'exec', '{"command":"npm test"}'],
+        ['tool_result', null, '1 passed'],
+        ['text', 'Test '],
+        ['text', 'passes.'],
+        ['thinking', null, 'Done; report.'],
+        ['text', '\n\n## Report\n\nFixed the bug.']
+      ])
+      // One closing assistant turn: what it said since its last tool call.
+      const turns = events.filter((e) => e.name === 'chat.turn' && e.data.sessionKey === key)
+      expect(turns.map((e) => e.data.turn.content)).toEqual(['Test passes.\n\n## Report\n\nFixed the bug.'])
+      expect(delivered[0][1]).toMatch(/^\[Subagent done: fix\][^\n]*\n\n## Report\n\nFixed the bug\./)
+      expect(r.record(key)).toMatchObject({ status: 'completed', answer: '## Report\n\nFixed the bug.' })
+      const log = acpLog()
+      expect(log[0]).toEqual({
+        cwd: work,
+        mcpServers: [{ name: 'code', command: 'node', args: ['--edit-roots', work], env: [] }]
+      })
+      expect(log[1]).toEqual({ permission: { outcome: { outcome: 'selected', optionId: 'yes' } } })
+
+      const history = r.history(key)!
+      expect(history.map((t) => [t.role, t.content])).toEqual([
+        ['user', 'Fix the bug.'],
+        ['assistant', ''],
+        ['assistant', 'Fixing it.'],
+        ['assistant', 'Test passes.'],
+        ['assistant', '## Report\n\nFixed the bug.']
+      ])
+      expect(history[1].thinkingBlocks).toEqual(['Plan: run the tests.'])
+      expect(history[2].workItems.map((w) => [w.type, w.name ?? w.output])).toEqual([
+        ['tool_call', 'exec'],
+        ['tool_result', '1 passed']
+      ])
+      expect(history[4].thinkingBlocks).toEqual(['Done; report.'])
+      expect(history.some((t) => t.streaming)).toBe(false)
+    })
+
+    it('serves a running run from its ACP turns, saved in the run dir as they arrive', async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'GATE', cwd: work })
+      await until(() => live(key).some(([type]) => type === 'tool_result' && live(key).length > 4))
+      const turns = r.history(key)!
+      expect(toolCalls(turns)).toEqual(['plan', 'exec'])
+      expect(turns[turns.length - 1]).toMatchObject({ content: 'Fixing it.', streaming: true })
+      const items = turns[turns.length - 1].workItems
+      expect(items[items.length - 1]).toMatchObject({ type: 'tool_result', output: '1 passed' })
+      const saved = path.join(dataDir, 'agent-backend', 'harness', key, 'acp-turns.json')
+      await until(() => fs.existsSync(saved) && toolCalls(JSON.parse(fs.readFileSync(saved, 'utf8'))).length === 2)
+
+      fs.writeFileSync(path.join(work, '.acp-go'), '')
+      await until(() => delivered.length === 1)
+      expect(toolCalls(JSON.parse(fs.readFileSync(saved, 'utf8')))).toEqual(['plan', 'exec'])
+      expect(JSON.parse(fs.readFileSync(saved, 'utf8')).at(-1).content).toBe('## Report\n\nFixed the bug.')
+      // No export: a later read serves the saved turns.
+      runner!.dispose()
+      const turnsAfter = make({ adapters: { pi: acpAdapter } }).history(key)!
+      expect(turnsAfter[turnsAfter.length - 1].content).toBe('## Report\n\nFixed the bug.')
+      expect(toolCalls(turnsAfter)).toEqual(['plan', 'exec'])
+    })
+
+    it('stops a run with session/cancel, then fails it as stopped by the parent', async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'HANG', cwd: work, label: 'job' })
+      await until(() => live(key).some(([type, , out]) => type === 'tool_result' && out === '1 passed'))
+      const t0 = Date.now()
+      await r.stop(key)
+      await until(() => delivered.length === 1)
+      // It ended on the cancel, not on a kill after the grace period.
+      expect(Date.now() - t0).toBeLessThan(2_500)
+      expect(acpLog()).toContainEqual({ cancel: 's1' })
+      expect(delivered[0][1]).toMatch(/^\[Subagent failed: job\] .*stopped by the parent/)
+      expect(r.record(key)?.status).toBe('failed')
+      expect(toolCalls(r.history(key)!)).toEqual(['plan', 'exec'])
+    })
+
+    it('keeps the ACP turns of a run a restart cut off', async () => {
+      const first = make({ adapters: { pi: acpAdapter } })
+      const key = await first.spawn('parent-1', { harness: 'fake', task: 'HANG', cwd: work })
+      await until(() => live(key).some(([type, , out]) => type === 'tool_result' && out === '1 passed'))
+      first.dispose()
+      const second = make({ adapters: { pi: acpAdapter } })
+      second.recoverInterrupted()
+      const turns = second.history(key)!
+      expect(toolCalls(turns)).toEqual(['plan', 'exec'])
+      expect(turns[turns.length - 1].content).toMatch(/cut off by a Sovereign restart/)
+    })
+
+    it('fails a prompt that ends other than end_turn, naming the stop reason', async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'REFUSE', cwd: work })
+      await until(() => delivered.length === 1)
+      expect(r.record(key)).toMatchObject({ status: 'failed', error: 'pi stopped: refusal' })
+    })
+  })
+
+  it("writes the adapter's notice first in the run's stderr.log", async () => {
+    const r = make({
+      adapters: { pi: { ...fakeAdapter, prepare: (run) => ({ ...fakeAdapter.prepare(run), notice: 'fell back' }) } }
+    })
+    const key = await r.spawn('parent-1', { harness: 'fake', task: 'FAIL', cwd: work })
+    await until(() => delivered.length === 1)
+    const stderr = fs.readFileSync(path.join(dataDir, 'agent-backend', 'harness', key, 'stderr.log'), 'utf8')
+    expect(stderr).toMatch(/^fell back\nboom: model refused/)
   })
 
   it.runIf(fs.existsSync('/usr/bin/bwrap'))('runs under bwrap: credentials hidden, cwd writable', async () => {
