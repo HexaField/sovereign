@@ -1,6 +1,9 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import express from 'express'
 import request from 'supertest'
+import fs from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { createThreadGitRoutes, type ThreadRepoResolver } from './thread-routes.js'
 import type { GitCli } from './git.js'
 
@@ -46,6 +49,46 @@ function makeApp(gitCli: GitCli, resolveRepos: ThreadRepoResolver) {
   app.use(createThreadGitRoutes(gitCli, resolveRepos))
   return app
 }
+
+describe('GET /api/threads/:threadId/git-context: shared and cached builds', () => {
+  it('runs one build for concurrent requests and reuses it within the TTL', async () => {
+    const cli = mockGitCli()
+    const app = express().use(createThreadGitRoutes(cli, () => ['/home/user/project'], { contextTtlMs: 60_000 }))
+    await Promise.all([
+      request(app).get('/api/threads/t1/git-context'),
+      request(app).get('/api/threads/t2/git-context')
+    ])
+    expect(cli.status).toHaveBeenCalledTimes(1)
+    await request(app).get('/api/threads/t1/git-context')
+    expect(cli.status).toHaveBeenCalledTimes(1)
+  })
+
+  it('builds again once the TTL has passed', async () => {
+    const cli = mockGitCli()
+    const app = express().use(createThreadGitRoutes(cli, () => ['/home/user/project'], { contextTtlMs: 0 }))
+    await request(app).get('/api/threads/t1/git-context')
+    await request(app).get('/api/threads/t1/git-context')
+    expect(cli.status).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips repos no longer on disk, making no git calls for them', async () => {
+    const existing = fs.mkdtempSync(join(tmpdir(), 'repo-exists-'))
+    try {
+      const cli = mockGitCli()
+      const app = express().use(
+        createThreadGitRoutes(cli, () => ['/repo/gone-from-disk', existing], { contextTtlMs: 0 })
+      )
+      const res = await request(app).get('/api/threads/t1/git-context')
+      expect(res.status).toBe(200)
+      expect(res.body.contexts).toHaveLength(1)
+      expect(res.body.contexts[0].repoRoot).toBe(existing)
+      expect(cli.status).toHaveBeenCalledTimes(1)
+      expect(cli.status).toHaveBeenCalledWith(existing)
+    } finally {
+      fs.rmSync(existing, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('GET /api/threads/:threadId/git-context', () => {
   it('returns empty contexts when thread has no repos', async () => {
@@ -267,5 +310,28 @@ describe('GET /api/threads/:threadId/diff', () => {
     const res2 = await request(app).get('/api/threads/t1/diff?repo=/home/user/project&file=x.ts')
     expect(res2.status).toBe(200)
     expect(cli.diff).toHaveBeenCalledWith('/home/user/project', 'x.ts')
+  })
+})
+
+describe('GitHub PR lookup', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('hits the GitHub API once per owner/repo/branch within five minutes', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [
+        { number: 7, html_url: 'https://github.com/pr-owner-x/pr-repo-x/pull/7', state: 'open', title: 'x' }
+      ]
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    // contextTtlMs 0 forces a fresh build per request; the PR lookup must still
+    // be served from its own five-minute cache.
+    const cli = mockGitCli({ remoteUrl: vi.fn().mockResolvedValue('git@github.com:pr-owner-x/pr-repo-x.git') })
+    const app = express().use(createThreadGitRoutes(cli, () => ['/home/user/pr-repo'], { contextTtlMs: 0 }))
+
+    await request(app).get('/api/threads/t1/git-context')
+    await request(app).get('/api/threads/t1/git-context')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })

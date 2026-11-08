@@ -32,12 +32,23 @@ function parseRemote(url: string): { url: string; owner: string; repo: string } 
   return null
 }
 
-/** Attempt to find an open PR for the current branch via GitHub API. */
-async function fetchGitHubPr(
-  owner: string,
-  repo: string,
-  branch: string
-): Promise<{ number: number; url: string; state: string; title: string } | null> {
+/** PR lookups by `owner/repo/branch`: the poll would otherwise call the GitHub API every 30 s per repo. */
+const PR_TTL_MS = 5 * 60_000
+const prCache = new Map<string, { at: number; value: Promise<GitHubPr | null> }>()
+
+type GitHubPr = { number: number; url: string; state: string; title: string }
+
+/** Attempt to find an open PR for the current branch via GitHub API (cached for PR_TTL_MS). */
+function fetchGitHubPr(owner: string, repo: string, branch: string): Promise<GitHubPr | null> {
+  const key = `${owner}/${repo}/${branch}`
+  const hit = prCache.get(key)
+  if (hit && Date.now() - hit.at < PR_TTL_MS) return hit.value
+  const value = lookupGitHubPr(owner, repo, branch)
+  prCache.set(key, { at: Date.now(), value })
+  return value
+}
+
+async function lookupGitHubPr(owner: string, repo: string, branch: string): Promise<GitHubPr | null> {
   try {
     const apiUrl = `https://api.github.com/repos/${owner}/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`
     const res = await fetch(apiUrl, {
@@ -147,8 +158,24 @@ async function buildRepoContext(gitCli: GitCli, repoRoot: string): Promise<Threa
   }
 }
 
-export function createThreadGitRoutes(gitCli: GitCli, resolveRepos: ThreadRepoResolver): Router {
+export function createThreadGitRoutes(
+  gitCli: GitCli,
+  resolveRepos: ThreadRepoResolver,
+  opts: { contextTtlMs?: number } = {}
+): Router {
   const router = Router()
+  const contextTtlMs = opts.contextTtlMs ?? 30_000
+
+  // Every open view polls git-context, and one context costs ~8 git spawns.
+  // Callers share a build in progress and reuse a result for contextTtlMs.
+  const contexts = new Map<string, { at: number; value: Promise<ThreadGitContext | null> }>()
+  function repoContext(repoRoot: string): Promise<ThreadGitContext | null> {
+    const hit = contexts.get(repoRoot)
+    if (hit && Date.now() - hit.at < contextTtlMs) return hit.value
+    const value = buildRepoContext(gitCli, repoRoot)
+    contexts.set(repoRoot, { at: Date.now(), value })
+    return value
+  }
 
   // GET /api/threads/:threadId/git-context
   // Returns git context for all repos the thread's workspace contains.
@@ -160,8 +187,7 @@ export function createThreadGitRoutes(gitCli: GitCli, resolveRepos: ThreadRepoRe
     }
 
     try {
-      // Build context for each repo in parallel
-      const results = await Promise.all(repoPaths.map((rp) => buildRepoContext(gitCli, rp)))
+      const results = await Promise.all(repoPaths.map(repoContext))
       const contexts = results.filter((c): c is ThreadGitContext => c !== null)
       res.json({ contexts })
     } catch (err) {

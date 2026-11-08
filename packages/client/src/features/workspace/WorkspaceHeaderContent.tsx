@@ -433,10 +433,20 @@ export function WorkspaceHeaderContent() {
       if (threadPickerOpen()) void fetchActiveSubagents()
     }, 10_000)
 
+    // Each poll costs the server several git spawns per repo: a hidden tab
+    // skips it and catches up when it is shown again.
+    const pollWhenVisible = () => {
+      if (document.visibilityState !== 'hidden') void pollGitContext()
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void pollGitContext()
+    }
+    document.addEventListener('visibilitychange', onVisible)
     pollGitContext()
-    gitPollTimer = setInterval(pollGitContext, 30_000)
+    gitPollTimer = setInterval(pollWhenVisible, 30_000)
 
     onCleanup(() => {
+      document.removeEventListener('visibilitychange', onVisible)
       offSpawned()
       offCompleted()
       offFailed()
