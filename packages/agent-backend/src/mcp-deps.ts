@@ -102,7 +102,23 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
     const id = unwrapThreadId(sessionKey)
     const record = routing.registry.getByThread(id) ?? routing.registry.getBySession(id)
     // A record can still name the legacy form: it resolves to the same bare key
-    return record ? unwrapThreadId(record.sessionKey) : id
+    if (record) return unwrapThreadId(record.sessionKey)
+    return completeThreadId(id)
+  }
+
+  /** A key shorter than a full id must name exactly one thread: an unknown
+   *  short key would otherwise start a hidden second session. Full-length keys
+   *  (a thread with no session yet, a subagent) pass through. */
+  function completeThreadId(id: string): string {
+    const threads = input.threadManager
+    if (!threads || threads.get(id) || id.length >= 36) return id
+    const matches = threads.list().filter((t) => t.id.startsWith(id))
+    if (matches.length === 1) return matches[0].id
+    if (matches.length > 1)
+      throw new Error(
+        `sessions: ${id} matches ${matches.length} threads (${matches.map((t) => t.id).join(', ')}): give the full id`
+      )
+    throw new Error(`sessions: no thread or session ${id}: give the full thread id (sessions_list)`)
   }
 
   /** Running subagents: every backend's live children, then the harness runs. */

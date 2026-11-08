@@ -202,6 +202,30 @@ describe('sessions.send', () => {
     expect(sendMessage).toHaveBeenCalledWith(T, 'hi')
   })
 
+  it('resolves a unique thread-id prefix to the thread, and refuses an unknown or ambiguous one', async () => {
+    const sendMessage = vi.fn(async () => {})
+    const threads = [
+      { id: T },
+      { id: 'aaaa1111-0000-4000-8000-000000000001' },
+      { id: 'aaaa1111-0000-4000-8000-000000000002' }
+    ]
+    const deps = buildSovereignMcpDeps({
+      routing: {
+        forSession: () => ({ sendMessage }),
+        registry: { getByThread: () => undefined, getBySession: () => undefined }
+      },
+      threadManager: { get: (id: string) => threads.find((t) => t.id === id), list: () => threads }
+    } as any)
+    // A truncated id once started a hidden second session beside the real thread.
+    await deps.sessions!.send(T.slice(0, 8), 'hi')
+    expect(sendMessage).toHaveBeenCalledWith(T, 'hi')
+    await expect(deps.sessions!.send('aaaa1111', 'hi')).rejects.toThrow(/matches 2 threads/)
+    await expect(deps.sessions!.send('deadbeef', 'hi')).rejects.toThrow(/no thread or session/)
+    // A full id with no thread (a subagent's key) still goes through.
+    await deps.sessions!.send('bbbbbbbb-0000-4000-8000-000000000003', 'hi')
+    expect(sendMessage).toHaveBeenLastCalledWith('bbbbbbbb-0000-4000-8000-000000000003', 'hi')
+  })
+
   it('treats the legacy agent:main:thread: form as the same thread', async () => {
     const { deps, sendMessage } = sendSetup()
     await deps.sessions!.send(`agent:main:thread:${T}`, 'hi')
