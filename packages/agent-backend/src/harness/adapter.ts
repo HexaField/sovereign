@@ -54,6 +54,10 @@ export interface HarnessAdapter {
   ownSandbox: boolean
   /** Home-relative paths the CLI must write under `sandbox: 'bwrap'` (its own state). */
   writable?: string[]
+  /** Run-dir-relative file the CLI reads as an always-on rule, kept across its own compaction, when the CLI
+   *  also loads the repo AGENTS.md itself. The runner writes the subagent rules there and leaves them, and the
+   *  repo context, out of the brief. */
+  rulesFile?: string
   /** Writes the run's config into `run.dir`; returns the command line. */
   prepare(run: HarnessRun): HarnessCommand
   /** The final report from stdout and/or the export file. */

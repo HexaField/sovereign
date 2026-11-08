@@ -53,6 +53,15 @@ describe('claude-code/subagent-runner', () => {
       )
     })
 
+    it('leaves repo context out on request', () => {
+      const repo = join(root, 'repo')
+      mkdirSync(repo)
+      writeFileSync(join(repo, 'AGENTS.md'), 'Repo.')
+      const prompt = buildSubagentSystemPrompt({ cwd: repo, home: root, repoContext: false })
+      expect(prompt).not.toContain('Repo.')
+      expect(prompt.startsWith('# Environment')).toBe(true)
+    })
+
     it('skips repo context when cwd is the config dir', () => {
       const cfg = join(root, 'cfg')
       mkdirSync(cfg)

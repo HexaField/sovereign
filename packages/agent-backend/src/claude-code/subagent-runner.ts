@@ -84,8 +84,14 @@ function fitRepoContext(file: string, text: string): string {
   ].join('\n')
 }
 
-/** The child's system prompt: SUBAGENT.md, repo context, environment. */
-export function buildSubagentSystemPrompt(opts: { configDir?: string; cwd: string; home: string; now?: Date }): string {
+/** The child's system prompt: SUBAGENT.md, repo context (unless `repoContext: false`), environment. */
+export function buildSubagentSystemPrompt(opts: {
+  configDir?: string
+  cwd: string
+  home: string
+  now?: Date
+  repoContext?: boolean
+}): string {
   const parts: string[] = []
   if (opts.configDir) {
     try {
@@ -96,7 +102,7 @@ export function buildSubagentSystemPrompt(opts: { configDir?: string; cwd: strin
   }
   // ~/.sovereign holds the global personality sources, not repo context.
   const repo =
-    opts.configDir && path.resolve(opts.cwd) === path.resolve(opts.configDir)
+    opts.repoContext === false || (opts.configDir && path.resolve(opts.cwd) === path.resolve(opts.configDir))
       ? null
       : findRepoContext(opts.cwd, opts.home)
   if (repo) parts.push(`# Repo context (${repo.file})\n\n${fitRepoContext(repo.file, repo.text)}`)
