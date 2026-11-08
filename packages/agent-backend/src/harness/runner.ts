@@ -37,7 +37,8 @@ import {
   MAX_SUBAGENTS_PER_PARENT,
   SUBAGENT_TIMEOUT_MS
 } from '../claude-code/subagent-runner.js'
-import { ENDPOINT_KEY_ENV, plainText, type HarnessAdapter } from './adapter.js'
+import { createAcpTranscript, startAcpSession, type AcpEnd, type AcpSession, type AcpTranscript } from './acp.js'
+import { ENDPOINT_KEY_ENV, plainText, type HarnessAdapter, type HarnessCommand } from './adapter.js'
 import { codexAdapter } from './adapters/codex.js'
 import { devinAdapter } from './adapters/devin.js'
 import { opencodeAdapter } from './adapters/opencode.js'
@@ -85,6 +86,11 @@ const MAX_STDOUT = 2_000_000
 const STDERR_TAIL = 4_000
 /** After SIGTERM to the process group, SIGKILL if it still runs. */
 const KILL_GRACE_MS = 5_000
+/** An ACP run gets this long to end its prompt after `session/cancel` (or to exit after its prompt), then SIGTERM. */
+const ACP_EXIT_GRACE_MS = 3_000
+/** An ACP run's turns are saved (`acp-turns.json`) at most this often while it runs. */
+const ACP_SAVE_MS = 1_000
+const ACP_TURNS_FILE = 'acp-turns.json'
 
 function expandHome(p: string, home: string): string {
   return p.replace(/^~(?=\/|$)/, home)
@@ -339,11 +345,21 @@ interface Run extends HarnessRunSummary {
   exportFile: string
   stdout: string
   stderr: string
+  /** Set when the CLI speaks ACP (acp.ts). */
+  acp?: {
+    transcript: AcpTranscript
+    session: AcpSession
+    /** The prompt's end, once it came. */
+    end?: AcpEnd
+    saveTimer?: ReturnType<typeof setTimeout>
+  }
   /** Set when the run was cut off rather than ending on its own. */
   ended?: string
   endedKind?: 'stopped' | 'timed-out'
   disposed?: boolean
+  terminating?: boolean
   timer?: ReturnType<typeof setTimeout>
+  termTimer?: ReturnType<typeof setTimeout>
   killTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -451,8 +467,8 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
   function finish(run: Run, code: number | null, signal: NodeJS.Signals | null): void {
     if (!runs.has(run.sessionKey)) return
     runs.delete(run.sessionKey)
-    if (run.timer) clearTimeout(run.timer)
-    if (run.killTimer) clearTimeout(run.killTimer)
+    for (const t of [run.timer, run.termTimer, run.killTimer, run.acp?.saveTimer]) if (t) clearTimeout(t)
+    if (run.acp) saveAcpTurns(run)
     if (run.child.pid) liveGroups.delete(run.child.pid)
     // The per-run dir holds the brief and the CLI's config: it goes.
     fs.rmSync(run.runDir, { recursive: true, force: true })
@@ -462,16 +478,22 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     if (run.stderr.trim()) fs.writeFileSync(path.join(run.keepDir, 'stderr.log'), run.stderr)
     let answer = ''
     try {
-      answer = run.adapter.report(run.stdout, run.exportFile)
+      answer = run.acp ? run.acp.transcript.report() : run.adapter.report(run.stdout, run.exportFile)
     } catch (err) {
       run.stderr += `\nreport: ${String(err)}`
     }
     const stderrTail = run.stderr.trim().slice(-STDERR_TAIL)
+    const id = run.adapter.id
+    const exited = signal ? `${id} ended on ${signal}` : `${id} exited with code ${code}`
+    const acpEnd = run.acp?.end
     let error: string | undefined
     let body = answer
     if (run.ended) error = run.ended
-    else if (code !== 0)
-      error = signal ? `${run.adapter.id} ended on ${signal}` : `${run.adapter.id} exited with code ${code}`
+    else if (run.acp && acpEnd?.error) error = `${id}: ${acpEnd.error}`
+    else if (run.acp && !acpEnd) error = code !== 0 ? exited : `${id} exited before its prompt ended`
+    else if (acpEnd && acpEnd.stopReason !== 'end_turn') error = `${id} stopped: ${acpEnd.stopReason}`
+    // After its prompt ended an ACP CLI may be signalled to exit: its exit code says nothing.
+    else if (!run.acp && code !== 0) error = exited
     else if (!answer) error = 'ended without a result'
     // A failure the CLI explains only on stderr (an HTTP error, a full context window).
     if (error && !run.ended && stderrTail) {
@@ -492,7 +514,9 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     writeRecord(record)
 
     const sessionKey = run.sessionKey
-    if (answer) emitter.emit('chat.turn', { sessionKey, turn: turn('assistant', answer, endedAt) })
+    // An ACP run's closing turn holds what it said since its last tool call, as a Claude subagent's does.
+    const closing = (run.acp?.transcript.tail() ?? '') || answer
+    if (closing) emitter.emit('chat.turn', { sessionKey, turn: turn('assistant', closing, endedAt) })
     if (error) emitter.emit('chat.turn', { sessionKey, turn: failureTurn(record) })
     emitter.emit('chat.status', { sessionKey, status: 'idle' })
     const parentMessage = formatSubagentResult({ label: run.label, sessionKey, durationMs, result: body, error })
@@ -510,16 +534,75 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     opts.activeSessions?.removeSubagent(run.parentKey, sessionKey)
   }
 
-  /** Cut a run off: SIGTERM to its process group, SIGKILL after a grace period. */
+  /** Cut a run off: SIGTERM to its process group (an ACP run gets `session/cancel` first), SIGKILL after a grace period. */
   function cutOff(run: Run, reason: string, kind: 'stopped' | 'timed-out'): void {
     if (run.ended) return
     run.ended = reason
     run.endedKind = kind
+    if (run.acp && !run.acp.end) {
+      run.acp.session.cancel()
+      terminate(run, ACP_EXIT_GRACE_MS)
+    } else terminate(run, 0)
+  }
+
+  /** SIGTERM to the run's process group after `afterMs`, then SIGKILL after a grace period. */
+  function terminate(run: Run, afterMs: number): void {
     const pid = run.child.pid
-    if (!pid) return
-    killGroup(pid, 'SIGTERM')
-    run.killTimer = setTimeout(() => killGroup(pid, 'SIGKILL'), KILL_GRACE_MS)
-    run.killTimer.unref?.()
+    if (!pid || run.terminating) return
+    run.terminating = true
+    const kill = () => {
+      killGroup(pid, 'SIGTERM')
+      run.killTimer = setTimeout(() => killGroup(pid, 'SIGKILL'), KILL_GRACE_MS)
+      run.killTimer.unref?.()
+    }
+    if (!afterMs) return kill()
+    run.termTimer = setTimeout(kill, afterMs)
+    run.termTimer.unref?.()
+  }
+
+  function saveAcpTurns(run: Run): void {
+    if (!run.acp || !fs.existsSync(run.keepDir)) return
+    const file = path.join(run.keepDir, ACP_TURNS_FILE)
+    const tmp = `${file}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(run.acp.transcript.turns))
+    fs.renameSync(tmp, file)
+  }
+
+  /** Drive an ACP CLI: the brief as one prompt, its updates as live events and turns. */
+  function startAcp(run: Run, prompt: NonNullable<HarnessCommand['acp']>): void {
+    const stdin = run.child.stdin!
+    stdin.on('error', () => {
+      /* the CLI is gone: its close event finishes the run */
+    })
+    const transcript = createAcpTranscript()
+    const sessionKey = run.sessionKey
+    const session = startAcpSession({
+      write: (line) => {
+        if (stdin.writable) stdin.write(line + '\n')
+      },
+      cwd: run.cwd,
+      prompt: prompt.prompt,
+      mcpServers: prompt.mcpServers,
+      onUpdate(update) {
+        for (const live of transcript.apply(update, Date.now())) {
+          if ('text' in live) emitter.emit('chat.stream', { sessionKey, text: live.text })
+          else emitter.emit('chat.work', { sessionKey, work: live.work })
+        }
+        const acp = run.acp!
+        acp.saveTimer ??= setTimeout(() => {
+          acp.saveTimer = undefined
+          saveAcpTurns(run)
+        }, ACP_SAVE_MS)
+        acp.saveTimer.unref?.()
+      },
+      onEnd(end) {
+        run.acp!.end = end
+        // One prompt per run: the CLI exits when its stdin closes.
+        stdin.end()
+        terminate(run, ACP_EXIT_GRACE_MS)
+      }
+    })
+    run.acp = { transcript, session }
   }
 
   return {
@@ -655,7 +738,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       }
 
       // Its own process group, so a stop kills the CLI and every command it started.
-      const stdin = cmd.stdinFile ? fs.openSync(cmd.stdinFile, 'r') : 'ignore'
+      const stdin = cmd.acp ? 'pipe' : cmd.stdinFile ? fs.openSync(cmd.stdinFile, 'r') : 'ignore'
       let child: ChildProcess
       try {
         child = spawnChild(command, args, { cwd, env: cmd.env, detached: true, stdio: [stdin, 'pipe', 'pipe'] })
@@ -679,7 +762,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
         keepDir,
         exportFile,
         stdout: '',
-        stderr: ''
+        stderr: cmd.notice ? `${cmd.notice}\n` : ''
       }
       runs.set(key, run)
       if (child.pid) liveGroups.add(child.pid)
@@ -691,10 +774,17 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       emitter.emit('subagent.spawned', { parentKey, childKey: key, task: o.task, label })
       emitter.emit('chat.status', { sessionKey: key, status: 'working' })
       opts.activeSessions?.addSubagent(parentKey, { agentId: key, label, startedAt: run.startedAt })
+      if (cmd.acp) startAcp(run, cmd.acp)
+      let partial = ''
       child.stdout!.setEncoding('utf8').on('data', (d: string) => {
+        if (run.acp) {
+          const lines = (partial + d).split('\n')
+          partial = lines.pop()!
+          for (const line of lines) run.acp.session.line(line)
+        }
         if (run.stdout.length >= MAX_STDOUT) return
         run.stdout += d
-        const text = adapter.textStdout ? plainText(d) : ''
+        const text = adapter.textStdout && !run.acp ? plainText(d) : ''
         if (text) emitter.emit('chat.stream', { sessionKey: key, text })
       })
       child.stderr!.setEncoding('utf8').on('data', (d: string) => {
@@ -769,6 +859,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       for (const run of runs.values()) {
         run.disposed = true
         if (run.timer) clearTimeout(run.timer)
+        if (run.acp) saveAcpTurns(run)
         if (run.child.pid) killGroup(run.child.pid, 'SIGKILL')
       }
     },
@@ -807,17 +898,22 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       const endedAt = record.endedAt ?? Date.now()
       let transcript: ParsedTurn[] = []
       try {
-        transcript = adapter?.transcript?.(stdout, path.join(keepDir, 'export'), endedAt) ?? []
+        if (run?.acp) transcript = structuredClone(run.acp.transcript.turns)
+        else transcript = adapter?.transcript?.(stdout, path.join(keepDir, 'export'), endedAt) ?? []
+        // An ACP run (no export): the turns it saved as it went.
+        if (!transcript.length && fs.existsSync(path.join(keepDir, ACP_TURNS_FILE)))
+          transcript = JSON.parse(fs.readFileSync(path.join(keepDir, ACP_TURNS_FILE), 'utf8'))
       } catch {
         /* an unreadable transcript: stdout stands in */
       }
+      const acp = !!run?.acp || fs.existsSync(path.join(keepDir, ACP_TURNS_FILE))
       const turns = [turn('user', record.task, record.startedAt), ...transcript]
       if (record.status === 'working') {
         const last = transcript[transcript.length - 1]
         if (last) last.streaming = true
         else
           turns.push({
-            ...turn('assistant', adapter?.textStdout ? plainText(stdout).trim() : '', endedAt),
+            ...turn('assistant', adapter?.textStdout && !acp ? plainText(stdout).trim() : '', endedAt),
             streaming: true
           })
         return turns

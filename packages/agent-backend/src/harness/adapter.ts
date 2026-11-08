@@ -2,6 +2,7 @@
 
 import type { HarnessProfile, ModelEndpoint } from '@sovereign/config'
 import type { ParsedTurn } from '@sovereign/core'
+import type { AcpMcpServer } from './acp.js'
 import type { McpServerSpec } from './mcp.js'
 
 /** The env var a run's endpoint key travels in; per-run configs reference it, never the key. */
@@ -35,6 +36,10 @@ export interface HarnessCommand {
   env: NodeJS.ProcessEnv
   /** Fed to the CLI's stdin. */
   stdinFile?: string
+  /** The CLI is an ACP server (acp.ts): the runner sends it the prompt over stdio and reads its updates. */
+  acp?: { prompt: string; mcpServers: AcpMcpServer[] }
+  /** Written first into the run's stderr.log (a fallback the adapter took). */
+  notice?: string
 }
 
 export interface HarnessAdapter {

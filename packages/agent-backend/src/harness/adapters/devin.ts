@@ -1,13 +1,27 @@
-// Devin CLI (Cognition). `devin --config <executor.json> -p --prompt-file …`.
+// Devin CLI (Cognition). `devin --config <executor.json> acp --model <m>`: an
+// ACP server over stdio (acp.ts), so the runner sees its messages, thoughts
+// and tool calls as they happen. The MCP servers go in `session/new`;
+// `--sandbox` does nothing in ACP mode, DEVIN_SANDBOX=true does; ACP mode
+// checks no workspace trust. A CLI without `acp` runs
+// `devin --config <executor.json> -p --prompt-file …` instead (stdout as text,
+// the ATIF export as the transcript, the cwd added to the trust file).
 // Always talks to Cognition's service, under the Devin login: no endpoints.
-// MCP: XDG_CONFIG_HOME=<run dir>/config makes it read
-// <run dir>/config/devin/mcp_config.json instead of the user's.
+// XDG_CONFIG_HOME=<run dir>/config keeps the user's own Devin config (and its
+// MCP servers) out; print mode reads its MCP servers from there.
 
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { acpMcpServers } from '../acp.js'
 import { plainText, type HarnessAdapter } from '../adapter.js'
 import { atifTurns } from '../transcript.js'
+
+/** Whether `bin` has the `acp` subcommand (an older CLI would print its main help, or fail). */
+export function devinHasAcp(bin: string, env: NodeJS.ProcessEnv): boolean {
+  const r = spawnSync(bin, ['acp', '--help'], { env, encoding: 'utf8', timeout: 15_000 })
+  return r.status === 0 && /Usage: \S*devin acp/.test(r.stdout ?? '')
+}
 
 /** The last non-empty agent message in Devin's ATIF export, if it has one. */
 function lastAgentMessage(exportFile: string): string | undefined {
@@ -82,6 +96,18 @@ export const devinAdapter: HarnessAdapter = {
 
     const configHome = path.join(run.dir, 'config')
     fs.mkdirSync(path.join(configHome, 'devin'), { recursive: true })
+    const sandbox = run.profile.sandbox === 'harness'
+    const env = { ...run.env, XDG_CONFIG_HOME: configHome }
+
+    if (devinHasAcp(run.bin, env)) {
+      return {
+        command: run.bin,
+        args: ['--config', configFile, ...(run.profile.extraArgs ?? []), 'acp', '--model', run.model],
+        env: { ...env, ...(sandbox ? { DEVIN_SANDBOX: 'true' } : {}) },
+        acp: { prompt: fs.readFileSync(run.briefFile, 'utf8'), mcpServers: acpMcpServers(run.mcp) }
+      }
+    }
+
     const mcpServers: Record<string, unknown> = {}
     for (const [name, s] of Object.entries(run.mcp)) {
       mcpServers[name] =
@@ -92,6 +118,7 @@ export const devinAdapter: HarnessAdapter = {
     fs.writeFileSync(path.join(configHome, 'devin', 'mcp_config.json'), JSON.stringify({ mcpServers }, null, 2), {
       mode: 0o600
     })
+    // `devin -p` refuses an untrusted directory.
     trustWorkspace(path.join(run.home, '.local', 'share', 'devin', 'cli', 'trusted_workspaces.json'), run.cwd)
 
     return {
@@ -104,23 +131,25 @@ export const devinAdapter: HarnessAdapter = {
         run.briefFile,
         '--model',
         run.model,
-        ...(run.profile.sandbox === 'harness' ? ['--sandbox'] : []),
+        ...(sandbox ? ['--sandbox'] : []),
         // `--export` writes the transcript as ATIF JSON, whatever the file name.
         '--export',
         run.exportFile,
         ...(run.profile.extraArgs ?? [])
       ],
-      env: { ...run.env, XDG_CONFIG_HOME: configHome }
+      env,
+      notice: `${run.bin} has no acp subcommand: running devin -p (no live tool calls; the transcript comes from --export at exit)`
     }
   },
 
-  // stdout runs every progress remark into the report with no line break;
-  // the export holds the final agent message on its own.
+  // Print mode only (ACP runs report their last message): stdout runs every
+  // progress remark into the report with no line break; the export holds the
+  // final agent message on its own.
   report(stdout, exportFile) {
     return lastAgentMessage(exportFile) ?? stripDevinBanner(stdout)
   },
 
-  // The export is written when the run ends; until then the view streams stdout.
+  // Print mode: the export is written when the run ends; until then the view streams stdout.
   transcript(_stdout, exportFile) {
     return atifTurns(exportFile)
   },
