@@ -35,6 +35,12 @@ export interface HarnessProfile {
   extraEnv?: Record<string, string>
   /** Wall-clock limit; default `subagentDefaults.timeoutMinutes`, else 4 h. */
   timeoutMinutes?: number
+  /**
+   * Working runs at once for this profile, across every parent (FIFO queue past
+   * the cap: a spawn over it is recorded `queued` and starts when a slot frees).
+   * Unset: no cap. Providers whose limit counts use over a window (Devin) want one.
+   */
+  maxConcurrent?: number
 }
 
 export interface SovereignConfig {

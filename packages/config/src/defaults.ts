@@ -55,7 +55,9 @@ export const defaults: SovereignConfig = {
         sandbox: 'harness',
         allowedRoots: ['~/workspaces'],
         configFile: '~/.config/devin/executor.json',
-        mcp: true
+        mcp: true,
+        // The provider's rate limit counts use over a window: about an hour at 4-6 runs tripped it (2026-11-08).
+        maxConcurrent: 4
       }
     },
     defaultHarness: 'claude',

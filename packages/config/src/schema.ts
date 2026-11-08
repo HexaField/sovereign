@@ -143,7 +143,8 @@ export const schema = {
               configFile: { type: 'string' },
               extraArgs: { type: 'array', items: { type: 'string' } },
               extraEnv: { type: 'object', additionalProperties: { type: 'string' } },
-              timeoutMinutes: { type: 'number', minimum: 1 }
+              timeoutMinutes: { type: 'number', minimum: 1 },
+              maxConcurrent: { type: 'integer', minimum: 1 }
             },
             required: ['adapter'],
             additionalProperties: false

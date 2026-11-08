@@ -273,7 +273,8 @@ export interface HarnessRunSummary {
   sessionKey: string
   parentKey: string
   label: string
-  status: 'working'
+  /** `queued`: over the profile's `maxConcurrent`; starts (FIFO) when a slot frees. */
+  status: 'working' | 'queued'
   harness: string
   task: string
   cwd: string
@@ -283,7 +284,7 @@ export interface HarnessRunSummary {
 
 /** A run's record, kept in `<runId>/run.json` after it ends. */
 export interface HarnessRunRecord extends Omit<HarnessRunSummary, 'status'> {
-  status: 'working' | 'completed' | 'failed'
+  status: 'working' | 'queued' | 'completed' | 'failed'
   adapter: HarnessAdapter['id']
   endedAt?: number
   /** The report (the adapter's final answer). */
@@ -340,7 +341,10 @@ export interface HarnessRunnerOptions {
 
 interface Run extends HarnessRunSummary {
   adapter: HarnessAdapter
-  child: ChildProcess
+  /** Unset while the run is queued: the CLI starts when a profile slot frees. */
+  child?: ChildProcess
+  /** Starts the CLI; the spawn calls it at once, or the queue when a slot frees. */
+  start: () => void
   runDir: string
   keepDir: string
   exportFile: string
@@ -448,7 +452,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       model,
       startedAt,
       adapter: run.adapter.id,
-      status: 'working'
+      status: run.status
     }
   }
 
@@ -470,7 +474,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     runs.delete(run.sessionKey)
     for (const t of [run.timer, run.termTimer, run.killTimer, run.acp?.saveTimer]) if (t) clearTimeout(t)
     if (run.acp) saveAcpTurns(run)
-    if (run.child.pid) liveGroups.delete(run.child.pid)
+    if (run.child?.pid) liveGroups.delete(run.child.pid)
     // The per-run dir holds the brief and the CLI's config: it goes.
     fs.rmSync(run.runDir, { recursive: true, force: true })
     if (run.disposed) return
@@ -479,7 +483,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     if (run.stderr.trim()) fs.writeFileSync(path.join(run.keepDir, 'stderr.log'), run.stderr)
     let answer = ''
     try {
-      answer = run.acp ? run.acp.transcript.report() : run.adapter.report(run.stdout, run.exportFile)
+      answer = run.acp ? run.acp.transcript.report() : run.child ? run.adapter.report(run.stdout, run.exportFile) : ''
     } catch (err) {
       run.stderr += `\nreport: ${String(err)}`
     }
@@ -533,6 +537,23 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       emitter.emit('subagent.completed', { ...about, result: answer, parentMessage })
     }
     opts.activeSessions?.removeSubagent(run.parentKey, sessionKey)
+    startQueued()
+  }
+
+  /** The profile's `maxConcurrent` counts working runs across every parent. */
+  function workingRuns(harness: string): number {
+    let n = 0
+    for (const r of runs.values()) if (r.harness === harness && r.status === 'working') n += 1
+    return n
+  }
+
+  /** A freed slot starts the oldest queued run of its profile (runs' order is spawn order). */
+  function startQueued(): void {
+    for (const run of runs.values()) {
+      if (run.status !== 'queued') continue
+      const cap = opts.profiles()[run.harness]?.maxConcurrent
+      if (cap === undefined || workingRuns(run.harness) < cap) run.start()
+    }
   }
 
   /** Cut a run off: SIGTERM to its process group (an ACP run gets `session/cancel` first), SIGKILL after a grace period. */
@@ -540,6 +561,8 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     if (run.ended) return
     run.ended = reason
     run.endedKind = kind
+    // A queued run has no process to stop: it ends where it sits.
+    if (!run.child) return finish(run, null, null)
     if (run.acp && !run.acp.end) {
       run.acp.session.cancel()
       terminate(run, ACP_EXIT_GRACE_MS)
@@ -548,7 +571,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
 
   /** SIGTERM to the run's process group after `afterMs`, then SIGKILL after a grace period. */
   function terminate(run: Run, afterMs: number): void {
-    const pid = run.child.pid
+    const pid = run.child?.pid
     if (!pid || run.terminating) return
     run.terminating = true
     const kill = () => {
@@ -570,8 +593,8 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
   }
 
   /** Drive an ACP CLI: the brief as one prompt, its updates as live events and turns. */
-  function startAcp(run: Run, prompt: NonNullable<HarnessCommand['acp']>): void {
-    const stdin = run.child.stdin!
+  function startAcp(run: Run, child: ChildProcess, prompt: NonNullable<HarnessCommand['acp']>): void {
+    const stdin = child.stdin!
     stdin.on('error', () => {
       /* the CLI is gone: its close event finishes the run */
     })
@@ -584,6 +607,13 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       cwd: run.cwd,
       prompt: prompt.prompt,
       mcpServers: prompt.mcpServers,
+      onWait(info) {
+        // The provider's rate limit is being waited out; the run continues in the same session.
+        emitter.emit('chat.stream', {
+          sessionKey,
+          text: `\nRate limited by the provider; continuing in ${info.seconds} s (attempt ${info.attempt})\n`
+        })
+      },
       onUpdate(update) {
         for (const live of transcript.apply(update, Date.now())) {
           if ('text' in live) emitter.emit('chat.stream', { sessionKey, text: live.text })
@@ -748,69 +778,92 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
         args = [...sandboxArgs([runDir, keepDir], adapter.writable), cmd.command, ...cmd.args]
       }
 
-      // Its own process group, so a stop kills the CLI and every command it started.
-      const stdin = cmd.acp ? 'pipe' : cmd.stdinFile ? fs.openSync(cmd.stdinFile, 'r') : 'ignore'
-      let child: ChildProcess
-      try {
-        child = spawnChild(command, args, { cwd, env: cmd.env, detached: true, stdio: [stdin, 'pipe', 'pipe'] })
-      } finally {
-        // The child holds its own copy.
-        if (typeof stdin === 'number') fs.closeSync(stdin)
-      }
+      const cap = profile.maxConcurrent
+      const overCap = cap !== undefined && workingRuns(o.harness) >= cap
       const run: Run = {
         sessionKey: key,
         parentKey,
         label,
-        status: 'working',
+        status: overCap ? 'queued' : 'working',
         harness: o.harness,
         task: o.task,
         cwd,
         model,
         startedAt: Date.now(),
         adapter,
-        child,
         runDir,
         keepDir,
         exportFile,
         stdout: '',
-        stderr: cmd.notice ? `${cmd.notice}\n` : ''
+        stderr: cmd.notice ? `${cmd.notice}\n` : '',
+        start() {
+          // Its own process group, so a stop kills the CLI and every command it started.
+          const stdin = cmd.acp ? 'pipe' : cmd.stdinFile ? fs.openSync(cmd.stdinFile, 'r') : 'ignore'
+          let child: ChildProcess
+          try {
+            child = spawnChild(command, args, { cwd, env: cmd.env, detached: true, stdio: [stdin, 'pipe', 'pipe'] })
+          } catch (err) {
+            // A queued run's start cannot throw back to its spawn: it fails like a run that could not run.
+            run.ended = String(err)
+            finish(run, null, null)
+            return
+          } finally {
+            // The child holds its own copy.
+            if (typeof stdin === 'number') fs.closeSync(stdin)
+          }
+          run.child = child
+          run.status = 'working'
+          if (child.pid) liveGroups.add(child.pid)
+          installExitHook()
+          persist()
+          writeRecord(liveRecord(run))
+          emitter.emit('chat.status', { sessionKey: key, status: 'working' })
+          if (cmd.acp) startAcp(run, child, cmd.acp)
+          let partial = ''
+          child.stdout!.setEncoding('utf8').on('data', (d: string) => {
+            if (run.acp) {
+              const lines = (partial + d).split('\n')
+              partial = lines.pop()!
+              for (const line of lines) run.acp.session.line(line)
+            }
+            if (run.stdout.length >= MAX_STDOUT) return
+            run.stdout += d
+            const text = adapter.textStdout && !run.acp ? plainText(d) : ''
+            if (text) emitter.emit('chat.stream', { sessionKey: key, text })
+          })
+          child.stderr!.setEncoding('utf8').on('data', (d: string) => {
+            run.stderr = (run.stderr + d).slice(-STDERR_TAIL * 2)
+          })
+          child.on('error', (err) => {
+            run.stderr += `\n${String(err)}`
+            finish(run, null, null)
+          })
+          child.on('close', (code, signal) => finish(run, code, signal))
+          // The timeout clock starts with the CLI, not with the queue.
+          const timeoutMs = profile.timeoutMinutes
+            ? profile.timeoutMinutes * 60_000
+            : (o.timeoutMs ?? SUBAGENT_TIMEOUT_MS)
+          run.timer = setTimeout(
+            () => cutOff(run, `timed out after ${Math.max(1, Math.round(timeoutMs / 60_000))} min`, 'timed-out'),
+            timeoutMs
+          )
+        }
       }
       runs.set(key, run)
-      if (child.pid) liveGroups.add(child.pid)
-      installExitHook()
       persist()
       writeRecord(liveRecord(run))
       // A Claude Code subagent's start: the chat module maps the key on subagent.spawned.
       emitter.emit('session.info', { sessionKey: key, label, history: [] })
       emitter.emit('subagent.spawned', { parentKey, childKey: key, task: o.task, label })
-      emitter.emit('chat.status', { sessionKey: key, status: 'working' })
       opts.activeSessions?.addSubagent(parentKey, { agentId: key, label, startedAt: run.startedAt })
-      if (cmd.acp) startAcp(run, cmd.acp)
-      let partial = ''
-      child.stdout!.setEncoding('utf8').on('data', (d: string) => {
-        if (run.acp) {
-          const lines = (partial + d).split('\n')
-          partial = lines.pop()!
-          for (const line of lines) run.acp.session.line(line)
-        }
-        if (run.stdout.length >= MAX_STDOUT) return
-        run.stdout += d
-        const text = adapter.textStdout && !run.acp ? plainText(d) : ''
-        if (text) emitter.emit('chat.stream', { sessionKey: key, text })
-      })
-      child.stderr!.setEncoding('utf8').on('data', (d: string) => {
-        run.stderr = (run.stderr + d).slice(-STDERR_TAIL * 2)
-      })
-      child.on('error', (err) => {
-        run.stderr += `\n${String(err)}`
-        finish(run, null, null)
-      })
-      child.on('close', (code, signal) => finish(run, code, signal))
-      const timeoutMs = profile.timeoutMinutes ? profile.timeoutMinutes * 60_000 : (o.timeoutMs ?? SUBAGENT_TIMEOUT_MS)
-      run.timer = setTimeout(
-        () => cutOff(run, `timed out after ${Math.max(1, Math.round(timeoutMs / 60_000))} min`, 'timed-out'),
-        timeoutMs
-      )
+      if (overCap) {
+        emitter.emit('chat.stream', {
+          sessionKey: key,
+          text: `Queued: ${workingRuns(o.harness)} ${o.harness} runs already working (cap ${cap})\n`
+        })
+      } else {
+        run.start()
+      }
       return key
     },
 
@@ -871,7 +924,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
         run.disposed = true
         if (run.timer) clearTimeout(run.timer)
         if (run.acp) saveAcpTurns(run)
-        if (run.child.pid) killGroup(run.child.pid, 'SIGKILL')
+        if (run.child?.pid) killGroup(run.child.pid, 'SIGKILL')
       }
     },
 
@@ -919,7 +972,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       }
       const acp = !!run?.acp || fs.existsSync(path.join(keepDir, ACP_TURNS_FILE))
       const turns = [turn('user', record.task, record.startedAt), ...transcript]
-      if (record.status === 'working') {
+      if (record.status === 'working' || record.status === 'queued') {
         const last = transcript[transcript.length - 1]
         if (last) last.streaming = true
         else

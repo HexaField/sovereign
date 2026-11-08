@@ -616,6 +616,106 @@ describe('createHarnessRunner', () => {
     expect(r.list()).toHaveLength(5)
   })
 
+  describe('maxConcurrent queueing', () => {
+    it('queues a run over the profile cap and starts it when a slot frees', async () => {
+      profiles.fake.maxConcurrent = 1
+      const r = make()
+      const key1 = await r.spawn('parent-1', { harness: 'fake', task: 'HANG', cwd: work, label: 'first' })
+      const key2 = await r.spawn('parent-1', { harness: 'fake', task: 'Fix it.', cwd: work, label: 'second' })
+      expect(r.list().map((x) => [x.label, x.status])).toEqual([
+        ['first', 'working'],
+        ['second', 'queued']
+      ])
+      expect(events.some((e) => e.name === 'subagent.spawned' && e.data.childKey === key2)).toBe(true)
+      expect(
+        events
+          .filter((e) => e.name === 'chat.stream' && e.data.sessionKey === key2)
+          .map((e) => e.data.text)
+          .join('')
+      ).toContain('Queued: 1 fake runs already working (cap 1)')
+      expect(r.record(key2)?.status).toBe('queued')
+      await r.stop(key1)
+      await until(() => delivered.length === 2)
+      expect(delivered[0][1]).toMatch(/stopped by the parent/)
+      expect(delivered[1][1]).toMatch(/^\[Subagent done: second\]/)
+      expect(r.record(key2)?.status).toBe('completed')
+    })
+
+    it("starts a queued run's timeout clock only when it starts", async () => {
+      profiles.fake.maxConcurrent = 1
+      const r = make()
+      const key1 = await r.spawn('p', { harness: 'fake', task: 'HANG', cwd: work, label: 'first' })
+      const key2 = await r.spawn('p', { harness: 'fake', task: 'Fix it.', cwd: work, label: 'second', timeoutMs: 300 })
+      await new Promise((res) => setTimeout(res, 600))
+      // Long past its 300 ms timeout, but a queued run has no clock yet.
+      expect(r.record(key2)?.status).toBe('queued')
+      expect(delivered).toEqual([])
+      await r.stop(key1)
+      await until(() => delivered.length === 2)
+      expect(delivered[1][1]).toMatch(/^\[Subagent done: second\]/)
+      expect(delivered[1][1]).toContain(key2)
+    })
+
+    it('stop() on a queued run fails it as stopped without ever starting its CLI', async () => {
+      const invocations = path.join(tmp, 'cli-invocations')
+      fs.writeFileSync(
+        path.join(bin, 'fake-harness'),
+        '#!/bin/sh\ngrep -o \'MARKER-[0-9]\' "$1" | head -1 >> "' +
+          invocations +
+          '"\nif grep -q HANG "$1"; then sleep 30; fi\necho "done"\n',
+        { mode: 0o755 }
+      )
+      profiles.fake.maxConcurrent = 1
+      const r = make()
+      const key1 = await r.spawn('p', { harness: 'fake', task: 'MARKER-1 HANG', cwd: work, label: 'first' })
+      await until(() => fs.existsSync(invocations) && fs.readFileSync(invocations, 'utf8').includes('MARKER-1'))
+      const key2 = await r.spawn('p', { harness: 'fake', task: 'MARKER-2 t', cwd: work, label: 'queued' })
+      expect(r.list().map((x) => x.status)).toEqual(['working', 'queued'])
+      await r.stop(key2)
+      await until(() => delivered.length === 1)
+      expect(delivered[0][1]).toMatch(/^\[Subagent failed: queued\].*stopped by the parent/)
+      expect(r.record(key2)).toMatchObject({ status: 'failed', ended: 'stopped' })
+      expect(r.has(key2)).toBe(false)
+      await r.stop(key1)
+      await until(() => delivered.length === 2)
+      // Give a wrongly-started queued run a moment to write its marker: it never does.
+      await new Promise((res) => setTimeout(res, 300))
+      expect(fs.readFileSync(invocations, 'utf8').trim().split('\n')).toEqual(['MARKER-1'])
+    })
+
+    it('reports a queued run a restart cut off as failed, like a working one', async () => {
+      profiles.fake.maxConcurrent = 1
+      const first = make()
+      await first.spawn('p', { harness: 'fake', task: 'HANG', cwd: work, label: 'one' })
+      const key2 = await first.spawn('p', { harness: 'fake', task: 't', cwd: work, label: 'two' })
+      first.dispose()
+      const second = make()
+      second.recoverInterrupted()
+      expect(delivered).toHaveLength(2)
+      expect(delivered[1][1]).toMatch(/^\[Subagent failed: two\].*cut off by a Sovereign restart/)
+      expect(second.record(key2)?.status).toBe('failed')
+    })
+
+    it('queues runs of a capped profile across parents while an uncapped profile still starts', async () => {
+      profiles.fake.maxConcurrent = 1
+      const r = make()
+      await r.spawn('p1', { harness: 'fake', task: 'HANG', cwd: work, label: 'a' })
+      const key2 = await r.spawn('p2', { harness: 'fake', task: 'HANG', cwd: work, label: 'b' })
+      const key3 = await r.spawn('p3', { harness: 'local', task: 'Fix it.', cwd: work, label: 'c' })
+      expect(r.list().map((x) => [x.label, x.status])).toEqual([
+        ['a', 'working'],
+        ['b', 'queued'],
+        ['c', 'working']
+      ])
+      await until(() => delivered.length === 1)
+      expect(delivered[0][1]).toMatch(/^\[Subagent done: c\]/)
+      expect(r.record(key2)?.status).toBe('queued')
+      await r.stop(r.list()[0].sessionKey)
+      await until(() => delivered.length === 2)
+      expect(r.record(key3)?.status).toBe('completed')
+    })
+  })
+
   it('tells the parent about a run a restart cut off, once', async () => {
     const first = make()
     const key = await first.spawn('parent-1', { harness: 'fake', task: 'HANG', cwd: work, label: 'long job' })

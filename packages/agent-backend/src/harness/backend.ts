@@ -11,7 +11,7 @@ export function isHarnessSessionKey(key: string): boolean {
 }
 
 export function createHarnessBackend(runner: HarnessRunner): AgentBackend {
-  const agentStatus = (r: HarnessRunRecord) => (r.status === 'working' ? 'working' : 'idle')
+  const agentStatus = (r: HarnessRunRecord) => (r.status === 'working' || r.status === 'queued' ? 'working' : 'idle')
   const ofParent = (parentKey?: string) => {
     const parent = parentKey ? unwrapThreadId(parentKey) : undefined
     return runner.records().filter((r) => !parent || unwrapThreadId(r.parentKey) === parent)
