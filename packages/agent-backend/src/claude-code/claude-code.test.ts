@@ -520,6 +520,20 @@ describe('claude-code/createClaudeCodeBackend', () => {
       })
     })
 
+    it('keeps a Layer 1 filter on a session rehydrated after a restart', async () => {
+      const opts = { dataDir, cwd, agentDir: join(dataDir, 'agent'), contextManagement: { filter: { enabled: true } } }
+      const backend = createClaudeCodeBackend(opts, { sdkQuery: stubSdkQuery() })
+      await backend.createSession('t', { threadKey: 'ctx-mgmt-restart' })
+      // A setting change persists the session, so the restart rehydrates it.
+      await backend.setSessionModel('ctx-mgmt-restart', 'anthropic', 'claude-sonnet-5')
+      backend.flushState?.()
+
+      const restarted = createClaudeCodeBackend(opts, { sdkQuery: stubSdkQuery() })
+      const status = await restarted.getContextManagementStatus!('ctx-mgmt-restart')
+      expect(status).not.toBeNull()
+      expect(status?.filter).toMatchObject({ trimCount: 0, dedupCount: 0 })
+    })
+
     it('reports filter: null with Layer 1 disabled for the session', async () => {
       const backend = createClaudeCodeBackend(
         { dataDir, cwd, agentDir: join(dataDir, 'agent'), contextManagement: { filter: { enabled: false } } },

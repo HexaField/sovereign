@@ -81,7 +81,7 @@ import { formatSubagentResult } from '@sovereign/core'
 import { ensureAd4mSkill, ensureLayeredContextFile, findUnreachableAgentModels } from './personality.js'
 import type { ClaudeAdapterInternal, ClaudeCodeConfig, ClaudeSessionState, SubagentRun, ToolPolicy } from './types.js'
 import { createContextFilter } from './context-filter.js'
-import type { ContextFilterConfig } from './context-filter.js'
+import type { ContextFilter, ContextFilterConfig } from './context-filter.js'
 import type { DeviceInfo } from '@sovereign/core'
 import type { ActiveSessions } from '../active-sessions.js'
 import { parseCozempicOutput } from './cozempic-parser.js'
@@ -547,6 +547,14 @@ export function createClaudeCodeBackend(
     })
   }
 
+  /** A session's Layer 1 context filter, unless the config turns filtering off. */
+  function newContextFilter(): ContextFilter | undefined {
+    const filterCfg = getConfig().contextManagement?.filter
+    return filterCfg?.enabled !== false
+      ? createContextFilter(filterCfg as Partial<ContextFilterConfig> | undefined)
+      : undefined
+  }
+
   function rehydrate(): void {
     for (const { key, value } of sessionStateStore.entries()) {
       const state: ClaudeSessionState = {
@@ -567,6 +575,8 @@ export function createClaudeCodeBackend(
         recycleCount: 0,
         compactionCount: value.compactionCount ?? 0,
         liveSubagents: new Set(), // cleared on restart — nothing survives the process boundary
+        // In memory only: a restored session gets a fresh one, as a new session does.
+        contextFilter: newContextFilter(),
         streamLastLength: value.streamLastLength,
         thinkingAccum: value.thinkingAccum,
         textAccum: value.textAccum,
@@ -782,12 +792,7 @@ export function createClaudeCodeBackend(
     const cfgAgentDir = cfg.agentDir ?? defaultAgentDir(home)
     const cfgCwd = cfg.cwd ?? process.cwd()
     const sessionFile = sessionJsonlPath(cfgAgentDir, opts.cwd ?? cfgCwd, opts.backendSessionId)
-    // Create a per-session context filter (Layer 1) when filtering enabled.
-    const filterCfg = cfg.contextManagement?.filter
-    const contextFilter =
-      filterCfg?.enabled !== false
-        ? createContextFilter(filterCfg as Partial<ContextFilterConfig> | undefined)
-        : undefined
+    const contextFilter = newContextFilter()
 
     state = {
       sessionKey: opts.sessionKey,
