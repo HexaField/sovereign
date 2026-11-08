@@ -51,20 +51,27 @@ describe('ContextFilter', () => {
       expect(result).toContain(`line ${lineCount - 1} `)
     })
 
-    it('trims a 60-line file read that exceeds 8KB — catches typical development tool output', () => {
+    it('cuts a file read over 8KB to its head, keeping its line numbers true and pointing at the next offset', () => {
       const filter = createContextFilter()
-      // 60 lines × ~200 chars each ≈ 12KB — exceeds both thresholds.
-      // At the old trimMaxLines=100 this would PASS through untrimmed.
+      // 60 lines × ~200 chars each ≈ 12KB, read from line 101 of a 400-line file.
       const text = manyLines(60)
-      const trimmedCount = 60 - trimMaxLines
 
       const result = filter.filterToolOutput('Read', {
         type: 'text',
-        file: { content: text }
-      }) as { file: { content: string } } | null
+        file: { content: text, startLine: 101, numLines: 60, totalLines: 400 }
+      }) as { file: { content: string; numLines: number } } | null
 
       expect(result).not.toBeNull()
-      expect(result!.file.content).toContain(`[... ${trimmedCount} lines trimmed by context filter ...]`)
+      const lines = result!.file.content.split('\n')
+      const kept = lines.length - 1
+      // Only whole lines from the top: line i of the output is line i of the input.
+      expect(lines.slice(0, kept)).toEqual(text.split('\n').slice(0, kept))
+      expect(Buffer.byteLength(lines.slice(0, kept).join('\n'))).toBeLessThanOrEqual(trimThresholdBytes)
+      expect(lines[kept]).toBe(
+        `[context filter: showed lines 101-${100 + kept} of 400. Read with offset=${101 + kept} for more.]`
+      )
+      expect(result!.file.numLines).toBe(kept + 1)
+      expect(result!.file.content).not.toContain('line 59 ')
     })
 
     it('leaves text at or below both thresholds unchanged (returns null)', () => {
@@ -184,6 +191,49 @@ describe('ContextFilter', () => {
       expect(result!.stderr).toContain('lines trimmed by context filter')
     })
 
+    it('cuts a file dump (sed -n, cat, head, nl) to its head with a note', () => {
+      const stdout = manyLines(trimMaxLines * 2)
+      for (const command of ['sed -n 1,400p src/a.ts', 'cd repo && cat src/a.ts', 'head -300 a.rs', 'nl -ba a.ts']) {
+        // A fresh filter per command: the same stdout twice would be a dedup stub.
+        const result = createContextFilter().filterToolOutput('Bash', { stdout, stderr: '' }, { command }) as {
+          stdout: string
+        }
+        const lines = result.stdout.split('\n')
+        expect(lines[0]).toBe(stdout.split('\n')[0])
+        expect(lines[lines.length - 1]).toMatch(
+          /^\[context filter: output cut after line \d+ of 80\. Print a narrower range for more\.\]$/
+        )
+        expect(result.stdout).not.toContain('line 79 ')
+      }
+    })
+
+    it('cuts search output (grep, rg, git grep) to its head at searchTrimBytes', () => {
+      const stdout = Array.from({ length: 200 }, (_, i) => `src/f${i}.ts:${i}: match ${'y'.repeat(40)}`).join('\n')
+      for (const command of ['grep -rn foo src', 'cat a.ts | grep foo', 'rg -n foo', 'git grep foo']) {
+        // A fresh filter per command: the same stdout twice would be a dedup stub.
+        const result = createContextFilter().filterToolOutput('Bash', { stdout, stderr: '' }, { command }) as {
+          stdout: string
+        }
+        const lines = result.stdout.split('\n')
+        expect(Buffer.byteLength(lines.slice(0, -1).join('\n'))).toBeLessThanOrEqual(
+          CONTEXT_FILTER_DEFAULTS.searchTrimBytes
+        )
+        expect(lines[lines.length - 1]).toBe(
+          `[context filter: ${201 - lines.length} more lines of matches left out. Narrow the pattern or the path.]`
+        )
+      }
+    })
+
+    it('keeps head + tail for other commands (builds, tests: the end matters)', () => {
+      const filter = createContextFilter()
+      const stdout = manyLines(trimMaxLines * 2)
+      const result = filter.filterToolOutput('Bash', { stdout, stderr: '' }, { command: 'cargo test --release' }) as {
+        stdout: string
+      }
+      expect(result.stdout).toContain('lines trimmed by context filter')
+      expect(result.stdout).toContain('line 79 ')
+    })
+
     it('preserves other fields on the output object', () => {
       const filter = createContextFilter()
       const stdout = manyLines(trimMaxLines * 2)
@@ -198,7 +248,7 @@ describe('ContextFilter', () => {
   })
 
   describe('structured Read output', () => {
-    it('trims file.content when large', () => {
+    it('cuts file.content when large', () => {
       const filter = createContextFilter()
       const content = manyLines(trimMaxLines * 2)
 
@@ -209,7 +259,9 @@ describe('ContextFilter', () => {
 
       expect(result).not.toBeNull()
       expect(result!.type).toBe('text')
-      expect(result!.file.content).toContain('lines trimmed by context filter')
+      expect(result!.file.content).toMatch(
+        /\[context filter: showed lines 1-\d+ of 80\. Read with offset=\d+ for more\.\]$/
+      )
       expect(result!.file.otherProp).toBe('kept')
     })
 
@@ -228,7 +280,7 @@ describe('ContextFilter', () => {
   })
 
   describe('structured Grep output', () => {
-    it('trims a large content field', () => {
+    it('cuts a large content field to its head at searchTrimBytes', () => {
       const filter = createContextFilter()
       const content = manyLines(trimMaxLines * 2)
 
@@ -238,7 +290,12 @@ describe('ContextFilter', () => {
       } | null
 
       expect(result).not.toBeNull()
-      expect(result!.content).toContain('lines trimmed by context filter')
+      expect(result!.content).toMatch(
+        /\n\[context filter: \d+ more lines of matches left out\. Narrow the pattern or the path\.\]$/
+      )
+      expect(Buffer.byteLength(result!.content.split('\n').slice(0, -1).join('\n'))).toBeLessThanOrEqual(
+        CONTEXT_FILTER_DEFAULTS.searchTrimBytes
+      )
       expect(result!.filenames).toEqual(['a.ts', 'b.ts'])
     })
 

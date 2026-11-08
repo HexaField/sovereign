@@ -8,10 +8,12 @@ import { createHash } from 'node:crypto'
 
 export interface ContextFilterConfig {
   enabled: boolean
-  /** Tool results above this byte count get trimmed (head + tail). */
+  /** Tool results above this byte count get trimmed. File reads and dumps keep their head up to it; other output keeps head + tail. */
   trimThresholdBytes: number
-  /** Maximum lines kept after trimming (half head, half tail). */
+  /** Maximum lines kept when head + tail trimming (half head, half tail). */
   trimMaxLines: number
+  /** Search results (Grep, grep, rg) keep their head up to this byte count. */
+  searchTrimBytes: number
   /** Content blocks at or above this size participate in dedup. */
   dedupMinBytes: number
   /** Strip model signature blocks from tool outputs. */
@@ -22,8 +24,24 @@ export const CONTEXT_FILTER_DEFAULTS: ContextFilterConfig = {
   enabled: true,
   trimThresholdBytes: 8192,
   trimMaxLines: 40,
+  searchTrimBytes: 4096,
   dedupMinBytes: 1024,
   stripSignatures: true
+}
+
+/** A Bash command whose output is a search (grep, rg, git grep anywhere in it). */
+const SEARCH_COMMAND = /(?:^|[;&|(]\s*)(?:grep|egrep|rg|git\s+grep)\s/
+/** A Bash command whose output is a file's text (sed -n, cat, head, nl). */
+const FILE_COMMAND = /(?:^|[;&|(]\s*)(?:sed\s+-n|cat|head|nl)\s/
+
+/** How a tool result is cut when over its limit. */
+export type OutputKind = 'file' | 'search' | 'other'
+
+/** The output kind of a Bash command. */
+export function bashOutputKind(command: string): OutputKind {
+  if (SEARCH_COMMAND.test(command)) return 'search'
+  if (FILE_COMMAND.test(command)) return 'file'
+  return 'other'
 }
 
 /** Signature patterns — model-generated footer blocks echoed via tool results. */
@@ -71,6 +89,37 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
     return result
   }
 
+  /**
+   * The lines of `text` that fit in `maxBytes`, from the top, or null when
+   * it fits (or is one line). The kept lines keep their place, so a reader's
+   * line numbers stay true; the caller adds the note on what was left out.
+   */
+  function headLines(text: string, maxBytes: number): { head: string; kept: number; total: number } | null {
+    if (Buffer.byteLength(text, 'utf-8') <= maxBytes) return null
+    const lines = text.split('\n')
+    if (lines.length <= 1) return null
+    let bytes = 0
+    let kept = 0
+    while (kept < lines.length && bytes + Buffer.byteLength(lines[kept], 'utf-8') + 1 <= maxBytes) {
+      bytes += Buffer.byteLength(lines[kept], 'utf-8') + 1
+      kept++
+    }
+    kept = Math.max(kept, 1)
+    trimCount++
+    trimBytesReclaimed += Buffer.byteLength(text, 'utf-8') - bytes
+    return { head: lines.slice(0, kept).join('\n'), kept, total: lines.length }
+  }
+
+  /** A file dump or search result cut to its head, with a note on how to see the rest. */
+  function cutHead(text: string, kind: 'file' | 'search'): string {
+    const cut = headLines(text, kind === 'search' ? cfg.searchTrimBytes : cfg.trimThresholdBytes)
+    if (!cut) return text
+    const rest = cut.total - cut.kept
+    return kind === 'search'
+      ? `${cut.head}\n[context filter: ${rest} more lines of matches left out. Narrow the pattern or the path.]`
+      : `${cut.head}\n[context filter: output cut after line ${cut.kept} of ${cut.total}. Print a narrower range for more.]`
+  }
+
   /** Strip signature blocks from the end of a string. */
   function stripSignatures(text: string): string {
     if (!cfg.stripSignatures) return text
@@ -106,11 +155,23 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
    * Run the strip → dedup → trim chain on a single text string.
    * Returns the original reference when nothing changed.
    */
-  function filterText(text: string): string {
+  function filterText(text: string, kind: OutputKind = 'other'): string {
     let filtered = stripSignatures(text)
     filtered = dedup(filtered)
-    filtered = trimLargeOutput(filtered)
+    filtered = kind === 'other' ? trimLargeOutput(filtered) : cutHead(filtered, kind)
     return filtered
+  }
+
+  /** A Read result's text cut to its head; numLines and the note follow the cut. */
+  function filterRead(file: Record<string, unknown>): Record<string, unknown> | null {
+    const content = dedup(stripSignatures(file.content as string))
+    const cut = headLines(content, cfg.trimThresholdBytes)
+    if (!cut) return content === file.content ? null : { ...file, content }
+    const start = typeof file.startLine === 'number' ? file.startLine : 1
+    const last = start + cut.kept - 1
+    const total = typeof file.totalLines === 'number' ? file.totalLines : start + cut.total - 1
+    const note = `[context filter: showed lines ${start}-${last} of ${total}. Read with offset=${last + 1} for more.]`
+    return { ...file, content: `${cut.head}\n${note}`, numLines: cut.kept + 1 }
   }
 
   /**
@@ -122,14 +183,20 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
    * FileReadOutput, GrepOutput, etc.) — never a bare string. This
    * function handles each known shape so the filter actually fires.
    */
-  function filterStructuredOutput(toolName: string, output: Record<string, unknown>): unknown | null {
+  function filterStructuredOutput(
+    toolName: string,
+    output: Record<string, unknown>,
+    input?: Record<string, unknown>
+  ): unknown | null {
     switch (toolName) {
-      // Bash → { stdout: string, stderr: string, ... }
+      // Bash → { stdout: string, stderr: string, ... }. stdout is cut by what
+      // the command prints (a file, a search, anything else); stderr as other.
       case 'Bash': {
         let changed = false
         const result = { ...output }
         if (typeof output.stdout === 'string') {
-          const filtered = filterText(output.stdout as string)
+          const kind = typeof input?.command === 'string' ? bashOutputKind(input.command) : 'other'
+          const filtered = filterText(output.stdout as string, kind)
           if (filtered !== output.stdout) {
             result.stdout = filtered
             changed = true
@@ -150,9 +217,8 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
       case 'Read': {
         const file = output.file as Record<string, unknown> | undefined
         if (output.type === 'text' && file && typeof file.content === 'string') {
-          const filtered = filterText(file.content as string)
-          if (filtered === file.content) return null
-          return { ...output, file: { ...file, content: filtered } }
+          const filtered = filterRead(file)
+          return filtered ? { ...output, file: filtered } : null
         }
         return filterGenericObject(output)
       }
@@ -161,7 +227,7 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
       // Falls through to generic handler when content isn't a string.
       case 'Grep': {
         if (typeof output.content === 'string') {
-          const filtered = filterText(output.content as string)
+          const filtered = filterText(output.content as string, 'search')
           if (filtered === output.content) return null
           return { ...output, content: filtered }
         }
@@ -253,7 +319,7 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
    * Returns `null` when the output requires no modification (caller should
    * NOT set updatedToolOutput in that case — the SDK uses the original).
    */
-  function filterToolOutput(toolName: string, output: unknown): unknown | null {
+  function filterToolOutput(toolName: string, output: unknown, input?: unknown): unknown | null {
     if (!cfg.enabled) return null
 
     // String output — MCP tool results arrive as plain strings.
@@ -270,7 +336,11 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
 
     // Structured tool-output objects (Bash, Read, Grep, Edit, etc.).
     if (typeof output === 'object' && output !== null) {
-      return filterStructuredOutput(toolName, output as Record<string, unknown>)
+      return filterStructuredOutput(
+        toolName,
+        output as Record<string, unknown>,
+        input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined
+      )
     }
 
     return null
