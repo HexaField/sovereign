@@ -29,7 +29,7 @@ interface RoutingBackend extends BackendRouter {
   /** Record a thread→session→backend binding so forSession resolves later. */
   bindThread(record: { threadKey: string; sessionKey: string; backendKind: AgentBackendKind }): unknown
   /** Look up a thread/session binding (used to report a thread's bound harness). */
-  lookup?(sessionKey: string): { backendKind: string } | undefined
+  lookup?(sessionKey: string): { backendKind: string; cwd?: string } | undefined
 }
 
 /** The slice of a harness profile (`agentBackend.harnesses`) these routes read. */
@@ -37,6 +37,7 @@ export interface HarnessProfileInfo {
   adapter: string
   model?: string
   endpoint?: string
+  allowedRoots?: string[]
 }
 
 /** Live config access for the harness-profile routes — read at request time. */
@@ -48,6 +49,10 @@ export interface HarnessRoutesConfig {
   /** Profile subagents inherit when a thread names none (subagentDefaults.harness,
    *  or the legacy subagentDefaults.backend kind mapped to a profile). */
   subagentDefault?: () => string | undefined
+  /** The runner's cwd guard as a route check: returns the refusal message, or
+   *  undefined when the cwd may run on `harness`. Server wires it (private
+   *  dirs, allowedRoots); ACP thread PATCH/POST calls it. */
+  checkHarnessCwd?: (harness: string, cwd: string) => string | undefined
 }
 
 /** Aggregate `getActivityMap()` across every enabled backend in a routing
@@ -385,6 +390,11 @@ export function createThreadRoutes(
       if (!profile) return res.status(400).json({ error: `Unknown harness profile "${bodyHarness}"` })
       const kind = threadBackendKindFor(profile)
       if (!kind) return res.status(400).json({ error: `Harness "${bodyHarness}" cannot run a thread` })
+      // The ACP backend refuses a bad cwd on send; refuse the bind here too.
+      if (kind === 'acp' && typeof cwd === 'string' && cwd) {
+        const err = opts?.harnesses?.checkHarnessCwd?.(bodyHarness, cwd)
+        if (err) return res.status(400).json({ error: err })
+      }
       backendKind = kind
     } else if (backendKind === undefined && opts?.harnesses) {
       const name = opts.harnesses.defaultName?.() ?? 'claude'
@@ -434,6 +444,7 @@ export function createThreadRoutes(
             ...(typeof cwd === 'string' && cwd ? { cwd } : {}),
             ...(sessionOrgId ? { orgId: sessionOrgId } : {}),
             ...(contextWindow ? { contextWindow } : {}),
+            ...(typeof bodyHarness === 'string' && bodyHarness ? { harness: bodyHarness } : {}),
             ...(bodyModelSlash ? { model: { provider: 'anthropic', model: bodyModelSlash } } : {})
           })
         } catch (err: any) {
@@ -515,8 +526,17 @@ export function createThreadRoutes(
       if (bodyHarness && !profile) {
         return res.status(400).json({ error: `Unknown harness profile "${bodyHarness}"` })
       }
-      if (profile && !threadBackendKindFor(profile)) {
+      const kind = profile ? threadBackendKindFor(profile) : null
+      if (profile && !kind) {
         return res.status(400).json({ error: `Harness "${bodyHarness}" cannot run a thread` })
+      }
+      // An ACP thread refuses a cwd outside the profile's allowedRoots or in a
+      // private directory — refuse the switch up front (the backend guards
+      // sendMessage too).
+      if (profile && kind === 'acp' && opts?.harnesses?.checkHarnessCwd) {
+        const cwd = routingBackend()?.lookup?.(req.params.key)?.cwd
+        const err = cwd ? opts.harnesses.checkHarnessCwd(bodyHarness, cwd) : undefined
+        if (err) return res.status(400).json({ error: err })
       }
       harnessPatch = { harness: bodyHarness || null }
     }
@@ -618,6 +638,7 @@ export function createThreadRoutes(
       await targetBackend.createSession(thread.label, {
         threadKey,
         kind: 'thread',
+        ...(thread.harness ? { harness: thread.harness } : {}),
         ...(thread.model ? { model: { provider: '', model: thread.model } } : {}),
         ...(thread.contextWindow ? { contextWindow: thread.contextWindow } : {}),
         ...(seedHistory.length > 0 ? { seedHistory } : {})

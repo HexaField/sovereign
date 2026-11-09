@@ -52,6 +52,11 @@ export interface HarnessAdapter {
   mcp: boolean
   /** Has a sandbox of its own for `sandbox: 'harness'`. */
   ownSandbox: boolean
+  /** Speaks ACP and can carry a long-lived thread session (thread.ts); Devin
+   *  today. `threadBackendKindFor` maps these adapters to the 'acp' kind. */
+  threadCapable?: boolean
+  /** Model ids the adapter can run, beyond the profile's `model`. */
+  models?: string[]
   /** Home-relative paths the CLI must write under `sandbox: 'bwrap'` (its own state). */
   writable?: string[]
   /** Run-dir-relative file the CLI reads as an always-on rule, kept across its own compaction, when the CLI

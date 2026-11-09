@@ -226,7 +226,9 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
           )
         }
         const kind = threadBackendKindFor(profile) ?? (harness === 'claude' ? 'claude-code' : null)
-        if (!kind) {
+        // An ACP-capable adapter (devin) still spawns one-shot subagent runs
+        // through the harness runner — 'acp' is the *thread* kind it maps to.
+        if (!kind || kind === 'acp') {
           // Other harnesses run their own models: the thread's and the global Claude routing do not apply.
           if (!input.harnesses) throw new Error(`agents_spawn: harness ${harness} needs the harness runner`)
           const sessionKey = await input.harnesses.runner.spawn(parentKey, {

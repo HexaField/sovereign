@@ -60,6 +60,13 @@ export {
   type AskUserQuestionStore
 } from './claude-code/index.js'
 
+// ACP harness thread backend (devin and future ACP adapters) + the shared
+// harness spawn machinery the server wires the threads routes' cwd check to.
+export { createAcpThreadBackend } from './harness/thread.js'
+export type { AcpThreadBackendOptions } from './harness/thread.js'
+export { createHarnessSlots, harnessCwdError, HARNESS_ADAPTERS } from './harness/spawn.js'
+export type { HarnessSlots } from './harness/spawn.js'
+
 // Local LLM adapter
 export {
   createLocalLlmBackend,
