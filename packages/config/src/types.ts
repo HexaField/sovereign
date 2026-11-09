@@ -90,6 +90,8 @@ export interface SovereignConfig {
       contextWindow: number
       /** Compact when the context grows past this many tokens. Unset: derived from contextWindow. */
       compactThreshold?: number
+      /** @deprecated Read by nothing; accepted so a config that still sets it stays valid. */
+      toolCallFormat?: string
       /** Sampling temperature. */
       temperature: number
       /** Maximum output tokens per completion. */

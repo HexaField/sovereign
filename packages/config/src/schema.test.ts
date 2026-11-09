@@ -14,6 +14,13 @@ describe('Config Schema', () => {
       expect(result.errors).toHaveLength(0)
     })
 
+    // A key a release stops reading must stay valid in a config that sets it:
+    // the build refuses to deploy a schema the live config fails.
+    it('accepts the retired localLlm.toolCallFormat a config may still set', () => {
+      const localLlm = { ...defaults.agentBackend.localLlm, toolCallFormat: 'auto' }
+      expect(invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm } })).toEqual([])
+    })
+
     it('accepts a full forge section and rejects bad forge values', () => {
       const forge = {
         ...defaults.forge,
