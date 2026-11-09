@@ -949,7 +949,10 @@ describe('createHarnessRunner', () => {
       const r = make({ adapters: { pi: acpAdapter } })
       const key = await r.spawn('parent-1', { harness: 'fake', task: 'GATE', cwd: work })
       // Wait on the history itself: under load it can trail the live events by an update.
-      await until(() => r.history(key)?.at(-1)?.workItems.at(-1)?.type === 'tool_result')
+      await until(() => {
+        const items = r.history(key)?.slice(-1)[0]?.workItems ?? []
+        return items[items.length - 1]?.type === 'tool_result'
+      })
       const turns = r.history(key)!
       expect(toolCalls(turns)).toEqual(['plan', 'exec'])
       expect(turns[turns.length - 1]).toMatchObject({ content: 'Fixing it.', streaming: true })
