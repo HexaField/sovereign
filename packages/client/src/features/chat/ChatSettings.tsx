@@ -79,6 +79,15 @@ function formatNextRun(ms?: number): string {
   return `in ${Math.round(diff / 3600000)}h`
 }
 
+/** The context-window option to show selected: the thread's stored window,
+ *  else the window the backend reports in use (the model's native window). */
+export function contextWindowChoice(
+  stored: number | null | undefined,
+  inUse: number | null | undefined
+): '200000' | '1000000' {
+  return (stored ?? inUse ?? 0) >= 1_000_000 ? '1000000' : '200000'
+}
+
 export function ChatSettingsButton() {
   const [open, setOpen] = createSignal(false)
   const [info, setInfo] = createSignal<ThreadInfo | null>(null)
@@ -827,12 +836,12 @@ export function ChatSettingsButton() {
                             opacity: contextWindowSaving() ? '0.5' : '1',
                             'border-radius': '9999px'
                           }}
-                          value={contextWindowSize() === 1000000 ? '1000000' : '200000'}
+                          value={contextWindowChoice(contextWindowSize(), info()?.contextTokens)}
                           disabled={contextWindowSaving()}
                           onChange={(e) => handleContextWindowSwitch(e.currentTarget.value)}
                         >
-                          <option value="200000">200K (default)</option>
-                          <option value="1000000">1M (extended)</option>
+                          <option value="200000">200K</option>
+                          <option value="1000000">1M</option>
                         </select>
                       </Show>
                     </div>
