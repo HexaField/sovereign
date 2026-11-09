@@ -36,7 +36,6 @@ export function registerChatWs(wsHandler: WsHandler, chatModule: ChatModule, bus
       'chat.abort',
       'chat.history',
       'chat.history.full',
-      'chat.session.switch',
       'chat.session.create',
       'voice.tts-override'
     ],
@@ -74,9 +73,6 @@ export function registerChatWs(wsHandler: WsHandler, chatModule: ChatModule, bus
           break
         case 'chat.history.full':
           chatModule.handleFullHistory(threadKey, deviceId)
-          break
-        case 'chat.session.switch':
-          chatModule.handleSessionSwitch(threadKey)
           break
         case 'chat.session.create':
           chatModule.handleSessionCreate(msg.label as string | undefined)

@@ -7,32 +7,6 @@ export interface WsMessage {
   [key: string]: unknown
 }
 
-export interface WsSubscribe extends WsMessage {
-  type: 'subscribe'
-  channels: string[]
-  scope?: { orgId?: string; projectId?: string; sessionId?: string }
-}
-
-export interface WsUnsubscribe extends WsMessage {
-  type: 'unsubscribe'
-  channels: string[]
-}
-
-export interface WsError extends WsMessage {
-  type: 'error'
-  code: string
-  message: string
-}
-
-export interface WsPong extends WsMessage {
-  type: 'pong'
-}
-
-export interface WsAck extends WsMessage {
-  type: 'ack'
-  ackId: string
-}
-
 export interface WsChannelOptions {
   serverMessages: string[]
   clientMessages: string[]

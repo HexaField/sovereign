@@ -2,6 +2,7 @@
 // Name, schedule, last run time+status, next run. Actions: trigger now, enable/disable, view history.
 
 import { createSignal, onMount, onCleanup, Show, For, type Component } from 'solid-js'
+import { formatDuration as sharedFormatDuration } from '../../lib/format.js'
 
 export interface Job {
   id: string
@@ -32,9 +33,7 @@ export function getJobStatusClass(status: string): string {
 }
 
 export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
-  return `${(ms / 60000).toFixed(1)}m`
+  return sharedFormatDuration(ms, 'decimal')
 }
 
 export async function fetchJobs(): Promise<Job[]> {

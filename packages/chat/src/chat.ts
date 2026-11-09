@@ -91,7 +91,6 @@ export interface ChatModule {
   handleAbort(threadId: string): Promise<void>
   handleHistory(threadId: string, deviceId: string): Promise<void>
   handleFullHistory(threadId: string, deviceId: string): Promise<void>
-  handleSessionSwitch(threadId: string): Promise<void>
   handleSessionCreate(label?: string): Promise<{ threadId: string; sessionKey: string }>
   getSessionKeyForThread(threadId: string): string | undefined
   getThreadKeyForSession(sessionKey: string): string | undefined
@@ -1176,13 +1175,6 @@ export function createChatModule(
     }
   }
 
-  async function handleSessionSwitch(threadId: string): Promise<void> {
-    const sessionKey = threadToSession.get(threadId)
-    if (sessionKey) {
-      await backend.switchSession(sessionKey)
-    }
-  }
-
   async function handleFullHistory(threadId: string, deviceId: string): Promise<void> {
     if (!threadId) return
     let sessionKey = threadToSession.get(threadId)
@@ -1296,7 +1288,6 @@ export function createChatModule(
     handleAbort,
     handleHistory,
     handleFullHistory,
-    handleSessionSwitch,
     handleSessionCreate,
     getSessionKeyForThread: (tk: string) => threadToSession.get(tk),
     getThreadKeyForSession: (sk: string) => sessionToThread.get(sk),

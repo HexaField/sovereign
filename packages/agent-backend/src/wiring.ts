@@ -3,7 +3,7 @@
 // returning concrete refs the entry point binds to chat/threads/scheduler.
 
 import fs from 'node:fs'
-import type { EventBus, AgentBackendKind } from '@sovereign/core'
+import { harnessNameForBackendKind, threadBackendKindFor, type EventBus, type AgentBackendKind } from '@sovereign/core'
 import type { ConfigStore, HarnessProfile, ModelEndpoint } from '@sovereign/config'
 import { createBackend } from './factory.js'
 import { routingAsBackend } from './routing-as-backend.js'
@@ -24,6 +24,8 @@ import { buildSovereignMcpDeps, type SubagentDefaults } from './mcp-deps.js'
 import { createEmbeddingsService } from './embeddings-service.js'
 import { createHarnessBackend } from './harness/backend.js'
 import { createHarnessRunner } from './harness/runner.js'
+import { createHarnessSlots } from './harness/spawn.js'
+import { createAcpThreadBackend } from './harness/thread.js'
 import { harnessMcpServers } from './harness/mcp.js'
 import { createCronService, type CronService } from '@sovereign/scheduler'
 import type { Scheduler } from '@sovereign/scheduler'
@@ -194,7 +196,10 @@ export function makePresenceAwareAppendResolver(
   },
   /** Late-bound resolver for global subagent defaults (resolved at call time,
    *  not wiring time, so config changes take effect without a restart). */
-  getSubagentDefaults?: () => { backend?: string | null; model?: string | null }
+  getSubagentDefaults?: () => { backend?: string | null; model?: string | null; harness?: string | null },
+  /** Late-bound resolver for the configured harness profiles — maps the legacy
+   *  backend-kind fields to the profile whose adapter matches. */
+  getHarnessProfiles?: () => Record<string, { adapter: string }>
 ): ((sessionKey: string) => string | undefined) | undefined {
   const base = makeMembraneAppendResolver(membraneManager, threadManager)
   return (sessionKey: string): string | undefined => {
@@ -243,22 +248,28 @@ export function makePresenceAwareAppendResolver(
     if (threadKey && threadManager) {
       const thread = threadManager.get(threadKey)
       const defaults = getSubagentDefaults?.()
-      const effBackend = thread?.subagentBackend ?? defaults?.backend
+      const profiles = getHarnessProfiles?.() ?? {}
+      const effHarness =
+        thread?.subagentHarness ??
+        harnessNameForBackendKind(thread?.subagentBackend, profiles) ??
+        defaults?.harness ??
+        harnessNameForBackendKind(defaults?.backend, profiles)
       const effModel = thread?.subagentModel ?? defaults?.model
-      if (effBackend || effModel) {
+      if (effHarness || effModel) {
         const lines: string[] = ['# Subagent Routing Configuration']
-        const source = thread?.subagentBackend || thread?.subagentModel ? 'per-thread' : 'global default'
+        const source =
+          thread?.subagentHarness || thread?.subagentBackend || thread?.subagentModel ? 'per-thread' : 'global default'
         lines.push(
           `This thread has ${source} subagent routing configured. It governs Sovereign's \`agents_spawn\`, the way to delegate work to a subagent.`
         )
-        if (effBackend) {
-          lines.push(`- \`agents_spawn\` backend: \`${effBackend}\``)
+        if (effHarness) {
+          lines.push(`- \`agents_spawn\` harness: \`${effHarness}\``)
         }
         if (effModel) {
           lines.push(`- \`agents_spawn\` model: \`${effModel}\``)
         }
         lines.push(
-          'Once `agents_spawn` returns, the harness enforces this routing — explicit backend/model parameters cannot override it. Thread config > global config > model request.'
+          'Once `agents_spawn` returns, the harness enforces this routing — explicit harness/model parameters cannot override it. Thread config > global config > model request.'
         )
         parts.push(lines.join('\n'))
       }
@@ -318,6 +329,12 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
 
   const harnessProfiles = () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
   const harnessClaudeConfig = claudeCodeConfigGetter(configStore, dataDir, input.configDir)
+  // One counter for a profile's maxConcurrent across one-shot runs and ACP thread processes.
+  const harnessSlots = createHarnessSlots()
+  // An ACP-capable profile (adapter declares threadCapable — devin) gets the
+  // thread backend without a config entry: 'acp' is never user-enabled, it is
+  // served whenever such a profile exists.
+  const acpProfilesExist = () => Object.values(harnessProfiles()).some((p) => threadBackendKindFor(p) === 'acp')
   const harnessRunner = createHarnessRunner({
     dataDir,
     home: process.env.HOME ?? '',
@@ -330,7 +347,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
         cwd,
         claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`
       }),
-    activeSessions
+    activeSessions,
+    slots: harnessSlots
   })
 
   const sharedMcpDeps = buildSovereignMcpDeps({
@@ -380,13 +398,20 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
 
   const enabledBackends = configStore.get<string[]>('agentBackend.enabled') as AgentBackendKind[]
   const defaultKind = configStore.get<AgentBackendKind>('agentBackend.default')
+  const enabled =
+    acpProfilesExist() && !enabledBackends.includes('acp')
+      ? [...enabledBackends, 'acp' as AgentBackendKind]
+      : enabledBackends
 
   routingBackend = createBackend({
-    enabled: enabledBackends,
+    enabled,
     default: defaultKind,
     registry: sessionsRegistry,
-    enabledKinds: () =>
-      (configStore.get<AgentBackendKind[]>('agentBackend.enabled') as AgentBackendKind[]) ?? enabledBackends,
+    enabledKinds: () => {
+      const current =
+        (configStore.get<AgentBackendKind[]>('agentBackend.enabled') as AgentBackendKind[]) ?? enabledBackends
+      return acpProfilesExist() && !current.includes('acp') ? [...current, 'acp' as AgentBackendKind] : current
+    },
     owners: [createHarnessBackend(harnessRunner)],
     factories: {
       'claude-code': () => {
@@ -427,7 +452,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
               memoryFile: input.presenceMemoryFile,
               knowledgeFile: input.presenceKnowledgeFile
             },
-            subagentDefaults
+            subagentDefaults,
+            () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
           ),
           metrics
         })
@@ -459,14 +485,47 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
               memoryFile: input.presenceMemoryFile,
               knowledgeFile: input.presenceKnowledgeFile
             },
-            subagentDefaults
+            subagentDefaults,
+            () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
           ),
           subagentPromptFile: input.configDir ? `${input.configDir}/SUBAGENT.md` : undefined,
           globalPersonalityFile: globalPersonalityPath,
           sovereignTools: sharedMcpDeps,
           mcpBridges
         })
-      }
+      },
+      // One ACP thread backend serves every ACP-capable harness profile — the
+      // session record names the profile. Enabled implicitly by the profile's
+      // existence (see `acpProfilesExist`), never via agentBackend.enabled.
+      acp: () =>
+        createAcpThreadBackend({
+          dataDir,
+          home,
+          configDir: input.configDir,
+          profiles: harnessProfiles,
+          endpoints: () => configStore.get<Record<string, ModelEndpoint>>('agentBackend.endpoints') ?? {},
+          secret: (name) => configStore.getSecret(name) || undefined,
+          mcpServers: (cwd) =>
+            harnessMcpServers(harnessClaudeConfig().mcpServers ?? {}, {
+              cwd,
+              claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`
+            }),
+          defaultCwd: () => harnessClaudeConfig().cwd || undefined,
+          threadHarness: (sessionKey) => threadManager?.get(sessionKey)?.harness,
+          registry: {
+            upsertSession(record) {
+              sessionsRegistry.upsert({ ...record, backendKind: 'acp' })
+            },
+            lookupSession(sessionKey) {
+              const existing = sessionsRegistry.getBySession(sessionKey)
+              if (!existing || existing.backendKind !== 'acp') return null
+              return existing
+            }
+          },
+          slots: harnessSlots,
+          activeSessions,
+          isThread
+        })
     }
   })
 

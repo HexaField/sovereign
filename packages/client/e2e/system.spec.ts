@@ -5,7 +5,7 @@ test.describe('System View', () => {
     await page.goto('/')
     await page.waitForLoadState('networkidle')
     // Navigate to system view
-    await page.keyboard.press('Meta+5')
+
     await page.waitForTimeout(300)
   })
 

@@ -56,7 +56,7 @@ A native agent core built on the Claude Agent SDK — no external bridge. Durabl
 
 ### Context Management
 
-Three-layer context management keeps sessions lean without losing conversation history, powered by [Cozempic](https://github.com/Ruya-AI/cozempic)'s composable pruning strategies. Full design in [plans/context-management.md](plans/context-management.md).
+Three-layer context management keeps sessions lean without losing conversation history, powered by [Cozempic](https://github.com/Ruya-AI/cozempic)'s composable pruning strategies. Full design in [plans/context-management.md](plans/archive/context-management.md).
 
 - **Layer 1 — Prevent.** A `PostToolUse` hook intercepts every tool result before it enters the model's context window. Large outputs get trimmed, duplicate content blocks get stubbed, and signature blocks get stripped — all in real time, via the SDK's `updatedToolOutput` field. Targets a 20–40% reduction in per-turn context growth.
 - **Layer 2 — Reclaim.** When accumulated tokens cross a configurable threshold (default 55% of the context window), Sovereign interrupts the SDK Query, shells out to `cozempic treat` for batch pruning of the JSONL transcript, then resumes with the smaller file. Surgical removal of stale tool results replaces the SDK's blunt auto-compaction summariser and runs well before it would trigger.
@@ -143,7 +143,7 @@ Sovereign began as an OpenClaw front-end and is now fully standalone. If you're 
 sovereign migrate
 ```
 
-It only ever **copies** (never moves or deletes) from `~/.openclaw/`, backs up `~/.claude/CLAUDE.md` and the launchd plist, rewrites embedded absolute paths, migrates the Claude Code transcripts, and restarts with a health check — so rollback is just pointing the service back at the old data dir. See [plans/openclaw-to-sovereign-migration.md](plans/openclaw-to-sovereign-migration.md) for the full procedure and manual recovery steps.
+It only ever **copies** (never moves or deletes) from `~/.openclaw/`, backs up `~/.claude/CLAUDE.md` and the launchd plist, rewrites embedded absolute paths, migrates the Claude Code transcripts, and restarts with a health check — so rollback is just pointing the service back at the old data dir. See [plans/openclaw-to-sovereign-migration.md](plans/archive/openclaw-to-sovereign-migration.md) for the full procedure and manual recovery steps.
 
 ## Tech Stack
 

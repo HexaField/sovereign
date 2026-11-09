@@ -38,7 +38,6 @@ export const defaults: SovereignConfig = {
         effort: 'medium' as const,
         maxTokens: 2048
       },
-      toolCallFormat: 'auto',
       sandbox: {
         allowedCwds: [home ? path.join(home, 'workspaces') : ''],
         bashTimeout: 120000
@@ -48,6 +47,7 @@ export const defaults: SovereignConfig = {
     // Codex, OpenCode and Pi need a model endpoint, so they get profiles once one is configured.
     harnesses: {
       claude: { adapter: 'claude' },
+      local: { adapter: 'local-llm' },
       devin: {
         adapter: 'devin',
         model: 'swe-2-high',
@@ -55,18 +55,12 @@ export const defaults: SovereignConfig = {
         allowedRoots: ['~/workspaces'],
         configFile: '~/.config/devin/executor.json',
         mcp: true,
-        // The provider's rate limit counts use over a window; six at once tripped it (2026-11-08).
+        // The provider's rate limit counts use over a window: about an hour at 4-6 runs tripped it (2026-11-08).
         maxConcurrent: 4
       }
     },
+    defaultHarness: 'claude',
     endpoints: {}
-  },
-  summary: {
-    enabled: false,
-    baseUrl: 'http://localhost:8080',
-    model: 'default',
-    debounceMs: 5000,
-    maxSummaryWords: 200
   },
   ad4m: {
     host: '',
@@ -197,5 +191,6 @@ export const defaults: SovereignConfig = {
   },
   graphcoder: {
     enabled: false
-  }
+  },
+  deviceOverrides: {}
 }

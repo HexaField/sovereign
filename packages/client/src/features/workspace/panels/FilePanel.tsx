@@ -13,7 +13,8 @@ import { Component, Show, For, createSignal, createEffect, createMemo, on, onCle
 import { fileViewUrl, HTML_SANDBOX } from '../../../lib/file-view.js'
 import { renderMermaidIn } from '../../../lib/mermaid.js'
 import { currentTheme } from '../../theme/store.js'
-import { marked } from 'marked'
+import { processMarkdown } from '../../../lib/markdown.js'
+import { formatBytes as sharedFormatBytes } from '../../../lib/format.js'
 import {
   lastOpenFilePath,
   setLastOpenFilePath,
@@ -76,9 +77,7 @@ function isMobile(): boolean {
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return sharedFormatBytes(bytes, { maxUnit: 'MB' })
 }
 
 function getLanguage(ext: string): string {
@@ -605,7 +604,7 @@ const FilePanel: Component = () => {
 
       const ext = getExt(filePath)
       if (ext === 'md') {
-        setRenderedHtml(marked.parse(data.content, { async: false }) as string)
+        setRenderedHtml(processMarkdown(data.content))
       }
     } catch (e: any) {
       setError(e.message)
@@ -631,7 +630,7 @@ const FilePanel: Component = () => {
       setDirty(false)
       setEditorContent(content)
       if (getExt(fp) === 'md') {
-        setRenderedHtml(marked.parse(content, { async: false }) as string)
+        setRenderedHtml(processMarkdown(content))
       }
     } catch (e: any) {
       setError(e.message)
@@ -645,7 +644,7 @@ const FilePanel: Component = () => {
       const content = monacoEditor.getValue()
       setEditorContent(content)
       if (getExt(activeFilePath() ?? '') === 'md') {
-        setRenderedHtml(marked.parse(content, { async: false }) as string)
+        setRenderedHtml(processMarkdown(content))
       }
     }
     setMode(newMode)

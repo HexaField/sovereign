@@ -1,4 +1,5 @@
-import { renderMarkdown } from '../../lib/markdown.js'
+import { sanitizeHtml } from '../../lib/markdown.js'
+export { sanitizeHtml, processMarkdown } from '../../lib/markdown.js'
 
 export interface MarkdownContentProps {
   html: string
@@ -22,27 +23,6 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   } catch {
     return false
   }
-}
-
-/** Sanitize HTML to prevent XSS attacks */
-export function sanitizeHtml(html: string): string {
-  if (!html) return ''
-  let safe = html
-  // Strip script tags
-  safe = safe.replace(/<script[\s\S]*?<\/script>/gi, '')
-  // Strip event handler attributes
-  safe = safe.replace(/\bon\w+\s*=\s*["'][^"']*["']/gi, '')
-  safe = safe.replace(/\bon\w+\s*=\s*[^\s>]+/gi, '')
-  // Strip javascript: URLs in href/src
-  safe = safe.replace(/(href|src)\s*=\s*["']\s*javascript:[^"']*["']/gi, '$1=""')
-  return safe
-}
-
-/** Process raw markdown text into sanitized HTML */
-export function processMarkdown(text: string): string {
-  if (!text) return ''
-  const raw = renderMarkdown(text)
-  return sanitizeHtml(raw)
 }
 
 export function MarkdownContent(props: MarkdownContentProps) {

@@ -21,17 +21,15 @@ import {
 export const [turns, setTurns] = createSignal<ParsedTurn[]>([])
 export const [agentStatus, setAgentStatus] = createSignal<AgentStatus>('idle')
 export const [compacting, setCompacting] = createSignal(false)
-export const [agentWorkingStartTime, setAgentWorkingStartTime] = createSignal<number | null>(null)
-export const [agentDurationText, setAgentDurationText] = createSignal('')
 export const [isRetryCountdownActive, setRetryActive] = createSignal(false)
 export const [retryCountdownSeconds, setRetrySeconds] = createSignal(0)
 export const [inputValue, _setInputValue] = createSignal('')
 export const [hasMoreHistory, setHasMoreHistory] = createSignal(false)
 export const [loadingMore, setLoadingMore] = createSignal(false)
 /** Cursor for the next page of history — timestamp of the oldest loaded turn. */
-export const [oldestCursor, setOldestCursor] = createSignal<number | undefined>(undefined)
+const [oldestCursor, setOldestCursor] = createSignal<number | undefined>(undefined)
 /** Track whether we've exhausted live history and should fetch from archives. */
-export const [liveHistoryExhausted, setLiveHistoryExhausted] = createSignal(false)
+const [liveHistoryExhausted, setLiveHistoryExhausted] = createSignal(false)
 
 // Live streaming state — completely separate from turns[] (history)
 export const [streamingText, setStreamingText] = createSignal('')
@@ -125,33 +123,6 @@ function loadDraft(threadKey: string): void {
     .catch(() => {
       /* ignore, keep localStorage value */
     })
-}
-
-let durationTimer: ReturnType<typeof setInterval> | null = null
-
-function startDurationTimer(): void {
-  stopDurationTimer()
-  setAgentWorkingStartTime(Date.now())
-  updateDurationText()
-  durationTimer = setInterval(updateDurationText, 1000)
-}
-
-function stopDurationTimer(): void {
-  if (durationTimer) {
-    clearInterval(durationTimer)
-    durationTimer = null
-  }
-  setAgentWorkingStartTime(null)
-  setAgentDurationText('')
-}
-
-function updateDurationText(): void {
-  const start = agentWorkingStartTime()
-  if (!start) return
-  const elapsed = Math.floor((Date.now() - start) / 1000)
-  const mins = Math.floor(elapsed / 60)
-  const secs = elapsed % 60
-  setAgentDurationText(`${mins}:${secs.toString().padStart(2, '0')}`)
 }
 
 let retryTimer: ReturnType<typeof setInterval> | null = null
@@ -340,7 +311,6 @@ function resetState(): void {
   setAgentStatus('idle')
   setCompacting(false)
   clearRetryCountdown()
-  stopDurationTimer()
   suppressLifecycleUntil = 0
   setHasMoreHistory(false)
   setLoadingMore(false)
@@ -640,14 +610,12 @@ function connectSSE(threadKey: string): void {
     if (Date.now() < suppressLifecycleUntil && data.status !== 'idle') return
     setAgentStatus(data.status)
     if (data.status === 'working' || data.status === 'thinking') {
-      if (!agentWorkingStartTime()) startDurationTimer()
       startSlotsPolling()
       // Spin the favicon while the agent runs (visible in any tab).
       if (typeof document !== 'undefined') {
         void showFaviconSpinner()
       }
     } else {
-      stopDurationTimer()
       stopSlotsPolling()
       if (data.status === 'idle') {
         // Stop the spinner — the turn handler fires next and will show the
@@ -856,7 +824,6 @@ export function initChatStore(_threadKey: Accessor<string>, wsStore?: WsStore): 
       questionsTeardown = null
       if (key) {
         connectSSE(key)
-        ws?.send({ type: 'chat.session.switch', threadKey: key } as any)
         if (ws) questionsTeardown = initQuestionsStore(key, ws)
       } else {
         disconnectSSE()

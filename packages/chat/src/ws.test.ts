@@ -34,7 +34,6 @@ function createMockChatModule(): ChatModule {
     handleAbort: vi.fn(async () => {}),
     handleHistory: vi.fn(async () => {}),
     handleFullHistory: vi.fn(async () => {}),
-    handleSessionSwitch: vi.fn(async () => {}),
     handleSessionCreate: vi.fn(async () => ({ threadId: 't1', sessionKey: 's1' })),
     getSessionKeyForThread: vi.fn(() => undefined),
     getThreadKeyForSession: vi.fn(() => undefined),
@@ -74,7 +73,6 @@ describe('Chat WS Channel', () => {
           'chat.abort',
           'chat.history',
           'chat.history.full',
-          'chat.session.switch',
           'chat.session.create'
         ]),
         serverMessages: expect.arrayContaining([
@@ -106,12 +104,6 @@ describe('Chat WS Channel', () => {
     const opts = wsHandler._channels.get('chat')!
     opts.onMessage!('chat.history', { type: 'chat.history', threadKey: 'tk1' }, 'device-1')
     expect(chatModule.handleHistory).toHaveBeenCalledWith('tk1', 'device-1')
-  })
-
-  it('MUST handle chat.session.switch messages from clients', () => {
-    const opts = wsHandler._channels.get('chat')!
-    opts.onMessage!('chat.session.switch', { type: 'chat.session.switch', threadKey: 'tk1' }, 'device-1')
-    expect(chatModule.handleSessionSwitch).toHaveBeenCalledWith('tk1')
   })
 
   it('MUST handle chat.session.create messages from clients', () => {

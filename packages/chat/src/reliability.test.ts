@@ -35,7 +35,6 @@ function createMockChatModule(): ChatModule {
     handleAbort: vi.fn(async () => {}),
     handleHistory: vi.fn(async () => {}),
     handleFullHistory: vi.fn(async () => {}),
-    handleSessionSwitch: vi.fn(async () => {}),
     handleSessionCreate: vi.fn(async () => ({ threadId: 't1', sessionKey: 's1' })),
     getSessionKeyForThread: vi.fn(() => undefined),
     getThreadKeyForSession: vi.fn(() => undefined),

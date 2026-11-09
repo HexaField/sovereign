@@ -5,7 +5,7 @@ test.describe('Workspace — Planning Panel', () => {
 
     await page.goto('/')
     await page.waitForLoadState('networkidle')
-    await page.keyboard.press('Meta+2')
+
     await page.waitForTimeout(500)
     // Click the Planning sidebar tab
     await page.getByTitle('Planning').click()

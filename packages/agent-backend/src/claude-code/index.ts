@@ -1,7 +1,7 @@
 // Public surface of the Claude Code adapter.
 
 export { createClaudeCodeBackend, type ClaudeCodeBackend, type ClaudeCodeBackendDeps } from './claude-code.js'
-export { claudeCodeConfigFromStore, claudeCodeConfigGetter } from './config.js'
+export { claudeCodeConfigGetter } from './config.js'
 export {
   createSovereignMcpServer,
   SUBAGENT_SOVEREIGN_TOOLS,
@@ -27,3 +27,4 @@ export { encodeCwdToProjectDir, defaultAgentDir, sessionJsonlPath, projectsDirFo
 export type { ClaudeCodeConfig, ClaudeSessionState } from './types.js'
 export { createAskUserQuestionStore } from './ask-user-question-store.js'
 export type { AskUserQuestionStore } from './ask-user-question-store.js'
+export { parseCozempicOutput, parseSizeToChars, type ParsedCozempicMetric } from './cozempic-parser.js'

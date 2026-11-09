@@ -4,13 +4,6 @@ import { toggleChatExpanded, toggleSidebar } from '../features/workspace/store.j
 import { setQuickSwitchOpen, quickSwitchOpen } from '../features/threads/QuickSwitchModal.js'
 import { setQuickOpenOpen, quickOpenOpen } from '../features/workspace/FileQuickOpen.js'
 
-/**
- * Cmd+1 toggles between workspace and agent modes.
- * No additional view shortcuts needed — agent tabs have their own
- * tab bar and don't require numbered shortcuts.
- */
-export const VIEW_SHORTCUTS: Record<string, string> = {}
-
 export function isMacPlatform(
   nav: { platform?: string; userAgent?: string } | undefined = globalThis.navigator
 ): boolean {
@@ -67,12 +60,6 @@ export function handleShortcut(e: KeyboardEvent): boolean {
     e.preventDefault()
     setQuickOpenOpen(false)
     setQuickSwitchOpen(!quickSwitchOpen())
-    return true
-  }
-
-  // Cmd+Shift+W — workspace picker (placeholder)
-  if (e.shiftKey && (e.key === 'W' || e.key === 'w')) {
-    e.preventDefault()
     return true
   }
 

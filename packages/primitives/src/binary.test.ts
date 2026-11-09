@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { encodeBinaryFrame, decodeBinaryFrame } from './binary.js'
+import { encodeBinaryFrame } from './binary.js'
 
 describe('Binary Frames', () => {
   it('encodes channel ID as 1-byte prefix', () => {
@@ -8,29 +8,20 @@ describe('Binary Frames', () => {
     expect(frame.length).toBe(6)
   })
 
-  it('decodes channel ID from first byte', () => {
-    const frame = encodeBinaryFrame(7, Buffer.from('data'))
-    const { channelId } = decodeBinaryFrame(frame)
-    expect(channelId).toBe(7)
-  })
-
-  it('preserves payload through encode/decode round-trip', () => {
+  it('preserves payload after the prefix byte', () => {
     const payload = Buffer.from([1, 2, 3, 4, 5])
     const frame = encodeBinaryFrame(1, payload)
-    const decoded = decodeBinaryFrame(frame)
-    expect(Buffer.compare(decoded.payload, payload)).toBe(0)
+    expect(Buffer.compare(frame.subarray(1), payload)).toBe(0)
   })
 
   it('handles empty payload', () => {
     const frame = encodeBinaryFrame(1, Buffer.alloc(0))
-    const decoded = decodeBinaryFrame(frame)
-    expect(decoded.payload.length).toBe(0)
-    expect(decoded.channelId).toBe(1)
+    expect(frame.length).toBe(1)
+    expect(frame[0]).toBe(1)
   })
 
   it('handles max channel ID (255)', () => {
     const frame = encodeBinaryFrame(255, Buffer.from('x'))
-    const decoded = decodeBinaryFrame(frame)
-    expect(decoded.channelId).toBe(255)
+    expect(frame[0]).toBe(255)
   })
 })

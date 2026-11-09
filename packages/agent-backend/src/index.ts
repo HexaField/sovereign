@@ -28,7 +28,6 @@ export type {
   AgentBackend,
   AgentBackendKind,
   AgentBackendEvents,
-  BackendCapabilities,
   BackendConnectionStatus,
   CreateSessionOptions,
   ContextBudget,
@@ -43,7 +42,6 @@ export type {
 // Claude Code adapter
 export {
   createClaudeCodeBackend,
-  claudeCodeConfigFromStore,
   claudeCodeConfigGetter,
   createSovereignMcpServer,
   createPersonalityCompiler,
@@ -56,11 +54,20 @@ export {
   type DecisionMcpDeps,
   type DecisionOpenInput,
   usageSinceFromFile,
+  parseCozempicOutput,
+  type ParsedCozempicMetric,
   type PersonalityCompiler,
   type PersonalityCompilerOptions,
   type PersonalityManifest,
   type AskUserQuestionStore
 } from './claude-code/index.js'
+
+// ACP harness thread backend (devin and future ACP adapters) + the shared
+// harness spawn machinery the server wires the threads routes' cwd check to.
+export { createAcpThreadBackend } from './harness/thread.js'
+export type { AcpThreadBackendOptions } from './harness/thread.js'
+export { createHarnessSlots, harnessCwdError, HARNESS_ADAPTERS } from './harness/spawn.js'
+export type { HarnessSlots } from './harness/spawn.js'
 
 // Local LLM adapter
 export {
@@ -70,9 +77,6 @@ export {
   createInferenceClient
 } from './local-llm/index.js'
 export type { LocalLlmBackend, LocalLlmConfig, InferenceClient, InferenceClientConfig } from './local-llm/index.js'
-
-// History log
-export { readHistoryLog } from './history-log.js'
 
 // Metrics
 export { createMetricsAccumulator } from './metrics.js'

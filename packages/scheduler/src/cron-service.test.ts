@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createEventBus } from '@sovereign/core'
-import type { AgentBackend, BackendCapabilities, BackendRouter } from '@sovereign/core'
+import type { AgentBackend, BackendRouter } from '@sovereign/core'
 import { createScheduler } from './scheduler.js'
 import { createCronService, toStoredPatch } from './cron-service.js'
 import type { Job } from './types.js'
@@ -17,16 +17,6 @@ function stubRouter(backend: AgentBackend): BackendRouter {
 
 function makeStubBackend(sends: Array<{ sessionKey: string; text: string }>): AgentBackend {
   const emitter = createBackendEmitter('claude-code')
-  const caps: BackendCapabilities = {
-    subagents: 'native',
-    cron: 'sovereign-managed',
-    steering: false,
-    followUp: false,
-    compaction: 'automatic-only',
-    toolStreaming: true,
-    deviceIdentity: false,
-    multiProvider: false
-  }
   return {
     kind: 'claude-code',
     connect: async () => {},
@@ -36,13 +26,11 @@ function makeStubBackend(sends: Array<{ sessionKey: string; text: string }>): Ag
       sends.push({ sessionKey, text })
     },
     abort: async () => {},
-    switchSession: async () => {},
     createSession: async () => 't1',
     getHistory: async () => ({ turns: [], hasMore: false }),
     getFullHistory: async () => [],
     on: emitter.on,
     off: emitter.off,
-    capabilities: () => caps,
     listSessions: async () => [],
     listSubagents: async () => [],
     getSessionMeta: async () => null,

@@ -20,8 +20,8 @@ import type { IssueTracker } from '@sovereign/issues'
 import type { MeetingsService } from '@sovereign/meetings'
 import type { Notifications } from '@sovereign/notifications'
 import type { BrowserService } from '@sovereign/browser'
-import type { AgentBackend, AgentBackendKind, EventBus } from '@sovereign/core'
-import { unwrapThreadId } from '@sovereign/core'
+import type { EventBus } from '@sovereign/core'
+import { harnessNameForBackendKind, threadBackendKindFor, unwrapThreadId } from '@sovereign/core'
 import type { ThreadManager } from '@sovereign/threads'
 import { sessionKeyToThreadKey } from './wiring.js'
 import type { HarnessProfile } from '@sovereign/config'
@@ -31,6 +31,7 @@ import type { HarnessRunner } from './harness/runner.js'
 /** Global defaults for subagent routing. Thread-level config takes priority
  *  over these; these take priority over the model's explicit request. */
 export interface SubagentDefaults {
+  /** @deprecated Legacy backend kind; still read and mapped to a profile name. */
   backend?: string
   model?: string
   /** Wall-clock limit per subagent; unset: the backend's default. */
@@ -190,10 +191,31 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
       list: listAgents,
       async spawn(parentKey, opts) {
         const defaults = input.subagentDefaults?.()
-        const harness = opts.harness ?? defaults?.harness ?? 'claude'
-        const profile = input.harnesses?.profiles()[harness]
+        const profiles = input.harnesses?.profiles() ?? {}
+        const threadKey = sessionKeyToThreadKey(parentKey)
+        const thread = threadKey ? input.threadManager?.get(threadKey) : undefined
+
+        // The harness profile is the one selector. Priority (NON-NEGOTIABLE —
+        // thread config is authoritative):
+        //   1. The thread's `subagentHarness` (the legacy `subagentBackend`
+        //      kind reads as the profile whose adapter matches)
+        //   2. The call's `harness` arg (it beats the global default: the
+        //      default must not stop an agent from choosing a harness)
+        //   3. `subagentDefaults.harness` (the legacy `subagentDefaults.backend`
+        //      maps the same way)
+        //   4. 'claude'
+        const harness =
+          thread?.subagentHarness ??
+          harnessNameForBackendKind(thread?.subagentBackend, profiles) ??
+          opts.harness ??
+          defaults?.harness ??
+          harnessNameForBackendKind(defaults?.backend, profiles) ??
+          'claude'
+        const profile = profiles[harness]
+        // 'claude' always resolves, profile configured or not — it is the
+        // built-in subagent (a profile may still tune its model).
         if (!profile && harness !== 'claude') {
-          const names = Object.keys(input.harnesses?.profiles() ?? {})
+          const names = Object.keys(profiles)
           throw new Error(`agents_spawn: unknown harness ${harness} (configured: ${names.join(', ') || 'claude'})`)
         }
         // One limit across every harness: Claude children and harness runs alike.
@@ -203,8 +225,11 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
             `agents_spawn: ${running} subagents already run for this thread (max ${MAX_SUBAGENTS_PER_PARENT}); wait for one to finish`
           )
         }
-        // Other harnesses run their own models: the thread's and the global Claude routing do not apply.
-        if (profile && profile.adapter !== 'claude') {
+        const kind = threadBackendKindFor(profile) ?? (harness === 'claude' ? 'claude-code' : null)
+        // An ACP-capable adapter (devin) still spawns one-shot subagent runs
+        // through the harness runner — 'acp' is the *thread* kind it maps to.
+        if (!kind || kind === 'acp') {
+          // Other harnesses run their own models: the thread's and the global Claude routing do not apply.
           if (!input.harnesses) throw new Error(`agents_spawn: harness ${harness} needs the harness runner`)
           const sessionKey = await input.harnesses.runner.spawn(parentKey, {
             harness,
@@ -216,23 +241,8 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
           })
           return { sessionKey }
         }
-        // Resolve the parent thread's subagent routing config (if any).
-        const threadKey = sessionKeyToThreadKey(parentKey)
-        const thread = threadKey ? input.threadManager?.get(threadKey) : undefined
-
-        // Priority chain (NON-NEGOTIABLE — thread config is authoritative):
-        //   1. Thread-level subagentBackend (highest — per-thread override)
-        //   2. Global subagentDefaults.backend (system-wide policy)
-        //   3. Parent session's own backend (fallback)
-        let backend: AgentBackend
-        const effectiveBackend = thread?.subagentBackend ?? defaults?.backend
-        if (effectiveBackend) {
-          const target = routing.forKind(effectiveBackend as AgentBackendKind)
-          if (!target) throw new Error(`agents_spawn: backend "${effectiveBackend}" not enabled`)
-          backend = target
-        } else {
-          backend = routing.forSession(parentKey)
-        }
+        const backend = routing.forKind(kind)
+        if (!backend) throw new Error(`agents_spawn: backend "${kind}" not enabled`)
         if (!backend.spawnSubagent) throw new Error('agents_spawn: backend does not support subagent spawn')
 
         // Same priority for model: thread > global > the call's > the profile's > the parent's model.
@@ -241,6 +251,7 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
           task: opts.task,
           cwd: opts.cwd,
           label: opts.label,
+          harness,
           ...(effectiveModel ? { model: { provider: '', model: effectiveModel } } : {}),
           ...(defaults?.timeoutMinutes ? { timeoutMs: defaults.timeoutMinutes * 60_000 } : {})
         })

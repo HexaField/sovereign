@@ -1,5 +1,6 @@
 // Meetings store — §8.9
 import { createSignal } from 'solid-js'
+import { formatDuration as sharedFormatDuration } from '../../lib/format.js'
 
 export interface TranscriptSegment {
   speaker: string
@@ -123,11 +124,7 @@ export function renameSpeaker(meetingId: string, oldName: string, newName: strin
 }
 
 export function formatDuration(ms: number): string {
-  const totalMin = Math.floor(ms / 60000)
-  const h = Math.floor(totalMin / 60)
-  const min = totalMin % 60
-  if (h > 0) return `${h}h ${min}m`
-  return `${min}m`
+  return sharedFormatDuration(ms, 'hm')
 }
 
 export function pendingCount(): number {

@@ -502,7 +502,7 @@ export function createSovereignMcpServer(
     tool(
       'agents_spawn',
       'Delegate a task to a subagent. The subagent runs as its own session in `cwd` (a repo or worktree), with SUBAGENT.md and the repo AGENTS.md as its context, and codegraph, semble, code-edit, browser and the built-in file tools. It never commits, spawns subagents or does destructive actions. The call returns at once with the subagent session key. When the subagent ends, its final report arrives in this thread as one message ([Subagent done: …] or [Subagent failed: …]); end your turn and wait for it. Put every fact the subagent needs in `task`: it does not see this conversation. Max 4 running per thread; time limit 4 h unless config `agentBackend.subagentDefaults.timeoutMinutes` sets another.\n\n' +
-        "`harness` picks a profile from config `agentBackend.harnesses` (default `agentBackend.subagentDefaults.harness`, else claude): a Claude Code session, or another CLI agent (Devin, Codex, OpenCode, Pi) run by Sovereign. A non-claude run needs a `cwd` under its profile's allowedRoots; ~/.sovereign (private notes and data) is refused unless the profile's endpoint is local. It gets the MCP tools only where its line says MCP yes: otherwise put every fact in `task`." +
+        "`harness` picks a profile from config `agentBackend.harnesses`. A thread's own subagent harness setting overrides it; without one, `harness` applies, else `agentBackend.subagentDefaults.harness`, else claude: a claude-adapter profile runs a Claude Code session, a local-llm one the local backend, and any other a CLI agent (Devin, Codex, OpenCode, Pi) run by Sovereign. A non-claude run needs a `cwd` under its profile's allowedRoots; ~/.sovereign (private notes and data) is refused unless the profile's endpoint is local. It gets the MCP tools only where its line says MCP yes: otherwise put every fact in `task`." +
         ((deps.agents.harnesses?.() ?? []).length
           ? `\n\nHarness profiles (\`harness\`):\n${deps.agents.harnesses!()
               .map((l) => `- ${l}`)
@@ -517,7 +517,12 @@ export function createSovereignMcpServer(
             'Absolute working directory for the subagent. Default ~/workspaces. Required for a non-claude harness.'
           ),
         label: z.string().optional().describe('Short name shown in the UI and in the result message.'),
-        harness: z.string().optional().describe('A harness profile name (listed above). Default claude.'),
+        harness: z
+          .string()
+          .optional()
+          .describe(
+            'A harness profile name (listed above). A thread subagent harness setting overrides it; default the global default.'
+          ),
         model: z
           .string()
           .optional()

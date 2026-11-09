@@ -16,7 +16,7 @@ Object.defineProperty(globalThis, 'localStorage', {
   writable: true
 })
 
-import { handleShortcut, isMacPlatform, isQuickOpenKey, VIEW_SHORTCUTS } from './useKeyboardShortcuts.js'
+import { handleShortcut, isMacPlatform, isQuickOpenKey } from './useKeyboardShortcuts.js'
 import { quickSwitchOpen, setQuickSwitchOpen } from '../features/threads/QuickSwitchModal.js'
 import { quickOpenOpen, setQuickOpenOpen } from '../features/workspace/FileQuickOpen.js'
 import { activeView, _setActiveView } from '../features/nav/store.js'
@@ -73,12 +73,6 @@ describe('§8 Keyboard Shortcuts', () => {
     expect(sidebarCollapsed()).toBe(false)
   })
 
-  it('Cmd+Shift+W handles workspace picker placeholder', () => {
-    const e = makeKeyEvent('W', true, true)
-    expect(handleShortcut(e)).toBe(true)
-    expect(e.defaultPrevented).toBe(true)
-  })
-
   it('Cmd+P toggles file quick-open and stops the print dialog', () => {
     setQuickOpenOpen(false)
     const cmd = makeKeyEvent('p')
@@ -120,9 +114,5 @@ describe('§8 Keyboard Shortcuts', () => {
   it('ignores events without metaKey', () => {
     const e = makeKeyEvent('1', false)
     expect(handleShortcut(e)).toBe(false)
-  })
-
-  it('VIEW_SHORTCUTS map has no entries (mode toggle replaces numbered shortcuts)', () => {
-    expect(Object.keys(VIEW_SHORTCUTS)).toEqual([])
   })
 })

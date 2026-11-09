@@ -1,0 +1,469 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { collectContext, createContextMetricsStore } from './collect.js'
+import { buildReview } from './review.js'
+import { buildReport } from './report.js'
+import { renderReviewMarkdown } from './markdown.js'
+import { createContextMetricsWorker } from './worker.js'
+
+const HOUR = 3_600_000
+const DAY = 86_400_000
+const iso = (ms: number) => new Date(ms).toISOString()
+
+let root: string
+let dataDir: string
+let projectsDir: string
+const UNTIL = Date.parse('2026-11-09T12:00:00Z')
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-metrics-'))
+  dataDir = path.join(root, 'data')
+  projectsDir = path.join(root, 'projects')
+  fs.mkdirSync(path.join(dataDir, 'agent-backend', 'claude-code-state'), { recursive: true })
+  fs.mkdirSync(path.join(dataDir, 'logs'), { recursive: true })
+  fs.mkdirSync(projectsDir, { recursive: true })
+})
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+// ── Fixture writers ───────────────────────────────────────────────────
+
+function writeTranscript(id: string, events: object[], proj = '-proj') {
+  const dir = path.join(projectsDir, proj)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, `${id}.jsonl`), events.map((e) => JSON.stringify(e)).join('\n'))
+}
+
+function usage(t: number, u: { input?: number; read?: number; write?: number; output?: number }, msgId = 'm1') {
+  return {
+    timestamp: iso(t),
+    message: {
+      id: msgId,
+      role: 'assistant',
+      content: [{ type: 'text', text: 'ok' }],
+      usage: {
+        input_tokens: u.input ?? 0,
+        cache_read_input_tokens: u.read ?? 0,
+        cache_creation_input_tokens: u.write ?? 0,
+        output_tokens: u.output ?? 0
+      }
+    }
+  }
+}
+
+function toolUse(t: number, id: string, name: string, command?: string, msgId = 't1') {
+  return {
+    timestamp: iso(t),
+    message: {
+      id: msgId,
+      role: 'assistant',
+      content: [{ type: 'tool_use', id, name, input: command ? { command } : {} }]
+    }
+  }
+}
+
+function toolResult(t: number, toolUseId: string, chars: number) {
+  return {
+    timestamp: iso(t),
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'x'.repeat(chars) }] }
+  }
+}
+
+function compactBoundary(t: number, preTokens: number) {
+  return { timestamp: iso(t), subtype: 'compact_boundary', compactMetadata: { preTokens } }
+}
+
+function writeState(sessionKey: string, data: object) {
+  const file = path.join(dataDir, 'agent-backend', 'claude-code-state', `${encodeURIComponent(sessionKey)}.json`)
+  fs.writeFileSync(file, JSON.stringify({ version: 1, data }))
+}
+
+function writeLog(lines: string[]) {
+  fs.writeFileSync(path.join(dataDir, 'logs', 'sovereign.stdout.log'), lines.join('\n'))
+}
+
+function writeThreads(threads: object[]) {
+  fs.writeFileSync(path.join(dataDir, 'threads.json'), JSON.stringify({ version: 2, threads }))
+}
+
+function writeHarnessRun(key: string, record: object) {
+  const dir = path.join(dataDir, 'agent-backend', 'harness', key)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify(record))
+}
+
+const collect = () => collectContext({ dataDir, projectsDir })
+
+// ── Transcript replay ─────────────────────────────────────────────────
+
+describe('buildReview', () => {
+  it('puts prompt tokens into the right bands per kind', () => {
+    writeState('thread-1', { backendSessionId: 'sess-thread', label: 'Main' })
+    writeState('sub-1', { backendSessionId: 'sess-sub', label: 'worker', parentSessionKey: 'thread-1' })
+    writeTranscript('sess-thread', [
+      usage(UNTIL - 1000, { read: 90_000, write: 5_000, input: 100 }, 'a1'),
+      usage(UNTIL - 900, { read: 150_000, write: 0, input: 0 }, 'a2'),
+      usage(UNTIL - 800, { read: 300_000, write: 0, input: 0 }, 'a3')
+    ])
+    writeTranscript('sess-sub', [usage(UNTIL - 700, { read: 450_000, write: 0, input: 0 }, 'b1')])
+
+    const r = buildReview(collect(), { days: 1, until: UNTIL })
+    const thread = r.byKind.get('thread')!
+    const sub = r.byKind.get('subagent')!
+    expect(thread.calls).toBe(3)
+    expect(thread.bands).toEqual([95_100, 150_000, 300_000, 0])
+    expect(sub.bands).toEqual([0, 0, 0, 450_000])
+    expect(thread.sessions).toBe(1)
+    expect(sub.sessions).toBe(1)
+  })
+
+  it('marks sessions with no state file unknown', () => {
+    writeTranscript('sess-orphan', [usage(UNTIL - 500, { read: 10_000 }, 'o1')])
+    const r = buildReview(collect(), { days: 1, until: UNTIL })
+    expect(r.byKind.get('unknown')!.calls).toBe(1)
+  })
+
+  it('flags cold rewrites split by idle vs not', () => {
+    writeTranscript('sess-cold', [
+      // Previous call 2h before → cache TTL expired → idle cold rewrite.
+      usage(UNTIL - 2 * HOUR - 1000, { read: 5_000, write: 1_000 }, 'c0'),
+      usage(UNTIL - 1000, { read: 2_000, write: 80_000 }, 'c1'),
+      // 5 min later → not idle.
+      usage(UNTIL - 500, { read: 3_000, write: 70_000 }, 'c2'),
+      // Warm call: reads 90% of prompt → not cold.
+      usage(UNTIL - 400, { read: 90_000, write: 10_000 }, 'c3')
+    ])
+    const r = buildReview(collect(), { days: 1, until: UNTIL })
+    expect(r.cold.idle).toEqual({ n: 1, tok: 80_000 })
+    expect(r.cold.other).toEqual({ n: 1, tok: 70_000 })
+    expect(r.coldBySession.get('sess-col')).toBe(150_000)
+  })
+
+  it('counts SDK compactions per kind with preTokens', () => {
+    writeState('thread-1', { backendSessionId: 'sess-c', label: 'Main' })
+    writeTranscript('sess-c', [
+      usage(UNTIL - 2000, { read: 10_000 }, 'p0'),
+      compactBoundary(UNTIL - 1500, 188_000),
+      usage(UNTIL - 1000, { read: 20_000 }, 'p1')
+    ])
+    const r = buildReview(collect(), { days: 1, until: UNTIL })
+    expect(r.byKind.get('thread')!.compactions).toEqual([188_000])
+    expect(r.sessionStats[0].compactions).toEqual([{ t: UNTIL - 1500, preTokens: 188_000 }])
+  })
+
+  it('dedupes usage by message id and tool_use by block id', () => {
+    writeTranscript('sess-dup', [
+      usage(UNTIL - 1000, { read: 10_000 }, 'same'),
+      usage(UNTIL - 999, { read: 10_000 }, 'same'),
+      toolUse(UNTIL - 800, 'tu1', 'Bash', 'ls -la'),
+      toolUse(UNTIL - 799, 'tu1', 'Bash', 'ls -la')
+    ])
+    const r = buildReview(collect(), { days: 1, until: UNTIL })
+    expect(r.usage.calls).toBe(1)
+    expect(r.toolCalls).toBe(1)
+  })
+
+  it('joins tool results to the tool_use the model made', () => {
+    writeState('sub-1', { backendSessionId: 'sess-tr', parentSessionKey: 'p', label: 'w' })
+    writeTranscript('sess-tr', [
+      toolUse(UNTIL - 900, 'tu1', 'Bash', 'cd /repo && pnpm test'),
+      toolResult(UNTIL - 800, 'tu1', 5000),
+      toolResult(UNTIL - 700, 'unknown-id', 100)
+    ])
+    const r = buildReview(collect(), { days: 1, until: UNTIL })
+    expect(r.seen.tools.get('subagent\tBash')).toEqual({ n: 1, chars: 5000 })
+    expect(r.seen.tools.get('subagent\t?')).toEqual({ n: 1, chars: 100 })
+    expect(r.seen.bash.get('pnpm test')).toEqual({ n: 1, chars: 5000 })
+  })
+
+  it('ignores transcript events before the window but keeps them for cold prev', () => {
+    writeTranscript('sess-old', [
+      usage(UNTIL - 2 * DAY, { read: 1_000, write: 60_000 }, 'old'),
+      usage(UNTIL - 1000, { read: 5_000, write: 80_000 }, 'new')
+    ])
+    const r = buildReview(collect(), { days: 1, until: UNTIL })
+    expect(r.usage.calls).toBe(1)
+    // prev is 2 days old → idle cold rewrite.
+    expect(r.cold.idle.n).toBe(1)
+  })
+})
+
+// ── Log metrics ───────────────────────────────────────────────────────
+
+describe('log metrics', () => {
+  it('reads auto-recycles, strategies (with table), tool filter and stubs', () => {
+    writeLog([
+      `[metrics] auto-recycle session=abcd1234 model=m pre=100000 post=40000 reclaimed=60000 superseded=300 bulk=200 images=1 at=${iso(UNTIL - 3000)}`,
+      `[metrics] auto-recycle session=abcd1234 model=m pre=100000 post=99000 reclaimed=1000 superseded=0 bulk=0 images=0 at=${iso(UNTIL - 2000)}`,
+      `[metrics] context-strategy session=abcd1234 model=m saved=10795chars (47.9%) removed=3601 replaced=0 dur=12ms strategies=compact-summary-collapse:10716474:3583;tool-use-result-strip:79257:18 at=${iso(UNTIL - 1500)}`,
+      `[metrics] tool session=abcd1234 model=m tool=Read in=100 out=9000 trimmed=3000 dur=5ms at=${iso(UNTIL - 1400)}`,
+      `[metrics] subagent-tool session=sub12345 model=m tool=Edit in=80 out=4000 trimmed=0 dur=5ms harness=claude at=${iso(UNTIL - 1300)}`,
+      `[metrics] tool session=old with no timestamp`,
+      `[metrics] compaction session=abcd1234 model=m pre=90000 post=30000 reclaimed=60000 at=${iso(UNTIL - 9 * DAY)}`
+    ])
+    const r = buildReview(collect(), { days: 1, until: UNTIL })
+    expect(r.recycles).toHaveLength(2)
+    expect(r.recycles[0].reclaimed).toBe(60_000)
+    expect(r.stubs).toEqual({ superseded: 300, bulk: 200, images: 1, runs: 2 })
+    expect(r.strategies).toHaveLength(1)
+    expect(r.strategies[0].savedPct).toBe(47.9)
+    expect(r.strategies[0].strategies).toEqual([
+      { name: 'compact-summary-collapse', charsSaved: 10_716_474, messagesAffected: 3583 },
+      { name: 'tool-use-result-strip', charsSaved: 79_257, messagesAffected: 18 }
+    ])
+    expect(r.filter).toEqual({ results: 2, out: 13_000, trimmed: 3000, hit: 1 })
+    expect(r.untimedMetrics).toBe(1)
+    // A `recycle`/`compaction` method line is not an auto-recycle — and this one is out of window anyway.
+    expect(r.recycles.every((x) => x.reclaimed !== 60_000 || x.session === 'abcd1234')).toBe(true)
+  })
+})
+
+// ── Markdown ──────────────────────────────────────────────────────────
+
+describe('renderReviewMarkdown', () => {
+  it('prints the same tables the script printed', () => {
+    writeState('thread-1', { backendSessionId: 'sess-md', label: 'Main' })
+    writeTranscript('sess-md', [usage(UNTIL - 1000, { read: 42_000, write: 8_000, output: 500 }, 'm1')])
+    writeLog([
+      `[metrics] auto-recycle session=abcd1234 model=m pre=100000 post=40000 reclaimed=60000 at=${iso(UNTIL - 3000)}`
+    ])
+    const md = renderReviewMarkdown(buildReview(collect(), { days: 1, until: UNTIL }))
+    expect(md).toContain('# Context review: 2026-11-08 to 2026-11-09')
+    expect(md).toContain('| Cache reads | 42,000 tokens |')
+    expect(md).toContain('| thread | 1 | 1 | 42,000 | 100.0% | 50,000 |')
+    expect(md).toContain('| Auto-recycles | 1 in 1 sessions |')
+    expect(md).toContain('| Median reclaimed | 60.0% of the context |')
+  })
+})
+
+// ── Incremental collect ───────────────────────────────────────────────
+
+describe('createContextMetricsStore', () => {
+  it('reuses the parsed transcript when (path, size, mtime) is unchanged', () => {
+    writeTranscript('sess-a', [usage(UNTIL - 1000, { read: 1000 }, 'a1')])
+    const store = createContextMetricsStore({ dataDir, projectsDir })
+    const first = store.collect().transcripts[0]
+    const second = store.collect().transcripts[0]
+    expect(second).toBe(first)
+  })
+
+  it('re-parses a transcript that grew and drops deleted ones', () => {
+    writeTranscript('sess-a', [usage(UNTIL - 1000, { read: 1000 }, 'a1')])
+    writeTranscript('sess-b', [usage(UNTIL - 1000, { read: 2000 }, 'b1')])
+    const store = createContextMetricsStore({ dataDir, projectsDir })
+    store.collect()
+    const file = path.join(projectsDir, '-proj', 'sess-a.jsonl')
+    fs.appendFileSync(file, '\n' + JSON.stringify(usage(UNTIL - 500, { read: 4000 }, 'a2')))
+    const next = store.collect()
+    const a = next.transcripts.find((t) => t.id === 'sess-a')!
+    expect(a.events.filter((e) => e.kind === 'usage')).toHaveLength(2)
+    expect(buildReview(next, { days: 1, until: UNTIL }).usage.read).toBe(7_000)
+    fs.rmSync(path.join(projectsDir, '-proj', 'sess-b.jsonl'))
+    expect(store.collect().transcripts).toHaveLength(1)
+  })
+})
+
+// ── Report ────────────────────────────────────────────────────────────
+
+describe('buildReport', () => {
+  it('fills the Context-tab sections', () => {
+    const threadId = 'aaaaaaaa-1111-4111-8111-111111111111'
+    writeThreads([{ id: threadId, label: 'Chat', membraneId: 'mem', contextWindow: 200_000, agentStatus: 'idle' }])
+    writeState(threadId, {
+      backendSessionId: 'sess-t',
+      label: 'Chat',
+      contextWindow: 200_000,
+      lastRecycleAt: UNTIL - 3500
+    })
+    writeState('sub-key', {
+      backendSessionId: 'sess-s',
+      label: 'worker',
+      parentSessionKey: threadId,
+      harness: 'claude',
+      run: { startedAt: UNTIL - 2 * HOUR, done: true }
+    })
+    writeTranscript('sess-t', [
+      usage(UNTIL - 2000, { read: 170_000, write: 10_000 }, 't1'),
+      usage(UNTIL - 1000, { read: 185_000, write: 10_000 }, 't2')
+    ])
+    writeTranscript('sess-s', [usage(UNTIL - 1500, { read: 40_000 }, 's1')])
+    writeLog([
+      `[metrics] auto-recycle session=aaaaaaaa model=m pre=190000 post=80000 reclaimed=110000 at=${iso(UNTIL - 3500)}`,
+      `[metrics] context-strategy session=aaaaaaaa model=m saved=5000chars (30.0%) removed=10 replaced=2 dur=9ms strategies=stale-reads:4000:8;image-stub:1000:2 at=${iso(UNTIL - 3400)}`
+    ])
+    writeHarnessRun('harness-1', {
+      sessionKey: 'harness-1',
+      parentKey: threadId,
+      label: 'devin run',
+      harness: 'devin',
+      model: 'swe-2-high',
+      status: 'completed',
+      startedAt: UNTIL - 3 * HOUR,
+      endedAt: UNTIL - 2 * HOUR
+    })
+
+    const r = buildReport(collect(), { days: 1, until: UNTIL })
+
+    // Threads now: the thread row gauges against its window, at 97.5%.
+    const row = r.threadsNow.find((t) => t.threadId === threadId)!
+    expect(row.contextTokens).toBe(195_000)
+    expect(row.contextWindow).toBe(200_000)
+    expect(row.callsToday).toBe(2)
+    expect(row.cacheReadsToday).toBe(355_000)
+    expect(row.lastRecycle).toEqual({ at: UNTIL - 3500, pre: 190_000, post: 80_000 })
+
+    // Headline.
+    expect(r.headline.callsToday).toBe(3)
+    expect(r.headline.cacheReads.today).toBe(395_000)
+    expect(r.headline.threadAvgPrompt.today).toBe(187_500)
+    expect(r.headline.subagentAvgPrompt.today).toBe(40_000)
+    expect(r.headline.cacheReads.sparkline).toHaveLength(7)
+
+    // Where tokens go.
+    expect(r.tokensByKind.map((k) => [k.kind, k.reads])).toEqual([
+      ['thread', 355_000],
+      ['subagent', 40_000]
+    ])
+    expect(r.tokensByMembrane).toEqual([{ membraneId: 'mem', reads: 395_000 }])
+    expect(r.topSessions[0].id).toBe('sess-t')
+
+    // Optimisations.
+    expect(r.optimisations.recycles.count).toBe(1)
+    expect(r.optimisations.recycles.tokensReclaimed).toBe(110_000)
+    expect(r.optimisations.cozempic.passes).toBe(1)
+    expect(r.optimisations.cozempic.strategies[0].name).toBe('stale-reads')
+
+    // Subagents by harness.
+    const claude = r.subagentsByHarness.find((h) => h.harness === 'claude')!
+    const devin = r.subagentsByHarness.find((h) => h.harness === 'devin')!
+    expect(claude.runs).toBe(1)
+    expect(claude.completed).toBe(1)
+    expect(claude.cacheReadsToday).toBe(40_000)
+    expect(devin.runs).toBe(1)
+    expect(devin.medianDurationMs).toBe(HOUR)
+
+    // Alerts: the thread is at 97.5% → one grouped hot-thread alert naming it.
+    const hot = r.alerts.find((a) => a.kind === 'hot-thread')!
+    expect(hot.count).toBe(1)
+    expect(hot.items[0].threadId).toBe(threadId)
+  })
+
+  it('flags a hidden session only when its transcript ran in the window', () => {
+    // Active parentless state file, not a thread → alert.
+    writeState('ghost-key', { backendSessionId: 'sess-ghost', label: 'ghost' })
+    writeTranscript('sess-ghost', [usage(UNTIL - 500, { read: 1000 }, 'g1')])
+    // A stale parentless state file with no transcript at all → silent.
+    writeState('stale-key', { backendSessionId: 'sess-stale', label: 'stale' })
+    // A state file whose transcript's only calls predate the window → silent.
+    writeState('old-key', { backendSessionId: 'sess-old', label: 'old' })
+    writeTranscript('sess-old', [usage(UNTIL - 2 * DAY, { read: 1000 }, 'o1')])
+    // An archived thread still counts as a thread → silent.
+    writeThreads([{ id: 'arch-1', archived: true }])
+    writeState('arch-1', { backendSessionId: 'sess-arch', label: 'arch' })
+    writeTranscript('sess-arch', [usage(UNTIL - 500, { read: 1000 }, 'a1')])
+    // A subagent (has a parent) is never hidden, even when it ran today.
+    writeState('sub-key', { backendSessionId: 'sess-sub', parentSessionKey: 'ghost-key' })
+    writeTranscript('sess-sub', [usage(UNTIL - 500, { read: 1000 }, 's1')])
+
+    const r = buildReport(collect(), { days: 1, until: UNTIL })
+    const hidden = r.alerts.filter((a) => a.kind === 'hidden-session')
+    expect(hidden).toHaveLength(1)
+    expect(hidden[0].count).toBe(1)
+    expect(hidden[0].items).toEqual([{ label: 'ghost', sessionId: 'ghost-key' }])
+  })
+
+  it('groups weak recycles into one alert naming the worst five', () => {
+    for (let i = 0; i < 6; i++) {
+      writeState(`key-${i}`, { backendSessionId: `sess-${i}`, label: `L${i}` })
+    }
+    writeLog(
+      Array.from(
+        { length: 6 },
+        (_, i) =>
+          `[metrics] auto-recycle session=key-${i} model=m pre=100000 post=${100_000 - (i + 1) * 100} reclaimed=${(i + 1) * 100} at=${iso(UNTIL - 1000)}`
+      )
+    )
+    const r = buildReport(collect(), { days: 1, until: UNTIL })
+    const weak = r.alerts.filter((a) => a.kind === 'weak-recycle')
+    expect(weak).toHaveLength(1)
+    expect(weak[0].message).toBe('6 recycles freed under 5% today')
+    expect(weak[0].count).toBe(6)
+    // The worst five, lowest freed share first.
+    expect(weak[0].items).toHaveLength(5)
+    expect(weak[0].items[0].label).toBe('L0 freed 0.1%')
+    expect(weak[0].items[0].sessionId).toBe('key-0')
+  })
+
+  it('flags a thrashing subagent and cold-write dominance', () => {
+    writeState('p', { backendSessionId: 'sess-p' })
+    writeState('sub', { backendSessionId: 'sess-th', parentSessionKey: 'p', label: 'thrasher' })
+    writeTranscript('sess-th', [
+      compactBoundary(UNTIL - 3000, 100_000),
+      compactBoundary(UNTIL - 2500, 90_000),
+      compactBoundary(UNTIL - 2000, 80_000),
+      usage(UNTIL - 1500, { write: 60_000, read: 0 }, 'x1'),
+      usage(UNTIL - 1000, { write: 60_000, read: 0 }, 'x2'),
+      usage(UNTIL - 500, { write: 60_000, read: 0 }, 'x3')
+    ])
+    const r = buildReport(collect(), { days: 1, until: UNTIL })
+    expect(r.alerts.some((a) => a.kind === 'thrashing-subagent')).toBe(true)
+    expect(r.alerts.some((a) => a.kind === 'cold-writes')).toBe(true)
+  })
+})
+
+// ── Report worker ────────────────────────────────────────────────────
+
+describe('createContextMetricsWorker', () => {
+  it('builds the report off the main thread and keeps the cache across calls', async () => {
+    writeState('thread-1', { backendSessionId: 'sess-w', label: 'W' })
+    writeTranscript('sess-w', [usage(UNTIL - 1000, { read: 5000 }, 'w1')])
+    const worker = createContextMetricsWorker({ dataDir, projectsDir })
+    try {
+      const r = await worker.report(1)
+      expect(r.window.days).toBe(1)
+      expect(r.cache.reads).toBe(5_000)
+      const again = await worker.report(7)
+      expect(again.window.days).toBe(7)
+    } finally {
+      await worker.close()
+    }
+  })
+
+  it('shares one in-flight collect between concurrent same-window calls', async () => {
+    const worker = createContextMetricsWorker({ dataDir, projectsDir })
+    try {
+      const a = worker.report(1)
+      const b = worker.report(1)
+      expect(a).toBe(b)
+      await a
+    } finally {
+      await worker.close()
+    }
+  })
+
+  it('rejects a failed request and spawns a fresh worker on the next', async () => {
+    const marker = path.join(root, 'failed-once')
+    const entry = path.join(root, 'flaky-worker.mjs')
+    fs.writeFileSync(
+      entry,
+      `import { parentPort, workerData } from 'node:worker_threads'\n` +
+        `import fs from 'node:fs'\n` +
+        `parentPort.on('message', (msg) => {\n` +
+        `  if (!fs.existsSync(workerData.marker)) { fs.writeFileSync(workerData.marker, '1'); process.exit(1) }\n` +
+        `  parentPort.postMessage({ id: msg.id, report: { ok: true } })\n` +
+        `})\n`
+    )
+    const worker = createContextMetricsWorker({ dataDir, projectsDir }, { entry, workerData: { marker } })
+    try {
+      await expect(worker.report(1)).rejects.toThrow()
+      // Next request runs on a fresh worker, which answers.
+      await expect(worker.report(1)).resolves.toEqual({ ok: true })
+    } finally {
+      await worker.close()
+    }
+  })
+})

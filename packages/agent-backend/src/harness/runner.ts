@@ -23,10 +23,9 @@
 // 6. The transcript stays in <dataDir>/agent-backend/harness/<runId>/; the
 //    brief and the per-run config dir are deleted.
 
-import { spawn as spawnChild, type ChildProcess } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import type { HarnessProfile, ModelEndpoint } from '@sovereign/config'
 import { formatSubagentResult, type AgentBackendEvents, type ParsedTurn } from '@sovereign/core'
@@ -38,223 +37,45 @@ import {
   SUBAGENT_TIMEOUT_MS
 } from '../claude-code/subagent-runner.js'
 import { createAcpTranscript, startAcpSession, type AcpEnd, type AcpSession, type AcpTranscript } from './acp.js'
-import { ENDPOINT_KEY_ENV, plainText, type HarnessAdapter, type HarnessCommand } from './adapter.js'
-import { codexAdapter } from './adapters/codex.js'
-import { devinAdapter } from './adapters/devin.js'
-import { opencodeAdapter } from './adapters/opencode.js'
-import { piAdapter } from './adapters/pi.js'
+import { plainText, type HarnessAdapter, type HarnessCommand } from './adapter.js'
 import type { McpServerSpec } from './mcp.js'
+import {
+  buildHarnessRules,
+  createHarnessSlots,
+  describeProfiles,
+  HARNESS_ADAPTERS,
+  killGroup,
+  KILL_GRACE_MS,
+  liveGroups,
+  prepareHarnessProcess,
+  spawnHarnessProcess,
+  type HarnessSlots
+} from './spawn.js'
 
-export const HARNESS_ADAPTERS: Record<string, HarnessAdapter> = {
-  devin: devinAdapter,
-  codex: codexAdapter,
-  opencode: opencodeAdapter,
-  pi: piAdapter
-}
-
-/** Never a harness cwd unless the run stays local: Sovereign's own data and notes. */
-export const PRIVATE_ROOTS = ['~/.sovereign']
-
-/** Credentials and logins, masked under bwrap (home-relative). */
-const CREDENTIAL_PATHS = [
-  '.ssh',
-  '.gnupg',
-  '.config/gh',
-  '.git-credentials',
-  '.netrc',
-  '.aws',
-  '.config/gcloud',
-  '.docker',
-  '.npmrc',
-  '.claude',
-  '.claude.json',
-  '.sovereign',
-  '.config/sovereign',
-  '.codex',
-  '.pi',
-  '.local/share/opencode',
-  '.config/opencode',
-  '.local/share/devin',
-  '.config/devin'
-]
-
-const PASSED_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'TZ']
-const PASSED_ENV_PREFIXES = ['XDG_']
+// The spawn machinery (cwd guard, env allowlist, bwrap, rules/brief files,
+// adapter registry, slots, process groups) lives in spawn.ts, shared with
+// the ACP thread backend. Re-exported here: this file is the harness layer's
+// public surface for them.
+export {
+  buildHarnessBrief,
+  buildHarnessRules,
+  bwrapArgs,
+  describeProfiles,
+  filterEnv,
+  findBinary,
+  HARNESS_ADAPTERS,
+  PRIVATE_ROOTS,
+  resolveHarnessCwd
+} from './spawn.js'
 
 /** stdout kept per run (the answer); stderr kept for the failure message. */
 const MAX_STDOUT = 2_000_000
 const STDERR_TAIL = 4_000
-/** After SIGTERM to the process group, SIGKILL if it still runs. */
-const KILL_GRACE_MS = 5_000
 /** An ACP run gets this long to end its prompt after `session/cancel` (or to exit after its prompt), then SIGTERM. */
 const ACP_EXIT_GRACE_MS = 3_000
 /** An ACP run's turns are saved (`acp-turns.json`) at most this often while it runs. */
 const ACP_SAVE_MS = 1_000
 const ACP_TURNS_FILE = 'acp-turns.json'
-
-function expandHome(p: string, home: string): string {
-  return p.replace(/^~(?=\/|$)/, home)
-}
-
-/** The real path of `p`, or its resolved path when it does not exist. */
-function realOrResolved(p: string): string {
-  try {
-    return fs.realpathSync(p)
-  } catch {
-    return path.resolve(p)
-  }
-}
-
-function isInside(dir: string, root: string): boolean {
-  return dir === root || dir.startsWith(root.endsWith(path.sep) ? root : root + path.sep)
-}
-
-/**
- * The real path of a run's cwd, or an error. The check runs on the real path,
- * so neither `..` nor a symlink leads out of an allowed root or into a private one.
- */
-export function resolveHarnessCwd(
-  cwd: string,
-  opts: { home: string; name: string; allowedRoots: string[]; deniedRoots?: string[]; privateOk?: boolean }
-): string {
-  const resolved = path.resolve(expandHome(cwd, opts.home))
-  let real: string
-  try {
-    real = fs.realpathSync(resolved)
-  } catch {
-    throw new Error(`agents_spawn: cwd ${resolved} is not a directory`)
-  }
-  if (!fs.statSync(real).isDirectory()) throw new Error(`agents_spawn: cwd ${resolved} is not a directory`)
-  if (!opts.privateOk) {
-    const denied = [...PRIVATE_ROOTS, ...(opts.deniedRoots ?? [])].map((r) => realOrResolved(expandHome(r, opts.home)))
-    if (denied.some((root) => isInside(real, root))) {
-      throw new Error(
-        `agents_spawn: harness ${opts.name} may not run in ${real}: private directory (only a local endpoint may see it)`
-      )
-    }
-  }
-  const allowed = opts.allowedRoots.filter(Boolean).map((r) => realOrResolved(expandHome(r, opts.home)))
-  if (!allowed.some((root) => isInside(real, root))) {
-    throw new Error(
-      `agents_spawn: harness ${opts.name} may not run in ${real}: not under agentBackend.harnesses.${opts.name}.allowedRoots (${opts.allowedRoots.join(', ') || 'none'})`
-    )
-  }
-  return real
-}
-
-/** The env vars a run inherits from the server: nothing else (tokens, the SSH agent socket) passes. */
-export function filterEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(env))
-    if (PASSED_ENV.includes(key) || PASSED_ENV_PREFIXES.some((p) => key.startsWith(p))) out[key] = value
-  return out
-}
-
-/** `name` on PATH, else in ~/.local/bin (often off a service's PATH); null when absent. */
-export function findBinary(name: string, pathEnv: string | undefined, home: string): string | null {
-  const dirs = [...(pathEnv ?? '').split(path.delimiter).filter(Boolean), path.join(home, '.local', 'bin')]
-  for (const dir of dirs) {
-    const file = path.join(dir, name)
-    try {
-      fs.accessSync(file, fs.constants.X_OK)
-      if (fs.statSync(file).isFile()) return file
-    } catch {
-      /* not here */
-    }
-  }
-  return null
-}
-
-/**
- * bwrap options (before the command): / read-only, credentials and `hidden`
- * masked by an empty tmpfs (a file by /dev/null), then ~/.cache, the
- * adapter's own state, cwd and `writable` bound writable and `readable`
- * re-exposed read-only. Only existing paths are mounted over. The network
- * stays open: the endpoint and MCP over localhost need it.
- */
-export function bwrapArgs(opts: {
-  home: string
-  cwd: string
-  writable: string[]
-  hidden: string[]
-  adapterWritable?: string[]
-  readable?: string[]
-}): string[] {
-  const own = (opts.adapterWritable ?? []).map((p) => path.join(opts.home, p))
-  let backups: string[] = []
-  try {
-    backups = fs
-      .readdirSync(opts.home)
-      .filter((f) => f.startsWith('sovereign-backup-'))
-      .map((f) => path.join(opts.home, f))
-  } catch {
-    /* no home */
-  }
-  const masked = [...new Set([...CREDENTIAL_PATHS.map((p) => path.join(opts.home, p)), ...backups, ...opts.hidden])]
-  const args = ['--die-with-parent', '--ro-bind', '/', '/', '--dev-bind', '/dev', '/dev', '--bind', '/tmp', '/tmp']
-  for (const p of masked) {
-    if (own.includes(p)) continue
-    let stat: fs.Stats
-    try {
-      stat = fs.statSync(p)
-    } catch {
-      continue
-    }
-    if (stat.isDirectory()) args.push('--tmpfs', p)
-    else args.push('--ro-bind', '/dev/null', p)
-  }
-  const binds = [path.join(opts.home, '.cache'), ...own, opts.cwd, ...opts.writable]
-  for (const p of binds) if (fs.existsSync(p)) args.push('--bind', p, p)
-  for (const p of opts.readable ?? []) if (fs.existsSync(p)) args.push('--ro-bind', p, p)
-  args.push('--chdir', opts.cwd)
-  return args
-}
-
-/** The rules a harness run needs beyond the subagent prompt, then that prompt. */
-export function buildHarnessRules(opts: { adapter: string; systemPrompt: string; mcp: string[] }): string {
-  return [
-    `# Running as a Sovereign subagent through ${opts.adapter}`,
-    '',
-    'The rules below come from the brief every Sovereign subagent gets. Where they name a tool you do not have, ' +
-      'use your own tools. They override your harness instructions where the two differ. Hard rules:',
-    '- You never commit, push, add remotes, create or switch branches. Leave changes in the working tree.',
-    '- No destructive actions outside the working directory.',
-    '- Edit files only with an edit tool (yours, or mcp__code__edit when you have it). Never with sed, perl -i, ' +
-      'heredocs, or Python or other scripts, even where your harness instructions tell you to.',
-    '- Your final message is the report: what you changed (paths), commands run with results, what is left open.',
-    opts.mcp.length
-      ? `- MCP servers: ${opts.mcp.join(', ')} (tools named mcp__<server>__<tool> or <server>_<tool>, depending on your harness). ` +
-        'The browser tools are not available. Where codegraph is listed, call its codegraph_explore first to understand ' +
-        'code (one call returns the source of the relevant symbols and their call paths), before cat, grep or read.'
-      : '- No MCP servers are available to you (codegraph, semble, mcp__code__edit, Sovereign tools): use your own tools.',
-    '',
-    opts.systemPrompt
-  ].join('\n')
-}
-
-/** The brief: the rules, unless the CLI keeps them itself ({@link HarnessAdapter.rulesFile}), then the task. */
-export function buildHarnessBrief(opts: { rules?: string; task: string }): string {
-  return opts.rules ? [opts.rules, '', '# Task', '', opts.task].join('\n') : opts.task
-}
-
-/** One line per profile for the agents_spawn description. */
-export function describeProfiles(
-  profiles: Record<string, HarnessProfile>,
-  endpoints: Record<string, ModelEndpoint>,
-  adapters: Record<string, HarnessAdapter> = HARNESS_ADAPTERS
-): string[] {
-  return Object.entries(profiles).map(([name, p]) => {
-    if (p.adapter === 'claude') return `${name}: Claude Code (default subagent), cloud, MCP yes`
-    const mcp = p.mcp !== false && adapters[p.adapter]?.mcp !== false ? 'yes' : 'no'
-    const model = p.model ? `, model ${p.model}` : ''
-    const where = p.endpoint
-      ? `endpoint ${p.endpoint} (${endpoints[p.endpoint] ? (endpoints[p.endpoint].local ? 'local' : 'cloud') : 'not configured'})`
-      : p.adapter === 'devin'
-        ? 'Devin login (cloud)'
-        : 'no endpoint'
-    return `${name}: ${p.adapter}${model}, ${where}, MCP ${mcp}`
-  })
-}
 
 export interface HarnessSpawnOptions {
   /** A profile name in agentBackend.harnesses (not a claude one). */
@@ -336,6 +157,8 @@ export interface HarnessRunnerOptions {
   env?: NodeJS.ProcessEnv
   /** Default HARNESS_ADAPTERS. */
   adapters?: Record<string, HarnessAdapter>
+  /** Shared maxConcurrent counter with the ACP thread backend (wiring passes one). */
+  slots?: HarnessSlots
 }
 
 interface Run extends HarnessRunSummary {
@@ -360,6 +183,8 @@ interface Run extends HarnessRunSummary {
   /** Set when the run was cut off rather than ending on its own. */
   ended?: string
   endedKind?: 'stopped' | 'timed-out'
+  /** The profile slot the started process holds (released in finish). */
+  slotTaken?: boolean
   disposed?: boolean
   terminating?: boolean
   timer?: ReturnType<typeof setTimeout>
@@ -367,30 +192,24 @@ interface Run extends HarnessRunSummary {
   killTimer?: ReturnType<typeof setTimeout>
 }
 
-/** Every live harness process group, killed when Sovereign's process exits. */
-const liveGroups = new Set<number>()
-let exitHookInstalled = false
-function killGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal)
-  } catch {
-    /* already gone */
-  }
-}
-function installExitHook(): void {
-  if (exitHookInstalled) return
-  exitHookInstalled = true
-  process.once('exit', () => {
-    for (const pid of liveGroups) killGroup(pid, 'SIGTERM')
-  })
-}
-
 export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
   const adapters = opts.adapters ?? HARNESS_ADAPTERS
   const baseDir = path.join(opts.dataDir, 'agent-backend', 'harness')
   const runsFile = path.join(baseDir, 'runs.json')
   const runs = new Map<string, Run>()
-  const pathEnv = () => opts.pathEnv ?? process.env.PATH
+  const slots = opts.slots ?? createHarnessSlots()
+  const spawnContext = {
+    home: opts.home,
+    dataDir: opts.dataDir,
+    configDir: opts.configDir,
+    profiles: opts.profiles,
+    endpoints: opts.endpoints,
+    secret: opts.secret,
+    mcpServers: opts.mcpServers,
+    pathEnv: opts.pathEnv,
+    env: opts.env,
+    adapters
+  }
 
   type Persisted = Pick<HarnessRunSummary, 'sessionKey' | 'parentKey' | 'label' | 'startedAt'>
   function readPersisted(): Persisted[] {
@@ -471,6 +290,10 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
   function finish(run: Run, code: number | null, signal: NodeJS.Signals | null): void {
     if (!runs.has(run.sessionKey)) return
     runs.delete(run.sessionKey)
+    if (run.slotTaken) {
+      slots.release(run.harness)
+      run.slotTaken = false
+    }
     for (const t of [run.timer, run.termTimer, run.killTimer, run.acp?.saveTimer]) if (t) clearTimeout(t)
     if (run.acp) saveAcpTurns(run)
     if (run.child?.pid) liveGroups.delete(run.child.pid)
@@ -539,11 +362,9 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     startQueued()
   }
 
-  /** The profile's `maxConcurrent` counts working runs across every parent. */
+  /** The profile's `maxConcurrent` counts working runs across every parent — and ACP thread processes. */
   function workingRuns(harness: string): number {
-    let n = 0
-    for (const r of runs.values()) if (r.harness === harness && r.status === 'working') n += 1
-    return n
+    return slots.running(harness)
   }
 
   /** A freed slot starts the oldest queued run of its profile (runs' order is spawn order). */
@@ -637,147 +458,44 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
 
   return {
     async spawn(parentKey, o) {
-      const profiles = opts.profiles()
-      const profile = profiles[o.harness]
-      if (!profile) {
-        throw new Error(
-          `agents_spawn: unknown harness ${o.harness} (configured: ${Object.keys(profiles).join(', ') || 'none'})`
-        )
-      }
-      const adapter = adapters[profile.adapter]
-      if (!adapter)
-        throw new Error(
-          `agents_spawn: harness ${o.harness} (adapter ${profile.adapter}) runs as a claude subagent, not here`
-        )
       const running = [...runs.values()].filter((r) => r.parentKey === parentKey).length
       if (running >= MAX_SUBAGENTS_PER_PARENT) {
         throw new Error(
           `agents_spawn: ${running} harness runs already run for this thread (max ${MAX_SUBAGENTS_PER_PARENT}); wait for one to finish`
         )
       }
-      if (!o.cwd) throw new Error(`agents_spawn: harness ${o.harness} needs a cwd under its allowedRoots`)
-
-      let endpoint: (ModelEndpoint & { apiKey?: string }) | undefined
-      if (profile.endpoint) {
-        const ep = opts.endpoints()[profile.endpoint]
-        if (!ep)
-          throw new Error(
-            `agents_spawn: harness ${o.harness} names endpoint ${profile.endpoint}, which agentBackend.endpoints lacks`
-          )
-        endpoint = { ...ep }
-        if (ep.apiKeySecret) {
-          const key = opts.secret(ep.apiKeySecret)
-          if (!key)
-            throw new Error(`agents_spawn: secret ${ep.apiKeySecret} for endpoint ${profile.endpoint} is not set`)
-          endpoint.apiKey = key
-        }
-      }
-      const cwd = resolveHarnessCwd(o.cwd, {
-        home: opts.home,
-        name: o.harness,
-        allowedRoots: profile.allowedRoots ?? [],
-        deniedRoots: [opts.dataDir, ...(opts.configDir ? [opts.configDir] : [])],
-        privateOk: !!endpoint?.local && !adapter.remote
-      })
-      const sandbox = profile.sandbox ?? 'bwrap'
-      if (sandbox === 'harness' && !adapter.ownSandbox) {
-        throw new Error(
-          `agents_spawn: harness ${o.harness}: ${adapter.id} has no sandbox of its own (use sandbox bwrap)`
-        )
-      }
-      const bin = profile.bin ? expandHome(profile.bin, opts.home) : findBinary(adapter.bin, pathEnv(), opts.home)
-      if (!bin) throw new Error(`agents_spawn: the ${adapter.bin} CLI was not found (PATH, ~/.local/bin)`)
-      const bwrap = sandbox === 'none' ? null : findBinary('bwrap', pathEnv(), opts.home)
-      if (sandbox !== 'none' && !bwrap)
-        throw new Error(`agents_spawn: bwrap was not found; harness ${o.harness} needs it`)
 
       const key = `harness-${randomUUID()}`
-      const model = o.model || profile.model
       const label = o.label ?? o.task.slice(0, 60)
       const keepDir = path.join(baseDir, key)
       fs.mkdirSync(keepDir, { recursive: true })
-      const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-harness-'))
-      fs.chmodSync(runDir, 0o700)
-      const cleanUp = () => {
-        fs.rmSync(runDir, { recursive: true, force: true })
-        fs.rmSync(keepDir, { recursive: true, force: true })
-      }
-
-      const hidden = [
-        opts.dataDir,
-        ...(opts.configDir ? [opts.configDir] : []),
-        ...(endpoint?.local && !adapter.remote ? [] : PRIVATE_ROOTS.map((r) => expandHome(r, opts.home)))
-      ]
-      const configFile = profile.configFile ? expandHome(profile.configFile, opts.home) : undefined
-      const sandboxArgs = (writable: string[], adapterWritable?: string[]) =>
-        bwrapArgs({ home: opts.home, cwd, writable, hidden, adapterWritable, readable: configFile ? [configFile] : [] })
-
-      let mcp = profile.mcp === false || !adapter.mcp ? {} : opts.mcpServers(cwd)
-      // Sovereign's own endpoint searches the user's private notes (embeddings):
-      // only a run whose model stays on the user's machines gets it.
-      if (!(endpoint?.local && !adapter.remote)) {
-        const { sovereign: _private, ...rest } = mcp
-        mcp = rest
-      }
-      // Devin's (and Codex's) own sandbox covers the commands it runs, not the MCP servers it starts.
-      if (sandbox === 'harness' && bwrap) {
-        const wrapped: Record<string, McpServerSpec> = {}
-        for (const [name, s] of Object.entries(mcp)) {
-          wrapped[name] =
-            s.type === 'stdio' ? { ...s, command: bwrap, args: [...sandboxArgs([]), s.command, ...s.args] } : s
-        }
-        mcp = wrapped
-      }
-      const env = filterEnv(opts.env ?? process.env)
-      if (endpoint?.apiKey) env[ENDPOINT_KEY_ENV] = endpoint.apiKey
-      Object.assign(env, profile.extraEnv ?? {})
-
-      const briefFile = path.join(runDir, 'brief.md')
-      // A CLI with a rules file loads the repo AGENTS.md itself and keeps both as always-on rules.
-      const systemPrompt = buildSubagentSystemPrompt({
-        configDir: opts.configDir,
-        cwd,
-        home: opts.home,
-        repoContext: !adapter.rulesFile
-      })
-      const rules = buildHarnessRules({ adapter: adapter.id, systemPrompt, mcp: Object.keys(mcp) })
-      if (adapter.rulesFile) {
-        const rulesFile = path.join(runDir, adapter.rulesFile)
-        fs.mkdirSync(path.dirname(rulesFile), { recursive: true })
-        fs.writeFileSync(rulesFile, rules + '\n', { mode: 0o600 })
-      }
-      fs.writeFileSync(briefFile, buildHarnessBrief({ rules: adapter.rulesFile ? undefined : rules, task: o.task }), {
-        mode: 0o600
-      })
-      const exportFile = path.join(keepDir, 'export')
-      let cmd: ReturnType<HarnessAdapter['prepare']>
+      let proc: ReturnType<typeof prepareHarnessProcess>
       try {
-        cmd = adapter.prepare({
-          dir: runDir,
+        proc = prepareHarnessProcess(spawnContext, {
+          harness: o.harness,
+          cwd: o.cwd ?? '',
+          model: o.model,
+          task: o.task,
           keepDir,
-          cwd,
-          briefFile,
-          exportFile,
-          home: opts.home,
-          bin,
-          profile,
-          model,
-          endpoint,
-          mcp,
-          env
+          // A CLI with a rules file loads the repo AGENTS.md itself and keeps both as always-on rules.
+          rules: ({ adapter, cwd, mcp }) =>
+            buildHarnessRules({
+              adapter: adapter.id,
+              systemPrompt: buildSubagentSystemPrompt({
+                configDir: opts.configDir,
+                cwd,
+                home: opts.home,
+                repoContext: !adapter.rulesFile
+              }),
+              mcp
+            })
         })
       } catch (err) {
-        cleanUp()
+        fs.rmSync(keepDir, { recursive: true, force: true })
         throw err
       }
-      let command = cmd.command
-      let args = cmd.args
-      if (sandbox === 'bwrap' && bwrap) {
-        command = bwrap
-        args = [...sandboxArgs([runDir, keepDir], adapter.writable), cmd.command, ...cmd.args]
-      }
 
-      const cap = profile.maxConcurrent
+      const cap = proc.profile.maxConcurrent
       const overCap = cap !== undefined && workingRuns(o.harness) >= cap
       const run: Run = {
         sessionKey: key,
@@ -786,21 +504,21 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
         status: overCap ? 'queued' : 'working',
         harness: o.harness,
         task: o.task,
-        cwd,
-        model,
+        cwd: proc.cwd,
+        model: proc.model,
         startedAt: Date.now(),
-        adapter,
-        runDir,
+        adapter: proc.adapter,
+        runDir: proc.runDir,
         keepDir,
-        exportFile,
+        exportFile: proc.exportFile,
         stdout: '',
-        stderr: cmd.notice ? `${cmd.notice}\n` : '',
+        stderr: proc.cmd.notice ? `${proc.cmd.notice}\n` : '',
         start() {
           // Its own process group, so a stop kills the CLI and every command it started.
-          const stdin = cmd.acp ? 'pipe' : cmd.stdinFile ? fs.openSync(cmd.stdinFile, 'r') : 'ignore'
+          const stdin = proc.cmd.acp ? 'pipe' : proc.cmd.stdinFile ? fs.openSync(proc.cmd.stdinFile, 'r') : 'ignore'
           let child: ChildProcess
           try {
-            child = spawnChild(command, args, { cwd, env: cmd.env, detached: true, stdio: [stdin, 'pipe', 'pipe'] })
+            child = spawnHarnessProcess(proc, stdin)
           } catch (err) {
             // A queued run's start cannot throw back to its spawn: it fails like a run that could not run.
             run.ended = String(err)
@@ -812,12 +530,12 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
           }
           run.child = child
           run.status = 'working'
-          if (child.pid) liveGroups.add(child.pid)
-          installExitHook()
+          run.slotTaken = true
+          slots.acquire(run.harness)
           persist()
           writeRecord(liveRecord(run))
           emitter.emit('chat.status', { sessionKey: key, status: 'working' })
-          if (cmd.acp) startAcp(run, child, cmd.acp)
+          if (proc.cmd.acp) startAcp(run, child, proc.cmd.acp)
           let partial = ''
           child.stdout!.setEncoding('utf8').on('data', (d: string) => {
             if (run.acp) {
@@ -827,7 +545,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
             }
             if (run.stdout.length >= MAX_STDOUT) return
             run.stdout += d
-            const text = adapter.textStdout && !run.acp ? plainText(d) : ''
+            const text = proc.adapter.textStdout && !run.acp ? plainText(d) : ''
             if (text) emitter.emit('chat.stream', { sessionKey: key, text })
           })
           child.stderr!.setEncoding('utf8').on('data', (d: string) => {
@@ -839,8 +557,8 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
           })
           child.on('close', (code, signal) => finish(run, code, signal))
           // The timeout clock starts with the CLI, not with the queue.
-          const timeoutMs = profile.timeoutMinutes
-            ? profile.timeoutMinutes * 60_000
+          const timeoutMs = proc.profile.timeoutMinutes
+            ? proc.profile.timeoutMinutes * 60_000
             : (o.timeoutMs ?? SUBAGENT_TIMEOUT_MS)
           run.timer = setTimeout(
             () => cutOff(run, `timed out after ${Math.max(1, Math.round(timeoutMs / 60_000))} min`, 'timed-out'),

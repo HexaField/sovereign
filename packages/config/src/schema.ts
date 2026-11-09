@@ -80,7 +80,7 @@ export const schema = {
               required: ['enabled', 'effort', 'maxTokens'],
               additionalProperties: false
             },
-            toolCallFormat: { type: 'string' },
+            modelsRegistry: { type: 'string' },
             sandbox: {
               type: 'object',
               properties: {
@@ -133,7 +133,7 @@ export const schema = {
           additionalProperties: {
             type: 'object',
             properties: {
-              adapter: { type: 'string', enum: ['claude', 'devin', 'codex', 'opencode', 'pi'] },
+              adapter: { type: 'string', enum: ['claude', 'local-llm', 'devin', 'codex', 'opencode', 'pi'] },
               bin: { type: 'string' },
               model: { type: 'string' },
               endpoint: { type: 'string' },
@@ -150,6 +150,7 @@ export const schema = {
             additionalProperties: false
           }
         },
+        defaultHarness: { type: 'string' },
         endpoints: {
           type: 'object',
           additionalProperties: {
@@ -306,17 +307,6 @@ export const schema = {
           },
           additionalProperties: false
         }
-      },
-      additionalProperties: false
-    },
-    summary: {
-      type: 'object',
-      properties: {
-        enabled: { type: 'boolean' },
-        baseUrl: { type: 'string' },
-        model: { type: 'string' },
-        debounceMs: { type: 'number', minimum: 0 },
-        maxSummaryWords: { type: 'number', minimum: 1 }
       },
       additionalProperties: false
     },

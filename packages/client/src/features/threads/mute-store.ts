@@ -1,14 +1,11 @@
 // Client mute store — mirrors the server's per-thread mute set.
 //
-// Backed by a Solid signal so any component can reactively read
-// `mutedThreadIds()` or `isThreadMuted(id)`. Writes round-trip through the
-// REST API and re-read the canonical list on success so we never drift from
-// the server.
+// Writes round-trip through the REST API and re-read the canonical list on
+// success so we never drift from the server.
 
 import { createSignal } from 'solid-js'
 
-export const [mutedThreadIds, setMutedThreadIds] = createSignal<string[]>([])
-export const [muteLoaded, setMuteLoaded] = createSignal(false)
+const [mutedThreadIds, setMutedThreadIds] = createSignal<string[]>([])
 
 export function isThreadMuted(id: string): boolean {
   return mutedThreadIds().includes(id)
@@ -24,8 +21,6 @@ export async function loadMutes(): Promise<void> {
     }
   } catch {
     /* ignore */
-  } finally {
-    setMuteLoaded(true)
   }
 }
 
@@ -47,8 +42,4 @@ export async function setThreadMute(threadId: string, muted: boolean): Promise<v
   } catch {
     /* ignore */
   }
-}
-
-export async function toggleThreadMute(threadId: string): Promise<void> {
-  await setThreadMute(threadId, !isThreadMuted(threadId))
 }

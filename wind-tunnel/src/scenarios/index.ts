@@ -63,7 +63,7 @@ export const ALL_SCENARIOS: Scenario[] = [
   s9SessionResume,
   // Self-skips unless the ad4m lane is active (docker-compose.ad4m.yml).
   s10Ad4mWaker,
-  // Context management (plans/context-management.md) — self-skip when
+  // Context management (plans/archive/context-management.md) — self-skip when
   // feature endpoints return 404 (pre-implementation baseline).
   s11ContextFilter,
   s12SessionRecycle,

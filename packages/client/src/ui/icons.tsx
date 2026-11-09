@@ -32,15 +32,6 @@ export function DashboardIcon(props: IconProps = {}) {
   )
 }
 
-export function WorkspaceIcon(props: IconProps = {}) {
-  return (
-    <svg {...defaults(props)}>
-      <rect x="2" y="6" width="15" height="14" rx="2" />
-      <path d="M7 6V4a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-2" />
-    </svg>
-  )
-}
-
 export function CanvasIcon(props: IconProps = {}) {
   return (
     <svg {...defaults(props)}>
@@ -85,10 +76,6 @@ export function VoiceIcon(props: IconProps = {}) {
       <line x1="8" y1="23" x2="16" y2="23" />
     </svg>
   )
-}
-
-export function MicIcon(props: IconProps = {}) {
-  return <VoiceIcon {...props} />
 }
 
 export function EventsIcon(props: IconProps = {}) {
@@ -351,33 +338,6 @@ export function PlayIcon(props: IconProps = {}) {
   )
 }
 
-export function PauseIcon(props: IconProps = {}) {
-  return (
-    <svg {...defaults(props)}>
-      <rect x="6" y="4" width="4" height="16" />
-      <rect x="14" y="4" width="4" height="16" />
-    </svg>
-  )
-}
-
-export function StopIcon(props: IconProps = {}) {
-  return (
-    <svg {...defaults(props)}>
-      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-    </svg>
-  )
-}
-
-export function SaveIcon(props: IconProps = {}) {
-  return (
-    <svg {...defaults(props)}>
-      <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-      <polyline points="17 21 17 13 7 13 7 21" />
-      <polyline points="7 3 7 8 15 8" />
-    </svg>
-  )
-}
-
 export function AttachIcon(props: IconProps = {}) {
   return (
     <svg {...defaults(props)}>
@@ -628,16 +588,6 @@ export function TicketIcon(props: IconProps = {}) {
   )
 }
 
-export function TreeIcon(props: IconProps = {}) {
-  return (
-    <svg {...defaults(props)}>
-      <path d="M12 22V8" />
-      <path d="M5 12l7-8 7 8" />
-      <path d="M7 18l5-6 5 6" />
-    </svg>
-  )
-}
-
 export function AxeIcon(props: IconProps = {}) {
   return (
     <svg {...defaults(props)}>
@@ -798,16 +748,6 @@ export function LinkIcon(props: IconProps = {}) {
     <svg {...defaults(props)}>
       <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
       <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-    </svg>
-  )
-}
-
-export function KanbanIcon(props: IconProps = {}) {
-  return (
-    <svg {...defaults(props)}>
-      <rect x="3" y="3" width="5" height="18" rx="1" />
-      <rect x="10" y="3" width="5" height="12" rx="1" />
-      <rect x="17" y="3" width="5" height="15" rx="1" />
     </svg>
   )
 }

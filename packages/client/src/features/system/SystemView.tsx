@@ -8,6 +8,7 @@ import StatusTab from './StatusTab'
 import DevicesTab from './DevicesTab'
 import NetworkTab from './NetworkTab'
 import AgentsTab from './AgentsTab'
+import ContextTab from './ContextTab'
 import ActivityTab from './ActivityTab'
 import ConfigTab from './ConfigTab'
 import JobsTab from './JobsTab'
@@ -26,6 +27,7 @@ export const SYSTEM_TABS: SystemTab[] = [
   { id: 'devices', label: 'Devices', component: DevicesTab },
   { id: 'network', label: 'Network', component: NetworkTab },
   { id: 'agents', label: 'Agents', component: AgentsTab },
+  { id: 'context', label: 'Context', component: ContextTab },
   { id: 'activity', label: 'Activity', component: ActivityTab },
   { id: 'config', label: 'Config', component: ConfigTab },
   { id: 'jobs', label: 'Jobs', component: JobsTab }

@@ -38,7 +38,7 @@ import {
 beforeEach(() => {
   localStorageMock.clear()
   _setActiveWorkspace({ orgId: '_global', orgName: 'Global', activeProjectId: null, activeProjectName: null })
-  setActiveSidebarTab('files')
+  setActiveSidebarTab('git')
   setChatExpanded(false)
   setChatPanelWidth(CHAT_PANEL_DEFAULT_WIDTH)
   setActiveThreadKey('main')
@@ -55,9 +55,9 @@ describe('WorkspaceView', () => {
     })
 
     it('§3.1 — sidebar has tab bar at top switching sidebar content', () => {
-      expect(activeSidebarTab()).toBe('files')
-      setActiveSidebarTab('git')
       expect(activeSidebarTab()).toBe('git')
+      setActiveSidebarTab('planning')
+      expect(activeSidebarTab()).toBe('planning')
     })
 
     it('§3.1 — sidebar tabs include: Git, Diff, Planning, Tasks, Notifications, Terminal, Recordings, Meetings, Logs', () => {
@@ -229,14 +229,14 @@ describe('WorkspaceView', () => {
     })
 
     it('§7.3 — header shows active tab name', () => {
-      expect(activeSidebarTab()).toBe('files')
-      setActiveSidebarTab('git')
       expect(activeSidebarTab()).toBe('git')
+      setActiveSidebarTab('planning')
+      expect(activeSidebarTab()).toBe('planning')
     })
 
     it('§7.3 — swiping left/right switches between tabs', () => {
       // Swipe gesture handling is a UI concern — tabs switch via setActiveSidebarTab
-      const tabs: SidebarTab[] = ['files', 'git', 'planning']
+      const tabs: SidebarTab[] = ['git', 'planning', 'logs']
       tabs.forEach((t) => {
         setActiveSidebarTab(t)
         expect(activeSidebarTab()).toBe(t)
@@ -280,8 +280,8 @@ describe('WorkspaceView', () => {
 
     it('§7.3 — tapping file in Files auto-switches to File Viewer tab', () => {
       // File click handler switches to file viewer in main content
-      setActiveSidebarTab('files')
-      expect(activeSidebarTab()).toBe('files')
+      setActiveSidebarTab('terminal')
+      expect(activeSidebarTab()).toBe('terminal')
     })
 
     it('§7.3 — selecting thread updates active thread key', () => {

@@ -8,9 +8,6 @@ importers:
 
   .:
     devDependencies:
-      '@fastify/pre-commit':
-        specifier: ^2.2.1
-        version: 2.2.1
       '@types/node':
         specifier: ^25.0.3
         version: 25.0.3
@@ -50,24 +47,15 @@ importers:
       '@coasys/ad4m':
         specifier: workspace:*
         version: link:../../vendor/coasys/ad4m/core
-      '@modelcontextprotocol/sdk':
-        specifier: 1.29.0
-        version: 1.29.0(zod@4.3.5)
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core
       '@sovereign/notifications':
         specifier: workspace:*
         version: link:../notifications
-      '@sovereign/primitives':
-        specifier: workspace:*
-        version: link:../primitives
       express:
         specifier: ^5.2.1
         version: 5.2.1
-      zod:
-        specifier: ^4.3.5
-        version: 4.3.5
     devDependencies:
       '@types/express':
         specifier: ^5.0.6
@@ -154,12 +142,6 @@ importers:
 
   packages/auth:
     dependencies:
-      '@noble/ed25519':
-        specifier: ^3.0.0
-        version: 3.0.0
-      '@noble/hashes':
-        specifier: ^2.0.1
-        version: 2.0.1
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core
@@ -182,9 +164,6 @@ importers:
 
   packages/browser:
     dependencies:
-      '@sovereign/core':
-        specifier: workspace:*
-        version: link:../core
       playwright-core:
         specifier: 1.60.0
         version: 1.60.0
@@ -271,12 +250,6 @@ importers:
       '@tailwindcss/vite':
         specifier: 4.1.18
         version: 4.1.18(vite@6.4.1(@types/node@25.0.3)(jiti@2.6.1)(lightningcss@1.30.2)(tsx@4.21.0)(yaml@2.8.2))
-      '@testing-library/jest-dom':
-        specifier: ^6.9.1
-        version: 6.9.1
-      '@types/dompurify':
-        specifier: ^3.2.0
-        version: 3.2.0
       '@types/three':
         specifier: ^0.185.1
         version: 0.185.4
@@ -350,43 +323,14 @@ importers:
       express:
         specifier: ^5.2.1
         version: 5.2.1
-      smol-toml:
-        specifier: ^1.6.0
-        version: 1.6.0
     devDependencies:
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
+
+  packages/context-metrics: {}
 
   packages/core: {}
-
-  packages/diff:
-    dependencies:
-      '@sovereign/core':
-        specifier: workspace:*
-        version: link:../core
-      '@types/diff':
-        specifier: ^8.0.0
-        version: 8.0.0
-      '@types/js-yaml':
-        specifier: ^4.0.9
-        version: 4.0.9
-      diff:
-        specifier: ^8.0.3
-        version: 8.0.3
-      express:
-        specifier: ^5.2.1
-        version: 5.2.1
-      js-yaml:
-        specifier: ^4.1.1
-        version: 4.1.1
-      smol-toml:
-        specifier: ^1.6.0
-        version: 1.6.0
-    devDependencies:
-      '@types/express':
-        specifier: ^5.0.6
-        version: 5.0.6
 
   packages/drafts:
     dependencies:
@@ -559,9 +503,6 @@ importers:
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core
-      '@sovereign/primitives':
-        specifier: workspace:*
-        version: link:../primitives
       express:
         specifier: ^5.2.1
         version: 5.2.1
@@ -653,15 +594,9 @@ importers:
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core
-      '@sovereign/primitives':
-        specifier: workspace:*
-        version: link:../primitives
       '@sovereign/threads':
         specifier: workspace:*
         version: link:../threads
-      '@sovereign/voice':
-        specifier: workspace:*
-        version: link:../voice
     devDependencies:
       vitest:
         specifier: ^2.1.9
@@ -708,25 +643,6 @@ importers:
         specifier: ^2.1.0
         version: 2.1.0
 
-  packages/review:
-    dependencies:
-      '@sovereign/core':
-        specifier: workspace:*
-        version: link:../core
-      '@sovereign/diff':
-        specifier: workspace:*
-        version: link:../diff
-      '@sovereign/issues':
-        specifier: workspace:*
-        version: link:../issues
-      express:
-        specifier: ^5.2.1
-        version: 5.2.1
-    devDependencies:
-      '@types/express':
-        specifier: ^5.0.6
-        version: 5.0.6
-
   packages/scheduler:
     dependencies:
       '@sovereign/core':
@@ -748,30 +664,18 @@ importers:
 
   packages/server:
     dependencies:
-      '@anthropic-ai/claude-agent-sdk':
-        specifier: 0.3.281
-        version: 0.3.281(@anthropic-ai/sdk@0.96.0(zod@4.3.5))(@modelcontextprotocol/sdk@1.30.1(zod@4.3.5))(zod@4.3.5)
       '@huggingface/transformers':
         specifier: ^4.2.0
         version: 4.2.0
       '@modelcontextprotocol/sdk':
         specifier: 1.30.1
         version: 1.30.1(zod@4.3.5)
-      '@noble/ed25519':
-        specifier: ^3.0.0
-        version: 3.0.0
-      '@noble/hashes':
-        specifier: ^2.0.1
-        version: 2.0.1
       '@sovereign/ad4m':
         specifier: workspace:*
         version: link:../ad4m
       '@sovereign/agent-backend':
         specifier: workspace:*
         version: link:../agent-backend
-      '@sovereign/auth':
-        specifier: workspace:*
-        version: link:../auth
       '@sovereign/browser':
         specifier: workspace:*
         version: link:../browser
@@ -787,9 +691,6 @@ importers:
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core
-      '@sovereign/diff':
-        specifier: workspace:*
-        version: link:../diff
       '@sovereign/drafts':
         specifier: workspace:*
         version: link:../drafts
@@ -838,15 +739,9 @@ importers:
       '@sovereign/recordings':
         specifier: workspace:*
         version: link:../recordings
-      '@sovereign/review':
-        specifier: workspace:*
-        version: link:../review
       '@sovereign/scheduler':
         specifier: workspace:*
         version: link:../scheduler
-      '@sovereign/summary':
-        specifier: workspace:*
-        version: link:../summary
       '@sovereign/system':
         specifier: workspace:*
         version: link:../system
@@ -874,54 +769,15 @@ importers:
       '@sovereign/worktrees':
         specifier: workspace:*
         version: link:../worktrees
-      '@types/diff':
-        specifier: ^8.0.0
-        version: 8.0.0
-      '@types/js-yaml':
-        specifier: ^4.0.9
-        version: 4.0.9
-      ajv:
-        specifier: ^8.18.0
-        version: 8.18.0
-      chokidar:
-        specifier: ^5.0.0
-        version: 5.0.0
       cors:
         specifier: ^2.8.5
         version: 2.8.5
-      croner:
-        specifier: ^10.0.1
-        version: 10.0.1
-      diff:
-        specifier: ^8.0.3
-        version: 8.0.3
       express:
         specifier: ^5.2.1
         version: 5.2.1
-      jose:
-        specifier: ^6.2.1
-        version: 6.2.1
-      js-yaml:
-        specifier: ^4.1.1
-        version: 4.1.1
       marked:
         specifier: ^17.0.4
         version: 17.0.4
-      multer:
-        specifier: ^2.1.1
-        version: 2.1.1
-      node-pty:
-        specifier: ^1.1.0
-        version: 1.1.0
-      playwright-core:
-        specifier: 1.60.0
-        version: 1.60.0
-      smol-toml:
-        specifier: ^1.6.0
-        version: 1.6.0
-      web-push:
-        specifier: ^3.6.7
-        version: 3.6.7
       ws:
         specifier: ^8.19.0
         version: 8.19.0
@@ -929,21 +785,18 @@ importers:
         specifier: ^4.3.5
         version: 4.3.5
     devDependencies:
+      '@sovereign/auth':
+        specifier: workspace:*
+        version: link:../auth
       '@types/cors':
         specifier: ^2.8.19
         version: 2.8.19
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
-      '@types/multer':
-        specifier: ^2.1.0
-        version: 2.1.0
       '@types/supertest':
         specifier: ^7.2.0
         version: 7.2.0
-      '@types/web-push':
-        specifier: ^3.6.4
-        version: 3.6.4
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.1
@@ -951,27 +804,24 @@ importers:
         specifier: ^7.2.2
         version: 7.2.2
 
-  packages/summary:
-    dependencies:
-      '@sovereign/core':
-        specifier: workspace:*
-        version: link:../core
-      express:
-        specifier: ^5.2.1
-        version: 5.2.1
-    devDependencies:
-      '@types/express':
-        specifier: ^5.0.6
-        version: 5.0.6
-
   packages/system:
     dependencies:
       '@sovereign/agent-backend':
         specifier: workspace:*
         version: link:../agent-backend
+      '@sovereign/context-metrics':
+        specifier: workspace:*
+        version: link:../context-metrics
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core
+      '@sovereign/primitives':
+        specifier: workspace:*
+        version: link:../primitives
+      express:
+        specifier: ^5.2.1
+        version: 5.2.1
+    devDependencies:
       '@sovereign/files':
         specifier: workspace:*
         version: link:../files
@@ -981,16 +831,9 @@ importers:
       '@sovereign/orgs':
         specifier: workspace:*
         version: link:../orgs
-      '@sovereign/primitives':
-        specifier: workspace:*
-        version: link:../primitives
       '@sovereign/threads':
         specifier: workspace:*
         version: link:../threads
-      express:
-        specifier: ^5.2.1
-        version: 5.2.1
-    devDependencies:
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
@@ -1056,9 +899,6 @@ importers:
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core
-      '@sovereign/primitives':
-        specifier: workspace:*
-        version: link:../primitives
       express:
         specifier: ^5.2.1
         version: 5.2.1
@@ -1078,9 +918,6 @@ importers:
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core
-      '@sovereign/primitives':
-        specifier: workspace:*
-        version: link:../primitives
       '@sovereign/scheduler':
         specifier: workspace:*
         version: link:../scheduler
@@ -2135,9 +1972,6 @@ packages:
       '@noble/hashes':
         optional: true
 
-  '@fastify/pre-commit@2.2.1':
-    resolution: {integrity: sha512-EluAZU4mFnCJfb6RyWFpWvEIAwdchipoiWMSRkQEaQ6ubbf6UVzYuXKSSZJR36SgtgZmKV5oRMxxwMNta5hskg==}
-
   '@holochain/client@0.16.0':
     resolution: {integrity: sha512-GJEl6F3OSlDX71H+rtyUXpEuor7O9MhvNIi+Tq6obrysu71JsbXfR1rtmSBiNb9fttHOZLW60EzY/Lj3I9dv8g==}
     engines: {node: '>=16.0.0 || >=18.0.0'}
@@ -2443,16 +2277,6 @@ packages:
     resolution: {integrity: sha512-j37dj/h6p6pots1L7pLPPNuABEEu9WP4OYg9pW1g+nYG331j0+3canE9OagtYdytYvdSAMG+2fKU5cxep6LgjA==}
     engines: {node: '>=22.12.0'}
 
-  '@modelcontextprotocol/sdk@1.29.0':
-    resolution: {integrity: sha512-zo37mZA9hJWpULgkRpowewez1y6ML5GsXJPY8FI0tBBCd77HEvza4jDqRKOXgHNn867PVGCyTdzqpz0izu5ZjQ==}
-    engines: {node: '>=18'}
-    peerDependencies:
-      '@cfworker/json-schema': ^4.1.1
-      zod: ^3.25 || ^4.0
-    peerDependenciesMeta:
-      '@cfworker/json-schema':
-        optional: true
-
   '@modelcontextprotocol/sdk@1.30.1':
     resolution: {integrity: sha512-H2HxLvC3HDNybePJaLdSrU1hhUK5iQw+WvV1b01myFyI7sdVGe1u/IPTE5D9fGCiJDVtgMV/lmFkQXLmQyIFYA==}
     engines: {node: '>=18'}
@@ -2475,9 +2299,6 @@ packages:
 
   '@noble/ed25519@2.3.0':
     resolution: {integrity: sha512-M7dvXL2B92/M7dw9+gzuydL8qn/jiqNHaoR3Q+cb1q1GHV7uwE17WCyFMG+Y+TZb5izcaXk5TdJRrDUxHXL78A==}
-
-  '@noble/ed25519@3.0.0':
-    resolution: {integrity: sha512-QyteqMNm0GLqfa5SoYbSC3+Pvykwpn95Zgth4MFVSMKBB75ELl9tX1LAVsN4c3HXOrakHsF2gL4zWDAYCcsnzg==}
 
   '@noble/hashes@1.8.0':
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
@@ -3250,14 +3071,6 @@ packages:
   '@types/deep-eql@4.0.2':
     resolution: {integrity: sha512-c9h9dVVMigMPc4bwTvC5dxqtqJZwQPePsWjPlpSOnojbor6pGqdk541lfA7AqFQr5pB1BRdq0juY9db81BwyFw==}
 
-  '@types/diff@8.0.0':
-    resolution: {integrity: sha512-o7jqJM04gfaYrdCecCVMbZhNdG6T1MHg/oQoRFdERLV+4d+V7FijhiEAbFu0Usww84Yijk9yH58U4Jk4HbtzZw==}
-    deprecated: This is a stub types definition. diff provides its own type definitions, so you do not need this installed.
-
-  '@types/dompurify@3.2.0':
-    resolution: {integrity: sha512-Fgg31wv9QbLDA0SpTOXO3MaxySc4DKGLi8sna4/Utjo4r3ZRPdCt4UQee8BWr+Q5z21yifghREPJGYaEOEIACg==}
-    deprecated: This is a stub types definition. dompurify provides its own type definitions, so you do not need this installed.
-
   '@types/estree@0.0.39':
     resolution: {integrity: sha512-EYNwp3bU+98cpU4lAWYYL7Zz+2gryWH1qbdDTidVd6hkiR6weksdbMadyXKXNPEkQFhXM+hVO9ZygomHXp+AIw==}
 
@@ -3290,9 +3103,6 @@ packages:
 
   '@types/jest@29.5.14':
     resolution: {integrity: sha512-ZN+4sdnLUbo8EVvVc2ao0GFW6oVrQRPn4K2lglySj7APvSrgzxHiNNK99us4WDMi57xxA2yggblIAMNhXOotLQ==}
-
-  '@types/js-yaml@4.0.9':
-    resolution: {integrity: sha512-k4MGaQl5TGo/iipqb2UDG2UwjXziSWkh0uysQelTlJpX1qGlpUZYm8PnO4DxG1qBomtJUdYJ6qR6xdIah10JLg==}
 
   '@types/jsesc@2.5.1':
     resolution: {integrity: sha512-9VN+6yxLOPLOav+7PwjZbxiID2bVaeq0ED4qSQmdQTdjnXJSaCVKTR58t15oqH1H5t8Ng2ZX1SabJVoN9Q34bw==}
@@ -3633,9 +3443,6 @@ packages:
   argparse@1.0.10:
     resolution: {integrity: sha512-o5Roy6tNG4SL/FOkCAN6RzjiakZS25RLYFrcMttJqbdd8BWrnA+fGz57iN5Pb06pvBGvl5gQ0B48dJlslXvoTg==}
 
-  argparse@2.0.1:
-    resolution: {integrity: sha512-8+9WqebbFzpX9OR+Wa6O29asIogeRMzcGtAINdpMHHyAg10f05aSFVBbcEqGf/PXw1EjAZ+q2/bEBg3DvurK3Q==}
-
   aria-query@5.3.0:
     resolution: {integrity: sha512-b0P0sZPKtyu8HkeRAfCq0IfURZK+SuwMjY1UXGBU27wpAiTwQAIlq56IbIO+ytk/JjS1fMR14ee5WBBfKi5J6A==}
 
@@ -3933,10 +3740,6 @@ packages:
   chokidar@4.0.3:
     resolution: {integrity: sha512-Qgzu8kfBvo+cA4962jnP1KkS6Dop5NS6g7R5LFYJr4b8Ub94PPQXUksCw9PvXoeXPRRddRNC5C1JQUR2SMGtnA==}
     engines: {node: '>= 14.16.0'}
-
-  chokidar@5.0.0:
-    resolution: {integrity: sha512-TQMmc3w+5AxjpL8iIiwebF73dRDF4fBIieAqGn9RGCWaEVwQ6Fb2cGe31Yns0RRIzii5goJ1Y7xbMwo1TxMplw==}
-    engines: {node: '>= 20.19.0'}
 
   ci-info@3.9.0:
     resolution: {integrity: sha512-NIxF55hv4nSqQswkAeiOi1r83xy8JldOFDTWiug55KBu9Jnblncd2U6ViHmYgHf01TPZS77NJBhBMKdWj9HQMQ==}
@@ -5242,10 +5045,6 @@ packages:
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
-  isexe@3.1.1:
-    resolution: {integrity: sha512-LpB/54B+/2J5hqQ7imZHfdU31OlgQqx7ZicVlkm9kzg9/w8GKLEcFfJl/t7DCEDueOyBAD6zCCwTO6Fzs0NoEQ==}
-    engines: {node: '>=16'}
-
   isobject@0.2.0:
     resolution: {integrity: sha512-VaWq6XYAsbvM0wf4dyBO7WH9D7GosB7ZZlqrawI9BBiTMINBeCyqSKBa35m870MY3O4aM31pYyZi9DfGrYMJrQ==}
     engines: {node: '>=0.10.0'}
@@ -5430,10 +5229,6 @@ packages:
 
   js-yaml@3.14.2:
     resolution: {integrity: sha512-PMSmkqxr106Xa156c2M265Z+FTrPl+oxd/rgOQy2tijQeK5TxQ43psO1ZCwhVOSdnn+RzkzlRz/eY4BgJBYVpg==}
-    hasBin: true
-
-  js-yaml@4.1.1:
-    resolution: {integrity: sha512-qQKT4zQxXl8lLwBtHMWwaTcGfFOZviOJet3Oy/xmGk2gZH677CJM9EvtfdSkgWcATZhj/55JZ0rmy3myCT5lsA==}
     hasBin: true
 
   jsdoc-type-pratt-parser@4.8.0:
@@ -6379,10 +6174,6 @@ packages:
     resolution: {integrity: sha512-GDhwkLfywWL2s6vEjyhri+eXmfH6j1L7JE27WhqLeYzoh/A3DBaYGEj2H/HFZCn/kMfim73FXxEJTw06WtxQwg==}
     engines: {node: '>= 14.18.0'}
 
-  readdirp@5.0.0:
-    resolution: {integrity: sha512-9u/XQ1pvrQtYyMpZe7DXKv2p5CNvyVwzUB6uhLAnQwHMSgKMBR62lc7AHljaeteeHXn11XTAaLLUVZYVZyuRBQ==}
-    engines: {node: '>= 20.19.0'}
-
   recast@0.23.11:
     resolution: {integrity: sha512-YTUo+Flmw4ZXiWfQKGcwwc11KnoRAYgzAE2E7mXKCjSviTKShtxBsN6YUUBB2gtaBzKzeKunxhUwNHQuRryhWA==}
     engines: {node: '>= 4'}
@@ -6681,10 +6472,6 @@ packages:
 
   slick@1.12.2:
     resolution: {integrity: sha512-4qdtOGcBjral6YIBCWJ0ljFSKNLz9KkhbWtuGvUyRowl1kxfuE1x/Z/aJcaiilpb3do9bl5K7/1h9XC5wWpY/A==}
-
-  smol-toml@1.6.0:
-    resolution: {integrity: sha512-4zemZi0HvTnYwLfrpk/CF9LOd9Lt87kAt50GnqhMpyF9U3poDAP2+iukq2bZsO/ufegbYehBkqINbsWxj4l4cw==}
-    engines: {node: '>= 18'}
 
   solid-js@1.9.10:
     resolution: {integrity: sha512-Coz956cos/EPDlhs6+jsdTxKuJDPT7B5SVIWgABwROyxjY7Xbr8wkzD68Et+NxnV7DLJ3nJdAC2r9InuV/4Jew==}
@@ -7541,11 +7328,6 @@ packages:
     engines: {node: '>= 8'}
     hasBin: true
 
-  which@5.0.0:
-    resolution: {integrity: sha512-JEdGzHwwkrbWoGOlIHqQ5gtprKGOenpDHpxE9zVR1bWbOtYRyPPHMe9FaP6x61CmNaTThSkb0DAJte5jD+DmzQ==}
-    engines: {node: ^18.17.0 || >=20.5.0}
-    hasBin: true
-
   why-is-node-running@2.3.0:
     resolution: {integrity: sha512-hUrmaWBdVDcxvYqnyh09zunKzROWjbZTiNy8dBEjkS7ehEDQibXJ7XvlmtbwuTclUiIyN+CyXQD4Vmko8fNm8w==}
     engines: {node: '>=8'}
@@ -8305,11 +8087,6 @@ snapshots:
     optionalDependencies:
       '@noble/hashes': 2.0.1
 
-  '@fastify/pre-commit@2.2.1':
-    dependencies:
-      cross-spawn: 7.0.6
-      which: 5.0.0
-
   '@holochain/client@0.16.0':
     dependencies:
       '@holochain/serialization': 0.1.0-beta-rc.3
@@ -8696,28 +8473,6 @@ snapshots:
     dependencies:
       '@chevrotain/types': 13.2.0
 
-  '@modelcontextprotocol/sdk@1.29.0(zod@4.3.5)':
-    dependencies:
-      '@hono/node-server': 1.19.14(hono@4.12.19)
-      ajv: 8.18.0
-      ajv-formats: 3.0.1(ajv@8.18.0)
-      content-type: 1.0.5
-      cors: 2.8.5
-      cross-spawn: 7.0.6
-      eventsource: 3.0.7
-      eventsource-parser: 3.0.8
-      express: 5.2.1
-      express-rate-limit: 8.5.2(express@5.2.1)
-      hono: 4.12.19
-      jose: 6.2.1
-      json-schema-typed: 8.0.2
-      pkce-challenge: 5.0.1
-      raw-body: 3.0.2
-      zod: 4.3.5
-      zod-to-json-schema: 3.25.2(zod@4.3.5)
-    transitivePeerDependencies:
-      - supports-color
-
   '@modelcontextprotocol/sdk@1.30.1(zod@4.3.5)':
     dependencies:
       '@hono/node-server': 1.19.14(hono@4.12.19)
@@ -8751,11 +8506,10 @@ snapshots:
 
   '@noble/ed25519@2.3.0': {}
 
-  '@noble/ed25519@3.0.0': {}
-
   '@noble/hashes@1.8.0': {}
 
-  '@noble/hashes@2.0.1': {}
+  '@noble/hashes@2.0.1':
+    optional: true
 
   '@nodelib/fs.scandir@2.1.5':
     dependencies:
@@ -9295,6 +9049,7 @@ snapshots:
       dom-accessibility-api: 0.6.3
       picocolors: 1.1.1
       redent: 3.0.0
+    optional: true
 
   '@testing-library/user-event@14.5.2(@testing-library/dom@10.4.0)':
     dependencies:
@@ -9486,14 +9241,6 @@ snapshots:
 
   '@types/deep-eql@4.0.2': {}
 
-  '@types/diff@8.0.0':
-    dependencies:
-      diff: 8.0.3
-
-  '@types/dompurify@3.2.0':
-    dependencies:
-      dompurify: 3.3.3
-
   '@types/estree@0.0.39': {}
 
   '@types/estree@1.0.8': {}
@@ -9533,8 +9280,6 @@ snapshots:
     dependencies:
       expect: 29.7.0
       pretty-format: 29.7.0
-
-  '@types/js-yaml@4.0.9': {}
 
   '@types/jsesc@2.5.1': {}
 
@@ -9912,8 +9657,6 @@ snapshots:
     dependencies:
       sprintf-js: 1.0.3
 
-  argparse@2.0.1: {}
-
   aria-query@5.3.0:
     dependencies:
       dequal: 2.0.3
@@ -10274,10 +10017,6 @@ snapshots:
   chokidar@4.0.3:
     dependencies:
       readdirp: 4.1.2
-
-  chokidar@5.0.0:
-    dependencies:
-      readdirp: 5.0.0
 
   ci-info@3.9.0: {}
 
@@ -11696,8 +11435,6 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isexe@3.1.1: {}
-
   isobject@0.2.0: {}
 
   isomorphic-ws@5.0.0(ws@8.19.0):
@@ -12071,10 +11808,6 @@ snapshots:
     dependencies:
       argparse: 1.0.10
       esprima: 4.0.1
-
-  js-yaml@4.1.1:
-    dependencies:
-      argparse: 2.0.1
 
   jsdoc-type-pratt-parser@4.8.0: {}
 
@@ -13041,8 +12774,6 @@ snapshots:
 
   readdirp@4.1.2: {}
 
-  readdirp@5.0.0: {}
-
   recast@0.23.11:
     dependencies:
       ast-types: 0.16.1
@@ -13435,8 +13166,6 @@ snapshots:
       is-fullwidth-code-point: 5.1.0
 
   slick@1.12.2: {}
-
-  smol-toml@1.6.0: {}
 
   solid-js@1.9.10:
     dependencies:
@@ -14339,10 +14068,6 @@ snapshots:
   which@2.0.2:
     dependencies:
       isexe: 2.0.0
-
-  which@5.0.0:
-    dependencies:
-      isexe: 3.1.1
 
   why-is-node-running@2.3.0:
     dependencies:

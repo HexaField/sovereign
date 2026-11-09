@@ -238,14 +238,6 @@ describe('§3.2 Chat Store', () => {
     expect(liveWork()).toEqual([])
   })
 
-  it('MUST send chat.session.switch via WS when thread changes', () => {
-    // Test by directly calling what thread change does
-    ws.send({ type: 'chat.session.switch', threadKey: 'feature-x' })
-    expect(ws.send).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'chat.session.switch', threadKey: 'feature-x' })
-    )
-  })
-
   it('MUST await chat.session.info response to populate turns after thread switch', () => {
     const history: ParsedTurn[] = [
       { role: 'assistant', content: 'loaded', timestamp: 1, workItems: [], thinkingBlocks: [] }

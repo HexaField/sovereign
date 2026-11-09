@@ -42,7 +42,9 @@ describe('Config Schema', () => {
     })
 
     it('accepts harness profiles and model endpoints, and rejects bad ones', () => {
-      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual(['claude', 'devin'])
+      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual(['claude', 'local', 'devin'])
+      expect(defaults.agentBackend.harnesses.local).toEqual({ adapter: 'local-llm' })
+      expect(defaults.agentBackend.defaultHarness).toBe('claude')
       expect(defaults.agentBackend.harnesses.devin).toEqual({
         adapter: 'devin',
         model: 'swe-2-high',
@@ -105,6 +107,26 @@ describe('Config Schema', () => {
       expect(validate({ graphcoder: { enabled: true } }).valid).toBe(true)
       expect(validate({ graphcoder: { enabled: 'yes' } }).valid).toBe(false)
       expect(invalidConfigPaths({ graphcoder: { enabled: true, repos: [] } })).toContain('/graphcoder/repos')
+    })
+
+    it('accepts a live-shaped config with the fields running code reads', () => {
+      const ab = defaults.agentBackend
+      const live = {
+        agentBackend: {
+          ...ab,
+          claudeCode: { ...ab.claudeCode, litellm: { url: 'http://litellm:4000', apiKey: 'k' } },
+          localLlm: {
+            ...ab.localLlm,
+            compactThreshold: 20000,
+            modelsRegistry: '/home/user/.local/share/llama.cpp/models.json'
+          },
+          subagentDefaults: { harness: 'devin', model: 'swe-2-high', timeoutMinutes: 60 }
+        },
+        deviceOverrides: { laptop: { label: 'Laptop', sshHost: 'laptop', watchServices: ['tts'] } }
+      }
+      const result = validate(live)
+      expect(result.errors).toEqual([])
+      expect(result.valid).toBe(true)
     })
 
     it('accepts config with only some keys (defaults fill rest)', () => {

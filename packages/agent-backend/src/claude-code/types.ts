@@ -149,6 +149,8 @@ export interface ClaudeSessionState {
   label?: string
   /** Optional parent session key for subagent records. */
   parentSessionKey?: string
+  /** Resolved harness profile the subagent runs under ('claude' for the built-in). */
+  harness?: string
   /** Set on subagents started by `agents_spawn`: the run the parent awaits. */
   run?: SubagentRun
   /** Per-session context filter instance (Layer 1). Created once per session. */

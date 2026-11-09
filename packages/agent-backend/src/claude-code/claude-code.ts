@@ -39,7 +39,6 @@ import type {
 import type {
   AgentBackend,
   AgentBackendKind,
-  BackendCapabilities,
   BackendConnectionStatus,
   ContextBudget,
   ContextManagementStatus,
@@ -387,6 +386,7 @@ interface PersistedClaudeSessionState {
   agentStatus: ClaudeSessionState['agentStatus']
   label?: string
   parentSessionKey?: string
+  harness?: string
   /** agents_spawn run: start time, and whether the parent got its message. */
   run?: { startedAt: number; done?: boolean }
   lastRecycleAt?: number
@@ -534,6 +534,7 @@ export function createClaudeCodeBackend(
       agentStatus: state.agentStatus,
       label: state.label,
       parentSessionKey: state.parentSessionKey,
+      harness: state.harness,
       run: state.run && { startedAt: state.run.startedAt, done: state.run.done },
       lastRecycleAt: state.lastRecycleAt,
       recycleFloor: state.recycleFloor,
@@ -569,6 +570,7 @@ export function createClaudeCodeBackend(
         agentStatus: 'idle',
         label: value.label,
         parentSessionKey: value.parentSessionKey,
+        harness: value.harness,
         lastRecycleAt: value.lastRecycleAt,
         recycleFloor: value.recycleFloor,
         // Recycle count resets on restart — it gates dedup within a process.
@@ -628,10 +630,6 @@ export function createClaudeCodeBackend(
   // Active-sessions index — written through on every status transition + subagent hook (R8).
   const activeSessions = deps.activeSessions
 
-  function lookupThreadKey(sessionKey: string): string | undefined {
-    return deps.registry?.lookupSession?.(sessionKey) ? sessionKey : undefined
-  }
-
   /** Mark a session as active in the liveness index. Idempotent. */
   function markActive(state: ClaudeSessionState, reason: string): void {
     // An agents_spawn child never resumes after a restart: the parent gets a
@@ -670,10 +668,6 @@ export function createClaudeCodeBackend(
   function markIdle(state: ClaudeSessionState): void {
     activeSessions?.remove(state.sessionKey)
   }
-
-  // Reference suppression — kept for future use when chat module needs to
-  // resolve thread keys from session keys directly.
-  void lookupThreadKey
 
   // Internal subscription: every emission that changes durable state is
   // mirrored to disk so a restart resumes from the last transition (R1–R3).
@@ -785,6 +779,7 @@ export function createClaudeCodeBackend(
     contextWindow?: number
     label?: string
     parentSessionKey?: string
+    harness?: string
   }): ClaudeSessionState {
     let state = internal.sessions.get(opts.sessionKey)
     if (state) return state
@@ -804,6 +799,7 @@ export function createClaudeCodeBackend(
       agentStatus: 'idle',
       label: opts.label,
       parentSessionKey: opts.parentSessionKey,
+      harness: opts.harness,
       contextFilter,
       recycleCount: 0,
       liveSubagents: new Set(),
@@ -1077,7 +1073,8 @@ export function createClaudeCodeBackend(
           outputChars: rawOutputChars,
           outputTrimmedChars: trimmedChars,
           durationMs,
-          isSubagent: !!state.parentSessionKey
+          isSubagent: !!state.parentSessionKey,
+          ...(state.harness ? { harness: state.harness } : {})
         })
       }
 
@@ -1880,11 +1877,6 @@ export function createClaudeCodeBackend(
     emitter.emit('chat.status', { sessionKey, status: 'idle' })
   }
 
-  async function switchSession(_sessionKey: string) {
-    // No-op. Formerly updated the global activeSessionKey; session attribution
-    // now flows through per-instance MCP deps via the ?session= URL parameter.
-  }
-
   async function getHistory(
     sessionKey: string,
     opts?: { before?: number; limit?: number }
@@ -2101,19 +2093,6 @@ export function createClaudeCodeBackend(
       }
     }
     return null
-  }
-
-  function capabilities(): BackendCapabilities {
-    return {
-      subagents: 'native',
-      cron: 'sovereign-managed',
-      steering: false,
-      followUp: false,
-      compaction: 'automatic-only',
-      toolStreaming: true,
-      deviceIdentity: false,
-      multiProvider: false
-    }
   }
 
   async function listSessions(filter?: { kind?: SessionKind; parentKey?: string }): Promise<SessionSummary[]> {
@@ -2736,20 +2715,22 @@ export function createClaudeCodeBackend(
     // 5. Prune the JSONL. First keep only the newest copy of each injected
     //    instructions file (CLAUDE.md) and stub old images and bulky tool
     //    inputs (which cozempic leaves), then cozempic, falling back to native.
-    let stubbedChars = 0
+    let supersededChars = 0
+    let bulkChars = 0
     let stubbedImages = 0
     try {
-      stubbedChars = stubSupersededInstructions(state.sessionFile)
+      supersededChars = stubSupersededInstructions(state.sessionFile)
     } catch (e) {
       console.warn('[context-recycle] instructions stub failed:', e)
     }
     try {
       const bulk = stubAgedBulk(state.sessionFile)
-      stubbedChars += bulk.chars
+      bulkChars = bulk.chars
       stubbedImages = bulk.images
     } catch (e) {
       console.warn('[context-recycle] aged bulk stub failed:', e)
     }
+    const stubbedChars = supersededChars + bulkChars
     let method: 'cozempic' | 'native' = 'native'
     const rx = recycleCfg?.prescription ?? 'standard'
 
@@ -2849,7 +2830,11 @@ export function createClaudeCodeBackend(
         postTokens,
         tokensReclaimed: preTokens - postTokens,
         method: opts?.metricsMethod ?? 'recycle',
-        isSubagent: !!state.parentSessionKey
+        isSubagent: !!state.parentSessionKey,
+        ...(state.harness ? { harness: state.harness } : {}),
+        supersededChars,
+        bulkChars,
+        bulkImages: stubbedImages
       })
     }
 
@@ -2962,7 +2947,8 @@ export function createClaudeCodeBackend(
       cwd,
       model: opts.model?.model ?? parentState.model ?? undefined,
       label: opts.label ?? opts.task.slice(0, 60),
-      parentSessionKey
+      parentSessionKey,
+      harness: opts.harness
     })
     const run: SubagentRun = { startedAt: Date.now() }
     const timeoutMs = opts.timeoutMs ?? SUBAGENT_TIMEOUT_MS
@@ -3019,14 +3005,12 @@ export function createClaudeCodeBackend(
     status,
     sendMessage,
     abort,
-    switchSession,
     createSession,
     getHistory,
     getFullHistory,
     getArchivedHistory,
     on: emitter.on,
     off: emitter.off,
-    capabilities,
     listSessions,
     listSubagents,
     getSessionMeta,
