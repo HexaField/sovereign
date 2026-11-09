@@ -105,11 +105,6 @@ TaskService (business logic)
   ├── DAG link management + BFS cycle detection
   ├── Bus event emission (task.created, task.state_changed, ...)
   └── Operational summary (inFlight / recentlyCompleted / unassigned)
-       ↓
-TaskDigest (replaces PresenceDigest)
-  ├── Listens on task.* bus events
-  ├── Formats structured entries (no text extraction)
-  └── Sole operational-context source for internal thread
 ```
 
 `createForgePersistence({ ad4m, dataDir })` (bootstrap.ts) builds the task store and the Forge meta store (saved `ForgeView`s, `RelatedEdge`s, `NodeCategory`s and `Decision`s, meta.ts) over one perspective. The server wires it in place of the old in-memory store.
@@ -173,11 +168,9 @@ REST: `GET/POST /api/tasks`, `GET/PATCH /api/tasks/:id`, `POST /api/tasks/link`,
 
 `pending` → `in_progress` → `completed` | `cancelled`, plus `paused` (set aside: neither in flight nor unassigned work in `summary()`; a work stream's "paused" epic status). A paused PR or issue task still completes or cancels when its item merges or closes. The task MCP tools take every state (`TASK_STATES`; agent-backend keeps its own copy because it does not depend on `@sovereign/tasks`).
 
-### Digest migration (Wave 4 — complete)
+### No digest for the presence thread
 
-TaskDigest replaced PresenceDigest as the sole operational-context injection. The PresenceDigest's `chat.turn.completed` listener gets disposed at bootstrap. WatchStore and its MCP tools (`presence_watch`, `presence_unwatch`, `presence_watched`) have been fully removed.
-
-Task events never wake the internal thread on their own: TaskDigest entries ride along with its next external trigger. A wake per `task.state_changed` / `task.created` (removed 2026-10-17) turned every Forge sync into an internal turn that told the user nothing; owner threads get Forge's notices, and Forge rethink posts the one "needs your attention" list.
+Task events never reach the internal presence thread. A TaskDigest (removed 2026-11-09) prepended up to 50 buffered `task.*` entries to every message the internal thread received: tokens on every turn, and nothing acted on them. Before it, a wake per `task.state_changed` / `task.created` (removed 2026-10-17) turned every Forge sync into an internal turn that told the user nothing. Owner threads get Forge's notices, and Forge rethink posts the one "needs your attention" list. The PresenceDigest's `chat.turn.completed` listener is disposed at bootstrap. The old buffer file `data/presence/task-digest.json` stays on disk, unread. WatchStore and its MCP tools (`presence_watch`, `presence_unwatch`, `presence_watched`) have been fully removed.
 
 ## Presence system
 

@@ -27,18 +27,6 @@ export interface ChatActiveSessionsHook {
   setInFlight(sessionKey: string, info: { queueId: string; promptText: string }): void
 }
 
-/** Presence integration hook. The chat module calls into this just before
- *  delivering an inbound user message to the presence thread; the presence
- *  module returns its accumulated watched-thread digest (or null) and
- *  clears its buffer atomically. Optional — wired by bootstrap when the
- *  presence package is enabled. See plans/presence-thread-spec.md (R6). */
-export interface ChatPresenceHook {
-  /** Returns the accumulated digest as a single block of text ready to be
-   *  prepended to the user message. Clears the buffer after returning.
-   *  Return null/undefined when there's nothing to deliver. */
-  takeDigest?(): string | null | undefined
-}
-
 /** Persisted live state per thread (R1). */
 interface LiveStateEntry {
   status?: string
@@ -151,13 +139,11 @@ export function createChatModule(
     dataDir?: string
     wsHandler?: WsHandler
     activeSessions?: ChatActiveSessionsHook
-    presence?: ChatPresenceHook
   }
 ): ChatModule {
   const dataDir = options?.dataDir ?? '.'
   const wsHandler = options?.wsHandler
   const activeSessionsHook = options?.activeSessions
-  const presenceHook = options?.presence
 
   // Chat-level event emitter — SSE endpoint subscribes to this
   const chatEvents = new EventEmitter()
@@ -311,23 +297,14 @@ export function createChatModule(
     activeSessionsHook?.setInFlight(sessionKey, { queueId: head.id, promptText: head.text })
 
     // For the INTERNAL presence thread, wrap the user message in a
-    // `[presence:inbound …]` envelope (so the agent sees the origin) and
-    // prepend any accumulated watched-thread digest. Both hooks default to
-    // no-op when presence isn't wired. The gateway thread is a normal chat
-    // surface and gets no envelope/digest. See plans/presence-thread-spec.md
-    // (R2, R6).
+    // `[presence:inbound …]` envelope so the agent sees the origin. The
+    // gateway thread is a normal chat surface and gets no envelope. See
+    // plans/presence-thread-spec.md (R2). (A task-event digest was once
+    // prepended here too; it cost tokens on every message and drove nothing.)
     let textToSend = head.text
-    const isInternal = presenceHook && threadManager.get(threadId)?.presence === 'internal'
+    const isInternal = threadManager.get(threadId)?.presence === 'internal'
     if (isInternal) {
-      const parts: string[] = []
-      const digest = presenceHook!.takeDigest?.()
-      if (digest) parts.push(digest)
-      if (head.origin) {
-        parts.push(`[presence:inbound ${renderOriginTag(head.origin)}]\n${head.text}`)
-      } else {
-        parts.push(head.text)
-      }
-      textToSend = parts.join('\n\n')
+      if (head.origin) textToSend = `[presence:inbound ${renderOriginTag(head.origin)}]\n${head.text}`
     } else if (head.origin) {
       // Non-internal threads skip the full presence envelope — a one-word
       // modality tag gives the agent the same origin hint without spending
@@ -1285,11 +1262,10 @@ export function createChatModule(
     }
     chatEvents.emit('chat.turn', { threadId, turn: turnPayload })
 
-    // Wrap text with an origin tag (same as pumpQueue, minus presence digest
-    // — consuming the digest mid-turn would inject stale context).
+    // Wrap text with an origin tag (same as pumpQueue).
     let textToSend = text
     if (origin) {
-      const isInternal = presenceHook && threadManager.get(threadId)?.presence === 'internal'
+      const isInternal = threadManager.get(threadId)?.presence === 'internal'
       if (isInternal) {
         textToSend = `[presence:inbound ${renderOriginTag(origin)}]\n${text}`
       } else {
