@@ -124,7 +124,9 @@ export const schema = {
                 additionalProperties: false
               }
             },
-            compactThreshold: { type: 'number', minimum: 1 }
+            compactThreshold: { type: 'number', minimum: 1 },
+            // Retired (nothing reads it); accepted so a config that still sets it deploys.
+            toolCallFormat: { type: 'string' }
           },
           additionalProperties: false
         },
