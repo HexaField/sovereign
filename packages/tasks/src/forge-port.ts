@@ -1,6 +1,6 @@
 // Forge TaskPort — the work graph's view of the task graph (the TaskPort
 // contract in @sovereign/core). Task writes go through TaskService, so each
-// one emits the task.* bus events the presence TaskDigest reads; views,
+// one emits the task.* bus events; views,
 // suggested edges, node categories and decisions live in the Forge meta store. Both
 // persist in the `sovereign-forge` perspective (with outbox and snapshot while
 // AD4M is down).

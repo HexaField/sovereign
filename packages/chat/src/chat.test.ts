@@ -750,8 +750,7 @@ describe('§2.4 Chat Module (Server)', () => {
       const internalWsHandler = createMockWsHandler()
       const presenceModule = createChatModule(bus, internalBackend, internalThreadManager, {
         dataDir: freshDataDir,
-        wsHandler: internalWsHandler,
-        presence: { takeDigest: () => null }
+        wsHandler: internalWsHandler
       })
       const { threadId, sessionKey } = await presenceModule.handleSessionCreate()
       const thread = internalThreadManager.get(threadId) as any

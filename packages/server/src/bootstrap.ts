@@ -117,7 +117,6 @@ import {
 import {
   createTaskService,
   createForgePersistence,
-  createTaskDigest,
   createForgeTaskPort,
   createTaskImporter,
   createTaskRoutes
@@ -628,14 +627,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   /** A thread's membrane: the default membrane of tasks it creates. */
   const membraneOfThread = (threadId: string) => threadManager.get(threadId)?.membraneId
 
-  // TaskDigest — the sole operational-context source for the presence
-  // system. Listens on task.* bus events, formats structured entries.
-  const taskDigest = createTaskDigest({
-    bus,
-    resolveLabel: (threadId: string) => threadManager.get(threadId)?.label,
-    persistFile: path.join(dataDir, 'presence', 'task-digest.json')
-  })
-
   // PR watcher: methods are bound once the chat layer exists (it delivers the
   // notifications); the MCP tools appear from then on.
   const prWatchMcpDeps: PrWatchMcpDeps = {}
@@ -822,12 +813,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     wsHandler,
     activeSessions: {
       setInFlight: (sessionKey, info) => activeSessions.setInFlight(sessionKey, info)
-    },
-    presence: {
-      // TaskDigest replaces PresenceDigest as the sole
-      // operational-context injection. Task events provide richer,
-      // structured context than the old thread-watching digest.
-      takeDigest: () => taskDigest.take()
     }
   })
 
@@ -927,8 +912,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   })
 
   // Forge (packages/work-graph). Its tasks are the task graph above, through
-  // the TaskPort (TaskService for task writes, so task.* events reach the
-  // TaskDigest; the meta store for views and suggested edges). Always
+  // the TaskPort (TaskService for task writes, so task.* events are emitted;
+  // the meta store for views and suggested edges). Always
   // running: forge.enabled (hot) gates the membrane syncs and the overlay,
   // while PR and issue tasks no membrane sync reads are polled one by one
   // either way. It starts once both stores have loaded.

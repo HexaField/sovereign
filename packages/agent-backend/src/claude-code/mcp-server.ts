@@ -858,13 +858,11 @@ export function createSovereignMcpServer(
           state: z.enum(TASK_STATES).optional().describe('Watch for transitions to this state.')
         },
         async (_args) => {
-          // Subscriptions require AD4M waker integration. The bus-based
-          // TaskDigest covers the passive path; waker subscriptions provide
-          // the proactive path. For now, return a placeholder — the
-          // TaskDigest handles all current use cases.
+          // Subscriptions require AD4M waker integration; until then the
+          // tool records nothing and says so.
           return okJson({
             subscriptionId: `sub-${Date.now()}`,
-            note: 'Task event subscriptions flow through the TaskDigest. AD4M waker integration pending.'
+            note: 'Task event subscriptions are not delivered yet (AD4M waker integration pending).'
           })
         }
       ),
