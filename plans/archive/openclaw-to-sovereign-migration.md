@@ -10,7 +10,7 @@ End-to-end procedure to **copy** all live state from `~/.openclaw/workspace/` to
 sovereign migrate
 ```
 
-…runs all the steps below in order, with backups, validation, and dry-run output. See [bin/sovereign-migrate.sh](../bin/sovereign-migrate.sh) for the implementation; the rest of this document is the manual procedure (kept for reference, debugging, and partial recovery).
+…runs all the steps below in order, with backups, validation, and dry-run output. See [bin/sovereign-migrate.sh](../bin/archive/sovereign-migrate.sh) for the implementation; the rest of this document is the manual procedure (kept for reference, debugging, and partial recovery).
 
 The automated migration:
 

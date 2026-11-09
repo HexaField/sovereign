@@ -38,7 +38,6 @@ export const defaults: SovereignConfig = {
         effort: 'medium' as const,
         maxTokens: 2048
       },
-      toolCallFormat: 'auto',
       sandbox: {
         allowedCwds: [home ? path.join(home, 'workspaces') : ''],
         bashTimeout: 120000
@@ -58,13 +57,6 @@ export const defaults: SovereignConfig = {
       }
     },
     endpoints: {}
-  },
-  summary: {
-    enabled: false,
-    baseUrl: 'http://localhost:8080',
-    model: 'default',
-    debounceMs: 5000,
-    maxSummaryWords: 200
   },
   ad4m: {
     host: '',
@@ -195,5 +187,6 @@ export const defaults: SovereignConfig = {
   },
   graphcoder: {
     enabled: false
-  }
+  },
+  deviceOverrides: {}
 }

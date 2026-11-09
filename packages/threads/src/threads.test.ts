@@ -256,15 +256,9 @@ describe('ThreadManager', () => {
 
     it('creates thread on issue.created', () => {
       const tm = createThreadManager(bus, dataDir)
-      bus._emit('issue.created', { orgId: 'o', projectId: 'p', issueId: '99' })
+      // Matches the real payload: issues.ts emits the whole Issue.
+      bus._emit('issue.created', { orgId: 'o', projectId: 'p', id: '99' })
       const entity = { orgId: 'o', projectId: 'p', entityType: 'issue' as const, entityRef: '99' }
-      expect(tm.getThreadsForEntity(entity)).toHaveLength(1)
-    })
-
-    it('creates thread on review.created', () => {
-      const tm = createThreadManager(bus, dataDir)
-      bus._emit('review.created', { orgId: 'o', projectId: 'p', prId: '7' })
-      const entity = { orgId: 'o', projectId: 'p', entityType: 'pr' as const, entityRef: '7' }
       expect(tm.getThreadsForEntity(entity)).toHaveLength(1)
     })
 

@@ -50,6 +50,31 @@ describe('Config Env Overrides', () => {
   it('coerces boolean string to boolean', () => {
     process.env.SOVEREIGN_VOICE__AUTOTTS = 'true'
     const result = resolveEnvOverrides()
-    expect((result as any).voice.autotts).toBe(true)
+    expect((result as any).voice.autoTts).toBe(true)
+  })
+
+  it('maps each segment to the canonical key case-insensitively', () => {
+    process.env.SOVEREIGN_AGENTBACKEND__LOCALLLM__MODEL = 'qwen3'
+    const result = resolveEnvOverrides()
+    expect(result).toEqual({ agentBackend: { localLlm: { model: 'qwen3' } } })
+  })
+
+  it('resolves deep camelCase paths', () => {
+    process.env.SOVEREIGN_CONTEXTMANAGEMENT__FILTER__TRIMMAXLINES = '50'
+    const result = resolveEnvOverrides()
+    expect(result).toEqual({ contextManagement: { filter: { trimMaxLines: 50 } } })
+  })
+
+  it('keeps free-form map keys verbatim but canonicalises their children', () => {
+    process.env.SOVEREIGN_DEVICEOVERRIDES__MYBOX__SSHHOST = 'mybox'
+    const result = resolveEnvOverrides()
+    expect(result).toEqual({ deviceOverrides: { MYBOX: { sshHost: 'mybox' } } })
+  })
+
+  it('drops vars whose path cannot resolve to a known key', () => {
+    process.env.SOVEREIGN_TYPOED__KEY = 'x'
+    process.env.SOVEREIGN_SERVER__NOTAFIELD = 'x'
+    const result = resolveEnvOverrides()
+    expect(result).toEqual({})
   })
 })

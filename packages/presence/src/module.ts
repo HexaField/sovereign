@@ -1,21 +1,19 @@
 // PresenceModule — single entry point bootstrap uses to wire presence.
 //
-// Composes: last-origin tracker, watch store, digest service, response tools.
+// Composes: last-origin tracker, watch store, response tools.
 // Exposes hooks the chat module and MCP server consume.
 //
 // Two threads play roles in the presence system (see plans/presence-thread-spec.md):
 //   - 'gateway'  — the user's primary interface. Voice, text, and direct work
 //                  happen here. Normal Claude Code thread.
 //   - 'internal' — peripheral awareness. External integrations (AD4M, webhooks)
-//                  and watched-thread digests land here. Carries PRESENCE.md + memory.
+//                  and task digests land here. Carries PRESENCE.md + memory.
 // Both are auto-created on first boot when missing.
 
 import fs from 'node:fs'
-import path from 'node:path'
 import type { EventBus } from '@sovereign/core'
 import type { ThreadManager } from '@sovereign/threads'
 import { createLastOriginTracker, type LastOriginTracker } from './last-origin.js'
-import { createPresenceDigest, type PresenceDigest } from './digest.js'
 import {
   createResponseTools,
   type PresenceResponseTools,
@@ -53,8 +51,6 @@ export interface PresenceModule {
   internalThreadId(): string | null
   /** Gateway thread id (user-facing text chat). Null when not yet provisioned. */
   gatewayThreadId(): string | null
-  /** Digest accumulator + take/clear (sourced from watched-thread turns). */
-  digest: PresenceDigest
   /** Last-origin-per-modality tracker (populated from inbound on the internal thread). */
   lastOrigin: LastOriginTracker
   /** Outbound tools (reply_voice / reply_ad4m / reply_text / reply_webhook).
@@ -109,11 +105,6 @@ export function createPresenceModule(deps: PresenceModuleDeps): PresenceModule {
   gatewayThreadId()
 
   const lastOrigin = createLastOriginTracker(deps.bus, internalThreadId)
-  const digest = createPresenceDigest({
-    bus: deps.bus,
-    resolveLabel: (threadId: string) => deps.threadManager.get(threadId)?.label,
-    persistFile: path.join(dataDir, 'presence-digest.json')
-  })
 
   const tools = createResponseTools({
     bus: deps.bus,
@@ -146,12 +137,10 @@ export function createPresenceModule(deps: PresenceModuleDeps): PresenceModule {
   return {
     internalThreadId,
     gatewayThreadId,
-    digest,
     lastOrigin,
     tools,
     forwardToInternal,
     dispose() {
-      digest.dispose()
       lastOrigin.dispose()
     }
   }

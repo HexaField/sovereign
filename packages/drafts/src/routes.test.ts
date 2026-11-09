@@ -12,10 +12,6 @@ function tmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'draft-routes-'))
 }
 
-function createMockBus() {
-  return { emit: vi.fn(), on: vi.fn(), off: vi.fn() } as any
-}
-
 function createMockIssueTracker() {
   return {
     create: vi.fn().mockResolvedValue({
@@ -48,12 +44,11 @@ function createMockIssueTracker() {
 function createApp(dataDir: string, overrides?: { issueTracker?: any; getRemotes?: any }) {
   const app = express()
   app.use(express.json())
-  const bus = createMockBus()
   const store = createDraftStore(dataDir)
   const issueTracker = overrides?.issueTracker ?? createMockIssueTracker()
   const getRemotes = overrides?.getRemotes ?? (() => [{ name: 'origin', provider: 'github' as const }])
-  app.use(createDraftRouter(bus, store, { issueTracker, getRemotes }))
-  return { app, bus, store, issueTracker }
+  app.use(createDraftRouter(store, { issueTracker, getRemotes }))
+  return { app, store, issueTracker }
 }
 
 describe('Draft REST API', () => {
@@ -314,14 +309,6 @@ describe('Draft REST API', () => {
       // Draft status should NOT be changed
       const d = store.get(draft.id)!
       expect(d.status).toBe('draft')
-    })
-
-    it('4.1 MUST emit planning.draft.published on the event bus', async () => {
-      const { app, store, bus } = createApp(dataDir)
-      const draft = store.create({ title: 'Test' })
-      await request(app).post(`/api/drafts/${draft.id}/publish`).send({ orgId: 'org1', projectId: 'proj1' })
-      const publishCall = bus.emit.mock.calls.find((c: any) => c[0].type === 'planning.draft.published')
-      expect(publishCall).toBeTruthy()
     })
   })
 })

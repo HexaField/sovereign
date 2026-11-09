@@ -2,7 +2,6 @@
 
 import { Router } from 'express'
 import type { Request, Response } from 'express'
-import type { EventBus } from '@sovereign/core'
 import type { DraftStore } from './types.js'
 import type { IssueTracker, Remote } from '@sovereign/issues'
 
@@ -11,7 +10,7 @@ export interface DraftRouteDeps {
   getRemotes: (orgId: string, projectId: string) => Remote[]
 }
 
-export function createDraftRouter(bus: EventBus, store: DraftStore, deps: DraftRouteDeps): Router {
+export function createDraftRouter(store: DraftStore, deps: DraftRouteDeps): Router {
   const router = Router()
 
   // GET /api/drafts
@@ -64,12 +63,6 @@ export function createDraftRouter(bus: EventBus, store: DraftStore, deps: DraftR
         return
       }
       const draft = store.create(req.body)
-      bus.emit({
-        type: 'planning.draft.created',
-        timestamp: new Date().toISOString(),
-        source: 'drafts',
-        payload: draft
-      })
       res.status(201).json(draft)
     } catch (err) {
       res.status(500).json({ error: (err as Error).message })
@@ -99,12 +92,6 @@ export function createDraftRouter(bus: EventBus, store: DraftStore, deps: DraftR
         return
       }
       const updated = store.update(req.params.id, req.body)
-      bus.emit({
-        type: 'planning.draft.updated',
-        timestamp: new Date().toISOString(),
-        source: 'drafts',
-        payload: updated
-      })
       res.json(updated)
     } catch (err) {
       res.status(500).json({ error: (err as Error).message })
@@ -120,12 +107,6 @@ export function createDraftRouter(bus: EventBus, store: DraftStore, deps: DraftR
         return
       }
       store.delete(req.params.id)
-      bus.emit({
-        type: 'planning.draft.deleted',
-        timestamp: new Date().toISOString(),
-        source: 'drafts',
-        payload: { id: req.params.id }
-      })
       res.status(204).send()
     } catch (err) {
       res.status(500).json({ error: (err as Error).message })
@@ -247,13 +228,6 @@ export function createDraftRouter(bus: EventBus, store: DraftStore, deps: DraftR
           store.update(other.id, { dependencies: newDeps })
         }
       }
-
-      bus.emit({
-        type: 'planning.draft.published',
-        timestamp: new Date().toISOString(),
-        source: 'drafts',
-        payload: { draft: updated, issue }
-      })
 
       res.json({ draft: updated, issue })
     } catch (err) {

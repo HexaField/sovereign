@@ -80,7 +80,7 @@ export const schema = {
               required: ['enabled', 'effort', 'maxTokens'],
               additionalProperties: false
             },
-            toolCallFormat: { type: 'string' },
+            modelsRegistry: { type: 'string' },
             sandbox: {
               type: 'object',
               properties: {
@@ -305,17 +305,6 @@ export const schema = {
           },
           additionalProperties: false
         }
-      },
-      additionalProperties: false
-    },
-    summary: {
-      type: 'object',
-      properties: {
-        enabled: { type: 'boolean' },
-        baseUrl: { type: 'string' },
-        model: { type: 'string' },
-        debounceMs: { type: 'number', minimum: 0 },
-        maxSummaryWords: { type: 'number', minimum: 1 }
       },
       additionalProperties: false
     },

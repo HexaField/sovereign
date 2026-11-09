@@ -35,7 +35,7 @@ A helper that finds stray processes running the built server entry and terminate
 - `start`/`restart` before `bootstrap` (job not loaded) — never bootstrap alongside a leftover.
 - `start`/`restart` before `kickstart` (job loaded but unhealthy) — clears any wedged duplicate while preserving the managed PID.
 
-### 3. Migration hardening (`bin/sovereign-migrate.sh`)
+### 3. Migration hardening (`bin/archive/sovereign-migrate.sh`)
 
 - Pre-flight: after `sovereign stop`, assert no server process still lingers (reaping is now built into stop); abort with guidance if one does, so the migration never rewrites data underneath a live writer.
 - Final `install` now lays down both the server and watchdog plists.
@@ -46,7 +46,7 @@ A helper that finds stray processes running the built server entry and terminate
 - `bin/sovereign-watchdog.sh` — watchdog tick script (new).
 - `support/com.sovereign.watchdog.plist` — watchdog launchd template (new).
 - `bin/sovereign` — `_reap_orphans`, watchdog install/ensure/bootout helpers, pause-sentinel handling, `watchdog` subcommand, wiring into start/stop/ restart/install.
-- `bin/sovereign-migrate.sh` — pre-flight orphan assertion, watchdog mention.
+- `bin/archive/sovereign-migrate.sh` — pre-flight orphan assertion, watchdog mention.
 
 ## Not done (deliberately out of scope here)
 

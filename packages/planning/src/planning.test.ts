@@ -71,7 +71,7 @@ describe('Planning Service', () => {
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-'))
     bus = makeBus()
     tracker = makeMockTracker(issuesWithDeps)
-    deps = { issueTracker: tracker, getConfig: () => ({}) }
+    deps = { issueTracker: tracker }
   })
 
   describe('2.1 Planning Service', () => {
@@ -81,7 +81,7 @@ describe('Planning Service', () => {
       expect(svc.getGraph).toBeTypeOf('function')
     })
 
-    it('MUST inject dependencies: { issueTracker, getConfig }', () => {
+    it('MUST inject dependencies: { issueTracker }', () => {
       const svc = createPlanningService(bus, dataDir, deps)
       expect(svc).toBeDefined()
     })
@@ -365,7 +365,7 @@ describe('Planning Service', () => {
         makeIssue({ id: '2', body: 'depends on org1/proj#1' })
       ]
       const cycleTracker = makeMockTracker(cycleIssues)
-      const cycleDeps = { issueTracker: cycleTracker, getConfig: () => ({}) }
+      const cycleDeps = { issueTracker: cycleTracker }
 
       const emitted: string[] = []
       bus.on('planning.cycle.detected', () => {

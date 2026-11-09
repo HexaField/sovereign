@@ -63,7 +63,7 @@ function buildOrgToMembraneMap(dataDir: string): Map<string, string> {
  * - Otherwise mint a UUID and use the old `key` as the initial `label`.
  *
  * Note: the canonical one-shot migration lives at
- * `bin/sovereign-migrate-threads.mjs` and re-keys every dependent file
+ * `bin/archive/sovereign-migrate-threads.mjs` and re-keys every dependent file
  * (sessions registry, claude-code-state, scheduler payloads). This
  * in-process fallback exists so a developer can drop a v1 file into a
  * fresh data dir and have something usable. For real installs, run the
@@ -490,19 +490,12 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     }
   })
 
+  // issues emits the whole Issue as payload — the ref is `id`, not `issueId`.
   bus.on('issue.created', (event) => {
-    const p = event.payload as { orgId: string; projectId: string; issueId: string }
-    const entity: EntityBinding = { orgId: p.orgId, projectId: p.projectId, entityType: 'issue', entityRef: p.issueId }
+    const p = event.payload as { orgId: string; projectId: string; id: string }
+    const entity: EntityBinding = { orgId: p.orgId, projectId: p.projectId, entityType: 'issue', entityRef: p.id }
     if (getThreadsForEntity(entity).length === 0) {
-      create({ label: `${p.projectId}#${p.issueId}`, entities: [entity] })
-    }
-  })
-
-  bus.on('review.created', (event) => {
-    const p = event.payload as { orgId: string; projectId: string; prId: string }
-    const entity: EntityBinding = { orgId: p.orgId, projectId: p.projectId, entityType: 'pr', entityRef: p.prId }
-    if (getThreadsForEntity(entity).length === 0) {
-      create({ label: `${p.projectId} PR ${p.prId}`, entities: [entity] })
+      create({ label: `${p.projectId}#${p.id}`, entities: [entity] })
     }
   })
 

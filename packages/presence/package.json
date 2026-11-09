@@ -22,9 +22,7 @@
     "@coasys/ad4m": "workspace:*",
     "@sovereign/ad4m": "workspace:*",
     "@sovereign/core": "workspace:*",
-    "@sovereign/primitives": "workspace:*",
-    "@sovereign/threads": "workspace:*",
-    "@sovereign/voice": "workspace:*"
+    "@sovereign/threads": "workspace:*"
   },
   "devDependencies": {
     "vitest": "^2.1.9"

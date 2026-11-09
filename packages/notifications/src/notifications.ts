@@ -59,9 +59,6 @@ export const createNotifications = (bus: EventBus, dataDir: string, config?: Not
   }
 
   const handleEvent = (event: BusEvent): void => {
-    if (event.type === 'webhook.received' && (event.payload as Record<string, unknown>)?.classification === 'void')
-      return
-
     const rule = ruleEngine.match(event)
     if (!rule) return
 

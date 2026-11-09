@@ -5,12 +5,12 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 
-// Guards the one-shot thread-UUID migration (bin/sovereign-migrate-threads.mjs).
+// Guards the one-shot thread-UUID migration (bin/archive/sovereign-migrate-threads.mjs).
 // It rewrites legacy human thread keys → bare UUIDs across sessions registry,
 // claude-code state files, scheduler payloads and the active-session pointer.
 // These assertions are the contract the live runtime reads after migrating.
 
-const SCRIPT = fileURLToPath(new URL('../../../bin/sovereign-migrate-threads.mjs', import.meta.url))
+const SCRIPT = fileURLToPath(new URL('../../../bin/archive/sovereign-migrate-threads.mjs', import.meta.url))
 
 const ID_A = '11111111-1111-1111-1111-111111111111' // label "alpha"
 const ID_B = '22222222-2222-2222-2222-222222222222' // label "beta"

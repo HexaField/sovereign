@@ -209,8 +209,8 @@ describe('ConfigStore', () => {
 
     it('modules pick up new values on next read', () => {
       const store = createConfigStore(bus, tmpDir)
-      store.set('summary.maxSummaryWords', 20)
-      expect(store.get('summary.maxSummaryWords')).toBe(20)
+      store.set('voice.ackDelayMs', 2000)
+      expect(store.get('voice.ackDelayMs')).toBe(2000)
     })
 
     it('onChange handler fires for subscribed path', () => {
@@ -267,6 +267,33 @@ describe('ConfigStore', () => {
         expect(store.get('ad4m.host')).toBe('https://example.com')
       } finally {
         delete process.env.SOVEREIGN_AD4M__HOST
+      }
+    })
+
+    it('camelCase env override applies and does not wipe the file config', () => {
+      process.env.SOVEREIGN_AGENTBACKEND__LOCALLLM__MODEL = 'qwen3'
+      try {
+        fs.mkdirSync(tmpDir, { recursive: true })
+        fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({ server: { port: 9998 } }))
+        const store = createConfigStore(bus, tmpDir)
+        expect(store.get('agentBackend.localLlm.model')).toBe('qwen3')
+        // The env var resolves to a known key — the file config must survive.
+        expect(store.get('server.port')).toBe(9998)
+      } finally {
+        delete process.env.SOVEREIGN_AGENTBACKEND__LOCALLLM__MODEL
+      }
+    })
+
+    it('an env var that fails schema validation is dropped, not fatal to the file config', () => {
+      process.env.SOVEREIGN_SERVER__PORT = 'not-a-number'
+      try {
+        fs.mkdirSync(tmpDir, { recursive: true })
+        fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({ server: { host: '127.0.0.1' } }))
+        const store = createConfigStore(bus, tmpDir)
+        expect(store.get('server.port')).toBe(3001) // bad env value dropped → default
+        expect(store.get('server.host')).toBe('127.0.0.1') // file config survives
+      } finally {
+        delete process.env.SOVEREIGN_SERVER__PORT
       }
     })
 
