@@ -118,6 +118,14 @@ describe('harnesses', () => {
     expect(plain.runner.spawn).not.toHaveBeenCalled()
   })
 
+  it('passes the resolved harness name through to the backend spawn', async () => {
+    const { deps, spawnSubagent } = harnessSetup({})
+    await deps.agents!.spawn('parent', { task: 't', harness: 'opus' })
+    expect(spawnSubagent).toHaveBeenLastCalledWith('parent', expect.objectContaining({ harness: 'opus' }))
+    await deps.agents!.spawn('parent', { task: 't' })
+    expect(spawnSubagent).toHaveBeenLastCalledWith('parent', expect.objectContaining({ harness: 'claude' }))
+  })
+
   it('keeps claude profiles on the backend: thread and global model first, then the call, then the profile', async () => {
     const { deps, spawnSubagent } = harnessSetup({})
     await deps.agents!.spawn('parent', { task: 't', harness: 'opus' })

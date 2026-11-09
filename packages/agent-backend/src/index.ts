@@ -54,6 +54,8 @@ export {
   type DecisionMcpDeps,
   type DecisionOpenInput,
   usageSinceFromFile,
+  parseCozempicOutput,
+  type ParsedCozempicMetric,
   type PersonalityCompiler,
   type PersonalityCompilerOptions,
   type PersonalityManifest,

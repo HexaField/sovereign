@@ -328,6 +328,8 @@ importers:
         specifier: ^5.0.6
         version: 5.0.6
 
+  packages/context-metrics: {}
+
   packages/core: {}
 
   packages/drafts:
@@ -807,6 +809,9 @@ importers:
       '@sovereign/agent-backend':
         specifier: workspace:*
         version: link:../agent-backend
+      '@sovereign/context-metrics':
+        specifier: workspace:*
+        version: link:../context-metrics
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core

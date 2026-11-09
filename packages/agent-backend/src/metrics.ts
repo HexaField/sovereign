@@ -19,6 +19,8 @@ export interface ToolCallMetric {
   outputTrimmedChars: number
   durationMs: number
   isSubagent: boolean
+  /** Harness profile the subagent runs under ('claude' when unset upstream). */
+  harness?: string
 }
 
 export interface CompactionMetric {
@@ -32,6 +34,14 @@ export interface CompactionMetric {
   /** 'compaction' = LLM summary, 'recycle' = JSONL prune, 'auto-recycle' = threshold-triggered recycle */
   method: 'compaction' | 'recycle' | 'auto-recycle'
   isSubagent: boolean
+  /** Harness profile the subagent runs under ('claude' when unset upstream). */
+  harness?: string
+  /** Chars the superseded-instructions stub reclaimed before the prune. */
+  supersededChars?: number
+  /** Chars the aged-bulk stub reclaimed (tool results, big inputs). */
+  bulkChars?: number
+  /** Image blocks the aged-bulk stub replaced. */
+  bulkImages?: number
 }
 
 export interface ContextSnapshotMetric {
@@ -246,7 +256,8 @@ export function createMetricsAccumulator(): MetricsAccumulator {
     const tag = m.isSubagent ? 'subagent-tool' : 'tool'
     console.log(
       `[metrics] ${tag} session=${short(m.sessionKey)} model=${m.model} tool=${m.toolName} ` +
-        `in=${m.inputChars} out=${m.outputChars} trimmed=${m.outputTrimmedChars} dur=${m.durationMs}ms at=${now()}`
+        `in=${m.inputChars} out=${m.outputChars} trimmed=${m.outputTrimmedChars} dur=${m.durationMs}ms` +
+        `${m.harness ? ` harness=${m.harness}` : ''} at=${now()}`
     )
   }
 
@@ -260,10 +271,16 @@ export function createMetricsAccumulator(): MetricsAccumulator {
     gCompactions++
     gTokensReclaimed += m.tokensReclaimed
 
+    // The stub pass (superseded CLAUDE.md copies, aged bulk) runs before the
+    // prune — its savings ride on this line so a review sees both halves.
+    const stubs =
+      m.supersededChars !== undefined || m.bulkChars !== undefined || m.bulkImages !== undefined
+        ? ` superseded=${m.supersededChars ?? 0} bulk=${m.bulkChars ?? 0} images=${m.bulkImages ?? 0}`
+        : ''
     console.log(
       `[metrics] ${m.method} session=${short(m.sessionKey)} model=${m.model} ` +
         `pre=${m.preTokens} post=${m.postTokens} reclaimed=${m.tokensReclaimed}` +
-        `${m.isSubagent ? ' (subagent)' : ''} at=${now()}`
+        `${m.isSubagent ? ' (subagent)' : ''}${m.harness ? ` harness=${m.harness}` : ''}${stubs} at=${now()}`
     )
   }
 
@@ -298,10 +315,13 @@ export function createMetricsAccumulator(): MetricsAccumulator {
     }
 
     const savingsPct = m.originalChars > 0 ? ((m.prunedChars / m.originalChars) * 100).toFixed(1) : '0'
+    // Per-strategy table: `name:charsSaved:messagesAffected`, `;`-separated.
+    const table = m.strategies.map((s) => `${s.name}:${s.charsSaved}:${s.messagesAffected}`).join(';')
     console.log(
       `[metrics] context-strategy session=${short(m.sessionKey)} model=${m.model} ` +
         `saved=${m.prunedChars}chars (${savingsPct}%) removed=${m.messagesRemoved} ` +
-        `replaced=${m.messagesReplaced} dur=${m.durationMs}ms at=${now()}`
+        `replaced=${m.messagesReplaced} dur=${m.durationMs}ms` +
+        `${table ? ` strategies=${table}` : ''} at=${now()}`
     )
   }
 

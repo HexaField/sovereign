@@ -1657,44 +1657,44 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   })
 
   let personalityWatcherActive = !!personalityCompiler
-  app.use(
-    createSystemRoutes({
-      system: systemModule,
-      logsChannel,
-      dataDir,
-      healthHistory,
-      routingBackend,
-      activeSessions,
-      eventStream,
-      bus,
-      getIdentity: () => ({
-        agentName: configStore.get<string>('identity.agentName'),
-        agentIcon: configStore.get<string>('identity.agentIcon')
-      }),
-      getPersonalityInfo: () => {
-        const outputPath = path.join(agentDir, 'CLAUDE.md')
-        try {
-          const stat = fs.statSync(outputPath)
-          return { compiledAt: stat.mtimeMs, size: stat.size, watcherActive: personalityWatcherActive, outputPath }
-        } catch {
-          return { compiledAt: null, size: 0, watcherActive: personalityWatcherActive, outputPath }
-        }
-      },
-      getThreadMeta: (key: string) => {
-        const t = threadManager.get(key)
-        if (!t) return null
-        return { label: t.label, membraneId: t.membraneId }
-      },
-      pushManager: {
-        allSubscriptions: () => notificationsModule.pushManager.allSubscriptions(),
-        getVapidPublicKey: () => notificationsModule.pushManager.getVapidPublicKey()
-      },
-      agentDir,
-      metrics,
-      deviceMonitor,
-      networkMonitor
-    })
-  )
+  const systemRoutes = createSystemRoutes({
+    system: systemModule,
+    logsChannel,
+    dataDir,
+    healthHistory,
+    routingBackend,
+    activeSessions,
+    eventStream,
+    bus,
+    getIdentity: () => ({
+      agentName: configStore.get<string>('identity.agentName'),
+      agentIcon: configStore.get<string>('identity.agentIcon')
+    }),
+    getPersonalityInfo: () => {
+      const outputPath = path.join(agentDir, 'CLAUDE.md')
+      try {
+        const stat = fs.statSync(outputPath)
+        return { compiledAt: stat.mtimeMs, size: stat.size, watcherActive: personalityWatcherActive, outputPath }
+      } catch {
+        return { compiledAt: null, size: 0, watcherActive: personalityWatcherActive, outputPath }
+      }
+    },
+    getThreadMeta: (key: string) => {
+      const t = threadManager.get(key)
+      if (!t) return null
+      return { label: t.label, membraneId: t.membraneId }
+    },
+    pushManager: {
+      allSubscriptions: () => notificationsModule.pushManager.allSubscriptions(),
+      getVapidPublicKey: () => notificationsModule.pushManager.getVapidPublicKey()
+    },
+    agentDir,
+    metrics,
+    deviceMonitor,
+    networkMonitor,
+    contextMetrics: { projectsDir: path.join(agentDir, 'projects') }
+  })
+  app.use(systemRoutes)
   registerEventsChannel(wsHandler, eventStream)
   wireBusLogging(bus, logsChannel)
   registerDefaultModules(systemModule)
@@ -1790,6 +1790,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       personalityCompiler?.stop()
       browserService.dispose().catch(() => {})
       statusAggregator.destroy()
+      systemRoutes.dispose().catch(() => {})
       systemModule.dispose()
       teardownKnowledgeGraph?.()
       eventStream.dispose()

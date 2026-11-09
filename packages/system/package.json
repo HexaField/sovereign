@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@sovereign/agent-backend": "workspace:*",
+    "@sovereign/context-metrics": "workspace:*",
     "@sovereign/core": "workspace:*",
     "@sovereign/primitives": "workspace:*",
     "express": "^5.2.1"

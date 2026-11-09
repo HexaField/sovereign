@@ -27,3 +27,4 @@ export { encodeCwdToProjectDir, defaultAgentDir, sessionJsonlPath, projectsDirFo
 export type { ClaudeCodeConfig, ClaudeSessionState } from './types.js'
 export { createAskUserQuestionStore } from './ask-user-question-store.js'
 export type { AskUserQuestionStore } from './ask-user-question-store.js'
+export { parseCozempicOutput, parseSizeToChars, type ParsedCozempicMetric } from './cozempic-parser.js'

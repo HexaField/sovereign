@@ -386,6 +386,7 @@ interface PersistedClaudeSessionState {
   agentStatus: ClaudeSessionState['agentStatus']
   label?: string
   parentSessionKey?: string
+  harness?: string
   /** agents_spawn run: start time, and whether the parent got its message. */
   run?: { startedAt: number; done?: boolean }
   lastRecycleAt?: number
@@ -533,6 +534,7 @@ export function createClaudeCodeBackend(
       agentStatus: state.agentStatus,
       label: state.label,
       parentSessionKey: state.parentSessionKey,
+      harness: state.harness,
       run: state.run && { startedAt: state.run.startedAt, done: state.run.done },
       lastRecycleAt: state.lastRecycleAt,
       recycleFloor: state.recycleFloor,
@@ -568,6 +570,7 @@ export function createClaudeCodeBackend(
         agentStatus: 'idle',
         label: value.label,
         parentSessionKey: value.parentSessionKey,
+        harness: value.harness,
         lastRecycleAt: value.lastRecycleAt,
         recycleFloor: value.recycleFloor,
         // Recycle count resets on restart — it gates dedup within a process.
@@ -776,6 +779,7 @@ export function createClaudeCodeBackend(
     contextWindow?: number
     label?: string
     parentSessionKey?: string
+    harness?: string
   }): ClaudeSessionState {
     let state = internal.sessions.get(opts.sessionKey)
     if (state) return state
@@ -795,6 +799,7 @@ export function createClaudeCodeBackend(
       agentStatus: 'idle',
       label: opts.label,
       parentSessionKey: opts.parentSessionKey,
+      harness: opts.harness,
       contextFilter,
       recycleCount: 0,
       liveSubagents: new Set(),
@@ -1068,7 +1073,8 @@ export function createClaudeCodeBackend(
           outputChars: rawOutputChars,
           outputTrimmedChars: trimmedChars,
           durationMs,
-          isSubagent: !!state.parentSessionKey
+          isSubagent: !!state.parentSessionKey,
+          ...(state.harness ? { harness: state.harness } : {})
         })
       }
 
@@ -2709,20 +2715,22 @@ export function createClaudeCodeBackend(
     // 5. Prune the JSONL. First keep only the newest copy of each injected
     //    instructions file (CLAUDE.md) and stub old images and bulky tool
     //    inputs (which cozempic leaves), then cozempic, falling back to native.
-    let stubbedChars = 0
+    let supersededChars = 0
+    let bulkChars = 0
     let stubbedImages = 0
     try {
-      stubbedChars = stubSupersededInstructions(state.sessionFile)
+      supersededChars = stubSupersededInstructions(state.sessionFile)
     } catch (e) {
       console.warn('[context-recycle] instructions stub failed:', e)
     }
     try {
       const bulk = stubAgedBulk(state.sessionFile)
-      stubbedChars += bulk.chars
+      bulkChars = bulk.chars
       stubbedImages = bulk.images
     } catch (e) {
       console.warn('[context-recycle] aged bulk stub failed:', e)
     }
+    const stubbedChars = supersededChars + bulkChars
     let method: 'cozempic' | 'native' = 'native'
     const rx = recycleCfg?.prescription ?? 'standard'
 
@@ -2822,7 +2830,11 @@ export function createClaudeCodeBackend(
         postTokens,
         tokensReclaimed: preTokens - postTokens,
         method: opts?.metricsMethod ?? 'recycle',
-        isSubagent: !!state.parentSessionKey
+        isSubagent: !!state.parentSessionKey,
+        ...(state.harness ? { harness: state.harness } : {}),
+        supersededChars,
+        bulkChars,
+        bulkImages: stubbedImages
       })
     }
 
@@ -2935,7 +2947,8 @@ export function createClaudeCodeBackend(
       cwd,
       model: opts.model?.model ?? parentState.model ?? undefined,
       label: opts.label ?? opts.task.slice(0, 60),
-      parentSessionKey
+      parentSessionKey,
+      harness: opts.harness
     })
     const run: SubagentRun = { startedAt: Date.now() }
     const timeoutMs = opts.timeoutMs ?? SUBAGENT_TIMEOUT_MS

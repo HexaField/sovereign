@@ -9,6 +9,8 @@ import type { LogsChannel } from './ws.js'
 import { readPersistedLogs } from './ws.js'
 import type { HealthHistory } from './health-history.js'
 import type { RoutingBackend, ActiveSessions } from '@sovereign/agent-backend'
+import { parseCozempicOutput } from '@sovereign/agent-backend'
+import { createContextMetricsWorker, type ContextMetricsWorker } from '@sovereign/context-metrics'
 import type { ContextBudget, EventBus } from '@sovereign/core'
 import type { EventStream } from './event-stream.js'
 import type { DeviceMonitor, DiscoveredDevice } from './device-monitor.js'
@@ -54,6 +56,18 @@ export interface SystemRoutesOptions {
   deviceFiles?: DeviceFiles
   /** Network map — when present, `/api/system/network` serves the live topology. */
   networkMonitor?: NetworkMonitor
+  /** Context metrics — when present, `/api/system/context*` serves the
+   *  Context-tab report. The report runs on a worker thread (the collect
+   *  must never block the event loop); the worker holds the transcript
+   *  cache so refreshes re-read only files that grew. */
+  contextMetrics?: {
+    /** Transcript root; defaults to `<agentDir>/projects`. */
+    projectsDir?: string
+    /** cozempic binary for the reclaimable dry run. Default 'cozempic'. */
+    cozempicBin?: string
+    /** Inject a worker (tests); default builds one over dataDir + projectsDir. */
+    worker?: ContextMetricsWorker
+  }
 }
 
 function mockContextBudget(): ContextBudget {
@@ -75,8 +89,13 @@ function mockContextBudget(): ContextBudget {
   }
 }
 
-export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): Router {
-  const router = Router()
+/** The system router, plus teardown for what it spawns (currently the
+ *  context-metrics report worker). */
+export type SystemRouter = Router & { dispose(): Promise<void> }
+
+export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): SystemRouter {
+  const router = Router() as SystemRouter
+  router.dispose = () => Promise.resolve()
 
   const system = 'system' in opts ? (opts as SystemRoutesOptions).system : (opts as SystemModule)
   const logsChannel = 'logsChannel' in opts ? (opts as SystemRoutesOptions).logsChannel : null
@@ -579,6 +598,77 @@ export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): Ro
       }
       if (bus) bus.emit(entry.event)
       res.json({ success: true, retriedId: id })
+    })
+  }
+
+  // ── Context metrics ──────────────────────────────────────────────────
+  // `GET /api/system/context?days=1|7` — the Context tab's report: where the
+  // model's context goes, whether the optimisations work, and which thread
+  // needs attention. Tokens only — no price figure. The collect + report run
+  // on a worker thread: a synchronous pass takes seconds and must never
+  // block the event loop.
+  const ctxCfg = 'contextMetrics' in opts ? (opts as SystemRoutesOptions).contextMetrics : null
+  const ctxWorker =
+    ctxCfg?.worker ??
+    (dataDir
+      ? createContextMetricsWorker({
+          dataDir,
+          projectsDir: ctxCfg?.projectsDir ?? path.join(agentDir || '', 'projects')
+        })
+      : null)
+  const cozempicBin = ctxCfg?.cozempicBin ?? 'cozempic'
+  if (ctxWorker) {
+    router.dispose = () => ctxWorker.close()
+    router.get('/api/system/context', async (req, res) => {
+      const days = req.query.days === '1' ? 1 : 7
+      try {
+        res.json(await ctxWorker.report(days))
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message ?? 'context report failed' })
+      }
+    })
+
+    // `POST /api/system/context/reclaimable` — a cozempic dry run over one
+    // session's transcript: how much a recycle would free, per strategy.
+    // Computed on demand (the tab's button), never on the refresh path.
+    router.post('/api/system/context/reclaimable', (req, res) => {
+      const session = typeof req.body?.session === 'string' ? req.body.session.trim() : ''
+      if (!session || !/^[0-9a-zA-Z._-]+$/.test(session)) {
+        res.status(400).json({ error: 'session required' })
+        return
+      }
+      const rx =
+        typeof req.body?.prescription === 'string' && /^[a-z]+$/.test(req.body.prescription)
+          ? req.body.prescription
+          : 'standard'
+      execFile(
+        cozempicBin,
+        ['treat', session, '-rx', rx],
+        { timeout: 30_000, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+        (err, stdout, stderr) => {
+          if (err) {
+            res.status(503).json({ error: `cozempic dry run failed: ${stderr || err.message}` })
+            return
+          }
+          const parsed = parseCozempicOutput(stdout)
+          if (!parsed) {
+            res.status(502).json({ error: 'unparseable cozempic output' })
+            return
+          }
+          res.json({
+            session,
+            prescription: rx,
+            savedChars: parsed.prunedChars,
+            savedPct: parsed.originalChars > 0 ? (parsed.prunedChars / parsed.originalChars) * 100 : 0,
+            originalChars: parsed.originalChars,
+            strategies: parsed.strategies.map((s) => ({
+              name: s.name,
+              charsSaved: s.charsSaved,
+              messagesAffected: s.messagesAffected
+            }))
+          })
+        }
+      )
     })
   }
 

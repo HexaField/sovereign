@@ -426,6 +426,8 @@ export interface SpawnSubagentOptions {
   model?: { provider: string; model: string }
   thinkingLevel?: string
   timeoutMs?: number
+  /** Resolved harness profile name ('claude' for the built-in subagent). */
+  harness?: string
 }
 
 /**

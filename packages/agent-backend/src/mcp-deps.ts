@@ -251,6 +251,7 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
           task: opts.task,
           cwd: opts.cwd,
           label: opts.label,
+          harness,
           ...(effectiveModel ? { model: { provider: '', model: effectiveModel } } : {}),
           ...(defaults?.timeoutMinutes ? { timeoutMs: defaults.timeoutMinutes * 60_000 } : {})
         })
