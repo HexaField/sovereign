@@ -6,6 +6,20 @@ import { delimiter, join, resolve } from 'node:path'
 import { createClaudeCodeBackend } from './claude-code.js'
 import { readHistoryLog, historyLogExists } from '../history-log.js'
 
+// A recycle runs `cozempic treat` on the session. Never the real binary in
+// tests: it rewrites real transcripts, and its npm shim calls `cozempic` on
+// PATH, itself when its own bin dir comes first, so each call forked without
+// end until the 30 s timeout. A missing cozempic is the code's own fallback
+// (native recycle).
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual: typeof import('node:child_process') = await importOriginal()
+  const execFileSync = (cmd: string, ...rest: unknown[]) => {
+    if (cmd === 'cozempic') throw Object.assign(new Error('spawnSync cozempic ENOENT'), { code: 'ENOENT' })
+    return (actual.execFileSync as (...a: unknown[]) => unknown)(cmd, ...rest)
+  }
+  return { ...actual, execFileSync }
+})
+
 /**
  * Stub `sdkQuery` so we never spawn the real Claude Code runtime in tests.
  * The stub returns a Query-shaped AsyncGenerator that yields whatever messages
