@@ -11,6 +11,11 @@
       "types": "./src/index.ts",
       "development": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./claude-code/model-catalog": {
+      "types": "./src/claude-code/model-catalog.ts",
+      "development": "./src/claude-code/model-catalog.ts",
+      "default": "./dist/claude-code/model-catalog.js"
     }
   },
   "scripts": {

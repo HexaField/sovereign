@@ -68,6 +68,14 @@ import { dispatchSdkMessage } from './events.js'
 import { defaultAgentDir, projectsDirForCwd, sessionJsonlPath } from './path-encoding.js'
 import { withEditRoot } from './config.js'
 import {
+  PROVIDER,
+  DEFAULT_CONTEXT_WINDOW,
+  MODEL_CATALOG,
+  bareModelName,
+  familyForModel,
+  nativeContextWindow
+} from './model-catalog.js'
+import {
   buildSubagentSystemPrompt,
   MAX_SUBAGENTS_PER_PARENT,
   subagentMcpServers,
@@ -99,107 +107,7 @@ import { publishDenial, publishReason } from '../publish-guard.js'
 const KIND: AgentBackendKind = 'claude-code'
 
 const DEFAULT_TOOLS = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'LS']
-const PROVIDER = 'anthropic'
-const DEFAULT_CONTEXT_WINDOW = 200000
-
-/** Native window of a Claude model id or alias: 1M from Opus/Sonnet 4.6 on
- *  (and any `[1m]` variant), 200K for Haiku and older models. */
-function nativeContextWindow(bare: string): number {
-  if (/\[1m\]$/i.test(bare)) return 1_000_000
-  const id = bare.replace(/\[.*\]$/, '')
-  if (/haiku/.test(id)) return DEFAULT_CONTEXT_WINDOW
-  const v = /^claude-(?:opus|sonnet|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id)
-  if (!v) return 1_000_000 // aliases (opus, sonnet, fable, opusplan) track the latest
-  const [major, minor] = [Number(v[1]), Number(v[2] ?? 0)]
-  return major > 4 || (major === 4 && minor >= 6) ? 1_000_000 : DEFAULT_CONTEXT_WINDOW
-}
-
-/**
- * Curated Anthropic model catalog, grouped by family. Each family exposes a
- * bare "latest" alias (`opus` — resolved to the provider's current pin) plus
- * version-pinned ids (`claude-opus-4-6`) so a thread can be held on a specific
- * release. The bundled `@anthropic-ai/claude-agent-sdk` accepts both forms and
- * passes them through to the model endpoint unchanged.
- *
- * Naming caveat: the 4-series always pins a minor (`claude-opus-4-6`); the
- * 5-series mixes bare ids (`claude-opus-5`) with minor ones (`claude-opus-5-5`).
- * Each id below passed a live `claude --model <id> -p …` call before listing.
- */
-interface CatalogFamily {
-  family: string
-  familyLabel: string
-  versions: Array<{ id: string; version: string | null; versionLabel: string }>
-}
-
-const MODEL_CATALOG: CatalogFamily[] = [
-  {
-    family: 'fable',
-    familyLabel: 'Fable',
-    versions: [
-      { id: 'claude-fable-5-1', version: '5.1', versionLabel: '5.1' },
-      { id: 'claude-fable-5', version: '5', versionLabel: '5' }
-    ]
-  },
-  {
-    family: 'opus',
-    familyLabel: 'Opus',
-    versions: [
-      { id: 'opus', version: null, versionLabel: 'Latest' },
-      { id: 'claude-opus-5-5', version: '5.5', versionLabel: '5.5' },
-      { id: 'claude-opus-5', version: '5', versionLabel: '5' },
-      { id: 'claude-opus-4-8', version: '4.8', versionLabel: '4.8' },
-      { id: 'claude-opus-4-7', version: '4.7', versionLabel: '4.7' },
-      { id: 'claude-opus-4-6', version: '4.6', versionLabel: '4.6' },
-      { id: 'claude-opus-4-5', version: '4.5', versionLabel: '4.5' }
-    ]
-  },
-  {
-    family: 'sonnet',
-    familyLabel: 'Sonnet',
-    versions: [
-      { id: 'sonnet', version: null, versionLabel: 'Latest' },
-      { id: 'claude-sonnet-5', version: '5', versionLabel: '5' },
-      { id: 'claude-sonnet-4-6', version: '4.6', versionLabel: '4.6' },
-      { id: 'claude-sonnet-4-5', version: '4.5', versionLabel: '4.5' }
-    ]
-  },
-  {
-    family: 'haiku',
-    familyLabel: 'Haiku',
-    versions: [
-      { id: 'haiku', version: null, versionLabel: 'Latest' },
-      { id: 'claude-haiku-4-5', version: '4.5', versionLabel: '4.5' }
-    ]
-  },
-  {
-    family: 'opusplan',
-    familyLabel: 'Opus Plan',
-    versions: [{ id: 'opusplan', version: null, versionLabel: 'Default' }]
-  }
-]
-
 const DEFAULT_MODEL_FALLBACK = 'claude-opus-5-5'
-
-/** Strip a leading "anthropic/" if present so callers can pass either form. */
-function bareModelName(model: string): string {
-  return model.startsWith(`${PROVIDER}/`) ? model.slice(PROVIDER.length + 1) : model
-}
-
-/**
- * Resolve a model id/alias to its catalog family (`opus`, `sonnet`, …) so
- * family-keyed config (e.g. `modelContextWindows.opus`) keeps applying to
- * version-pinned ids like `claude-opus-4-6`. Falls back to a prefix match for
- * ids not in the catalog.
- */
-function familyForModel(model: string | null | undefined): string | null {
-  if (!model) return null
-  const bare = bareModelName(model)
-  const inCatalog = MODEL_CATALOG.find((c) => c.versions.some((v) => v.id === bare))
-  if (inCatalog) return inCatalog.family
-  // Also bare aliases the catalog lacks (`fable`, `opus[1m]`).
-  const m = /^claude-(fable|opus|sonnet|haiku)|^(fable|opus|sonnet|haiku)\b/.exec(bare)
-  return m ? (m[1] ?? m[2]) : null
-}
 
 /**
  * Fetch model list from a LiteLLM proxy's `/v1/models` endpoint and convert

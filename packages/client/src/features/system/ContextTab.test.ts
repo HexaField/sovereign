@@ -124,6 +124,12 @@ describe('ContextTab threads-now gauge', () => {
     expect(fillPct({ contextTokens: null, contextWindow: 200_000 })).toBe(0)
     expect(fillPct({ contextTokens: 100, contextWindow: null })).toBe(0)
   })
+
+  it('shows a red gauge at 80% of the resolved window', () => {
+    const row = { contextTokens: 800_000, contextWindow: 1_000_000 }
+    expect(fillPct(row)).toBe(80)
+    expect(gaugeColor(fillPct(row))).toBe('#ef4444')
+  })
 })
 
 describe('ContextTab formatting', () => {

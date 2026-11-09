@@ -1,6 +1,9 @@
 // Public surface of the agent-backend layer. Nothing outside this package
 // should import from `./pi/*` or `./claude-code/*` directly — those are
-// implementation details.
+// implementation details, with one deliberate exception: the
+// `./claude-code/model-catalog` subpath export shares the model → context
+// window mapping with @sovereign/context-metrics (its report worker can't
+// afford to load this index).
 
 export { createBackend } from './factory.js'
 export type { RoutingBackend, MultiBackendConfig, BackendInstance } from './factory.js'

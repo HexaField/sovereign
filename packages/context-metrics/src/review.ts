@@ -24,7 +24,8 @@ const bashHead = (cmd: unknown): string =>
 
 /** Per-day counters the headline sparklines read, filled during the window pass. */
 export interface DayBuckets {
-  /** Bucket right edges (ms), oldest first; a call lands in bucket i when t < bounds[i]. */
+  /** Bucket left edges (ms), oldest first: bucket i covers [bounds[i], bounds[i] + 24 h),
+   *  so the last bucket is the 24 h ending at `until`. */
   bounds: number[]
   calls: number[]
   reads: number[]
@@ -38,7 +39,7 @@ export interface DayBuckets {
 }
 
 export function createDayBuckets(days: number, until: number): DayBuckets {
-  const bounds = Array.from({ length: days }, (_, i) => until - (days - 1 - i) * 86_400_000)
+  const bounds = Array.from({ length: days }, (_, i) => until - (days - i) * 86_400_000)
   const zeros = () => bounds.map(() => 0)
   return {
     bounds,
