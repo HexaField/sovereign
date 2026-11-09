@@ -3,6 +3,7 @@
 // tokens; there is no cost figure anywhere.
 
 import type { CollectedContext, ContextAlert, ContextReport, ContextReview, SessionInfo, ThreadNow } from './types.js'
+import { defaultContextWindowForModel } from '@sovereign/agent-backend/claude-code/model-catalog'
 import { buildReview, createDayBuckets } from './review.js'
 
 const median = (xs: number[]): number => {
@@ -41,8 +42,11 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
   const since = until - days * 86_400_000
 
   const week = createDayBuckets(WEEK_DAYS, until)
-  const review = buildReview(collected, { days, until, buckets: week })
-  const today = buildReview(collected, { days: 1, until })
+  const review = buildReview(collected, { days, until, buckets: days === WEEK_DAYS ? week : undefined })
+  // The headline tiles always compare the last 24 h to the 7-day mean, so a
+  // 1-day report fills the buckets in a second, week-wide pass.
+  if (days === 1) buildReview(collected, { days: WEEK_DAYS, until, buckets: week })
+  const today = days === 1 ? review : buildReview(collected, { days: 1, until })
 
   // ── Headline tiles ──────────────────────────────────────────────────
   const totalBandTokens = (r: ContextReview) =>
@@ -93,7 +97,9 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
         model: info?.model,
         agentStatus: t.agentStatus,
         contextTokens,
-        contextWindow: t.contextWindow ?? info?.contextWindow ?? null,
+        // The window the backend actually runs with: the thread's stored
+        // override, else the session's, else the model's native window.
+        contextWindow: t.contextWindow ?? info?.contextWindow ?? defaultContextWindowForModel(info?.model),
         callsToday: calls?.calls ?? 0,
         cacheReadsToday: calls?.reads ?? 0,
         compactionsToday: calls?.compactions ?? 0,

@@ -139,7 +139,7 @@ export function fillPct(row: { contextTokens: number | null; contextWindow: numb
 }
 
 export function gaugeColor(pct: number): string {
-  if (pct > 80) return '#ef4444'
+  if (pct >= 80) return '#ef4444'
   if (pct > 60) return '#f59e0b'
   return '#22c55e'
 }

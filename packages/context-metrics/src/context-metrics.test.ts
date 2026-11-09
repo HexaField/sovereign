@@ -413,6 +413,67 @@ describe('buildReport', () => {
     expect(r.alerts.some((a) => a.kind === 'thrashing-subagent')).toBe(true)
     expect(r.alerts.some((a) => a.kind === 'cold-writes')).toBe(true)
   })
+
+  it('fills all seven headline buckets over a rolling week, whatever `days` says', () => {
+    writeState('thread-w', { backendSessionId: 'sess-week', label: 'W' })
+    // One call per 24 h slot, oldest → newest; the newest sits 1 h before `until`.
+    writeTranscript(
+      'sess-week',
+      Array.from({ length: 7 }, (_, i) => usage(UNTIL - (6 - i) * DAY - HOUR, { read: (i + 1) * 10_000 }, `w${i}`))
+    )
+
+    const r = buildReport(collect(), { days: 1, until: UNTIL })
+    // The 1-day window must not starve the earlier buckets.
+    expect(r.headline.cacheReads.sparkline).toEqual([10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000])
+    // `today` is the last 24 h — the same window the last slot covers.
+    expect(r.headline.cacheReads.today).toBe(70_000)
+    // weekAvg is the mean of the seven slots (rendered "7d avg" in the client).
+    expect(r.headline.cacheReads.weekAvg).toBe(40_000)
+    expect(r.headline.threadAvgPrompt.sparkline).toEqual([10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000])
+  })
+
+  it('puts the 24 h ending at `until` in the last sparkline slot', () => {
+    writeTranscript('sess-edge', [
+      usage(UNTIL, { read: 400 }, 'e0'),
+      usage(UNTIL - DAY, { read: 300 }, 'e1'), // exactly on the boundary: still the newest slot
+      usage(UNTIL - DAY - 1, { read: 200 }, 'e2'),
+      usage(UNTIL - 7 * DAY - 1, { read: 100 }, 'e3') // older than the window: never bucketed
+    ])
+    const r = buildReport(collect(), { days: 7, until: UNTIL })
+    expect(r.headline.cacheReads.sparkline[5]).toBe(200)
+    expect(r.headline.cacheReads.sparkline[6]).toBe(700)
+    expect(r.headline.cacheReads.today).toBe(700)
+  })
+
+  it('gauges a thread against the model window when no window is stored', () => {
+    const threadId = 'cccccccc-3333-4333-8333-333333333333'
+    const hotId = 'dddddddd-4444-4444-8444-444444444444'
+    const otherId = 'eeeeeeee-5555-4555-8555-555555555555'
+    writeThreads([
+      { id: threadId, label: 'Chat', contextWindow: null },
+      { id: hotId, label: 'Hot', contextWindow: null },
+      { id: otherId, label: 'Other', contextWindow: null }
+    ])
+    // No contextWindow in the state file either: the model's window applies.
+    writeState(threadId, { backendSessionId: 'sess-m1', label: 'Chat', model: 'anthropic/claude-opus-5-5' })
+    writeState(hotId, { backendSessionId: 'sess-m2', label: 'Hot', model: 'claude-sonnet-5' })
+    writeState(otherId, { backendSessionId: 'sess-m3', label: 'Other', model: 'local-9b' })
+    writeTranscript('sess-m1', [usage(UNTIL - 500, { read: 790_000, write: 10_000 }, 'm1')])
+    writeTranscript('sess-m2', [usage(UNTIL - 400, { read: 890_000, write: 10_000 }, 'm2')])
+    writeTranscript('sess-m3', [usage(UNTIL - 300, { read: 5_000 }, 'm3')])
+
+    const r = buildReport(collect(), { days: 1, until: UNTIL })
+    const row = r.threadsNow.find((t) => t.threadId === threadId)!
+    expect(row.contextWindow).toBe(1_000_000)
+    expect(row.contextTokens).toBe(800_000)
+    expect(r.threadsNow.find((t) => t.threadId === hotId)!.contextWindow).toBe(1_000_000)
+    // A non-Claude model resolves no window — the gauge stays hidden.
+    expect(r.threadsNow.find((t) => t.threadId === otherId)!.contextWindow).toBeNull()
+    // The hot-thread alert uses the same resolved window: 900k / 1M = 90%.
+    const alert = r.alerts.find((a) => a.kind === 'hot-thread')!
+    expect(alert.items.map((i) => i.threadId)).toEqual([hotId])
+    expect(alert.items[0].label).toBe('Hot at 90%')
+  })
 })
 
 // ── Report worker ────────────────────────────────────────────────────
