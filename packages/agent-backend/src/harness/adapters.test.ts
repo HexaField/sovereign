@@ -3,7 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { HarnessProfile } from '@sovereign/config'
+import { threadBackendKindFor } from '@sovereign/core'
 import { ENDPOINT_KEY_ENV, type HarnessRun } from './adapter.js'
+import { HARNESS_ADAPTERS } from './runner.js'
 import { codexAdapter, tomlConfig } from './adapters/codex.js'
 import { devinAdapter, stripDevinBanner, trustWorkspace } from './adapters/devin.js'
 import { opencodeAdapter, opencodeReport } from './adapters/opencode.js'
@@ -42,6 +44,15 @@ function run(profile: Partial<HarnessProfile> & Pick<HarnessProfile, 'adapter'>,
     ...extra
   } satisfies HarnessRun
 }
+
+describe('thread capability', () => {
+  it('agrees with threadBackendKindFor: exactly the threadCapable adapters map to acp', () => {
+    for (const [id, adapter] of Object.entries(HARNESS_ADAPTERS)) {
+      expect(threadBackendKindFor({ adapter: id }), id).toBe(adapter.threadCapable ? 'acp' : null)
+    }
+    expect(devinAdapter.threadCapable).toBe(true)
+  })
+})
 
 describe('harnessMcpServers', () => {
   it('turns the Claude subagent set into neutral specs, with the cwd as the only edit root', () => {

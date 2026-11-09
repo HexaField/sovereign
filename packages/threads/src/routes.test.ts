@@ -430,21 +430,29 @@ describe('Thread Routes — harness profiles', () => {
   let tm: ThreadManager
   let claude: AgentBackend
   let local: AgentBackend
+  let acp: AgentBackend
   let created: Array<{ kind: string; label?: string; opts?: { seedHistory?: unknown[] } }>
   let bindings: Array<{ threadKey: string; backendKind: string }>
+  let lookupResult: { backendKind: string; cwd?: string } | undefined
 
   const profiles = {
     claude: { adapter: 'claude' as const },
     local: { adapter: 'local-llm' as const },
-    devin: { adapter: 'devin' as const, model: 'swe-2-high' }
+    devin: { adapter: 'devin' as const, model: 'swe-2-high' },
+    pi: { adapter: 'pi' as const, model: 'm-pi' }
   }
 
   function routingStub() {
-    const byKind: Record<string, AgentBackend> = { 'claude-code': claude, 'local-llm': local }
+    const byKind: Record<string, AgentBackend> = {
+      'claude-code': claude,
+      'local-llm': local,
+      acp
+    }
     return {
       all: () => [
         { kind: 'claude-code' as const, backend: claude },
-        { kind: 'local-llm' as const, backend: local }
+        { kind: 'local-llm' as const, backend: local },
+        { kind: 'acp' as const, backend: acp }
       ],
       default: () => claude,
       forSession: () => claude,
@@ -453,6 +461,7 @@ describe('Thread Routes — harness profiles', () => {
         bindings.push(record)
         return record
       },
+      lookup: () => lookupResult,
       connectAll: async () => {},
       disconnectAll: async () => {}
     }
@@ -463,11 +472,14 @@ describe('Thread Routes — harness profiles', () => {
     tm = createThreadManager(createEventBus(dataDir), dataDir)
     created = []
     bindings = []
+    lookupResult = undefined
     claude = createStubBackend()
     local = createStubBackend({}, 'local-llm')
+    acp = createStubBackend({}, 'acp')
     for (const [kind, b] of [
       ['claude-code', claude],
-      ['local-llm', local]
+      ['local-llm', local],
+      ['acp', acp]
     ] as const) {
       b.createSession = async (label, opts) => {
         created.push({ kind, label, opts })
@@ -482,7 +494,15 @@ describe('Thread Routes — harness profiles', () => {
         harnesses: {
           profiles: () => profiles,
           endpoints: () => ({}),
-          defaultName: () => 'claude'
+          defaultName: () => 'claude',
+          // Mirrors the server's harnessCwdError wiring: private dirs and
+          // paths outside the profile's allowedRoots are refused.
+          checkHarnessCwd: (name, cwd) =>
+            cwd.includes('.sovereign')
+              ? `${name} may not run in ${cwd}: private directory`
+              : cwd.startsWith('/etc')
+                ? `${name} may not run in ${cwd}: not under allowedRoots`
+                : undefined
         }
       })
     )
@@ -494,7 +514,8 @@ describe('Thread Routes — harness profiles', () => {
     expect(res.body.harnesses).toEqual([
       { name: 'claude', adapter: 'claude', thread: true, subagent: true },
       { name: 'local', adapter: 'local-llm', thread: true, subagent: true },
-      { name: 'devin', adapter: 'devin', model: 'swe-2-high', thread: false, subagent: true }
+      { name: 'devin', adapter: 'devin', model: 'swe-2-high', thread: true, subagent: true },
+      { name: 'pi', adapter: 'pi', model: 'm-pi', thread: false, subagent: true }
     ])
   })
 
@@ -505,11 +526,45 @@ describe('Thread Routes — harness profiles', () => {
     expect(res.body.models).toEqual(['qwen3'])
   })
 
-  it('GET /api/models?harness=<name> serves the profile model for a runner-only profile', async () => {
+  it('GET /api/models?harness=<name> serves the mapped acp backend for an ACP profile', async () => {
+    ;(acp as any).__setAvailableModels({ models: ['swe-2-high'], defaultModel: 'swe-2-high' })
     const res = await request(app).get('/api/models?harness=devin')
     expect(res.status).toBe(200)
     expect(res.body.models).toEqual(['swe-2-high'])
-    expect(res.body.defaultModel).toBe('swe-2-high')
+  })
+
+  it('GET /api/models?harness=<name> serves the profile model for a runner-only profile', async () => {
+    const res = await request(app).get('/api/models?harness=pi')
+    expect(res.status).toBe(200)
+    expect(res.body.models).toEqual(['m-pi'])
+    expect(res.body.defaultModel).toBe('m-pi')
+  })
+
+  it('PATCH /api/threads/:key {harness: devin} binds the thread to the acp backend', async () => {
+    const thread = tm.create({ label: 'h' })
+    const res = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'devin' })
+    expect(res.status).toBe(200)
+    expect(tm.get(thread.id)?.harness).toBe('devin')
+    expect(created).toEqual([
+      { kind: 'acp', label: 'h', opts: expect.objectContaining({ threadKey: thread.id, harness: 'devin' }) }
+    ])
+    expect(bindings).toEqual([{ threadKey: thread.id, sessionKey: thread.id, backendKind: 'acp' }])
+  })
+
+  it('PATCH /api/threads/:key {harness: devin} refuses a thread whose cwd is under ~/.sovereign', async () => {
+    const thread = tm.create({ label: 'h' })
+    lookupResult = { backendKind: 'claude-code', cwd: `${dataDir}/../home/.sovereign/notes` }
+    const res = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'devin' })
+    expect(res.status).toBe(400)
+    expect(res.body.error).toMatch(/private/)
+    expect(tm.get(thread.id)?.harness).toBeUndefined()
+    expect(created).toEqual([])
+  })
+
+  it('POST /api/threads {harness: devin, cwd} refuses a cwd outside the profile roots', async () => {
+    const res = await request(app).post('/api/threads').send({ label: 'h', harness: 'devin', cwd: '/etc/sovereign' })
+    expect(res.status).toBe(400)
+    expect(res.body.error).toMatch(/allowedRoots/)
   })
 
   it('PATCH /api/threads/:key {harness} stores the profile and rebinds the thread with its history seeded', async () => {
@@ -533,9 +588,9 @@ describe('Thread Routes — harness profiles', () => {
 
   it('PATCH /api/threads/:key {harness} rejects a profile that cannot run a thread', async () => {
     const thread = tm.create({ label: 'h' })
-    const res = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'devin' })
+    const res = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'pi' })
     expect(res.status).toBe(400)
-    expect(res.body.error).toMatch(/devin/)
+    expect(res.body.error).toMatch(/pi/)
     expect(tm.get(thread.id)?.harness).toBeUndefined()
   })
 

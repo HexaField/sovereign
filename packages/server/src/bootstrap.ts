@@ -52,6 +52,7 @@ import { createPlanningRouter } from '@sovereign/planning'
 import { createDraftStore } from '@sovereign/drafts'
 import { createDraftRouter } from '@sovereign/drafts'
 import { wireAgentBackend } from '@sovereign/agent-backend'
+import { harnessCwdError } from '@sovereign/agent-backend'
 import { createPersonalityCompiler } from '@sovereign/agent-backend'
 import { resumeActiveSessions } from '@sovereign/agent-backend'
 import { createVoiceLlmClients } from './voice-llm.js'
@@ -1457,6 +1458,22 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
           if (!legacy) return undefined
           const profiles = configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses') ?? {}
           return harnessNameForBackendKind(legacy, profiles)
+        },
+        // The same guard the runner and the ACP thread backend enforce on a
+        // process's cwd: the PATCH/POST refusal is a friendly 400, the backend
+        // check on sendMessage stays authoritative.
+        checkHarnessCwd: (name, cwd) => {
+          const profile =
+            configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses')?.[name]
+          if (!profile) return `Unknown harness profile "${name}"`
+          return harnessCwdError({
+            cwd,
+            home: process.env.HOME ?? '',
+            name,
+            profile,
+            endpoints: configStore.get<SovereignConfig['agentBackend']['endpoints']>('agentBackend.endpoints') ?? {},
+            deniedRoots: [dataDir, ...(configDir ? [configDir] : [])]
+          })
         }
       }
     })

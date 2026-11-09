@@ -48,21 +48,34 @@ export type AgentStatus = 'idle' | 'working' | 'thinking'
  * unknown kind as "route to the default backend" (see the factory's
  * resolveBackend fallback); the kind itself is no longer selectable.
  */
-export type AgentBackendKind = 'claude-code' | 'local-llm' | 'harness'
+export type AgentBackendKind = 'claude-code' | 'local-llm' | 'harness' | 'acp'
+
+/**
+ * Harness adapters whose `HarnessAdapter` declares ACP support
+ * (`threadCapable`): they can run a thread on a long-lived ACP session.
+ * Devin first. The flag lives on the adapter (`agent-backend/harness/`), the
+ * kind mapping here needs the id — keep the two in sync; this is the single
+ * place to extend.
+ */
+const ACP_THREAD_ADAPTERS: readonly string[] = ['devin']
 
 /**
  * The thread-capable backend kind a harness profile's adapter maps to, or
- * null when the adapter cannot run a thread yet (an ACP thread backend lands
- * in a later stream — this is the single place to extend).
+ * null when the adapter cannot run a thread.
  */
 export function threadBackendKindFor(profile: { adapter: string } | null | undefined): AgentBackendKind | null {
   if (!profile) return null
   if (profile.adapter === 'claude') return 'claude-code'
   if (profile.adapter === 'local-llm') return 'local-llm'
+  if (ACP_THREAD_ADAPTERS.includes(profile.adapter)) return 'acp'
   return null
 }
 
-/** The adapter id that serves a thread backend kind — the inverse of `threadBackendKindFor`. */
+/**
+ * The adapter id that serves a thread backend kind — the inverse of
+ * `threadBackendKindFor`. 'acp' has no fixed adapter: it maps back through
+ * the session's stored profile (`harnessNameForBackendKind` handles that).
+ */
 export function harnessAdapterForBackendKind(kind: string | null | undefined): string | null {
   if (kind === 'claude-code') return 'claude'
   if (kind === 'local-llm') return 'local-llm'
@@ -79,6 +92,11 @@ export function harnessNameForBackendKind(
   kind: string | null | undefined,
   profiles: Record<string, { adapter: string }>
 ): string | undefined {
+  // 'acp' is served by whichever ACP-capable profile the thread bound to —
+  // with no stored name, any ACP-capable profile stands in.
+  if (kind === 'acp') {
+    return Object.keys(profiles).find((name) => threadBackendKindFor(profiles[name]) === 'acp')
+  }
   const adapter = harnessAdapterForBackendKind(kind)
   if (!adapter) return undefined
   return (
@@ -388,6 +406,9 @@ export interface CreateSessionOptions {
   /** Context window size in tokens. Values above 200k enable the 1M-context beta. */
   contextWindow?: number
   systemPromptOverride?: string
+  /** Harness profile name (`agentBackend.harnesses`) the session runs through —
+   *  read by the ACP thread backend; the other backends ignore it. */
+  harness?: string
   /** Prior conversation history to seed into the session. Used when migrating
    *  a thread from one backend to another — the new backend receives the old
    *  conversation so the model has context and the UI shows history. */

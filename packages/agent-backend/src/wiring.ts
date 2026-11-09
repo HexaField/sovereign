@@ -3,7 +3,7 @@
 // returning concrete refs the entry point binds to chat/threads/scheduler.
 
 import fs from 'node:fs'
-import { harnessNameForBackendKind, type EventBus, type AgentBackendKind } from '@sovereign/core'
+import { harnessNameForBackendKind, threadBackendKindFor, type EventBus, type AgentBackendKind } from '@sovereign/core'
 import type { ConfigStore, HarnessProfile, ModelEndpoint } from '@sovereign/config'
 import { createBackend } from './factory.js'
 import { routingAsBackend } from './routing-as-backend.js'
@@ -24,6 +24,8 @@ import { buildSovereignMcpDeps, type SubagentDefaults } from './mcp-deps.js'
 import { createEmbeddingsService } from './embeddings-service.js'
 import { createHarnessBackend } from './harness/backend.js'
 import { createHarnessRunner } from './harness/runner.js'
+import { createHarnessSlots } from './harness/spawn.js'
+import { createAcpThreadBackend } from './harness/thread.js'
 import { harnessMcpServers } from './harness/mcp.js'
 import { createCronService, type CronService } from '@sovereign/scheduler'
 import type { Scheduler } from '@sovereign/scheduler'
@@ -327,6 +329,12 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
 
   const harnessProfiles = () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
   const harnessClaudeConfig = claudeCodeConfigGetter(configStore, dataDir, input.configDir)
+  // One counter for a profile's maxConcurrent across one-shot runs and ACP thread processes.
+  const harnessSlots = createHarnessSlots()
+  // An ACP-capable profile (adapter declares threadCapable — devin) gets the
+  // thread backend without a config entry: 'acp' is never user-enabled, it is
+  // served whenever such a profile exists.
+  const acpProfilesExist = () => Object.values(harnessProfiles()).some((p) => threadBackendKindFor(p) === 'acp')
   const harnessRunner = createHarnessRunner({
     dataDir,
     home: process.env.HOME ?? '',
@@ -339,7 +347,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
         cwd,
         claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`
       }),
-    activeSessions
+    activeSessions,
+    slots: harnessSlots
   })
 
   const sharedMcpDeps = buildSovereignMcpDeps({
@@ -389,13 +398,20 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
 
   const enabledBackends = configStore.get<string[]>('agentBackend.enabled') as AgentBackendKind[]
   const defaultKind = configStore.get<AgentBackendKind>('agentBackend.default')
+  const enabled =
+    acpProfilesExist() && !enabledBackends.includes('acp')
+      ? [...enabledBackends, 'acp' as AgentBackendKind]
+      : enabledBackends
 
   routingBackend = createBackend({
-    enabled: enabledBackends,
+    enabled,
     default: defaultKind,
     registry: sessionsRegistry,
-    enabledKinds: () =>
-      (configStore.get<AgentBackendKind[]>('agentBackend.enabled') as AgentBackendKind[]) ?? enabledBackends,
+    enabledKinds: () => {
+      const current =
+        (configStore.get<AgentBackendKind[]>('agentBackend.enabled') as AgentBackendKind[]) ?? enabledBackends
+      return acpProfilesExist() && !current.includes('acp') ? [...current, 'acp' as AgentBackendKind] : current
+    },
     owners: [createHarnessBackend(harnessRunner)],
     factories: {
       'claude-code': () => {
@@ -477,7 +493,39 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
           sovereignTools: sharedMcpDeps,
           mcpBridges
         })
-      }
+      },
+      // One ACP thread backend serves every ACP-capable harness profile — the
+      // session record names the profile. Enabled implicitly by the profile's
+      // existence (see `acpProfilesExist`), never via agentBackend.enabled.
+      acp: () =>
+        createAcpThreadBackend({
+          dataDir,
+          home,
+          configDir: input.configDir,
+          profiles: harnessProfiles,
+          endpoints: () => configStore.get<Record<string, ModelEndpoint>>('agentBackend.endpoints') ?? {},
+          secret: (name) => configStore.getSecret(name) || undefined,
+          mcpServers: (cwd) =>
+            harnessMcpServers(harnessClaudeConfig().mcpServers ?? {}, {
+              cwd,
+              claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`
+            }),
+          defaultCwd: () => harnessClaudeConfig().cwd || undefined,
+          threadHarness: (sessionKey) => threadManager?.get(sessionKey)?.harness,
+          registry: {
+            upsertSession(record) {
+              sessionsRegistry.upsert({ ...record, backendKind: 'acp' })
+            },
+            lookupSession(sessionKey) {
+              const existing = sessionsRegistry.getBySession(sessionKey)
+              if (!existing || existing.backendKind !== 'acp') return null
+              return existing
+            }
+          },
+          slots: harnessSlots,
+          activeSessions,
+          isThread
+        })
     }
   })
 
