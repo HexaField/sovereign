@@ -44,7 +44,7 @@ module.exports = {
         path: '^packages/(config|auth|orgs|files|git|terminal|worktrees|scheduler|notifications|browser)/'
       },
       to: {
-        path: '^packages/(diff|issues|radicle|review|recordings|voice|threads|meetings|planning|drafts|agent-backend|chat|system)/',
+        path: '^packages/(issues|radicle|recordings|voice|threads|meetings|planning|drafts|agent-backend|chat|system)/',
         pathNot: '^node_modules/'
       }
     },
@@ -54,7 +54,7 @@ module.exports = {
       comment: 'domain packages must not depend on composition (layer 5+) packages.',
       severity: 'error',
       from: {
-        path: '^packages/(diff|issues|radicle|review|recordings|voice)/'
+        path: '^packages/(issues|radicle|recordings|voice)/'
       },
       to: {
         path: '^packages/(threads|meetings|planning|drafts|agent-backend|chat|system)/',

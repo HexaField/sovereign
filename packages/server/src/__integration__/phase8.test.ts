@@ -10,7 +10,6 @@ import { createMeetingsService, type Meeting } from '@sovereign/meetings'
 import { createSpeakerService } from '@sovereign/meetings'
 import { createSummarizationPipeline, type SummarizationResult } from '@sovereign/meetings'
 import { createImportHandler } from '@sovereign/meetings'
-import { runCleanup } from '@sovereign/meetings'
 
 // Recordings
 import { createRecordingsService } from '@sovereign/recordings'
@@ -21,15 +20,6 @@ import {
   type SpeakerMap
 } from '@sovereign/recordings'
 import { createTranscriptSearch } from '@sovereign/recordings'
-
-// Voice
-import { createRuleBasedPostProcessor } from '@sovereign/voice'
-import { createAcknowledgmentGenerator } from '@sovereign/voice'
-
-// WS
-import { createWsHandler } from '@sovereign/primitives'
-import { registerMeetingsChannel } from '@sovereign/meetings'
-import { registerRecordingsChannel } from '@sovereign/recordings'
 
 // ── Helpers ──
 
@@ -224,61 +214,7 @@ describe('Phase 8 Integration', () => {
     })
   })
 
-  // ── 5. Retention ──
-  describe('Retention', () => {
-    it('removes old meetings based on retention config', async () => {
-      const meetings = createMeetingsService(bus, dataDir)
-      const orgId = 'test-org'
-
-      // Create a meeting with old timestamp
-      await meetings.create(orgId, {
-        title: 'Old Meeting',
-        createdAt: new Date(Date.now() - 86400000 * 2).toISOString()
-      })
-
-      const removed = await runCleanup(orgId, dataDir, 0)
-      // With 0 retentionDays, everything older than now should be cleaned
-      expect(removed).toBeGreaterThanOrEqual(0) // may be 0 if impl checks differently
-    })
-  })
-
-  // ── 6. Post-processor ──
-  describe('Voice post-processor', () => {
-    it('cleans agent response for spoken output', async () => {
-      const processor = createRuleBasedPostProcessor()
-
-      // Should strip markdown code blocks
-      const result = await processor.process('Here is the code:\n```js\nconsole.log("hello")\n```\nDone.')
-      expect(result).not.toContain('```')
-      expect(result).toContain('code snippet')
-    })
-
-    it('strips URLs from spoken output', async () => {
-      const processor = createRuleBasedPostProcessor()
-      const result = await processor.process('Check https://example.com/foo for details.')
-      expect(result).not.toContain('https://')
-    })
-  })
-
-  // ── 7. Acknowledgment ──
-  describe('Voice acknowledgment', () => {
-    it('generates contextual ack for user message', () => {
-      const ack = createAcknowledgmentGenerator()
-
-      const result = ack.generate('Can you check the server logs?')
-      expect(result).toBeTruthy()
-      expect(typeof result).toBe('string')
-      expect(result.length).toBeGreaterThan(0)
-    })
-
-    it('generates ack for simple statement', () => {
-      const ack = createAcknowledgmentGenerator()
-      const result = ack.generate('Thanks')
-      expect(result).toBeTruthy()
-    })
-  })
-
-  // ── 8. Recording search ──
+  // ── 5. Recording search ──
   describe('Recording search', () => {
     it('searches across transcripts', async () => {
       const recordings = createRecordingsService(dataDir)
@@ -301,57 +237,6 @@ describe('Phase 8 Integration', () => {
       const results = await search.search(orgId, 'quick brown fox')
       // Results depend on whether transcripts are indexed — at minimum no error
       expect(Array.isArray(results)).toBe(true)
-    })
-  })
-
-  // ── 9. WS channels ──
-  describe('WS channels', () => {
-    it('registers meetings and recordings channels', () => {
-      const wsHandler = createWsHandler(bus)
-
-      // These should not throw
-      registerMeetingsChannel(wsHandler, bus)
-      registerRecordingsChannel(wsHandler, bus)
-
-      // Verify channels are registered by checking handler internals
-      expect(wsHandler).toBeDefined()
-    })
-
-    it('broadcasts meeting events to subscribers', () => {
-      const wsHandler = createWsHandler(bus)
-      registerMeetingsChannel(wsHandler, bus)
-
-      const received: any[] = []
-      // Simulate a subscriber by hooking the bus
-      bus.on('meeting.created', (event) => {
-        received.push(event)
-      })
-
-      bus.emit({
-        type: 'meeting.created',
-        source: 'meetings',
-        payload: { id: 'test-123', title: 'Test' },
-        timestamp: new Date().toISOString()
-      })
-
-      expect(received).toHaveLength(1)
-      expect(received[0].payload.id).toBe('test-123')
-    })
-  })
-
-  // ── 10. Device-scoped TTS ──
-  describe('Device-scoped TTS routing', () => {
-    it('voice post-processor preserves ttsTargetDevice context', async () => {
-      const processor = createRuleBasedPostProcessor()
-
-      // The post-processor should work with context including device info
-      const result = await processor.process('Hello there!', {
-        threadKey: 'main',
-        lastUserMessage: 'Hi'
-      })
-
-      expect(result).toBeTruthy()
-      expect(typeof result).toBe('string')
     })
   })
 })

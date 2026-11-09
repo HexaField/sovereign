@@ -41,7 +41,6 @@ describe('Drafts — DAG Integration', () => {
       draftStore.create({ title: 'Draft task' })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -56,7 +55,6 @@ describe('Drafts — DAG Integration', () => {
       const draft = draftStore.create({ title: 'Test' })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -93,7 +91,6 @@ describe('Drafts — DAG Integration', () => {
       }
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker([providerIssue]),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -112,7 +109,6 @@ describe('Drafts — DAG Integration', () => {
       draftStore.create({ title: 'My Draft' })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -127,7 +123,6 @@ describe('Drafts — DAG Integration', () => {
       draftStore.create({ title: 'For org2', orgId: 'org2' })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('org1')
@@ -142,7 +137,6 @@ describe('Drafts — DAG Integration', () => {
       draftStore.create({ title: 'Unassigned' })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('any-org')
@@ -156,7 +150,6 @@ describe('Drafts — DAG Integration', () => {
       draftStore.create({ title: 'Test', labels: ['bug'], assignees: ['alice'] })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -176,7 +169,6 @@ describe('Drafts — DAG Integration', () => {
       })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -216,7 +208,6 @@ describe('Drafts — DAG Integration', () => {
       }
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker([providerIssue]),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -230,7 +221,6 @@ describe('Drafts — DAG Integration', () => {
       draftStore.create({ title: 'Test' })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -244,7 +234,6 @@ describe('Drafts — DAG Integration', () => {
       draftStore.update(draft.id, { status: 'published' })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -280,7 +269,6 @@ describe('Drafts — DAG Integration', () => {
       }
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker([providerIssue]),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')
@@ -300,7 +288,6 @@ describe('Drafts — DAG Integration', () => {
       })
       const service = createPlanningService(bus, dataDir, {
         issueTracker: createMockIssueTracker(),
-        getConfig: () => ({}),
         draftStore
       })
       const result = await service.getGraph('_global')

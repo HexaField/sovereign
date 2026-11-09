@@ -109,6 +109,26 @@ describe('Config Schema', () => {
       expect(invalidConfigPaths({ graphcoder: { enabled: true, repos: [] } })).toContain('/graphcoder/repos')
     })
 
+    it('accepts a live-shaped config with the fields running code reads', () => {
+      const ab = defaults.agentBackend
+      const live = {
+        agentBackend: {
+          ...ab,
+          claudeCode: { ...ab.claudeCode, litellm: { url: 'http://litellm:4000', apiKey: 'k' } },
+          localLlm: {
+            ...ab.localLlm,
+            compactThreshold: 20000,
+            modelsRegistry: '/home/user/.local/share/llama.cpp/models.json'
+          },
+          subagentDefaults: { harness: 'devin', model: 'swe-2-high', timeoutMinutes: 60 }
+        },
+        deviceOverrides: { laptop: { label: 'Laptop', sshHost: 'laptop', watchServices: ['tts'] } }
+      }
+      const result = validate(live)
+      expect(result.errors).toEqual([])
+      expect(result.valid).toBe(true)
+    })
+
     it('accepts config with only some keys (defaults fill rest)', () => {
       const result = validate({ server: { port: 3001, host: 'localhost' } })
       expect(result.valid).toBe(true)

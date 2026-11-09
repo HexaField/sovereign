@@ -85,6 +85,15 @@ A rebuild severs in-flight agent turns rather than draining them. Draining deadl
 - **Tier 3** — synthesize a continuation message, quoting the in-flight prompt. Always-on: the backend's session resume rehydrates a transcript and then waits for input, so a mid-turn session otherwise sits idle forever.
 - **tool-await** — a `PreToolUse` hook was holding the backend open (currently `AskUserQuestion`). The backend re-fires the tool on resume, so synthesizing a continuation here would duplicate it. Short-circuit instead.
 
+## Data stores without a live module
+
+Sovereign never deletes recorded data. These paths were written by modules that no longer exist; the files are kept on purpose and nothing reads them today.
+
+- `<dataDir>/webhooks/` — written by `packages/server/src/webhooks/` (receiver + store), removed with the dead webhook pipeline.
+- `<dataDir>/summaries/*.json` — written by `@sovereign/summary` (`summary-service.ts`), removed; the voice conversation summary owns the `/api/threads/:id/summary` route.
+- `<dataDir>/presence/presence-digest.json` — written by `presence/src/digest.ts`, removed (TaskDigest replaced it).
+- `<dataDir>/reviews/` — written by `@sovereign/review` (`<org>/<proj>/reviews.json`, `meta.json`) and `@sovereign/diff` (`<id>.json` changesets), both removed.
+
 ## Holonic task system (`packages/tasks/`)
 
 Cross-thread task coordination via a holonic DAG, and the backbone of Forge's work graph. Tasks form many-to-many parent/child relationships (a holon acts as both whole and part). A **work stream** is a task flagged `isStream`; its members are its children, and streams nest as trees (one parent stream each; a PR or issue has one owning stream: `ownedByOneStream`). Tasks persist in the `sovereign-forge` AD4M perspective (clean slate: the old `hex-tasks` perspective is neither read nor migrated).
@@ -173,9 +182,9 @@ REST: `GET/POST /api/tasks`, `GET/PATCH /api/tasks/:id`, `POST /api/tasks/link`,
 
 `pending` → `in_progress` → `completed` | `cancelled`, plus `paused` (set aside: neither in flight nor unassigned work in `summary()`; a work stream's "paused" epic status). A paused PR or issue task still completes or cancels when its item merges or closes. The task MCP tools take every state (`TASK_STATES`; agent-backend keeps its own copy because it does not depend on `@sovereign/tasks`).
 
-### Digest migration (Wave 4 — complete)
+### Digest
 
-TaskDigest replaced PresenceDigest as the sole operational-context injection. The PresenceDigest's `chat.turn.completed` listener gets disposed at bootstrap. WatchStore and its MCP tools (`presence_watch`, `presence_unwatch`, `presence_watched`) have been fully removed.
+TaskDigest is the sole operational-context injection. PresenceDigest (and the disposal call at bootstrap) is fully removed, as are WatchStore and its MCP tools (`presence_watch`, `presence_unwatch`, `presence_watched`).
 
 Task events never wake the internal thread on their own: TaskDigest entries ride along with its next external trigger. A wake per `task.state_changed` / `task.created` (removed 2026-10-17) turned every Forge sync into an internal turn that told the user nothing; owner threads get Forge's notices, and Forge rethink posts the one "needs your attention" list.
 

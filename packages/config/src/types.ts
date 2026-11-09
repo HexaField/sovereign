@@ -74,6 +74,11 @@ export interface SovereignConfig {
        * fully-qualified ids).
        */
       modelContextWindows: Record<string, number>
+      /** LiteLLM proxy routing claude-code sessions to non-Anthropic backends. */
+      litellm?: {
+        url: string
+        apiKey?: string
+      }
     }
     /** Local LLM backend — connects to any OpenAI-compatible API. */
     localLlm: {
@@ -83,6 +88,8 @@ export interface SovereignConfig {
       model: string
       /** Maximum context window in tokens. */
       contextWindow: number
+      /** Compact when the context grows past this many tokens. Unset: derived from contextWindow. */
+      compactThreshold?: number
       /** Sampling temperature. */
       temperature: number
       /** Maximum output tokens per completion. */
@@ -103,8 +110,8 @@ export interface SovereignConfig {
         /** Hard cap on reasoning tokens per completion. 0 = no cap. */
         maxTokens: number
       }
-      /** Tool-call format detection: auto | openai | hermes. */
-      toolCallFormat: string
+      /** Path to a llama.cpp models.json registry supplementing endpoint model lists. */
+      modelsRegistry?: string
       /** Sandbox restrictions for the Bash tool. */
       sandbox: {
         /** Directories where Bash commands may execute. */
@@ -147,18 +154,13 @@ export interface SovereignConfig {
     defaultHarness?: string
     /** Model endpoints harness profiles point at, by name. */
     endpoints: Record<string, ModelEndpoint>
-  }
-  /** Running summary service — maintains per-thread rolling summaries via a local model. */
-  summary: {
-    enabled: boolean
-    /** Base URL for the inference server (same format as localLlm.baseUrl). */
-    baseUrl: string
-    /** Model identifier for summary generation. */
-    model: string
-    /** Debounce interval in ms before triggering a summary update. */
-    debounceMs: number
-    /** Maximum words in a summary. */
-    maxSummaryWords: number
+    /** Global defaults for spawned subagents; per-call and per-profile values win. */
+    subagentDefaults?: {
+      harness?: string
+      backend?: string
+      model?: string
+      timeoutMinutes?: number
+    }
   }
   ad4m: {
     /** Empty string means AD4M integration is disabled. */
@@ -260,7 +262,7 @@ export interface SovereignConfig {
   }
   /**
    * Context management — three-layer system that keeps agent sessions lean.
-   * See plans/context-management.md for the full design.
+   * See plans/archive/context-management.md for the full design.
    */
   contextManagement: {
     /** Layer 1: real-time PostToolUse hook trims/deduplicates tool results. */
@@ -385,6 +387,16 @@ export interface SovereignConfig {
   graphcoder: {
     enabled: boolean
   }
+  /** Per-device overrides keyed by device id — labels, SSH aliases, watched services. */
+  deviceOverrides: Record<
+    string,
+    {
+      label?: string
+      sshHost?: string
+      osHint?: string
+      watchServices?: string[]
+    }
+  >
 }
 
 export interface ConfigChange {

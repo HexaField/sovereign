@@ -17,15 +17,12 @@ import type { WebSocketServer } from 'ws'
 import { harnessNameForBackendKind, trustedAuthorsOf, type EventBus } from '@sovereign/core'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 
-import { createSummaryService, createSummaryRoutes } from '@sovereign/summary'
 import { createScheduler } from '@sovereign/scheduler'
-import { registerSchedulerChannel } from '@sovereign/scheduler'
 import { createSchedulerRoutes } from '@sovereign/scheduler'
 import { createCronMonitor } from '@sovereign/scheduler'
 import { registerNotificationsChannel } from '@sovereign/notifications'
 import { createOrgManager } from '@sovereign/orgs'
 import { createOrgRoutes } from '@sovereign/orgs'
-import { registerOrgsChannel } from '@sovereign/orgs'
 import { getRemotes as getProjectRemotes } from '@sovereign/orgs'
 import { createMembraneManager } from '@sovereign/membranes'
 import { createMembraneRoutes } from '@sovereign/membranes'
@@ -37,7 +34,6 @@ import { createGitCli } from '@sovereign/git'
 import { createGitService } from '@sovereign/git'
 import { createGitRoutes } from '@sovereign/git'
 import { createThreadGitRoutes, createRepoTracker } from '@sovereign/git'
-import { registerGitChannel } from '@sovereign/git'
 import { createTerminalManager } from '@sovereign/terminal'
 import { createTerminalRoutes } from '@sovereign/terminal'
 import { registerTerminalChannel } from '@sovereign/terminal'
@@ -45,20 +41,14 @@ import { createWorktreeManager } from '@sovereign/worktrees'
 import { createCodeIndex, createCodeIndexRouter } from '@sovereign/code-index'
 import { mountGraphcoder } from './graphcoder.js'
 import { createWorktreeRouter } from '@sovereign/worktrees'
-import { registerWorktreesChannel } from '@sovereign/worktrees'
 import { createConfigRouter } from '@sovereign/config'
 import type { ConfigStore, SovereignConfig } from '@sovereign/config'
-import { createChangeSetManager } from '@sovereign/diff'
-import { createDiffRouter } from '@sovereign/diff'
 import { createIssueTracker } from '@sovereign/issues'
 import { createIssueRouter } from '@sovereign/issues'
-import { createReviewSystem } from '@sovereign/review'
-import { createReviewRouter } from '@sovereign/review'
 import { createRadicleManager } from '@sovereign/radicle'
 import { createRadicleRouter } from '@sovereign/radicle'
 import { createPlanningService } from '@sovereign/planning'
 import { createPlanningRouter } from '@sovereign/planning'
-import { registerPlanningWs } from '@sovereign/planning'
 import { createDraftStore } from '@sovereign/drafts'
 import { createDraftRouter } from '@sovereign/drafts'
 import { wireAgentBackend } from '@sovereign/agent-backend'
@@ -80,11 +70,7 @@ import { registerVoiceStreamChannel } from '@sovereign/voice'
 import { createConversationSummary, createConversationSummaryRoutes } from '@sovereign/voice'
 import { createRecordingsService } from '@sovereign/recordings'
 import { registerRecordingRoutes } from '@sovereign/recordings'
-import { registerRecordingsChannel } from '@sovereign/recordings'
 import { createTranscriptionQueue } from '@sovereign/recordings'
-import { createTranscriptSearch } from '@sovereign/recordings'
-import { createRuleBasedPostProcessor } from '@sovereign/voice'
-import { createAcknowledgmentGenerator } from '@sovereign/voice'
 import { createVoiceTranscriptionProvider } from '@sovereign/voice'
 import { createSystemModule } from '@sovereign/system'
 import { createSystemRoutes, registerEventsChannel } from '@sovereign/system'
@@ -144,7 +130,6 @@ import { createSummarizationPipeline } from '@sovereign/meetings'
 import { makeFetchSummarizer } from '@sovereign/meetings'
 import { createImportHandler } from '@sovereign/meetings'
 import { registerMeetingRoutes } from '@sovereign/meetings'
-import { registerMeetingsChannel } from '@sovereign/meetings'
 import { wireStatusAggregator } from './status/wiring.js'
 import { createWsHandler } from '@sovereign/primitives'
 
@@ -218,7 +203,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // Scheduler + notifications
   const scheduler = createScheduler(bus, dataDir)
   scheduler.init()
-  registerSchedulerChannel(wsHandler, bus)
   registerNotificationsChannel(wsHandler, bus)
 
   // Orgs + bootstrap global workspace + per-project services
@@ -234,7 +218,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     /* non-fatal */
   }
   app.use('/api', createOrgRoutes(orgManager, authMiddleware))
-  registerOrgsChannel(wsHandler, bus)
 
   // Membranes — social/privacy layer over orgs. Backed by
   // `<dataDir>/membranes.json` (created lazily on first write). Decouples
@@ -292,7 +275,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   }
   const gitService = createGitService(bus, createGitCli(), resolveProject)
   app.use('/api/git', createGitRoutes(gitService, authMiddleware))
-  registerGitChannel(wsHandler, bus)
 
   const terminalManager = createTerminalManager(bus, { validateCwd: () => true, gracePeriodMs: 10_000 })
   app.use('/api/terminal', createTerminalRoutes(terminalManager))
@@ -305,7 +287,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     }
   })
   app.use(createWorktreeRouter(worktreeManager, authMiddleware))
-  registerWorktreesChannel(wsHandler, bus)
 
   // Graphcoder: code structure over the code index. Behind `graphcoder.enabled`,
   // read at boot; off, nothing of it is mounted. On, the Forge gets the
@@ -319,20 +300,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
 
   // Config router
   app.use('/api/config', createConfigRouter(configStore))
-  const changeSetManager = createChangeSetManager(bus, dataDir)
-  app.use(createDiffRouter(changeSetManager))
   const getRemotes = (orgId: string, projectId: string) => getProjectRemotes(orgManager, orgId, projectId)
   const issueTracker = createIssueTracker(bus, dataDir, getRemotes)
   app.use(createIssueRouter(issueTracker))
-  const reviewSystem = createReviewSystem(bus, dataDir, {
-    removeWorktree: (worktreeId) => worktreeManager.remove('_global', '_default', worktreeId),
-    getChangeSet: (id) => changeSetManager.getChangeSet(id),
-    updateChangeSet: (id, patch) => changeSetManager.updateChangeSet(id, patch),
-    getProvider: () => {
-      throw new Error('No review provider configured')
-    }
-  })
-  app.use(createReviewRouter(reviewSystem))
   const radicleManager = createRadicleManager(bus, dataDir)
   app.use('/api/radicle', createRadicleRouter(radicleManager))
 
@@ -340,13 +310,11 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const draftStore = createDraftStore(dataDir)
   const planningService = createPlanningService(bus, dataDir, {
     issueTracker,
-    getConfig: () => ({}),
     listOrgIds: () => orgManager.listOrgs().map((o: any) => o.id),
     draftStore
   })
   app.use(createPlanningRouter(planningService))
-  registerPlanningWs(wsHandler, bus)
-  app.use(createDraftRouter(bus, draftStore, { issueTracker, getRemotes }))
+  app.use(createDraftRouter(draftStore, { issueTracker, getRemotes }))
 
   // Personality compiler — assembles `~/.claude/CLAUDE.md` as an exact
   // concatenation of the source files listed in `config.personality`. Owns
@@ -445,10 +413,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use(registerRecordingRoutes(recordingsService))
   const meetingsService = createMeetingsService(bus, dataDir)
   const speakerService = createSpeakerService(dataDir)
-  void createRuleBasedPostProcessor()
-  void createAcknowledgmentGenerator()
   const transcriptionQueue = createTranscriptionQueue(createVoiceTranscriptionProvider(voiceModule))
-  void createTranscriptSearch(recordingsService)
   const summarizationPipeline = createSummarizationPipeline({
     bus,
     meetings: meetingsService,
@@ -466,8 +431,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       transcriptionQueue
     })
   )
-  registerMeetingsChannel(wsHandler, bus)
-  registerRecordingsChannel(wsHandler, bus)
 
   // System / events / notifications / browser
   const logsChannel = registerLogsChannel(wsHandler, bus, dataDir)
@@ -585,7 +548,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   } | null = null
 
   // Presence module — owns the two presence threads (internal +
-  // gateway), the response tools, watch list, and digest service. Wired
+  // gateway), the response tools, and the watch list. Wired
   // before the agent backend so its tools can be registered into the MCP
   // server. The chat handles are swapped in after createChatModule below
   // (deferred, holder pattern). See plans/presence-thread-spec.md.
@@ -665,12 +628,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   /** A thread's membrane: the default membrane of tasks it creates. */
   const membraneOfThread = (threadId: string) => threadManager.get(threadId)?.membraneId
 
-  // Wave 4: Stop the PresenceDigest's chat.turn.completed listener.
-  // TaskDigest replaces it as the sole operational-context source.
-  presenceModule.digest.dispose()
-
-  // TaskDigest — replaces PresenceDigest for the presence system.
-  // Listens on task.* bus events, formats structured entries.
+  // TaskDigest — the sole operational-context source for the presence
+  // system. Listens on task.* bus events, formats structured entries.
   const taskDigest = createTaskDigest({
     bus,
     resolveLabel: (threadId: string) => threadManager.get(threadId)?.label,
@@ -1024,16 +983,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       }
     },
     drafts: {
-      create: (d) => {
-        const draft = draftStore.create(d)
-        bus.emit({
-          type: 'planning.draft.created',
-          timestamp: new Date().toISOString(),
-          source: 'forge',
-          payload: draft
-        })
-        return draft
-      }
+      create: (d) => draftStore.create(d)
     },
     projectOf: (membrane, repo) => projectOfRepo(forgeScope, membrane, repo),
     usage: (threadId, sinceMs) => {
@@ -1382,12 +1332,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // ── Conversation summary (rolling summary bubble, presence gateway
   // thread only) ──────────────────────────────────────────────────────
   // Uses `summaryLlm` from createVoiceLlmClients (voice-llm.ts), which
-  // follows the voice LLM endpoint like voice response above.
-  //
-  // Registers its GET /api/threads/:threadId/summary route at the same
-  // path @sovereign/summary uses further below. That service ships
-  // disabled by default and has no client consumer today, so this route
-  // (mounted first) safely takes precedence whenever both run.
+  // follows the voice LLM endpoint like voice response above. Owns the
+  // GET /api/threads/:threadId/summary route.
   {
     const conversationSummary = createConversationSummary({
       bus,
@@ -1619,31 +1565,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       })
     })
   }
-  // ── Summary service ──────────────────────────────────────────────────
-  // Maintains rolling per-thread summaries via a local model. Fire-and-
-  // forget — never blocks the main event loop. Disabled by default; the
-  // user enables via config.summary.enabled + a reachable inference URL.
-  const summaryCfg = cfg.summary
-  if (summaryCfg?.enabled) {
-    try {
-      const summaryService = createSummaryService({
-        bus,
-        dataDir,
-        config: {
-          enabled: true,
-          baseUrl: summaryCfg.baseUrl,
-          model: summaryCfg.model,
-          debounceMs: summaryCfg.debounceMs ?? 5000,
-          maxSummaryWords: summaryCfg.maxSummaryWords ?? 200
-        }
-      })
-      summaryService.start()
-      app.use(createSummaryRoutes(summaryService))
-    } catch (err) {
-      console.warn('[bootstrap] summary service failed to start:', (err as Error)?.message)
-    }
-  }
-
   // Forward AskUserQuestion lifecycle events from the bus to the chat WS
   // channel so every connected client learns of new pending questions +
   // submissions in real time. The chat.work / chat.turn round-trip handles

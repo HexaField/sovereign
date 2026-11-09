@@ -45,19 +45,6 @@ describe('§5.2 Event Routing (Server)', () => {
     expect(routedEvents.length).toBeGreaterThanOrEqual(2)
   })
 
-  it('MUST route git.status.changed with branch reference to matching branch threads', () => {
-    const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'branch', entityRef: 'main' }
-    const thread = tm.create({ label: 'test-thread', entities: [entity] })
-    bus.emit({
-      type: 'git.status.changed',
-      timestamp: new Date().toISOString(),
-      source: 'test',
-      payload: { orgId: 'org1', projectId: 'proj1', branch: 'main' }
-    })
-    expect(routedEvents.length).toBeGreaterThanOrEqual(1)
-    expect((routedEvents[0].payload as Record<string, unknown>).threadId).toBe(thread.id)
-  })
-
   it('MUST route issue.updated to matching issue threads', () => {
     const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'issue', entityRef: '5' }
     tm.create({ label: 'test-thread', entities: [entity] })
@@ -78,78 +65,6 @@ describe('§5.2 Event Routing (Server)', () => {
       timestamp: new Date().toISOString(),
       source: 'test',
       payload: { orgId: 'org1', projectId: 'proj1', issueId: '5' }
-    })
-    expect(routedEvents.length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('MUST route review.updated to matching PR threads', () => {
-    const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'pr', entityRef: '10' }
-    tm.create({ label: 'test-thread', entities: [entity] })
-    bus.emit({
-      type: 'review.updated',
-      timestamp: new Date().toISOString(),
-      source: 'test',
-      payload: { orgId: 'org1', projectId: 'proj1', prId: '10' }
-    })
-    expect(routedEvents.length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('MUST route review.comment.added to matching PR threads', () => {
-    const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'pr', entityRef: '10' }
-    tm.create({ label: 'test-thread', entities: [entity] })
-    bus.emit({
-      type: 'review.comment.added',
-      timestamp: new Date().toISOString(),
-      source: 'test',
-      payload: { orgId: 'org1', projectId: 'proj1', prId: '10' }
-    })
-    expect(routedEvents.length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('MUST route review.approved to matching PR threads', () => {
-    const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'pr', entityRef: '10' }
-    tm.create({ label: 'test-thread', entities: [entity] })
-    bus.emit({
-      type: 'review.approved',
-      timestamp: new Date().toISOString(),
-      source: 'test',
-      payload: { orgId: 'org1', projectId: 'proj1', prId: '10' }
-    })
-    expect(routedEvents.length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('MUST route review.changes_requested to matching PR threads', () => {
-    const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'pr', entityRef: '10' }
-    tm.create({ label: 'test-thread', entities: [entity] })
-    bus.emit({
-      type: 'review.changes_requested',
-      timestamp: new Date().toISOString(),
-      source: 'test',
-      payload: { orgId: 'org1', projectId: 'proj1', prId: '10' }
-    })
-    expect(routedEvents.length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('MUST route review.merged to matching PR threads', () => {
-    const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'pr', entityRef: '10' }
-    tm.create({ label: 'test-thread', entities: [entity] })
-    bus.emit({
-      type: 'review.merged',
-      timestamp: new Date().toISOString(),
-      source: 'test',
-      payload: { orgId: 'org1', projectId: 'proj1', prId: '10' }
-    })
-    expect(routedEvents.length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('MUST route webhook events with entity extraction to matching threads', () => {
-    const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'issue', entityRef: '7' }
-    tm.create({ label: 'test-thread', entities: [entity] })
-    bus.emit({
-      type: 'webhook.received',
-      timestamp: new Date().toISOString(),
-      source: 'test',
-      payload: { orgId: 'org1', projectId: 'proj1', entityType: 'issue', entityRef: '7' }
     })
     expect(routedEvents.length).toBeGreaterThanOrEqual(1)
   })
@@ -179,13 +94,13 @@ describe('§5.2 Event Routing (Server)', () => {
 
   it('MUST trigger autonomous agent work in thread for AGENT-classified events', () => {
     // Classification is emitted in the routed event payload
-    const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'pr', entityRef: '10' }
+    const entity: EntityBinding = { orgId: 'org1', projectId: 'proj1', entityType: 'issue', entityRef: '5' }
     tm.create({ label: 'test-thread', entities: [entity] })
     bus.emit({
-      type: 'review.comment.added',
+      type: 'issue.comment.added',
       timestamp: new Date().toISOString(),
       source: 'test',
-      payload: { orgId: 'org1', projectId: 'proj1', prId: '10' }
+      payload: { orgId: 'org1', projectId: 'proj1', issueId: '5' }
     })
     const payload = routedEvents[0].payload as Record<string, unknown>
     expect(payload.classification).toBe('AGENT')

@@ -9,7 +9,7 @@ export function registerDefaultModules(system: SystemModule): void {
     name: 'scheduler',
     status: 'healthy',
     subscribes: ['scheduler.job.*'],
-    publishes: ['scheduler.job.due', 'scheduler.job.started', 'scheduler.job.completed']
+    publishes: ['scheduler.job.due', 'scheduler.job.started', 'scheduler.job.completed', 'scheduler.job.failed']
   })
   system.registerModule({
     name: 'orgs',
@@ -21,9 +21,14 @@ export function registerDefaultModules(system: SystemModule): void {
     name: 'files',
     status: 'healthy',
     subscribes: [],
-    publishes: ['file.created', 'file.deleted']
+    publishes: ['file.created', 'file.changed', 'file.deleted']
   })
-  system.registerModule({ name: 'git', status: 'healthy', subscribes: [], publishes: ['git.status.changed'] })
+  system.registerModule({
+    name: 'git',
+    status: 'healthy',
+    subscribes: [],
+    publishes: ['git.commit', 'git.push', 'git.pull', 'git.branch.created', 'git.branch.switched']
+  })
   system.registerModule({
     name: 'terminal',
     status: 'healthy',
@@ -43,28 +48,22 @@ export function registerDefaultModules(system: SystemModule): void {
     publishes: ['config.changed']
   })
   system.registerModule({
-    name: 'diff',
-    status: 'healthy',
-    subscribes: [],
-    publishes: ['changeset.created', 'changeset.updated']
-  })
-  system.registerModule({
     name: 'issues',
     status: 'healthy',
     subscribes: [],
-    publishes: ['issue.created', 'issue.updated']
-  })
-  system.registerModule({
-    name: 'review',
-    status: 'healthy',
-    subscribes: [],
-    publishes: ['review.created', 'review.updated', 'review.merged']
+    publishes: ['issue.created', 'issue.updated', 'issue.comment.added', 'issue.synced']
   })
   system.registerModule({
     name: 'radicle',
     status: 'healthy',
     subscribes: [],
-    publishes: ['radicle.repo.init', 'radicle.peer.connected']
+    publishes: [
+      'radicle.repo.init',
+      'radicle.repo.cloned',
+      'radicle.repo.pulled',
+      'radicle.repo.pushed',
+      'radicle.peer.connected'
+    ]
   })
   system.registerModule({
     name: 'planning',
@@ -79,18 +78,18 @@ export function registerDefaultModules(system: SystemModule): void {
     name: 'recordings',
     status: 'healthy',
     subscribes: [],
-    publishes: ['recording.created', 'recording.transcribed']
+    publishes: ['recording.created', 'recording.deleted']
   })
   system.registerModule({
     name: 'meetings',
     status: 'healthy',
-    subscribes: ['recording.transcribed'],
-    publishes: ['meeting.created', 'meeting.updated', 'meeting.summarized', 'meeting.deleted']
+    subscribes: ['meeting.transcript.completed'],
+    publishes: ['meeting.created', 'meeting.updated', 'meeting.deleted', 'meeting.summary.completed']
   })
   system.registerModule({
     name: 'notifications',
     status: 'healthy',
-    subscribes: ['notification.*'],
-    publishes: ['notification.new']
+    subscribes: ['*'],
+    publishes: ['notification.created']
   })
 }

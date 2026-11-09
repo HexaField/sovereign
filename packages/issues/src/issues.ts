@@ -33,11 +33,6 @@ export function createIssueTracker(
     return remote.repo ?? remote.rid ?? ''
   }
 
-  // Listen for config changes
-  bus.on('config.changed', () => {
-    // Providers are created per-call, so config changes are picked up automatically
-  })
-
   const tracker: IssueTracker = {
     async list(orgId: string, filter?: IssueFilter): Promise<Issue[]> {
       const projectId = filter?.projectId ?? ''

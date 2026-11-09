@@ -1,5 +1,5 @@
 // S12: Session Recycle — interrupt Query, prune JSONL, resume with reduced
-// context (Layer 2 of plans/context-management.md).
+// context (Layer 2 of plans/archive/context-management.md).
 //
 // When accumulated context crosses a threshold, Sovereign interrupts the SDK
 // Query, prunes the JSONL transcript via cozempic, then resumes from the

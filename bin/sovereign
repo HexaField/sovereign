@@ -902,7 +902,7 @@ case "${1:-help}" in
     ;;
   migrate)
     shift
-    exec "$REPO_DIR/bin/sovereign-migrate.sh" "$@"
+    exec "$REPO_DIR/bin/archive/sovereign-migrate.sh" "$@"
     ;;
   help|--help|-h)
     cat <<EOF

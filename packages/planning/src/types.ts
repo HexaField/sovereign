@@ -83,7 +83,6 @@ export interface GraphEngine {
 
 export interface PlanningDeps {
   issueTracker: IssueTracker
-  getConfig: () => Record<string, unknown>
   draftStore?: import('@sovereign/drafts').DraftStore
   listOrgIds?: () => string[]
 }

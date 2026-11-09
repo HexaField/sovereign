@@ -209,20 +209,6 @@ describe('Notifications', () => {
     expect(notifs._pushManager.getSubscription('dev2')).toEqual(sub2)
   })
 
-  // MUST NOT generate notifications for void-classified webhook events
-  it('does not generate notification for void webhook events', async () => {
-    writeRules(dataDir, [sampleRule])
-    notifs = createNotifications(bus, dataDir)
-    bus.emit({
-      type: 'webhook.received',
-      timestamp: new Date().toISOString(),
-      source: 'github',
-      payload: { classification: 'void', action: 'push', repo: 'test' }
-    })
-    await tick()
-    expect(notifs.list().length).toBe(0)
-  })
-
   // MUST support marking as read, dismissing, and bulk operations
   it('marks notifications as read', async () => {
     writeRules(dataDir, [sampleRule])
