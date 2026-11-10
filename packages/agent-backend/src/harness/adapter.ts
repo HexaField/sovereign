@@ -28,6 +28,8 @@ export interface HarnessRun {
   mcp: Record<string, McpServerSpec>
   /** Already filtered to the allowlist, with the endpoint key and extraEnv. */
   env: NodeJS.ProcessEnv
+  /** Tools and scopes the CLI must refuse (its own permission rule syntax); only for a `toolDeny` adapter. */
+  deny?: string[]
 }
 
 export interface HarnessCommand {
@@ -63,6 +65,9 @@ export interface HarnessAdapter {
    *  also loads the repo AGENTS.md itself. The runner writes the subagent rules there and leaves them, and the
    *  repo context, out of the brief. */
   rulesFile?: string
+  /** Turns `run.deny` into a rule the CLI itself enforces (Devin: deny entries in a per-run config). A spawn
+   *  that asks for a deny list on an adapter without it is refused. */
+  toolDeny?: boolean
   /** Writes the run's config into `run.dir`; returns the command line. */
   prepare(run: HarnessRun): HarnessCommand
   /** The final report from stdout and/or the export file. */

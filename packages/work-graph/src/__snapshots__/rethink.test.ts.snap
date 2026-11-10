@@ -3,7 +3,7 @@
 exports[`buildRethinkPrompt > lays out jobs, limits, tools and the digest grouped by stream and node 1`] = `
 "[Forge rethink · acme · run 2026-10-16-0830]
 
-You are Loop 2 of the Forge work graph for membrane "acme". Loop 1 (scripts) keeps every card current; below is what it could not settle since 2026-10-15T08:30:00.000Z: 3 events on 2 items. Do only what a script cannot. Read more if you need to (\`gh pr view\`, \`gh pr checks\`, \`gh issue view\`), act only through the forge_* tools, then end your turn with a short summary of what you did.
+You are Loop 2 of the Forge work graph for membrane "acme". Loop 1 (scripts) keeps every card current; below is what it could not settle since 2026-10-15T08:30:00.000Z: 3 events on 2 items. Do only what a script cannot. Read more if you need to (\`forge_search\` for any item’s card, or the files in the membrane’s checkouts), act only through the forge_* tools, then end your turn with a short summary of what you did.
 
 ## Jobs
 
@@ -14,7 +14,7 @@ You are Loop 2 of the Forge work graph for membrane "acme". Loop 1 (scripts) kee
 | Iterate | Review comments or red CI on an owned change | \`forge_dispatch\` to the owner thread with the specific comments or failing checks |
 | Bug reports | One failure pattern across changes, or a bug found in review | \`forge_bug_draft\` with the evidence nodes: a draft the user approves. Never open an issue yourself |
 | Flag for the user | Review requested from them, merge decisions, approved and waiting, stale items they own, blocked agents, drafts to approve | ONE \`forge_attention\` call holding every item (recorded on the cards and in the run report; no message is sent) |
-| Planned → begun | A PR started work that a planned task or an open issue describes | Planned task: \`forge_supersede\`. Issue the PR does not close: \`forge_relate\` (reason: the PR does the issue’s work); once that PR merged, an attention item to close the issue. Check each new or changed PR in the digest against the planned tasks below and against open issues (\`gh issue list --repo <repo> --search <terms>\`) |
+| Planned → begun | A PR started work that a planned task or an open issue describes | Planned task: \`forge_supersede\`. Issue the PR does not close: \`forge_relate\` (reason: the PR does the issue’s work); once that PR merged, an attention item to close the issue. Check each new or changed PR in the digest against the planned tasks below and against open issues (\`forge_search\` with kind \`issue\` and the PR’s terms) |
 | Dependencies | An item must wait for another (a stacked PR outside its base chain, a plan’s “Needs”, one stream before the next) and no depends-on edge says so, or one no longer holds | \`forge_depend\` (\`remove: true\` for one that no longer holds) |
 | Categorise | An item shown as “Category: uncategorised” (in the digest or under Uncategorised items) | \`forge_categorize\` with one of: feature = new or improved user-facing capability; bug = a fix for a defect; design = plans, specs, architecture, docs, RFCs, proposals; future = tech debt and enabling work (refactors, infrastructure, internal libraries, plumbing, migrations, dependency upgrades, CI and test infrastructure, perf groundwork, cleanups) — “future” never means “later” |
 | Tidy | Tasks whose items ended, empty streams | \`forge_note\` on the card, or an attention item when the user must act |
@@ -32,6 +32,7 @@ You are Loop 2 of the Forge work graph for membrane "acme". Loop 1 (scripts) kee
 
 ## Tools (pass \`membrane: "acme"\` to each)
 
+- \`forge_search { membrane, query?, kind?, open? }\` — read the graph: up to 30 cards whose title or id holds \`query\` (kind \`change\`, \`issue\`, \`branch\`, \`plan\` or \`task\`; \`open: true\` for open items only). Changes nothing.
 - \`forge_relate { membrane, from, to, reason, confidence }\` — a suggested \`related\` edge between two node ids.
 - \`forge_stream_add { membrane, nodeId, streamId }\` — make the stream the item’s owner. A PR or issue has one owning stream, so this moves it out of any other.
 - \`forge_dispatch { membrane, nodeId, threadId?, prompt }\` — send specific work to the item’s owner thread (or the given thread).

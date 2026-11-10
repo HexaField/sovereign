@@ -26,6 +26,17 @@ export function forgeTools(deps: ForgeMcpDeps | undefined, threadId: string | un
   const run = (name: ForgeToolName) => async (args: Record<string, unknown>) => okJson(await call(threadId, name, args))
   return [
     tool(
+      'forge_search',
+      'Read the work graph: up to 30 cards (state, CI, branch, reviews, labels, owner thread, recent rethink notes) whose title or id holds `query`. Holds only trusted authors’ items. Changes nothing and opens no run.',
+      {
+        membrane,
+        query: z.string().optional().describe('Text in the title, a node id, or "owner/name#12".'),
+        kind: z.enum(['change', 'issue', 'branch', 'plan', 'task']).optional(),
+        open: z.boolean().optional().describe('Only open items.')
+      },
+      run('forge_search')
+    ),
+    tool(
       'forge_relate',
       'Suggest a `related` edge between two work-graph nodes that no script can see (same bug, same subsystem, one blocks the other). Shown dashed on the Forge canvas until the user keeps or deletes it.',
       {

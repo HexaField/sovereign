@@ -127,6 +127,31 @@ describe('devin adapter', () => {
     expect(bwrapped.env.DEVIN_SANDBOX).toBeUndefined()
   })
 
+  it('adds a run deny list to a per-run copy of the executor config and passes that copy to --config', () => {
+    const configFile = path.join(tmp, 'executor.json')
+    const base = {
+      permission_mode: 'dangerous',
+      read_config_from: { agents_standard: true },
+      permissions: { allow: ['Read(**)', 'Write(**)'], deny: ['Exec(gh)'], ask: [] }
+    }
+    fs.writeFileSync(configFile, JSON.stringify(base))
+    const r = run(
+      { adapter: 'devin', model: 'swe-2-high', sandbox: 'harness', configFile },
+      { bin: fakeDevin(true), briefFile: path.join(tmp, 'run-brief.md'), deny: ['edit', 'exec', 'Write(**)'] }
+    )
+    fs.writeFileSync(r.briefFile, 'b')
+    const cmd = devinAdapter.prepare(r)
+    const runConfig = path.join(r.dir, 'executor.json')
+    expect(cmd.args).toEqual(['--config', runConfig, 'acp', '--model', 'swe-2-high'])
+    expect(JSON.parse(fs.readFileSync(runConfig, 'utf8'))).toEqual({
+      ...base,
+      permissions: { ...base.permissions, deny: ['Exec(gh)', 'edit', 'exec', 'Write(**)'] }
+    })
+    expect(fs.statSync(runConfig).mode & 0o777).toBe(0o600)
+    // The user's executor config is left as it was.
+    expect(JSON.parse(fs.readFileSync(configFile, 'utf8'))).toEqual(base)
+  })
+
   it('falls back to print mode, saying so, for a CLI without acp: executor config, own sandbox, model, export and a per-run MCP config', () => {
     const configFile = path.join(tmp, 'executor.json')
     fs.writeFileSync(configFile, '{}')

@@ -40,6 +40,7 @@ import { registerTerminalChannel } from '@sovereign/terminal'
 import { createWorktreeManager } from '@sovereign/worktrees'
 import { createCodeIndex, createCodeIndexRouter } from '@sovereign/code-index'
 import { mountGraphcoder } from './graphcoder.js'
+import { createRethinkThreads } from './forge-rethink-threads.js'
 import { createWorktreeRouter } from '@sovereign/worktrees'
 import { createConfigRouter } from '@sovereign/config'
 import type { ConfigStore, SovereignConfig } from '@sovereign/config'
@@ -660,6 +661,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     activeSessions,
     createSovereignMcpInstance,
     createSubagentMcpInstance,
+    createForgeMcpInstance,
     askUserQuestionStore,
     metrics
   } = wireAgentBackend({
@@ -751,40 +753,52 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     console.log('[sovereign] MCP HTTP endpoint ready at /api/mcp')
   }
 
-  // Sovereign MCP — subagent-scoped endpoint. Exposes only the 5 tools
-  // subagents actually need (browser + embeddings). Keeps the schema payload
-  // small so local-LLM subagents spend less prefill time on irrelevant tools.
-  {
+  // Scoped Sovereign MCP endpoints:
+  // - /api/mcp/subagent: only the 5 tools subagents actually need (browser +
+  //   embeddings). Keeps the schema payload small so local-LLM subagents spend
+  //   less prefill time on irrelevant tools.
+  // - /api/mcp/forge?session=<thread>: the forge_* tools alone, for a Forge
+  //   rethink thread on a harness (Devin). Any other thread gets no tools.
+  for (const scope of [
+    { path: '/api/mcp/subagent', tag: 'mcp/subagent', what: '5 tools', make: () => createSubagentMcpInstance() },
+    {
+      path: '/api/mcp/forge',
+      tag: 'mcp/forge',
+      what: 'forge tools of a rethink thread',
+      make: (caller?: string) => (caller ? createForgeMcpInstance(caller) : undefined)
+    }
+  ]) {
     const sessions = new Map<string, StreamableHTTPServerTransport>()
     const isInit = (body: any) => typeof body === 'object' && body !== null && body.method === 'initialize'
 
-    async function handleSubagentMcp(req: any, res: any) {
+    async function handleScopedMcp(req: any, res: any) {
       const sessionId = req.headers['mcp-session-id'] as string | undefined
       if (sessionId && sessions.has(sessionId)) {
         return sessions.get(sessionId)!.handleRequest(req, res, req.body)
       }
       if (sessionId && !sessions.has(sessionId)) {
-        console.warn(`[mcp/subagent] Unknown session ${sessionId} — returning 404 so client reinitializes`)
+        console.warn(`[${scope.tag}] Unknown session ${sessionId} — returning 404 so client reinitializes`)
         return res.status(404).json({
           jsonrpc: '2.0',
           error: { code: -32001, message: 'Session not found — please reinitialize' },
           id: null
         })
       }
-      if (!sessionId && isInit(req.body)) {
+      const caller = new URL(req.url, 'http://localhost').searchParams.get('session') ?? undefined
+      const server = !sessionId && isInit(req.body) ? scope.make(caller) : undefined
+      if (server) {
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() })
-        const server = createSubagentMcpInstance()
         await server.connect(transport)
         transport.onclose = () => {
           if (transport.sessionId) {
-            console.log(`[mcp/subagent] Session ${transport.sessionId} closed`)
+            console.log(`[${scope.tag}] Session ${transport.sessionId} closed`)
             sessions.delete(transport.sessionId)
           }
         }
         await transport.handleRequest(req, res, req.body)
         if (transport.sessionId) {
           sessions.set(transport.sessionId, transport)
-          console.log(`[mcp/subagent] Session ${transport.sessionId} initialized (${sessions.size} active)`)
+          console.log(`[${scope.tag}] Session ${transport.sessionId} initialized (${sessions.size} active)`)
         }
         return
       }
@@ -795,9 +809,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       })
     }
 
-    app.post('/api/mcp/subagent', handleSubagentMcp)
-    app.get('/api/mcp/subagent', handleSubagentMcp)
-    app.delete('/api/mcp/subagent', (req: any, res: any) => {
+    app.post(scope.path, handleScopedMcp)
+    app.get(scope.path, handleScopedMcp)
+    app.delete(scope.path, (req: any, res: any) => {
       const sessionId = req.headers['mcp-session-id'] as string | undefined
       if (sessionId) {
         sessions.get(sessionId)?.close()
@@ -805,7 +819,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       }
       res.status(200).end()
     })
-    console.log('[sovereign] MCP HTTP endpoint ready at /api/mcp/subagent (5 tools)')
+    console.log(`[sovereign] MCP HTTP endpoint ready at ${scope.path} (${scope.what})`)
   }
 
   // Chat + threads (after routing/cron exist)
@@ -941,6 +955,17 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       membraneId: membrane,
       workspaceIds: membraneManager.getMembrane(membrane)?.workspaceIds ?? []
     }).id
+  // Rethink threads run on forge.rethink.harness (ACP, Devin by default), a new session per run.
+  const rethinkThreads = createRethinkThreads({
+    harness: () => forgeConfig()?.rethink?.harness ?? 'devin',
+    profiles: () => configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses') ?? {},
+    threads: threadManager,
+    workspaceIds: (membrane) => membraneManager.getMembrane(membrane)?.workspaceIds ?? [],
+    orgPath: (orgId) => orgManager.getOrg(orgId)?.path,
+    routing: routingBackend,
+    boundKind: (id) => sessionsRegistry.getByThread(id)?.backendKind,
+    chat: chatModule
+  })
   let forgeServiceRef: ForgeService | undefined
   const forgeRethink = createRethinkRunner({
     dataDir,
@@ -953,7 +978,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
         threadManager.list({ membraneId: membrane }).find((t) => t.label === label && !t.archived)?.id,
       exists: (id) => Boolean(liveThread(id)),
       membraneOf: (id) => liveThread(id)?.membraneId,
-      create: async (membrane, label) => createMembraneThread(membrane, label),
+      create: (membrane, label) => rethinkThreads.create(membrane, label),
+      fresh: (id) => rethinkThreads.fresh(id),
+      abort: (id) => rethinkThreads.abort(id),
       label: (id) => liveThread(id)?.label,
       busy: (id) => (liveThread(id)?.agentStatus ?? 'idle') !== 'idle',
       // Like a cron fire: queued, never interrupting, shown as a system card.

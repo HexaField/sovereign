@@ -590,6 +590,7 @@ export function defaultWorkPrompt(n: WorkNode): string {
 
 /** The Loop 2 tools, registered only in a membrane's forge-rethink thread. */
 export const FORGE_TOOLS = [
+  'forge_search',
   'forge_relate',
   'forge_stream_add',
   'forge_dispatch',

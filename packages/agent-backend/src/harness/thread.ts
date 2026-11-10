@@ -12,7 +12,13 @@
 //   prepended to the first prompt. session/cancel aborts. A prompt's
 //   retryable rate-limit error waits out the stated reset and continues the
 //   session, as a one-shot run's does. An idle process exits after 30 min;
-//   the next message starts a new one.
+//   the next message starts a new one. resetSession queues a marker: once
+//   the prompts before it are done the process ends, and the next one opens
+//   a new session (no load, no preamble; the history log stays).
+//
+// threadShape gives a thread a fixed shape in place of a chat thread's: its
+// rules, its whole MCP set, a tool deny list the CLI enforces, and a process
+// that ends after each turn (the Forge rethink thread, wiring.ts).
 //
 // State:
 //   <dataDir>/agent-backend/acp-state/<sessionKey>.json — harness, cwd, model,
@@ -56,6 +62,7 @@ import {
   type AcpPrompt
 } from './acp.js'
 import type { HarnessAdapter } from './adapter.js'
+import type { McpServerSpec } from './mcp.js'
 import {
   createHarnessSlots,
   HARNESS_ADAPTERS,
@@ -81,7 +88,24 @@ interface AcpSessionRecord {
   label?: string
   /** The ACP session id (also the registry's backendSessionId). */
   acpSessionId?: string
+  /** resetSession ran: the next process opens a new ACP session, loads none and carries no preamble. */
+  fresh?: boolean
   lastActivity?: number
+}
+
+/** A queue entry: a prompt, or resetSession's marker (it takes effect in order, after the prompts before it). */
+type Queued = { text: string } | { fresh: true }
+
+/**
+ * A thread run to a fixed shape in place of a chat thread's (the Forge rethink thread): its rules, its whole
+ * MCP set, the tools the CLI must refuse, and whether its process ends after each turn.
+ */
+export interface AcpThreadShape {
+  rules: string
+  mcpServers: Record<string, McpServerSpec>
+  deny?: string[]
+  /** End the process (and free its harness slot) once the queue is empty, not after the idle window. */
+  releaseWhenIdle?: boolean
 }
 
 interface LiveProcess {
@@ -97,7 +121,7 @@ interface LiveProcess {
 interface Session {
   key: string
   record: AcpSessionRecord
-  queue: string[]
+  queue: Queued[]
   busy: boolean
   pumping?: boolean
   starting?: Promise<void>
@@ -140,6 +164,8 @@ export interface AcpThreadBackendOptions extends Omit<HarnessSpawnContext, 'env'
   idleMs?: number
   /** Schedule a rate-limit continuation (tests); default a real timer. */
   scheduleWait?: (seconds: number, resume: () => void) => () => void
+  /** A thread with a fixed shape (rules, MCP set, deny list), read at each process start; undefined: a chat thread. */
+  threadShape?: (sessionKey: string) => AcpThreadShape | undefined
 }
 
 const turn = (role: ParsedTurn['role'], content: string, timestamp: number): ParsedTurn => ({
@@ -341,13 +367,15 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
       await slots.waitFor(sess.record.harness, cap)
     }
     const cwd = sessionCwd(sess, profile, adapter)
+    const shape = opts.threadShape?.(sess.key)
     const proc = prepareHarnessProcess(spawnContext, {
       harness: sess.record.harness,
       cwd,
       model: sess.record.model,
       keepDir: stateDir,
       tmpPrefix: 'sovereign-acp-',
-      rules: ({ adapter, mcp }) => buildThreadRules({ adapter: adapter.id, mcp })
+      rules: ({ adapter, mcp }) => shape?.rules ?? buildThreadRules({ adapter: adapter.id, mcp }),
+      ...(shape ? { mcpServers: shape.mcpServers, deny: shape.deny } : {})
     })
     if (!proc.cmd.acp) {
       fs.rmSync(proc.runDir, { recursive: true, force: true })
@@ -377,7 +405,9 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
 
     try {
       const capabilities = await acpInitialize(conn)
-      const stored = sess.record.acpSessionId ?? opts.registry?.lookupSession(sess.key)?.backendSessionId
+      const stored = sess.record.fresh
+        ? undefined
+        : (sess.record.acpSessionId ?? opts.registry?.lookupSession(sess.key)?.backendSessionId)
       let loaded = false
       if (stored && capabilities.loadSession) {
         try {
@@ -398,6 +428,7 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
       throw err
     }
     sess.record.acpSessionId = live.sessionId
+    sess.record.fresh = undefined
     sess.record.cwd = cwd
     persist(sess)
     registryUpsert(sess)
@@ -482,7 +513,16 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
     sess.pumping = true
     try {
       while (sess.queue.length) {
-        const text = sess.queue[0]
+        const next = sess.queue[0]
+        if ('fresh' in next) {
+          // The prompts before it are done: end their session; the next process opens a new one.
+          sess.queue.shift()
+          if (sess.live) dropProcess(sess, sess.live)
+          sess.record.fresh = true
+          persist(sess)
+          continue
+        }
+        const text = next.text
         try {
           await ensureProcess(sess)
         } catch (err) {
@@ -501,6 +541,8 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
         }
         await runPrompt(sess, text)
         sess.queue.shift()
+        if (!sess.queue.length && sess.live && opts.threadShape?.(sess.key)?.releaseWhenIdle)
+          dropProcess(sess, sess.live)
       }
     } finally {
       sess.pumping = false
@@ -524,7 +566,14 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
       // The cwd guard answers at send time, like a run's spawn would.
       const { profile, adapter } = profileOf(sess)
       sessionCwd(sess, profile, adapter)
-      sess.queue.push(text)
+      sess.queue.push({ text })
+      void pump(sess)
+    },
+
+    async resetSession(sessionKey) {
+      if (opts.isThread && !opts.isThread(sessionKey)) throw new Error(`acp: not a thread key ${sessionKey}`)
+      const sess = getSession(sessionKey)
+      sess.queue.push({ fresh: true })
       void pump(sess)
     },
 

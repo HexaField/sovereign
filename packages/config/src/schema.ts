@@ -368,6 +368,8 @@ export const schema = {
             times: { type: 'array', items: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' } },
             maxJobs: { type: 'number', minimum: 0 },
             tokenBudget: { type: 'number', minimum: 0 },
+            harness: { type: 'string', minLength: 1 },
+            // Retired (nothing reads it); accepted so a config that still sets it deploys.
             threads: { type: 'object', additionalProperties: { type: 'string', minLength: 1 } }
           },
           additionalProperties: false

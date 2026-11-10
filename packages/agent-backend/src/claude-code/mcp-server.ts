@@ -7,6 +7,7 @@ import { z } from 'zod'
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk'
 import { decisionTools, type DecisionMcpDeps } from './decision-tools.js'
 import { forgeTools, type ForgeMcpDeps } from './forge-tools.js'
+import { FORGE_TOOLS } from '@sovereign/core'
 
 /** @sovereign/tasks TASK_STATES (this package does not depend on it). `paused` = set aside: an epic's paused status. */
 const TASK_STATES = ['pending', 'in_progress', 'paused', 'completed', 'cancelled'] as const
@@ -324,7 +325,7 @@ export const SUBAGENT_SOVEREIGN_TOOLS = [
 
 export function createSovereignMcpServer(
   deps: SovereignToolDeps,
-  opts?: { include?: readonly string[] }
+  opts?: { include?: readonly string[]; name?: string; instructions?: string }
 ): McpSdkServerConfigWithInstance {
   const tools: any[] = [
     // ── cron ──────────────────────────────────────────────────────────────
@@ -1049,11 +1050,25 @@ export function createSovereignMcpServer(
   const filteredTools = opts?.include ? tools.filter((t) => opts.include!.includes(t.name)) : tools
 
   return createSdkMcpServer({
-    name: 'sovereign',
+    name: opts?.name ?? 'sovereign',
     version: '1.0.0',
     instructions:
+      opts?.instructions ??
       "Sovereign-native tools. Use these to interact with the user's threads, agents, cron jobs, notifications, planning, orgs, and meetings. The user expects you to reach for these instead of asking them to relay information by hand.",
     tools: filteredTools,
     alwaysLoad: true
+  })
+}
+
+/**
+ * The forge_* tools alone, for the calling thread (`deps.currentSessionKey`): what a Forge rethink session on
+ * a harness gets (`/api/mcp/forge?session=<thread>`). Empty unless the caller is a forge-rethink thread.
+ */
+export function createForgeMcpServer(deps: SovereignToolDeps): McpSdkServerConfigWithInstance {
+  return createSovereignMcpServer(deps, {
+    include: FORGE_TOOLS,
+    name: 'forge',
+    instructions:
+      'The Forge work graph tools of this rethink thread: forge_search reads the graph; the others change it, within the run limits. Pass the run’s membrane to each.'
   })
 }

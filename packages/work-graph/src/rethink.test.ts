@@ -127,7 +127,7 @@ describe('buildRethinkPrompt', () => {
     expect(prompt).toMatchSnapshot()
   })
 
-  it('names the trusted authors and searches issues by them only', () => {
+  it('names the trusted authors and reads through forge_search, never gh', () => {
     const prompt = buildRethinkPrompt({
       membrane: 'acme',
       runId: 'r',
@@ -139,8 +139,9 @@ describe('buildRethinkPrompt', () => {
       trusted: ['ada', 'bo-bot']
     })
     expect(prompt).toContain('- Only items by these authors reach you: ada, bo-bot.')
-    expect(prompt).toContain('`gh issue list --repo <repo> --author <login> --search <terms>`, once per trusted author')
-    expect(prompt).not.toContain('`gh issue list --repo <repo> --search <terms>`')
+    expect(prompt).toContain('`forge_search` with kind `issue`')
+    expect(prompt).toContain('`forge_search { membrane, query?, kind?, open? }`')
+    expect(prompt).not.toMatch(/`gh /)
   })
 
   it('leaves out the planned tasks section when there are none', () => {
@@ -299,6 +300,8 @@ describe('rethink runner', () => {
   let now: number
   let threads: Map<string, { label: string; membrane: string; busy: boolean }>
   let sent: Array<{ threadId: string; text: string }>
+  /** Every fresh / send / abort the runner asked for, in order. */
+  let calls: string[]
   let drafts: Array<{ title: string; body: string; orgId: string | null; projectId: string | null }>
   let listeners: Map<string, Set<(s: string) => void>>
   let usage: RethinkUsage | undefined
@@ -325,7 +328,12 @@ describe('rethink runner', () => {
         },
         label: (id) => threads.get(id)?.label,
         busy: (id) => threads.get(id)?.busy ?? false,
-        send: async (threadId, text) => void sent.push({ threadId, text }),
+        send: async (threadId, text) => {
+          calls.push(`send ${threadId}`)
+          sent.push({ threadId, text })
+        },
+        fresh: async (threadId) => void calls.push(`fresh ${threadId}`),
+        abort: async (threadId) => void calls.push(`abort ${threadId}`),
         onStatus: (id, cb) => {
           const set = listeners.get(id) ?? new Set()
           set.add(cb)
@@ -353,6 +361,7 @@ describe('rethink runner', () => {
     now = NOW
     threads = new Map([['owner-1', { label: 'Sprocket worker', membrane: 'acme', busy: false }]])
     sent = []
+    calls = []
     drafts = []
     listeners = new Map()
     usage = undefined
@@ -461,19 +470,58 @@ describe('rethink runner', () => {
     expect([...threads.values()].filter((t) => t.label === 'forge-rethink')).toHaveLength(1)
   })
 
-  it('runs in the thread forge.rethink.threads names for the membrane, moving off the old one', async () => {
+  it('every run and every refine starts a fresh session in the forge-rethink thread first', async () => {
     await service.rethink('acme')
-    const old = runner.threadOf('acme')!
-    status(old, 'working')
-    status(old, 'idle')
+    const rt = runner.threadOf('acme')!
+    expect(calls).toEqual([`fresh ${rt}`, `send ${rt}`])
+    status(rt, 'working')
+    status(rt, 'idle')
 
-    threads.set('acme-main', { label: 'acme main', membrane: 'acme', busy: false })
-    config = { ...config, rethink: { ...config.rethink!, threads: { acme: 'acme main' } } }
+    await runner.refine('acme', 'tidy the epics')
     now += 60_000
     await runner.run('acme', await service.digest('acme', '1970-01-01T00:00:00Z'))
-    expect(runner.threadOf('acme')).toBe('acme-main')
-    expect(sent[sent.length - 1].threadId).toBe('acme-main')
-    expect(runner.membraneOfThread(old)).toBeUndefined()
+    expect(calls).toEqual([`fresh ${rt}`, `send ${rt}`, `fresh ${rt}`, `send ${rt}`, `fresh ${rt}`, `send ${rt}`])
+  })
+
+  it('never runs in a chat thread: a forge.rethink.threads override (deprecated) is ignored', async () => {
+    // A human chat thread the old override pointed at, and a state file that still names it.
+    threads.set('acme-main', { label: 'acme main', membrane: 'acme', busy: false })
+    config = { ...config, rethink: { ...config.rethink!, threads: { acme: 'acme main' } } }
+    fs.mkdirSync(path.join(dataDir(), 'forge', 'acme', 'rethink'), { recursive: true })
+    fs.writeFileSync(
+      path.join(dataDir(), 'forge', 'acme', 'rethink', 'state.json'),
+      JSON.stringify({ threadId: 'acme-main', notes: {} })
+    )
+    runner = makeRunner()
+    // Before any run: the stale state names it, but a chat thread never gets the forge tools.
+    expect(runner.membraneOfThread('acme-main')).toBeUndefined()
+
+    await service.rethink('acme')
+    const rt = runner.threadOf('acme')!
+    expect(rt).not.toBe('acme-main')
+    expect(threads.get(rt)).toMatchObject({ label: 'forge-rethink', membrane: 'acme' })
+    await runner.refine('acme', 'tidy the epics')
+    expect(calls.filter((c) => c.endsWith('acme-main'))).toEqual([])
+    expect(runner.membraneOfThread('acme-main')).toBeUndefined()
+    await expect(
+      runner.tool('acme-main', 'forge_note', { membrane: 'acme', nodeId: nid(50), text: 'x' })
+    ).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('forge_search reads the graph without opening a run or recording an action', async () => {
+    const rt = (await runner.refine('acme', 'look')).threadId
+    const res = await runner.tool(rt, 'forge_search', { membrane: 'acme', query: 'gear' })
+    expect(res.nodes).toEqual([
+      expect.objectContaining({ id: nid(51), title: 'Gear ratio', kind: 'change', state: 'open', repo: WIDGET })
+    ])
+    const owned = await runner.tool(rt, 'forge_search', { membrane: 'acme', query: nid(50) })
+    expect(owned.nodes).toEqual([expect.objectContaining({ id: nid(50), ci: 'failing', owner: 'owner-1' })])
+    expect((await runner.tool(rt, 'forge_search', { membrane: 'acme', kind: 'issue' })).nodes).toEqual([])
+    await expect(runner.tool(rt, 'forge_search', { membrane: 'acme', kind: 'bogus' })).rejects.toMatchObject({
+      status: 400
+    })
+    expect(runner.active('acme')).toBeUndefined()
+    expect(runner.runs('acme')).toEqual([])
   })
 
   it('forge_supersede: retires a planned task, notes the PR card and lists it in the report', async () => {
@@ -635,6 +683,9 @@ describe('rethink runner', () => {
       vi.advanceTimersByTime(1001)
       expect(runner.active('acme')).toBeUndefined()
       expect(runner.report('acme', runId)).toContain('- Status: timed-out')
+      // A turn still queued behind the harness cap (or still working) is stopped.
+      const rt = runner.threadOf('acme')!
+      expect(calls).toEqual([`fresh ${rt}`, `send ${rt}`, `abort ${rt}`])
     } finally {
       vi.useRealTimers()
     }

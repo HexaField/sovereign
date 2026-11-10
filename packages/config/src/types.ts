@@ -378,7 +378,15 @@ export interface SovereignConfig {
       times: string[]
       maxJobs: number
       tokenBudget: number
-      /** Label of the thread that runs a membrane's rethink, per membrane id. Unset: `forge-rethink`. */
+      /**
+       * The harness profile (agentBackend.harnesses, one that runs threads) a membrane's
+       * forge-rethink thread runs on. Default `devin`.
+       */
+      harness?: string
+      /**
+       * @deprecated Read by nothing; accepted so a config that still sets it stays valid. Rethink runs only
+       * in the membrane's own `forge-rethink` thread, never in a chat thread.
+       */
       threads?: Record<string, string>
     }
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { FORGE_TOOLS } from '@sovereign/core'
 import type { ForgeMcpDeps } from './forge-tools.js'
-import { createSovereignMcpServer, type SovereignToolDeps } from './mcp-server.js'
+import { createForgeMcpServer, createSovereignMcpServer, type SovereignToolDeps } from './mcp-server.js'
 
 const RETHINK = 'rethink-thread'
 
@@ -42,6 +42,13 @@ describe('forge rethink MCP tools', () => {
       expect(Object.keys(tools(deps(RETHINK, {})))).not.toContain(absent)
       expect(Object.keys(tools(deps(RETHINK)))).not.toContain(absent)
     }
+  })
+
+  it('the forge MCP server (a Devin rethink session) holds the forge tools and nothing else, only for a rethink thread', () => {
+    const names = (thread: string) =>
+      Object.keys((createForgeMcpServer(deps(thread, forge())) as any).instance._registeredTools).sort()
+    expect(names(RETHINK)).toEqual([...FORGE_TOOLS].sort())
+    expect(names('other-thread')).toEqual([])
   })
 
   it('stay out of the subagent tool set', () => {

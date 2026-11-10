@@ -486,6 +486,12 @@ export interface AgentBackend {
   sendMessage(sessionKey: string, text: string, attachments?: Attachment[]): Promise<void>
   /** Abort in-progress generation for a session */
   abort(sessionKey: string): Promise<void>
+  /**
+   * Start the session's next prompt in a new backend session (no transcript
+   * carried over), after any prompt already queued. The thread history stays.
+   * Only backends that can do it implement it (acp).
+   */
+  resetSession?(sessionKey: string): Promise<void>
   /** Create a new session */
   createSession(label?: string, opts?: CreateSessionOptions): Promise<string>
   /** Get conversation history for a session, optionally paginated.

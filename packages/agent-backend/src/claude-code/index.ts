@@ -4,6 +4,7 @@ export { createClaudeCodeBackend, type ClaudeCodeBackend, type ClaudeCodeBackend
 export { claudeCodeConfigGetter } from './config.js'
 export {
   createSovereignMcpServer,
+  createForgeMcpServer,
   SUBAGENT_SOVEREIGN_TOOLS,
   type SovereignToolDeps,
   type EmbeddingsToolDeps,

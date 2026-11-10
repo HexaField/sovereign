@@ -362,6 +362,10 @@ export interface HarnessSpawnRequest {
   keepDir: string
   /** Prefix for the scratch dir under os.tmpdir() (mode 0700; caller deletes). */
   tmpPrefix?: string
+  /** The whole MCP set, in place of the context's (`ctx.mcpServers`); the same strip and wrap apply. */
+  mcpServers?: Record<string, McpServerSpec>
+  /** Tools and scopes the CLI must refuse; refused up front when the adapter cannot enforce it (`toolDeny`). */
+  deny?: string[]
 }
 
 export interface PreparedHarnessProcess {
@@ -413,6 +417,8 @@ export function prepareHarnessProcess(ctx: HarnessSpawnContext, req: HarnessSpaw
     )
   }
   if (!req.cwd) throw new Error(`agents_spawn: harness ${req.harness} needs a cwd under its allowedRoots`)
+  if (req.deny?.length && !adapter.toolDeny)
+    throw new Error(`agents_spawn: harness ${req.harness} (adapter ${profile.adapter}) cannot enforce a tool deny list`)
 
   let endpoint: (ModelEndpoint & { apiKey?: string }) | undefined
   if (profile.endpoint) {
@@ -460,7 +466,7 @@ export function prepareHarnessProcess(ctx: HarnessSpawnContext, req: HarnessSpaw
     const sandboxArgs = (writable: string[], adapterWritable?: string[]) =>
       bwrapArgs({ home: ctx.home, cwd, writable, hidden, adapterWritable, readable: configFile ? [configFile] : [] })
 
-    let mcp = profile.mcp === false || !adapter.mcp ? {} : ctx.mcpServers(cwd)
+    let mcp = profile.mcp === false || !adapter.mcp ? {} : (req.mcpServers ?? ctx.mcpServers(cwd))
     // Sovereign's own endpoint searches the user's private notes (embeddings):
     // only a run whose model stays on the user's machines gets it.
     if (!(endpoint?.local && !adapter.remote)) {
@@ -507,7 +513,8 @@ export function prepareHarnessProcess(ctx: HarnessSpawnContext, req: HarnessSpaw
       model,
       endpoint,
       mcp,
-      env
+      env,
+      ...(req.deny?.length ? { deny: req.deny } : {})
     })
     let command = cmd.command
     let args = cmd.args
