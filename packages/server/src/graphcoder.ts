@@ -162,7 +162,7 @@ export function createSovereignGitPort(git: GitCli, checkoutsDir: string): Sover
         path: dir,
         switchTo: async (to) => {
           assertRef(to)
-          await run(dir, ['checkout', '--quiet', '--detach', to])
+          await run(dir, ['checkout', '--quiet', '--detach', '--end-of-options', to, '--'])
         },
         release: () =>
           (released ??= worktreeRemove(repo, dir).catch((err) => {

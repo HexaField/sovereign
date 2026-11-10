@@ -14,6 +14,14 @@ describe('Config Schema', () => {
       expect(result.errors).toHaveLength(0)
     })
 
+    it('accepts server.allowedOrigins as a list of origins, default empty', () => {
+      expect(defaults.server.allowedOrigins).toEqual([])
+      const server = { ...defaults.server, allowedOrigins: ['https://app.example.org', 'http://192.0.2.10:3000/'] }
+      expect(invalidConfigPaths({ server })).toEqual([])
+      expect(validate({ server: { ...defaults.server, allowedOrigins: ['*'] } }).valid).toBe(false)
+      expect(validate({ server: { ...defaults.server, allowedOrigins: 'https://app.example.org' } }).valid).toBe(false)
+    })
+
     // A key a release stops reading must stay valid in a config that sets it:
     // the build refuses to deploy a schema the live config fails.
     it('accepts the retired localLlm.toolCallFormat a config may still set', () => {

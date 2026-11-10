@@ -268,11 +268,12 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use(createCodeIndexRouter(codeIndex, authMiddleware))
   codeIndex.start().catch((err: any) => console.error('[code-index] failed to start:', err?.message ?? err))
 
+  // Git runs only in a registered project. An unknown id used to fall back to
+  // <dataDir>/projects/<org>/<project>, a path built from the URL.
   const resolveProject = (orgId: string, projectId: string, _w?: string) => {
     const p = orgManager.getProject(orgId, projectId)
-    return p
-      ? { repoPath: p.repoPath, defaultBranch: p.defaultBranch ?? 'main' }
-      : { repoPath: path.join(dataDir, 'projects', orgId, projectId), defaultBranch: 'main' }
+    if (!p) throw new Error(`Project not found: ${orgId}/${projectId}`)
+    return { repoPath: p.repoPath, defaultBranch: p.defaultBranch ?? 'main' }
   }
   const gitService = createGitService(bus, createGitCli(), resolveProject)
   app.use('/api/git', createGitRoutes(gitService, authMiddleware))

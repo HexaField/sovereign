@@ -3,7 +3,7 @@ import * as nodePath from 'node:path'
 import * as os from 'node:os'
 import { Router, type RequestHandler } from 'express'
 import type { FileService } from './files.js'
-import { PathTraversalError, validatePath } from './files.js'
+import { PathTraversalError, isWithin, realpathNearest, resolveInside } from './files.js'
 import { buildTree } from './tree.js'
 import { createFileListCache, searchFiles, type FileList } from './file-search.js'
 
@@ -22,7 +22,11 @@ export interface FileRouterOptions {
   workspaceRoot?: string
   /** Directories under `workspaceRoot` the `/workspace` listing leaves out (Sovereign's runtime data dir). */
   workspaceExclude?: string[]
-  /** Returns all browsable roots (org paths). Used by GET /roots and GET /search. */
+  /**
+   * Returns all browsable roots (org paths). Used by GET /roots and GET /search,
+   * and as the only places (with `workspaceRoot`) a `project` may be. Without
+   * roots every project-relative route refuses.
+   */
   getRoots?: RootsProvider
   /** Lists the files under a root for GET /search; defaults to ripgrep with a walk fallback. */
   listFiles?: (root: string) => Promise<FileList>
@@ -40,11 +44,70 @@ export function createFileRouter(
     router.use(authMiddleware)
   }
 
+  // ── Confinement ──────────────────────────────────────────────────────
+  // Sovereign has no login, so these routes are what a request can reach on
+  // disk. A `project` must be an org root, the workspace root or a folder below
+  // one; absolute-path reads may also reach the home dir. Symlinks are
+  // resolved before the check, so a link cannot lead out.
+  const projectRoots = async (): Promise<string[]> => {
+    const paths = [...(options.getRoots ? options.getRoots() : []).map((r) => r.path), options.workspaceRoot ?? '']
+      .map((p) => p.trim())
+      .filter((p) => nodePath.isAbsolute(p))
+    return Promise.all(paths.map((p) => realpathNearest(p)))
+  }
+  const readRoots = async (): Promise<string[]> => [await realpathNearest(os.homedir()), ...(await projectRoots())]
+  /** Credentials under home: no file route reads them, whatever the root. */
+  const SECRET_PATHS = ['.ssh', '.gnupg', '.aws', '.netrc', '.git-credentials', '.config/gh', '.sovereign/data']
+  const secretRoots = async (): Promise<string[]> => {
+    const home = await realpathNearest(os.homedir())
+    return SECRET_PATHS.map((p) => nodePath.join(home, p))
+  }
+
+  /** The real path of a project folder, refused when it is not inside a project root. */
+  const confinedProject = async (project: unknown): Promise<string> => {
+    if (typeof project !== 'string' || !project) throw new PathTraversalError('project is required')
+    const p = resolveProjectPath(project)
+    if (!nodePath.isAbsolute(p)) throw new PathTraversalError(`Project "${project}" is not an absolute path`)
+    const real = await realpathNearest(p)
+    if (!(await projectRoots()).some((r) => isWithin(r, real))) {
+      throw new PathTraversalError(`Project "${project}" is not inside an org root`)
+    }
+    return real
+  }
+
+  /** The real path of an absolute path, refused outside the home dir and the project roots. */
+  const confinedAbsolute = async (p: string): Promise<string> => {
+    const real = await realpathNearest(nodePath.resolve(p))
+    if (!(await readRoots()).some((r) => isWithin(r, real))) {
+      throw new PathTraversalError(`Path "${p}" is outside the home directory and the org roots`)
+    }
+    if ((await secretRoots()).some((s) => isWithin(s, real))) {
+      throw new PathTraversalError(`Path "${p}" holds credentials`)
+    }
+    return real
+  }
+
+  /** A path inside the project that is not the project folder itself (for delete and rename). */
+  const entryInside = async (root: string, filePath: string): Promise<string> => {
+    const resolved = await resolveInside(root, filePath)
+    if (resolved === nodePath.resolve(root)) throw new PathTraversalError('The project folder itself cannot be changed')
+    return resolved
+  }
+
   // GET /api/files/browse?path=... — browse directories for folder picker
   router.get('/browse', (async (req, res) => {
     try {
       const requestedPath = (req.query.path as string) || os.homedir()
-      const resolved = nodePath.resolve(requestedPath)
+      let resolved: string
+      try {
+        resolved = await confinedAbsolute(requestedPath)
+      } catch (err) {
+        if (err instanceof PathTraversalError) {
+          res.status(403).json({ error: err.message })
+          return
+        }
+        throw err
+      }
       const parent = nodePath.dirname(resolved)
 
       const dirEntries = await fs.readdir(resolved, { withFileTypes: true })
@@ -72,7 +135,7 @@ export function createFileRouter(
   }) as RequestHandler)
 
   // Resolve project param: if it looks like a UUID, try to resolve to path; otherwise use as-is
-  const resolveProjectPath = (project: string): string => {
+  function resolveProjectPath(project: string): string {
     if (resolveProject && /^[0-9a-f]{8}-/.test(project)) {
       return resolveProject(project)
     }
@@ -92,12 +155,11 @@ export function createFileRouter(
     const files: string[] = []
     await Promise.all(
       asked.map(async (p) => {
-        const resolved = nodePath.resolve(p.startsWith('~/') ? nodePath.join(homeDir, p.slice(2)) : p)
-        if (!resolved.startsWith(homeDir + '/')) return
         try {
+          const resolved = await confinedAbsolute(p.startsWith('~/') ? nodePath.join(homeDir, p.slice(2)) : p)
           if ((await fs.stat(resolved)).isFile()) files.push(p)
         } catch {
-          /* missing or unreadable */
+          /* missing, unreadable, or outside home and the org roots */
         }
       })
     )
@@ -192,15 +254,15 @@ export function createFileRouter(
     }
   }) as RequestHandler)
 
-  // GET /api/files/read?path=... — read any absolute path (no project restriction; local-only tool)
+  // GET /api/files/read?path=... — read an absolute path under the home dir or an org root
   router.get('/read', (async (req, res) => {
     const filePath = req.query.path as string
     if (!filePath) {
       res.status(400).json({ error: 'path parameter required' })
       return
     }
-    const resolved = nodePath.resolve(filePath)
     try {
+      const resolved = await confinedAbsolute(filePath)
       const stat = await fs.stat(resolved)
       if (!stat.isFile()) {
         res.status(400).json({ error: 'Not a file' })
@@ -236,7 +298,8 @@ export function createFileRouter(
         encoding: binary ? 'base64' : 'utf-8'
       })
     } catch (err: any) {
-      if (err.code === 'ENOENT') res.status(404).json({ error: 'File not found' })
+      if (err instanceof PathTraversalError) res.status(403).json({ error: err.message })
+      else if (err.code === 'ENOENT') res.status(404).json({ error: 'File not found' })
       else if (err.code === 'EACCES') res.status(403).json({ error: 'Permission denied' })
       else res.status(500).json({ error: err.message })
     }
@@ -254,9 +317,11 @@ export function createFileRouter(
     }
     // Expand ~/... to absolute
     if (filePath.startsWith('~/')) filePath = nodePath.join(homeDir, filePath.slice(2))
-    const resolved = nodePath.resolve(filePath)
-    if (!resolved.startsWith(homeDir + '/') && resolved !== homeDir) {
-      res.status(403).json({ error: 'Path outside home directory' })
+    let resolved: string
+    try {
+      resolved = await confinedAbsolute(filePath)
+    } catch (err: any) {
+      res.status(err instanceof PathTraversalError ? 403 : 500).json({ error: err.message })
       return
     }
     try {
@@ -277,12 +342,12 @@ export function createFileRouter(
       return
     }
     try {
-      const resolved = resolveProjectPath(project)
-      const targetPath = dirPath ? `${resolved}/${dirPath}` : resolved
+      const root = await confinedProject(project)
+      const targetPath = dirPath ? await resolveInside(root, dirPath) : root
       const nodes = await buildTree(targetPath)
       res.json(nodes)
     } catch (err: any) {
-      res.status(500).json({ error: err.message })
+      res.status(err instanceof PathTraversalError ? 403 : 500).json({ error: err.message })
     }
   }) as RequestHandler)
 
@@ -350,8 +415,10 @@ export function createFileRouter(
       res.status(400).json({ error: 'bad path' })
       return
     }
-    if (!resolved.startsWith(homeDir + '/')) {
-      res.status(403).json({ error: 'Path outside home directory' })
+    try {
+      resolved = await confinedAbsolute(resolved)
+    } catch (err: any) {
+      res.status(err instanceof PathTraversalError ? 403 : 500).json({ error: err.message })
       return
     }
     try {
@@ -389,8 +456,7 @@ export function createFileRouter(
       return
     }
     try {
-      const resolved = resolveProjectPath(project)
-      const fullPath = validatePath(resolved, filePath)
+      const fullPath = await resolveInside(await confinedProject(project), filePath)
       const stat = await fs.stat(fullPath)
       if (!stat.isFile()) {
         res.status(400).json({ error: 'Not a file' })
@@ -434,8 +500,7 @@ export function createFileRouter(
       return
     }
     try {
-      const resolved = resolveProjectPath(project)
-      const content = await fileService.readFile(resolved, filePath)
+      const content = await fileService.readFile(await confinedProject(project), filePath)
       res.json(content)
     } catch (err: any) {
       if (err instanceof PathTraversalError) {
@@ -458,7 +523,7 @@ export function createFileRouter(
       return
     }
     try {
-      await fileService.writeFile(project, filePath, content ?? '')
+      await fileService.writeFile(await confinedProject(project), filePath, content ?? '')
       res.json({ ok: true })
     } catch (err: any) {
       if (err instanceof PathTraversalError) {
@@ -477,7 +542,7 @@ export function createFileRouter(
       return
     }
     try {
-      const resolved = validatePath(project, filePath)
+      const resolved = await entryInside(await confinedProject(project), filePath)
       if (type === 'directory') {
         await fs.mkdir(resolved, { recursive: true })
       } else {
@@ -502,9 +567,10 @@ export function createFileRouter(
       return
     }
     try {
-      const resolvedOld = validatePath(project, oldPath)
+      const root = await confinedProject(project)
+      const resolvedOld = await entryInside(root, oldPath)
       const newPath = nodePath.join(nodePath.dirname(oldPath), newName)
-      const resolvedNew = validatePath(project, newPath)
+      const resolvedNew = await entryInside(root, newPath)
       await fs.rename(resolvedOld, resolvedNew)
       res.json({ ok: true, newPath })
     } catch (err: any) {
@@ -524,7 +590,7 @@ export function createFileRouter(
       return
     }
     try {
-      const resolved = validatePath(project, filePath)
+      const resolved = await entryInside(await confinedProject(project), filePath)
       const stat = await fs.stat(resolved)
       if (stat.isDirectory()) {
         await fs.rm(resolved, { recursive: true })

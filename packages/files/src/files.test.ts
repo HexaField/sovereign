@@ -24,6 +24,8 @@ afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true })
 })
 
+const tmpRoot = () => ({ id: 'tmp', name: 'Tmp', path: tmpDir })
+
 describe('File Service', () => {
   it('reads a file from a project repo', async () => {
     const result = await service.readFile(tmpDir, 'hello.ts')
@@ -295,7 +297,7 @@ describe('File Routes', () => {
     const request = (await import('supertest')).default
     const { createFileRouter } = await import('./routes.js')
     const app = express()
-    app.use('/api/files', createFileRouter(service))
+    app.use('/api/files', createFileRouter(service, undefined, undefined, { getRoots: () => [tmpRoot()] }))
     const res = await request(app).get(`/api/files?path=hello.ts&project=${tmpDir}`)
     expect(res.status).toBe(200)
     expect(res.body.content).toBe('export const x = 1')
@@ -307,7 +309,7 @@ describe('File Routes', () => {
     const { createFileRouter } = await import('./routes.js')
     const app = express()
     app.use(express.json())
-    app.use('/api/files', createFileRouter(service))
+    app.use('/api/files', createFileRouter(service, undefined, undefined, { getRoots: () => [tmpRoot()] }))
     const res = await request(app).put('/api/files').send({ path: 'written.txt', project: tmpDir, content: 'hello' })
     expect(res.status).toBe(200)
     const content = await fs.readFile(path.join(tmpDir, 'written.txt'), 'utf-8')
@@ -319,7 +321,7 @@ describe('File Routes', () => {
     const request = (await import('supertest')).default
     const { createFileRouter } = await import('./routes.js')
     const app = express()
-    app.use('/api/files', createFileRouter(service))
+    app.use('/api/files', createFileRouter(service, undefined, undefined, { getRoots: () => [tmpRoot()] }))
     const res = await request(app).get(`/api/files/tree?project=${tmpDir}`)
     expect(res.status).toBe(200)
     expect(Array.isArray(res.body)).toBe(true)
@@ -330,7 +332,7 @@ describe('File Routes', () => {
     const request = (await import('supertest')).default
     const { createFileRouter } = await import('./routes.js')
     const app = express()
-    app.use('/api/files', createFileRouter(service))
+    app.use('/api/files', createFileRouter(service, undefined, undefined, { getRoots: () => [tmpRoot()] }))
     const res = await request(app).get(`/api/files?path=../../../etc/passwd&project=${tmpDir}`)
     expect(res.status).toBe(403)
   })
@@ -340,7 +342,7 @@ describe('File Routes', () => {
     const request = (await import('supertest')).default
     const { createFileRouter } = await import('./routes.js')
     const app = express()
-    app.use('/api/files', createFileRouter(service))
+    app.use('/api/files', createFileRouter(service, undefined, undefined, { getRoots: () => [tmpRoot()] }))
     const res = await request(app).get('/api/files?path=hello.ts')
     expect(res.status).toBe(400)
   })
@@ -361,5 +363,249 @@ describe('File Routes', () => {
     expect(r1.status).toBe(401)
     expect(r2.status).toBe(401)
     expect(r3.status).toBe(401)
+  })
+})
+
+// Every root-relative route takes its root from the org roots only, and a
+// path that leaves the root (`../`, an absolute path, a symlink) is refused.
+describe('File Routes: confinement to org roots', () => {
+  let outside: string
+  let home: string
+  let prevHome: string | undefined
+
+  beforeEach(async () => {
+    outside = await fs.mkdtemp(path.join(os.tmpdir(), 'sovereign-outside-'))
+    await fs.writeFile(path.join(outside, 'secret.txt'), 'secret')
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'sovereign-home-'))
+    await fs.writeFile(path.join(home, 'note.md'), 'note')
+    await fs.symlink(outside, path.join(home, 'link-out'))
+    await fs.symlink(outside, path.join(tmpDir, 'link-out'))
+    await fs.symlink(path.join(outside, 'secret.txt'), path.join(tmpDir, 'secret-link.txt'))
+    prevHome = process.env.HOME
+    process.env.HOME = home
+  })
+
+  afterEach(async () => {
+    process.env.HOME = prevHome
+    await fs.rm(outside, { recursive: true, force: true })
+    await fs.rm(home, { recursive: true, force: true })
+  })
+
+  async function makeApp(resolveProject?: (p: string) => string) {
+    const express = (await import('express')).default
+    const { createFileRouter } = await import('./routes.js')
+    const app = express()
+    app.use(express.json())
+    app.use('/api/files', createFileRouter(service, undefined, resolveProject, { getRoots: () => [tmpRoot()] }))
+    return app
+  }
+
+  it('refuses a project outside the org roots on every route', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    expect((await request(app).get('/api/files/tree').query({ project: '/etc' })).status).toBe(403)
+    expect((await request(app).get('/api/files').query({ project: outside, path: 'secret.txt' })).status).toBe(403)
+    expect((await request(app).get('/api/files/raw').query({ project: outside, path: 'secret.txt' })).status).toBe(403)
+    expect((await request(app).put('/api/files').send({ project: outside, path: 'w.txt', content: 'x' })).status).toBe(
+      403
+    )
+    expect((await request(app).post('/api/files/create').send({ project: outside, path: 'c.txt' })).status).toBe(403)
+    expect(
+      (await request(app).post('/api/files/rename').send({ project: outside, oldPath: 'secret.txt', newName: 'r' }))
+        .status
+    ).toBe(403)
+    expect((await request(app).post('/api/files/delete').send({ project: outside, path: 'secret.txt' })).status).toBe(
+      403
+    )
+    // The parent of a root is not inside it.
+    expect(
+      (
+        await request(app)
+          .post('/api/files/delete')
+          .send({ project: path.dirname(tmpDir), path: path.basename(tmpDir) })
+      ).status
+    ).toBe(403)
+    expect(await fs.readdir(outside)).toEqual(['secret.txt'])
+    expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf-8')).toBe('secret')
+  })
+
+  it('refuses ../ out of the root on tree, read, write and rename', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    const up = path.relative(tmpDir, outside)
+    expect((await request(app).get('/api/files/tree').query({ project: tmpDir, path: up })).status).toBe(403)
+    expect((await request(app).get('/api/files/tree').query({ project: tmpDir, path: '../../../etc' })).status).toBe(
+      403
+    )
+    expect(
+      (
+        await request(app)
+          .get('/api/files')
+          .query({ project: tmpDir, path: `${up}/secret.txt` })
+      ).status
+    ).toBe(403)
+    expect(
+      (
+        await request(app)
+          .put('/api/files')
+          .send({ project: tmpDir, path: `${up}/w.txt`, content: 'x' })
+      ).status
+    ).toBe(403)
+    expect(
+      (
+        await request(app)
+          .post('/api/files/rename')
+          .send({ project: tmpDir, oldPath: 'hello.ts', newName: `../${up}/h` })
+      ).status
+    ).toBe(403)
+    // The root itself is not an entry to delete or rename.
+    expect((await request(app).post('/api/files/delete').send({ project: tmpDir, path: '.' })).status).toBe(403)
+    expect(
+      (await request(app).post('/api/files/rename').send({ project: tmpDir, oldPath: '.', newName: 'x' })).status
+    ).toBe(403)
+    expect(await fs.readdir(outside)).toEqual(['secret.txt'])
+    expect(await fs.readFile(path.join(tmpDir, 'hello.ts'), 'utf-8')).toBe('export const x = 1')
+  })
+
+  it('refuses a symlink that points out of the root', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    expect((await request(app).get('/api/files/tree').query({ project: tmpDir, path: 'link-out' })).status).toBe(403)
+    expect((await request(app).get('/api/files').query({ project: tmpDir, path: 'secret-link.txt' })).status).toBe(403)
+    expect(
+      (await request(app).get('/api/files/raw').query({ project: tmpDir, path: 'link-out/secret.txt' })).status
+    ).toBe(403)
+    expect(
+      (await request(app).put('/api/files').send({ project: tmpDir, path: 'link-out/w.txt', content: 'x' })).status
+    ).toBe(403)
+    expect(
+      (await request(app).put('/api/files').send({ project: tmpDir, path: 'secret-link.txt', content: 'x' })).status
+    ).toBe(403)
+    expect(
+      (await request(app).post('/api/files/delete').send({ project: tmpDir, path: 'link-out/secret.txt' })).status
+    ).toBe(403)
+    // A project that is itself a symlink out of the roots is refused too.
+    expect(
+      (
+        await request(app)
+          .get('/api/files/tree')
+          .query({ project: path.join(tmpDir, 'link-out') })
+      ).status
+    ).toBe(403)
+    expect(await fs.readdir(outside)).toEqual(['secret.txt'])
+    expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf-8')).toBe('secret')
+  })
+
+  it('serves and writes inside the root, by path or by project id', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp((id) => (id === '0000aaaa-1111' ? tmpDir : id))
+    expect((await request(app).get('/api/files/tree').query({ project: '0000aaaa-1111', path: '.' })).status).toBe(200)
+    expect((await request(app).get('/api/files').query({ project: tmpDir, path: 'hello.ts' })).body.content).toBe(
+      'export const x = 1'
+    )
+    await fs.mkdir(path.join(tmpDir, 'sub'))
+    // The file panel saves with project = the file's directory.
+    const put = await request(app)
+      .put('/api/files')
+      .send({ project: path.join(tmpDir, 'sub'), path: 'new.txt', content: 'hi' })
+    expect(put.status).toBe(200)
+    expect(await fs.readFile(path.join(tmpDir, 'sub/new.txt'), 'utf-8')).toBe('hi')
+    const created = await request(app).post('/api/files/create').send({ project: tmpDir, path: 'sub/deep/c.txt' })
+    expect(created.status).toBe(200)
+    expect((await request(app).post('/api/files/delete').send({ project: tmpDir, path: 'sub' })).status).toBe(200)
+  })
+
+  it('/read, /workspace/read, /view and /browse stay under home and the org roots, symlinks resolved', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    expect((await request(app).get('/api/files/read').query({ path: '/etc/hostname' })).status).toBe(403)
+    expect(
+      (
+        await request(app)
+          .get('/api/files/read')
+          .query({ path: path.join(outside, 'secret.txt') })
+      ).status
+    ).toBe(403)
+    expect(
+      (
+        await request(app)
+          .get('/api/files/read')
+          .query({ path: path.join(home, 'link-out/secret.txt') })
+      ).status
+    ).toBe(403)
+    expect(
+      (
+        await request(app)
+          .get('/api/files/workspace/read')
+          .query({ path: path.join(home, 'link-out/secret.txt') })
+      ).status
+    ).toBe(403)
+    expect((await request(app).get(`/api/files/view${home}/link-out/secret.txt`)).status).toBe(403)
+    expect((await request(app).get('/api/files/browse').query({ path: '/etc' })).status).toBe(403)
+    expect(
+      (
+        await request(app)
+          .get('/api/files/browse')
+          .query({ path: path.join(home, 'link-out') })
+      ).status
+    ).toBe(403)
+    const exists = await request(app)
+      .post('/api/files/exists')
+      .send({ paths: [path.join(home, 'link-out/secret.txt'), path.join(home, 'note.md')] })
+    expect(exists.body.files).toEqual([path.join(home, 'note.md')])
+
+    expect(
+      (
+        await request(app)
+          .get('/api/files/read')
+          .query({ path: path.join(home, 'note.md') })
+      ).body.content
+    ).toBe('note')
+    expect(
+      (
+        await request(app)
+          .get('/api/files/read')
+          .query({ path: path.join(tmpDir, 'hello.ts') })
+      ).status
+    ).toBe(200)
+    expect((await request(app).get('/api/files/browse').query({ path: home })).status).toBe(200)
+  })
+
+  it('refuses credential folders under home on every absolute-path route', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    await fs.mkdir(path.join(home, '.ssh'))
+    await fs.writeFile(path.join(home, '.ssh', 'id_ed25519'), 'key')
+    await fs.mkdir(path.join(home, '.sovereign', 'data'), { recursive: true })
+    await fs.writeFile(path.join(home, '.sovereign', 'data', 'secrets.json'), '{}')
+    await fs.writeFile(path.join(home, '.sovereign', 'notes.md'), 'notes')
+    const key = path.join(home, '.ssh', 'id_ed25519')
+    expect((await request(app).get('/api/files/read').query({ path: key })).status).toBe(403)
+    expect((await request(app).get('/api/files/workspace/read').query({ path: key })).status).toBe(403)
+    expect((await request(app).get(`/api/files/view${key}`)).status).toBe(403)
+    expect(
+      (
+        await request(app)
+          .get('/api/files/browse')
+          .query({ path: path.join(home, '.ssh') })
+      ).status
+    ).toBe(403)
+    const secrets = path.join(home, '.sovereign', 'data', 'secrets.json')
+    expect((await request(app).get('/api/files/read').query({ path: secrets })).status).toBe(403)
+    expect(
+      (
+        await request(app)
+          .post('/api/files/exists')
+          .send({ paths: [key, secrets] })
+      ).body.files
+    ).toEqual([])
+    // The rest of home stays readable.
+    expect(
+      (
+        await request(app)
+          .get('/api/files/read')
+          .query({ path: path.join(home, '.sovereign', 'notes.md') })
+      ).status
+    ).toBe(200)
   })
 })

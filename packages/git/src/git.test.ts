@@ -283,3 +283,71 @@ describe('Git CLI Wrapper', () => {
     expect(renamed?.oldPath).toBe('original.txt')
   })
 })
+
+// A caller-supplied ref or path that starts with `-` must never reach git as
+// an option: `git diff --output=<file>` writes any file the server can write.
+describe('Git CLI: option injection', () => {
+  let repoDir: string
+  let outDir: string
+  let cli: GitCli
+
+  beforeEach(async () => {
+    repoDir = await initRepo()
+    outDir = await mkdtemp(join(tmpdir(), 'git-inject-'))
+    cli = createGitCli()
+  })
+
+  afterEach(async () => {
+    await rm(repoDir, { recursive: true, force: true })
+    await rm(outDir, { recursive: true, force: true })
+  })
+
+  const exists = async (p: string) =>
+    (await import('node:fs/promises')).stat(p).then(
+      () => true,
+      () => false
+    )
+
+  it('commitDiff refuses a commit that is an option and writes no file', async () => {
+    const target = join(outDir, 'x')
+    await expect(cli.commitDiff(repoDir, `--output=${target}`)).rejects.toThrow()
+    expect(await exists(target)).toBe(false)
+    expect(await exists(`${target}~1`)).toBe(false)
+  })
+
+  it('branchDiff, branchDiffStat, mergeBase, aheadCount, branchCommits and log refuse an option as a ref', async () => {
+    const target = join(outDir, 'y')
+    const opt = `--output=${target}`
+    await expect(cli.branchDiff(repoDir, opt)).rejects.toThrow()
+    await expect(cli.branchDiffStat(repoDir, opt)).rejects.toThrow()
+    await expect(cli.branchCommits(repoDir, opt)).rejects.toThrow()
+    await expect(cli.log(repoDir, 5, { since: opt })).rejects.toThrow()
+    expect(await cli.mergeBase(repoDir, opt)).toBeNull()
+    expect(await cli.aheadCount(repoDir, opt)).toBe(0)
+    expect(await exists(target)).toBe(false)
+  })
+
+  it('checkout refuses a branch that starts with a dash', async () => {
+    await expect(cli.checkout(repoDir, '--orphan=evil')).rejects.toThrow()
+    await expect(cli.checkout(repoDir, '-b', false)).rejects.toThrow()
+    expect((await cli.status(repoDir)).branch).toBe('main')
+  })
+
+  it('stage treats a dash path as a path, not an option', async () => {
+    await writeFile(join(repoDir, '--all'), 'x')
+    await writeFile(join(repoDir, 'other.txt'), 'y')
+    await cli.stage(repoDir, ['--all'])
+    const status = await cli.status(repoDir)
+    expect(status.staged.map((f) => f.path)).toEqual(['--all'])
+    expect(status.untracked).toContain('other.txt')
+  })
+
+  it('commitDiff still shows a real commit', async () => {
+    await writeFile(join(repoDir, 'second.txt'), 'two')
+    await gitCmd(repoDir, ['add', 'second.txt'])
+    await gitCmd(repoDir, ['commit', '-m', 'second'])
+    const head = (await gitCmd(repoDir, ['rev-parse', 'HEAD'])).trim()
+    expect(await cli.commitDiff(repoDir, head)).toContain('second.txt')
+    expect(await cli.commitDiff(repoDir, head, 'second.txt')).toContain('+two')
+  })
+})

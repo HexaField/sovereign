@@ -50,6 +50,12 @@ export interface SovereignConfig {
     tls: {
       enabled: boolean
     }
+    /**
+     * Browser origins (`https://name:port`) allowed to call the API and open
+     * the WebSocket besides the server's own. Default []: same host only. The
+     * request guard (server/src/request-guard.ts) reads it on every request.
+     */
+    allowedOrigins: string[]
   }
   workspace: {
     /** Default cwd for new Claude Code sessions and file-chip workspace listings. */

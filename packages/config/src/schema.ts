@@ -17,7 +17,8 @@ export const schema = {
           },
           required: ['enabled'],
           additionalProperties: false
-        }
+        },
+        allowedOrigins: { type: 'array', items: { type: 'string', pattern: '^https?://[^/]+/?$' } }
       },
       additionalProperties: false
     },
