@@ -13,6 +13,7 @@ import {
   createClaudeCodeBackend,
   claudeCodeConfigGetter,
   createSovereignMcpServer,
+  createForgeMcpServer,
   SUBAGENT_SOVEREIGN_TOOLS,
   createAskUserQuestionStore,
   type ClaudeCodeBackend,
@@ -27,6 +28,7 @@ import { createHarnessRunner } from './harness/runner.js'
 import { createHarnessSlots } from './harness/spawn.js'
 import { createAcpThreadBackend } from './harness/thread.js'
 import { harnessMcpServers } from './harness/mcp.js'
+import { forgeRethinkShape } from './harness/forge-rethink.js'
 import { createCronService, type CronService } from '@sovereign/scheduler'
 import type { Scheduler } from '@sovereign/scheduler'
 import type { OrgManager } from '@sovereign/orgs'
@@ -101,6 +103,8 @@ export interface AgentBackendWiringResult {
   createSovereignMcpInstance: (callerSessionKey?: string) => import('@modelcontextprotocol/sdk/server/mcp.js').McpServer
   /** Creates a filtered McpServer instance exposing only the 5 subagent-safe tools (browser + embeddings). */
   createSubagentMcpInstance: () => import('@modelcontextprotocol/sdk/server/mcp.js').McpServer
+  /** The forge_* tools alone, for a Forge rethink thread on a harness (`/api/mcp/forge?session=`); empty for any other thread. */
+  createForgeMcpInstance: (callerSessionKey: string) => import('@modelcontextprotocol/sdk/server/mcp.js').McpServer
   /** Registry of pending Claude Code `AskUserQuestion` calls awaiting user submission. */
   askUserQuestionStore: AskUserQuestionStore
   /** Shared metrics accumulator — tool calls, compactions, context snapshots. */
@@ -512,6 +516,9 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
             }),
           defaultCwd: () => harnessClaudeConfig().cwd || undefined,
           threadHarness: (sessionKey) => threadManager?.get(sessionKey)?.harness,
+          // A Forge rethink thread: own rules, the forge tools only, a CLI-enforced deny list.
+          threadShape: (sessionKey) =>
+            input.forge?.membraneOf?.(sessionKey) ? forgeRethinkShape(sessionKey) : undefined,
           registry: {
             upsertSession(record) {
               sessionsRegistry.upsert({ ...record, backendKind: 'acp' })
@@ -638,6 +645,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     },
     createSubagentMcpInstance: () =>
       createSovereignMcpServer(sharedMcpDeps, { include: SUBAGENT_SOVEREIGN_TOOLS }).instance,
+    createForgeMcpInstance: (callerSessionKey: string) =>
+      createForgeMcpServer({ ...sharedMcpDeps, currentSessionKey: () => callerSessionKey }).instance,
     askUserQuestionStore
   }
 }

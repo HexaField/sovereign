@@ -21,6 +21,13 @@ describe('Config Schema', () => {
       expect(invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm } })).toEqual([])
     })
 
+    it('accepts the retired forge.rethink.threads a config may still set, and the rethink harness', () => {
+      const rethink = { ...defaults.forge.rethink, threads: { acme: 'acme main' } }
+      expect(defaults.forge.rethink.harness).toBe('devin')
+      expect(invalidConfigPaths({ forge: { ...defaults.forge, rethink } })).toEqual([])
+      expect(validate({ forge: { ...defaults.forge, rethink: { ...rethink, harness: '' } } }).valid).toBe(false)
+    })
+
     it('accepts a full forge section and rejects bad forge values', () => {
       const forge = {
         ...defaults.forge,

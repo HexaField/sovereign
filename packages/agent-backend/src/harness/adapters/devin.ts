@@ -77,6 +77,26 @@ function expandHome(p: string, home: string): string {
   return p.replace(/^~(?=\/|$)/, home)
 }
 
+/**
+ * A copy of the executor config in `dir` with `deny` added to `permissions.deny`. Devin applies deny before
+ * allow, and refuses a denied tool itself (no permission request reaches the ACP client).
+ */
+function withDeny(configFile: string, deny: string[], dir: string): string {
+  const config = JSON.parse(fs.readFileSync(configFile, 'utf8')) as {
+    permissions?: { deny?: string[]; [k: string]: unknown }
+    [k: string]: unknown
+  }
+  const permissions = config.permissions ?? {}
+  const denied = Array.isArray(permissions.deny) ? permissions.deny : []
+  const out = path.join(dir, 'executor.json')
+  fs.writeFileSync(
+    out,
+    JSON.stringify({ ...config, permissions: { ...permissions, deny: [...denied, ...deny] } }, null, 2),
+    { mode: 0o600 }
+  )
+  return out
+}
+
 export const devinAdapter: HarnessAdapter = {
   id: 'devin',
   bin: 'devin',
@@ -87,15 +107,19 @@ export const devinAdapter: HarnessAdapter = {
   writable: ['.local/share/devin', '.cache/devin'],
   // $XDG_CONFIG_HOME/devin/AGENTS.md: Devin's user-level rule, beside the repo's AGENTS.md (each cut to 16 KB).
   rulesFile: 'config/devin/AGENTS.md',
+  // `--config` takes one file: a deny list goes into a per-run copy of the executor config.
+  toolDeny: true,
 
   prepare(run) {
     if (!run.profile.configFile) {
       throw new Error('agents_spawn: harness devin needs a configFile (the locked-down executor config)')
     }
     if (run.endpoint) throw new Error('agents_spawn: harness devin takes no endpoint (it runs on the Devin login)')
-    const configFile = expandHome(run.profile.configFile, run.home)
-    if (!fs.existsSync(configFile)) throw new Error(`agents_spawn: devin executor config ${configFile} is missing`)
+    const profileConfig = expandHome(run.profile.configFile, run.home)
+    if (!fs.existsSync(profileConfig))
+      throw new Error(`agents_spawn: devin executor config ${profileConfig} is missing`)
     if (!run.model) throw new Error('agents_spawn: harness devin needs a model')
+    const configFile = run.deny?.length ? withDeny(profileConfig, run.deny, run.dir) : profileConfig
 
     const configHome = path.join(run.dir, 'config')
     fs.mkdirSync(path.join(configHome, 'devin'), { recursive: true })

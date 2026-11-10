@@ -78,7 +78,9 @@ async function answer() {
 require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line)
   if (m.method === 'initialize') {
-    log({ initialize: true })
+    log(process.env.FAKE_RULES !== undefined
+      ? { initialize: true, rules: process.env.FAKE_RULES, deny: JSON.parse(process.env.FAKE_DENY) }
+      : { initialize: true })
     send({ id: m.id, result: { protocolVersion: 1,
       agentCapabilities: { loadSession: !!process.env.FAKE_ACP_LOAD } } })
   } else if (m.method === 'session/new') {
@@ -119,6 +121,24 @@ const acpAdapter: HarnessAdapter = {
 
 /** The same adapter without threadCapable — a run-only harness. */
 const runOnlyAdapter: HarnessAdapter = { ...acpAdapter, threadCapable: undefined }
+
+/** An adapter that enforces a deny list; the fake logs the rules file and the deny list it got. */
+const denyingAdapter: HarnessAdapter = {
+  ...acpAdapter,
+  toolDeny: true,
+  rulesFile: 'rules.md',
+  prepare(run) {
+    const cmd = acpAdapter.prepare(run)
+    return {
+      ...cmd,
+      env: {
+        ...cmd.env,
+        FAKE_RULES: fs.readFileSync(path.join(run.dir, 'rules.md'), 'utf8'),
+        FAKE_DENY: JSON.stringify(run.deny ?? null)
+      }
+    }
+  }
+}
 
 let profiles: Record<string, HarnessProfile>
 let endpoints: Record<string, ModelEndpoint>
@@ -177,7 +197,15 @@ function make(opts: Partial<AcpThreadBackendOptions> = {}, profileOverrides: Par
       allowedRoots: [home],
       extraEnv: { FAKE_ACP_LOAD: '1', FAKE_ACP_LOADFAIL: '1' }
     },
-    'fake-runonly': { adapter: 'codex', bin: path.join(bin, 'fake-acp'), sandbox: 'none', allowedRoots: [home] }
+    'fake-runonly': { adapter: 'codex', bin: path.join(bin, 'fake-acp'), sandbox: 'none', allowedRoots: [home] },
+    'fake-denying': {
+      adapter: 'denying' as HarnessProfile['adapter'],
+      bin: path.join(bin, 'fake-acp'),
+      sandbox: 'none',
+      allowedRoots: [home],
+      maxConcurrent: 4,
+      extraEnv: { FAKE_ACP_LOAD: '1' }
+    }
   }
   endpoints = {}
   slots = opts.slots ?? createHarnessSlots()
@@ -196,7 +224,7 @@ function make(opts: Partial<AcpThreadBackendOptions> = {}, profileOverrides: Par
       lookupSession: (key) => [...registryRecords].reverse().find((r) => r.sessionKey === key) ?? null
     },
     slots,
-    adapters: { pi: acpAdapter, codex: runOnlyAdapter },
+    adapters: { pi: acpAdapter, codex: runOnlyAdapter, denying: denyingAdapter },
     // A rate-limit wait resumes almost at once in tests (the seconds are still reported).
     scheduleWait: (_seconds, resume) => {
       const t = setTimeout(resume, 10)
@@ -368,6 +396,89 @@ describe('AcpBackend', () => {
     expect(acpLog().filter((e) => e.load)).toEqual([{ load: 's1' }])
     expect(acpLog().filter((e) => e.new)).toHaveLength(2)
     expect(prompts()[1].prompt).toContain('earlier conversation')
+  })
+
+  it('resetSession: the next prompt runs in a new process and a new ACP session, with no preamble; history stays', async () => {
+    const b = make()
+    const key = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake-load', cwd: work })
+    await b.sendMessage(key, 'GATE')
+    await until(() => prompts().length === 1)
+    // Asked mid-turn: the turn in progress finishes first.
+    await b.resetSession!(key)
+    await b.sendMessage(key, 'second')
+    await new Promise((r) => setTimeout(r, 100))
+    expect(inits()).toHaveLength(1)
+    fs.writeFileSync(path.join(work, '.acp-go'), '')
+    await until(
+      () => prompts().length === 2 && eventsOf(key, 'chat.status').filter((e) => e.data.status === 'idle').length === 2
+    )
+    expect(inits()).toHaveLength(2)
+    expect(acpLog().filter((e) => e.load)).toHaveLength(0)
+    expect(acpLog().filter((e) => e.new)).toHaveLength(2)
+    expect(prompts().map((p) => p.prompt)).toEqual(['GATE', 'second'])
+    expect((await b.getFullHistory(key)).map((t) => t.content)).toEqual([
+      'GATE',
+      'answer 1 to: GATE',
+      'second',
+      'answer 1 to: second'
+    ])
+
+    // A reset asked before a restart still holds after it: no session/load of the old session.
+    await b.resetSession!(key)
+    await until(() => slots.running('fake-load') === 0)
+    await b.disconnect()
+    const again = make()
+    await again.sendMessage(key, 'third')
+    await until(() => prompts().length === 3)
+    expect(acpLog().filter((e) => e.load)).toHaveLength(0)
+    expect(prompts()[2].prompt).toBe('third')
+  })
+
+  it('threadShape: the thread gets only the shape MCP set, its rules and its deny list, and frees its slot after each turn', async () => {
+    const shape = {
+      rules: '# Forge rethink\nOnly the forge tools.',
+      mcpServers: { forge: { type: 'http' as const, url: 'http://localhost:5801/api/mcp/forge?session=rt' } },
+      deny: ['exec', 'edit', 'Write(**)'],
+      releaseWhenIdle: true
+    }
+    const b = make({ threadShape: (key) => (key === 'rt' ? shape : undefined) })
+    const key = await b.createSession('forge-rethink', { threadKey: 'rt', harness: 'fake-denying', cwd: work })
+    await b.sendMessage(key, 'first')
+    await until(() => eventsOf(key, 'chat.status').some((e) => e.data.status === 'idle'))
+    expect(acpLog().filter((e) => e.new)).toEqual([
+      {
+        new: {
+          cwd: work,
+          mcpServers: [
+            { type: 'http', name: 'forge', url: 'http://localhost:5801/api/mcp/forge?session=rt', headers: [] }
+          ]
+        }
+      }
+    ])
+    expect(inits()).toEqual([{ initialize: true, rules: shape.rules + '\n', deny: shape.deny }])
+    // The process is gone after the turn: no devin slot held for the idle window.
+    await until(() => slots.running('fake-denying') === 0)
+    await b.sendMessage(key, 'second')
+    await until(() => prompts().length === 2)
+    expect(inits()).toHaveLength(2)
+    // Not a fresh session: the next message in the thread loads the same one.
+    expect(acpLog().filter((e) => e.load)).toEqual([{ load: 's1' }])
+
+    // Another thread on the same backend keeps the normal set and rules.
+    const other = await b.createSession('chat', { threadKey: 'th-2', harness: 'fake-denying', cwd: work })
+    await b.sendMessage(other, 'hello')
+    await until(() => inits().length === 3)
+    expect(inits()[2].deny).toBeNull()
+    expect(inits()[2].rules).toContain('Running a Sovereign chat thread')
+  })
+
+  it('threadShape with a deny list refuses a harness that cannot enforce one', async () => {
+    const b = make({ threadShape: () => ({ rules: 'r', mcpServers: {}, deny: ['exec'] }) })
+    const key = await b.createSession('forge-rethink', { threadKey: 'rt', harness: 'fake', cwd: work })
+    await b.sendMessage(key, 'first')
+    await until(() => eventsOf(key, 'chat.error').length > 0)
+    expect(eventsOf(key, 'chat.error')[0].data.error).toMatch(/cannot enforce a tool deny list/)
+    expect(prompts()).toHaveLength(0)
   })
 
   it('closes the process after the idle timeout and restarts it on the next message', async () => {

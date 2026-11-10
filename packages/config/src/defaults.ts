@@ -187,7 +187,7 @@ export const defaults: SovereignConfig = {
     pollOpenMs: 120_000,
     pollAllMs: 600_000,
     windowDays: 21,
-    rethink: { times: ['08:30', '17:30'], maxJobs: 6, tokenBudget: 200_000 }
+    rethink: { times: ['08:30', '17:30'], maxJobs: 6, tokenBudget: 200_000, harness: 'devin' }
   },
   graphcoder: {
     enabled: false
