@@ -24,6 +24,11 @@ export const MAIN_DISALLOWED_TOOLS = ['Agent', 'Task']
  *  REPO_CONTEXT_MAX_CHARS. */
 export const SUBAGENT_AUTO_COMPACT_WINDOW = 200_000
 
+/** The window a thread's SDK compacts against: below the 1M model window,
+ *  because every call re-reads the whole prompt (threads averaged 627k per
+ *  call on 10 Nov, 46 % of cache reads). The 1M model stays underneath. */
+export const THREAD_AUTO_COMPACT_WINDOW = 400_000
+
 /** MCP servers a child connects to, when configured. `sovereign` is the
  *  narrow subagent endpoint (browser + embeddings). */
 export const SUBAGENT_MCP_SERVERS = ['codegraph', 'semble', 'code', 'sovereign']

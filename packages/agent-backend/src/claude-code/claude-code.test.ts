@@ -2576,6 +2576,14 @@ describe('claude-code/spawnSubagent — agents_spawn runner', () => {
     expect(opts.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('200000')
   })
 
+  it('compacts a thread against a 400k window, not the 1M model window', async () => {
+    const { backend, stub } = await setup(null)
+    await backend.sendMessage('parent', 'hi')
+    await tick()
+    const opts = stub.calls.find((o: any) => o.env?.CLAUDE_CODE_DISABLE_CLAUDE_MDS === '1')
+    expect(opts.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('400000')
+  })
+
   it('sends the parent one completion with the final text', async () => {
     const { backend, events } = await setup([
       { type: 'result', subtype: 'success', result: 'Changed a.ts; tests pass.' }
