@@ -481,7 +481,8 @@ describe('buildReport', () => {
 describe('createContextMetricsWorker', () => {
   it('builds the report off the main thread and keeps the cache across calls', async () => {
     writeState('thread-1', { backendSessionId: 'sess-w', label: 'W' })
-    writeTranscript('sess-w', [usage(UNTIL - 1000, { read: 5000 }, 'w1')])
+    // The worker reports the window ending now, not UNTIL.
+    writeTranscript('sess-w', [usage(Date.now() - 1000, { read: 5000 }, 'w1')])
     const worker = createContextMetricsWorker({ dataDir, projectsDir })
     try {
       const r = await worker.report(1)
