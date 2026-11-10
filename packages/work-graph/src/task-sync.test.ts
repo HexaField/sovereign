@@ -100,7 +100,7 @@ describe('notifications (pr-poll parity)', () => {
     type,
     detail
   })
-  it('words the needs-agent events: CI red, changes requested, comments, conflicts', () => {
+  it('words the needs-agent events: CI red, changes requested, comments', () => {
     const n = node()
     expect(notificationFor(e('ci_failed', { failed: ['build'] }), n)).toBe(
       '[PR #1] CI check failed: build. Run `gh pr checks 1 -R acme-labs/widget` for details.'
@@ -111,9 +111,7 @@ describe('notifications (pr-poll parity)', () => {
     expect(notificationFor(e('commented', { count: 2 }), n)).toBe(
       '[PR #1] 2 new comments. Run `gh pr view 1 -R acme-labs/widget --comments` to review.'
     )
-    expect(notificationFor(e('conflict', { base: 'dev' }), n)).toBe(
-      '[PR #1] Conflicts with dev. Merge the base in and resolve.'
-    )
+    expect(notificationFor(e('conflict', { base: 'dev' }), n)).toBeUndefined()
     expect(notificationFor(e('pushed'), n)).toBeUndefined()
   })
 })
@@ -144,7 +142,14 @@ describe('syncTasks', () => {
       edges: [],
       events: [
         { at: '', nodeId: merged.id, type: 'merged', detail: {}, triage: 'info', tier: 'rule' },
-        { at: '', nodeId: merged.id, type: 'conflict', detail: { base: 'dev' }, triage: 'needs-agent', tier: 'rule' }
+        {
+          at: '',
+          nodeId: merged.id,
+          type: 'ci_failed',
+          detail: { failed: ['build'] },
+          triage: 'needs-agent',
+          tier: 'rule'
+        }
       ],
       item: () => ({ checks: { state: 'passing' } }) as CachedChange,
       now: '2026-10-16T00:00:00.000Z'
@@ -157,9 +162,9 @@ describe('syncTasks', () => {
     expect(r.notifications).toEqual([
       {
         threadId: 'thread-1',
-        text: '[PR #1] Conflicts with dev. Merge the base in and resolve.',
+        text: '[PR #1] CI check failed: build. Run `gh pr checks 1 -R acme-labs/widget` for details.',
         nodeId: merged.id,
-        type: 'conflict'
+        type: 'ci_failed'
       }
     ])
     expect(events).toEqual(
