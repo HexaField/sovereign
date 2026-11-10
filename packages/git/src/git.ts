@@ -32,6 +32,27 @@ async function git(cwd: string, args: string[]): Promise<string> {
   return stdout
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if (c < 0x20 || c === 0x7f) return true
+  }
+  return false
+}
+
+/**
+ * Refuses a caller-supplied revision git could read as an option. A value that
+ * starts with `-` (`--output=<file>` writes any file the server can write) or
+ * holds a control character is never a ref. Every call that takes one also
+ * passes it after `--end-of-options` (git 2.24+).
+ */
+export function assertRev(value: string, what = 'revision'): string {
+  if (typeof value !== 'string' || !value || value.startsWith('-') || hasControlChar(value)) {
+    throw new Error(`invalid ${what}: ${JSON.stringify(value)}`)
+  }
+  return value
+}
+
 function parseStatusLines(lines: string[]): { staged: FileChange[]; modified: FileChange[]; untracked: string[] } {
   const staged: FileChange[] = []
   const modified: FileChange[] = []
@@ -165,7 +186,7 @@ export function createGitCli(): GitCli {
     },
 
     async stage(cwd: string, paths: string[]): Promise<void> {
-      await git(cwd, ['add', ...paths])
+      await git(cwd, ['add', '--', ...paths])
     },
 
     async unstage(cwd: string, paths: string[]): Promise<void> {
@@ -193,13 +214,15 @@ export function createGitCli(): GitCli {
     },
 
     async checkout(cwd: string, branch: string, create?: boolean): Promise<void> {
-      const args = create ? ['checkout', '-b', branch] : ['checkout', branch]
+      assertRev(branch, 'branch')
+      // The trailing `--` makes git read the name as a branch, never as a path to restore.
+      const args = create ? ['checkout', '-b', branch] : ['checkout', '--end-of-options', branch, '--']
       await git(cwd, args)
     },
 
     async log(cwd: string, limit = 20, opts: { since?: string; paths?: string[] } = {}): Promise<CommitInfo[]> {
       const args = ['log', `--max-count=${limit}`, '--format=%H%n%h%n%s%n%an%n%aI%n---']
-      if (opts.since) args.push(`${opts.since}..HEAD`)
+      if (opts.since) args.push('--end-of-options', `${assertRev(opts.since)}..HEAD`)
       if (opts.paths?.length) args.push('--', ...opts.paths)
       const output = await git(cwd, args)
       const commits: CommitInfo[] = []
@@ -256,7 +279,7 @@ export function createGitCli(): GitCli {
 
     async mergeBase(cwd: string, baseBranch: string): Promise<string | null> {
       try {
-        const output = await git(cwd, ['merge-base', 'HEAD', baseBranch])
+        const output = await git(cwd, ['merge-base', '--end-of-options', 'HEAD', assertRev(baseBranch)])
         return output.trim() || null
       } catch {
         return null
@@ -265,7 +288,7 @@ export function createGitCli(): GitCli {
 
     async branchDiffStat(cwd: string, baseBranch?: string, head = 'HEAD'): Promise<FileChange[]> {
       // Two git calls: --numstat for line counts, --name-status for status codes
-      const range = baseBranch ? [`${baseBranch}...${head}`] : []
+      const range = baseBranch ? ['--end-of-options', `${assertRev(baseBranch)}...${assertRev(head)}`] : []
       const [numstatOut, nameStatusOut] = await Promise.all([
         git(cwd, ['diff', '--numstat', '-M', ...range]),
         git(cwd, ['diff', '--name-status', '-M', ...range])
@@ -322,7 +345,7 @@ export function createGitCli(): GitCli {
 
     async branchDiff(cwd: string, baseBranch?: string, filePath?: string): Promise<string> {
       const args = ['diff', '-M']
-      if (baseBranch) args.push(`${baseBranch}...HEAD`)
+      if (baseBranch) args.push('--end-of-options', `${assertRev(baseBranch)}...HEAD`)
       if (filePath) args.push('--', filePath)
       return git(cwd, args)
     },
@@ -338,7 +361,7 @@ export function createGitCli(): GitCli {
 
     async aheadCount(cwd: string, baseBranch: string): Promise<number> {
       try {
-        const output = await git(cwd, ['rev-list', '--count', `${baseBranch}..HEAD`])
+        const output = await git(cwd, ['rev-list', '--count', '--end-of-options', `${assertRev(baseBranch)}..HEAD`])
         return parseInt(output.trim(), 10) || 0
       } catch {
         return 0
@@ -346,21 +369,23 @@ export function createGitCli(): GitCli {
     },
 
     async commitDiff(cwd: string, commitHash: string, filePath?: string): Promise<string> {
-      const args = ['diff', '-M', `${commitHash}~1`, commitHash]
+      assertRev(commitHash, 'commit')
+      const args = ['diff', '-M', '--end-of-options', `${commitHash}~1`, commitHash]
       if (filePath) args.push('--', filePath)
       try {
         return await git(cwd, args)
       } catch {
         // First commit has no parent — diff against empty tree
-        const args2 = ['diff', '-M', '--root', commitHash]
+        const args2 = ['diff', '-M', '--root', '--end-of-options', commitHash]
         if (filePath) args2.push('--', filePath)
         return git(cwd, args2)
       }
     },
 
     async branchCommits(cwd: string, mergeBase: string, limit?: number): Promise<CommitInfo[]> {
-      const args = ['log', '--format=%H%n%h%n%s%n%an%n%ai%n%D', `${mergeBase}..HEAD`]
+      const args = ['log', '--format=%H%n%h%n%s%n%an%n%ai%n%D']
       if (limit) args.push(`-n`, `${limit}`)
+      args.push('--end-of-options', `${assertRev(mergeBase)}..HEAD`)
       const output = await git(cwd, args)
       const lines = output.trim().split('\n')
       const commits: CommitInfo[] = []

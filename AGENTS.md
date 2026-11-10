@@ -76,6 +76,19 @@ To audit both scopes:
     systemctl --user status sovereign.service
     systemctl status sovereign.service        # must not exist / must be disabled
 
+## Request guard (`packages/server/src/request-guard.ts`)
+
+Sovereign has no login, by design: the network (loopback, tailnet ACLs) decides who reaches the port. Do not add login or tokens. That leaves the user's own browser as the attack path: any page they open can send requests to the server's address. The guard is the first middleware and the WebSocket `verifyClient`. It refuses a browser request from another site and sends no CORS headers (`cors()` is gone).
+
+- **No `Origin` and no `Sec-Fetch-Site`** (curl, voice nodes, MCP, Node `fetch`, the server itself): allowed, Host unchecked.
+- **`Sec-Fetch-Site: cross-site`**: refused, except a GET navigation to the app shell (a link into Sovereign) and a no-cors GET of `/api/files/view/…` (a sandboxed page loading the files beside it).
+- **`Origin`**: allowed when its host:port is the request's `Host` or `X-Forwarded-Host` (tailscale serve keeps Host; the Vite dev proxy sets `xfwd`), or listed in `server.allowedOrigins` (read on every request).
+- **Host of a browser request** must look local (IP, localhost, single label, `.ts.net`, `.local`, `.lan`, `.internal`, `.home.arpa`, this machine's hostname, an allowed origin's host). This stops DNS rebinding.
+
+A new front end on another origin (a custom DNS name, another port) gets 403 `refused: … (see server.allowedOrigins)`. Recovery without a browser: `curl -X PATCH localhost:<port>/api/config -H 'content-type: application/json' -d '{"server":{"allowedOrigins":["https://name:port"]}}'` (curl sends no Origin), or edit `config.json` and restart.
+
+The file routes are confined as well: a `project` must be inside an org root or `workspace.root`; absolute-path reads may also reach the home dir; symlinks are resolved first. Git refs go after `--end-of-options` and are refused with a leading `-`.
+
 ## Rebuild semantics
 
 A rebuild severs in-flight agent turns rather than draining them. Draining deadlocks whenever the rebuild is triggered from inside an in-flight session, which is the common case. Recovery is `packages/agent-backend/src/resume.ts`, which runs at boot over `active-sessions.json`:

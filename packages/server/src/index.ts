@@ -18,7 +18,6 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import cors from 'cors'
 import express from 'express'
 import { WebSocketServer } from 'ws'
 
@@ -29,6 +28,7 @@ import { createConfigStore } from '@sovereign/config'
 import healthRouter from './routes/health.js'
 import { bootstrapServer } from './bootstrap.js'
 import { createLockfile } from './lockfile.js'
+import { createRequestGuard, createWsOriginVerifier, type RequestGuardOptions } from './request-guard.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../../..')
@@ -71,8 +71,14 @@ const host = configStore.get<string>('server.host')
 const port = configStore.get<number>('server.port')
 const useTls = configStore.get<boolean>('server.tls.enabled')
 
+// No login by design (the network decides who reaches the port), so the
+// browser is the way in: refuse requests that other sites' pages make.
+// Must stay first. Sends no CORS headers. See request-guard.ts.
+const guardOptions: RequestGuardOptions = {
+  allowedOrigins: () => configStore.get<string[]>('server.allowedOrigins') ?? []
+}
 const app = express()
-app.use(cors())
+app.use(createRequestGuard(guardOptions))
 app.use(express.json({ limit: '50mb' }))
 app.use('/health', healthRouter)
 
@@ -85,7 +91,7 @@ const server: http.Server | https.Server = useTls
       app
     )
   : http.createServer(app)
-const wss = new WebSocketServer({ server, path: '/ws' })
+const wss = new WebSocketServer({ server, path: '/ws', verifyClient: createWsOriginVerifier(guardOptions) })
 
 // ── Single-instance lockfile (R17) ──────────────────────────────────────
 // Policy + tests live in ./lockfile.ts; this module only logs the decision.

@@ -208,6 +208,27 @@ describe('GET /api/threads/:threadId/git-context', () => {
 })
 
 describe('GET /api/threads/:threadId/diff', () => {
+  it('refuses a repo the thread does not own, running no git', async () => {
+    const cli = mockGitCli()
+    const app = makeApp(cli, () => ['/home/user/project'])
+    const res = await request(app).get('/api/threads/t1/diff?repo=/etc')
+    expect(res.status).toBe(403)
+    const res2 = await request(app).get('/api/threads/t1/diff?repo=/home/user/project/../other')
+    expect(res2.status).toBe(403)
+    expect(cli.branchDiff).not.toHaveBeenCalled()
+    expect(cli.status).not.toHaveBeenCalled()
+  })
+
+  it('refuses a commit that is not a hex hash, running no git', async () => {
+    const cli = mockGitCli()
+    const app = makeApp(cli, () => ['/home/user/project'])
+    for (const commit of ['--output=/tmp/x', '-p', 'HEAD~1', 'abc 123']) {
+      const res = await request(app).get('/api/threads/t1/diff').query({ repo: '/home/user/project', commit })
+      expect(res.status).toBe(400)
+    }
+    expect(cli.commitDiff).not.toHaveBeenCalled()
+  })
+
   it('returns 404 when thread has no repos', async () => {
     const app = makeApp(mockGitCli(), () => [])
     const res = await request(app).get('/api/threads/t1/diff')

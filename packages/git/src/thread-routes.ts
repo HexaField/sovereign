@@ -3,6 +3,7 @@
 
 import { Router, type Request, type Response } from 'express'
 import fs from 'node:fs'
+import path from 'node:path'
 import type { GitCli } from './git.js'
 import type { ThreadGitContext, FileChange, CommitInfo } from './types.js'
 
@@ -211,7 +212,15 @@ export function createThreadGitRoutes(
       return res.status(404).json({ error: 'thread has no repos' })
     }
 
-    const targetRepo = repoRoot || repoPaths[0]
+    // Git runs only in a repo the thread touched, never in a caller-chosen directory.
+    const targetRepo = repoRoot ? repoPaths.find((p) => path.resolve(p) === path.resolve(repoRoot)) : repoPaths[0]
+    if (!targetRepo) {
+      return res.status(403).json({ error: 'repo is not one of this thread’s repos' })
+    }
+    // A commit is a hex hash; anything else could reach git as an option (`--output=<file>`).
+    if (commit && commit !== 'uncommitted' && !/^[0-9a-f]{4,64}$/i.test(commit)) {
+      return res.status(400).json({ error: 'commit must be a hex hash or "uncommitted"' })
+    }
 
     try {
       // Uncommitted changes — staged + unstaged vs HEAD

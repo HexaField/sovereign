@@ -9,7 +9,8 @@ export const defaults: SovereignConfig = {
     host: 'localhost',
     tls: {
       enabled: true
-    }
+    },
+    allowedOrigins: []
   },
   workspace: {
     root: home ? path.join(home, 'workspaces') : '',

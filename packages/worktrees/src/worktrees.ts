@@ -26,6 +26,29 @@ export interface WorktreeManager {
   cleanupMerged(orgId: string, projectId: string): Promise<string[]>
 }
 
+/**
+ * A branch name is also a path under `<repo>/.worktrees/`, and an argument to
+ * git: refuse anything git could read as an option or that leaves the folder.
+ * Stricter than `git check-ref-format`.
+ */
+export function assertBranchName(name: unknown, what = 'branch'): asserts name is string {
+  const ok =
+    typeof name === 'string' &&
+    name.length > 0 &&
+    name.length <= 200 &&
+    !name.startsWith('-') &&
+    !name.startsWith('/') &&
+    !name.endsWith('/') &&
+    !name.endsWith('.lock') &&
+    !name.includes('..') &&
+    !name.includes('//') &&
+    !name.includes('@{') &&
+    !gitOps.hasControlChar(name) &&
+    !/[ ~^:?*[\\]/.test(name) &&
+    !name.split('/').some((part) => part.startsWith('.'))
+  if (!ok) throw new Error(`invalid ${what}: ${JSON.stringify(name)}`)
+}
+
 export function createWorktreeManager(bus: EventBus, dataDir: string, opts: WorktreeManagerOpts = {}): WorktreeManager {
   const store: WorktreeStore = createWorktreeStore(dataDir)
 
@@ -67,6 +90,8 @@ export function createWorktreeManager(bus: EventBus, dataDir: string, opts: Work
   return {
     async create(orgId, projectId, data) {
       const project = requireProject(orgId, projectId)
+      assertBranchName(data.branch, 'branch')
+      if (data.baseBranch) assertBranchName(data.baseBranch, 'base branch')
       if (data.branch === project.defaultBranch) {
         throw new Error(`Cannot create worktree on default branch: ${project.defaultBranch}`)
       }
