@@ -2,7 +2,7 @@
 // attached to forge nodes get the provider status, a state that follows the
 // work (forward only) and a one-line transientState. The notifier tells owner
 // threads about CI red and green again, changes requested, approved, merged,
-// closed unmerged, new comments, closed issues and conflicts.
+// closed unmerged, new comments and closed issues.
 
 import type { WorkEdge, WorkNode } from '@sovereign/core'
 import type {
@@ -167,8 +167,6 @@ export function notificationFor(e: ForgeEvent, node: WorkNode): string | undefin
       const n = Number(d.count ?? 1)
       return `${tag} ${n} new comment${n > 1 ? 's' : ''}. Run \`${view}\` to review.`
     }
-    case 'conflict':
-      return `${tag} Conflicts with ${d.base}. Merge the base in and resolve.`
     default:
       return undefined
   }

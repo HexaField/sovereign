@@ -90,8 +90,9 @@ export function ruleTriage(e: ForgeEvent, ctx: TriageContext): TriageVerdict | u
       if (d.state === 'changes_requested') return 'needs-agent'
       if (d.state === 'commented' && ctx.owned) return isBot(d.login) ? 'info' : undefined
       return 'info'
+    // Stacks take the base in once a day (the daily merge-up), not per conflict
     case 'conflict':
-      return 'needs-agent'
+      return 'info'
     case 'behind_base':
       return approved(ctx.node) ? 'needs-agent' : 'info'
     case 'base_merged':
