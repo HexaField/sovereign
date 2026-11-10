@@ -78,6 +78,14 @@ function deepMerge(target: Record<string, unknown>, source: Record<string, unkno
   return result
 }
 
+/** A config file's overlay on the defaults: what the store validates and
+ *  runs. A file may hold a partial section (a PATCH stores only what
+ *  changed), so a check of the file alone would reject a config the server
+ *  accepts. */
+export function withDefaults(file: Record<string, unknown>): Record<string, unknown> {
+  return deepMerge(deepClone(defaults) as unknown as Record<string, unknown>, file)
+}
+
 function getByPath(obj: unknown, dotPath: string): unknown {
   const parts = dotPath.split('.')
   let current: unknown = obj
@@ -172,10 +180,7 @@ export function createConfigStore(bus: EventBus, configDir: string, dataDir: str
 
   // Merge: defaults + file + env (env layered last; never written to disk)
   const envOverrides = resolveEnvOverrides()
-  let config = deepMerge(
-    deepMerge(deepClone(defaults) as unknown as Record<string, unknown>, fileConfig),
-    envOverrides
-  ) as unknown as SovereignConfig
+  let config = deepMerge(withDefaults(fileConfig), envOverrides) as unknown as SovereignConfig
 
   // Validate on startup. A single stale/obsolete key must not wipe the whole
   // config (which would silently revert port, workspace root, personality, …).
@@ -191,10 +196,7 @@ export function createConfigStore(bus: EventBus, configDir: string, dataDir: str
         // it survives the retry and resets the whole config to defaults.
         deleteByPath(hasByPath(envOverrides, p) ? envOverrides : fileConfig, p)
       }
-      config = deepMerge(
-        deepMerge(deepClone(defaults) as unknown as Record<string, unknown>, fileConfig),
-        envOverrides
-      ) as unknown as SovereignConfig
+      config = deepMerge(withDefaults(fileConfig), envOverrides) as unknown as SovereignConfig
       startupValidation = validate(config)
     }
     if (!startupValidation.valid) {
@@ -230,10 +232,7 @@ export function createConfigStore(bus: EventBus, configDir: string, dataDir: str
   }
 
   function rebuildConfig(newFileConfig: Record<string, unknown>): SovereignConfig {
-    return deepMerge(
-      deepMerge(deepClone(defaults) as unknown as Record<string, unknown>, newFileConfig),
-      envOverrides
-    ) as unknown as SovereignConfig
+    return deepMerge(withDefaults(newFileConfig), envOverrides) as unknown as SovereignConfig
   }
 
   function emitChange(change: ConfigChange) {

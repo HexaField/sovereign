@@ -87,11 +87,13 @@ _config_check() {
     import { readFileSync } from "node:fs"
     import { pathToFileURL } from "node:url"
     const [mod, target] = process.argv.slice(1)
-    const { validate } = await import(pathToFileURL(mod).href)
+    const { validate, withDefaults } = await import(pathToFileURL(mod).href)
     let cfg
     try { cfg = JSON.parse(readFileSync(target, "utf-8")) }
     catch (e) { console.error("  cannot read/parse: " + e.message); process.exit(2) }
-    const { valid, errors } = validate(cfg)
+    // Validate what the server runs: the file over the defaults (a PATCH may
+    // store a partial section).
+    const { valid, errors } = validate(withDefaults ? withDefaults(cfg) : cfg)
     if (valid) process.exit(0)
     for (const e of errors) console.error("  " + e)
     process.exit(1)

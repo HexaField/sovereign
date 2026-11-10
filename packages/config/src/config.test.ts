@@ -4,7 +4,8 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { createEventBus } from '@sovereign/core'
 import type { BusEvent } from '@sovereign/core'
-import { createConfigStore } from './config.js'
+import { createConfigStore, withDefaults } from './config.js'
+import { invalidConfigPaths } from './schema.js'
 import { defaults } from './defaults.js'
 import type { ConfigChange } from './types.js'
 
@@ -384,5 +385,19 @@ describe('defaults — Claude Code context windows', () => {
     // A family default here overrides the backend's model-aware fallback:
     // 200K for `opus` made 1M sessions look several times full and recycle.
     expect(defaults.agentBackend.claudeCode.modelContextWindows).toEqual({})
+  })
+})
+
+// The build's live-config check validates the file the way the store does.
+describe('withDefaults', () => {
+  it('makes a file with a partial harness profile (as a PATCH stores it) valid', () => {
+    const file = { agentBackend: { harnesses: { devin: { extraEnv: { JAVA_HOME: '/opt/java' } } } } }
+    expect(invalidConfigPaths(file)).toContain('/agentBackend/harnesses/devin')
+    const merged = withDefaults(file) as any
+    expect(invalidConfigPaths(merged)).toEqual([])
+    expect(merged.agentBackend.harnesses.devin).toMatchObject({
+      adapter: 'devin',
+      extraEnv: { JAVA_HOME: '/opt/java' }
+    })
   })
 })
