@@ -82,6 +82,7 @@ import {
   SUBAGENT_BUILTIN_TOOLS,
   MAIN_DISALLOWED_TOOLS,
   SUBAGENT_AUTO_COMPACT_WINDOW,
+  THREAD_AUTO_COMPACT_WINDOW,
   SUBAGENT_TIMEOUT_MS
 } from './subagent-runner.js'
 import { formatSubagentResult } from '@sovereign/core'
@@ -1395,7 +1396,10 @@ export function createClaudeCodeBackend(
         : // Threads get the personality once, in the system prompt below. The
           // SDK's user source would also inject ~/.claude/CLAUDE.md as an
           // attachment, and again each time the file changes.
-          { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' }),
+          {
+            CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(THREAD_AUTO_COMPACT_WINDOW)
+          }),
       ...(useLiteLlm
         ? {
             ANTHROPIC_BASE_URL: cfgAtStart.litellm!.url,
