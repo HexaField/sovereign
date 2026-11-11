@@ -8,7 +8,14 @@
 // work graph emits after its trust filter and triage, so an untrusted
 // author's item or text never reaches the timeline.
 
-import { TURN_ORIGINS, type BusEvent, type TimelineEntry, type TurnOrigin } from '@sovereign/core'
+import {
+  prWatchCiOnly,
+  TURN_ORIGINS,
+  type BusEvent,
+  type PrWatchEvent,
+  type TimelineEntry,
+  type TurnOrigin
+} from '@sovereign/core'
 
 export type TimelineDraft = Omit<TimelineEntry, 'id'>
 
@@ -254,7 +261,7 @@ function prWatch(p: P, at: string, ctx: MapContext): TimelineDraft[] {
     return [finish({ ...base, action: 'watch.stopped', title: `Stopped watching ${target}: ${result}` })]
   // A CI-only watch (no `events`: CI-only too) or a CI part with no checks stops
   // watching CI; a watch that also followed comments, reviews or state stops watching the PR.
-  const ciOnly = strs(p.events).every((e) => e === 'ci')
+  const ciOnly = prWatchCiOnly(strs(p.events) as PrWatchEvent[])
   if (result === 'no-checks' || ciOnly)
     return [
       finish({ ...base, action: 'ci.stopped', title: `Stopped watching CI on ${target}`, detail: str(p.message) })

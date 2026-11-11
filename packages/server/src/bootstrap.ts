@@ -14,7 +14,7 @@ import type express from 'express'
 import type http from 'node:http'
 import type https from 'node:https'
 import type { WebSocketServer } from 'ws'
-import { harnessNameForBackendKind, trustedAuthorsOf, type EventBus } from '@sovereign/core'
+import { harnessNameForBackendKind, prWatchWantsCi, trustedAuthorsOf, type EventBus } from '@sovereign/core'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 
 import { createScheduler } from '@sovereign/scheduler'
@@ -1071,8 +1071,10 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
           target: w.target,
           createdAt: w.createdAt,
           events: w.events,
+          // Unset on a watch stored before the fine kinds: the Forge reads it with the old meaning.
+          eventsVersion: w.eventsVersion,
           // CI-only watches wait on CI until they end; longer ones until CI reports for the head.
-          ciWaiting: w.events.includes('ci') && (ciOnly(w) || !w.ciDone)
+          ciWaiting: prWatchWantsCi(w.events) && (ciOnly(w) || !w.ciDone)
         }))
     },
     ...(graphcoderStructureOf ? { structureOf: graphcoderStructureOf } : {})

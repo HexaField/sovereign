@@ -268,8 +268,101 @@ export interface WorkEdge {
   confidence?: number
 }
 
-/** What a `pr_watch` follows: CI results, comments, reviews, PR state. */
-export type PrWatchEvent = 'ci' | 'comments' | 'reviews' | 'state'
+/**
+ * What a `pr_watch` follows. The fine kinds: `ci_failed`, `ci_passed`,
+ * `changes_requested`, `approved`, `comments` (human authors), `bot_comments`,
+ * `state` (merged, closed, reopened, draft, ready). `ci` and `reviews` are
+ * accepted aliases (`PR_WATCH_ALIASES`).
+ */
+export const PR_WATCH_EVENTS = [
+  'ci_failed',
+  'ci_passed',
+  'changes_requested',
+  'approved',
+  'comments',
+  'bot_comments',
+  'state',
+  'ci',
+  'reviews'
+] as const
+export type PrWatchEvent = (typeof PR_WATCH_EVENTS)[number]
+
+/**
+ * `ci` = ci_failed + ci_passed. `reviews` = changes_requested + approved +
+ * every other submitted review (COMMENTED, DISMISSED), whoever wrote it, as
+ * before the fine kinds existed.
+ */
+export const PR_WATCH_ALIASES: Readonly<Partial<Record<PrWatchEvent, readonly PrWatchEvent[]>>> = {
+  ci: ['ci_failed', 'ci_passed'],
+  reviews: ['changes_requested', 'approved']
+}
+
+/** A watch follows `kind` itself or through an alias. */
+export function prWatchWants(events: readonly PrWatchEvent[], kind: PrWatchEvent): boolean {
+  return events.some((e) => e === kind || Boolean(PR_WATCH_ALIASES[e]?.includes(kind)))
+}
+
+/** The watch follows any CI result. */
+export const prWatchWantsCi = (events: readonly PrWatchEvent[]) =>
+  prWatchWants(events, 'ci_failed') || prWatchWants(events, 'ci_passed')
+
+/** Every event is a CI kind: the watch ends with its CI result. */
+export const prWatchCiOnly = (events: readonly PrWatchEvent[]) =>
+  events.every((e) => e === 'ci' || e === 'ci_failed' || e === 'ci_passed')
+
+/**
+ * A bot account: GitHub App bots end in `[bot]`; machine users carry `bot` as
+ * a name segment (`lal-bot`, `data-bot-coasys`). The Forge's triage and PR
+ * watch's `comments` / `bot_comments` split share this rule.
+ */
+export function isBotLogin(login: unknown): boolean {
+  return typeof login === 'string' && /\[bot\]$|(^|[-_])bot([-_]|$)/i.test(login)
+}
+
+/** The fine-kind events version. A stored watch without it predates the fine kinds. */
+export const PR_WATCH_EVENTS_VERSION = 2
+
+/** One thing a PR watch may hear: a comment (issue or inline), a submitted review, or a CI result. */
+export type PrWatchItem =
+  | { kind: 'comment'; author?: string }
+  | {
+      kind: 'review'
+      author?: string
+      /** APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED (any case). */ state?: string
+    }
+  | { kind: 'ci_failed' | 'ci_passed' }
+
+/**
+ * Whether a watch delivers `item`. The one rule PR watch filters with and the
+ * Forge reads to leave out its own copy of an event a thread already hears.
+ *
+ * A watch stored before the fine kinds (`eventsVersion` unset) keeps its old
+ * meaning: `comments` is every comment, human or bot, and reviews come only
+ * with `reviews`. A newer watch: a comment by a bot needs `bot_comments`, by
+ * anyone else `comments`; a COMMENTED review counts as a comment the same way.
+ */
+export function prWatchHears(
+  w: { events: readonly PrWatchEvent[]; eventsVersion?: number },
+  item: PrWatchItem
+): boolean {
+  const ev = w.events
+  const legacy = w.eventsVersion === undefined
+  if (item.kind !== 'comment' && item.kind !== 'review') return prWatchWants(ev, item.kind)
+  const commentKind = isBotLogin(item.author) ? 'bot_comments' : 'comments'
+  if (item.kind === 'comment') return legacy ? ev.includes('comments') : prWatchWants(ev, commentKind)
+  if (ev.includes('reviews')) return true
+  if (legacy) return false
+  switch ((item.state ?? '').toUpperCase()) {
+    case 'APPROVED':
+      return prWatchWants(ev, 'approved')
+    case 'CHANGES_REQUESTED':
+      return prWatchWants(ev, 'changes_requested')
+    case 'COMMENTED':
+      return prWatchWants(ev, commentKind)
+    default:
+      return false
+  }
+}
 
 export interface AgentOverlay {
   nodeId: string

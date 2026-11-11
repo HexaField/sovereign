@@ -168,6 +168,8 @@ export interface ActivePrWatch {
   target: { kind: 'pr'; number: number } | { kind: 'branch'; name: string } | { kind: 'sha'; sha: string }
   createdAt: number
   events: PrWatchEvent[]
+  /** Set on a watch made with the fine kinds; unset: stored before them (old meaning, `prWatchHears`). */
+  eventsVersion?: number
   /** Still waits on CI for the current head. */
   ciWaiting: boolean
 }

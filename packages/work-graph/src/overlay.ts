@@ -8,7 +8,17 @@ import type { AgentOverlay, PrWatchEvent, WorkNode } from '@sovereign/core'
 import { primaryRepo } from '@sovereign/forges'
 import type { ActivePrWatch, ActiveSubagent, PortTask, ThreadPresence } from './types.js'
 
-const EVENT_ORDER: PrWatchEvent[] = ['ci', 'comments', 'reviews', 'state']
+const EVENT_ORDER: PrWatchEvent[] = [
+  'ci',
+  'ci_failed',
+  'ci_passed',
+  'comments',
+  'bot_comments',
+  'reviews',
+  'changes_requested',
+  'approved',
+  'state'
+]
 
 const execFileAsync = promisify(execFile)
 
