@@ -92,15 +92,7 @@ import { createContextFilter } from './context-filter.js'
 import type { ContextFilter, ContextFilterConfig } from './context-filter.js'
 import type { DeviceInfo } from '@sovereign/core'
 import type { ActiveSessions } from '../active-sessions.js'
-import { parseCozempicOutput } from './cozempic-parser.js'
-import { recycleWanted } from './recycle-gate.js'
-import { stubAgedBulk, stubSupersededInstructions, trimJsonlToLastCompaction } from './jsonl-trim.js'
-import {
-  archiveJsonlBeforeRecycle,
-  archiveRawToolOutput,
-  listSessionArchives,
-  readArchiveEntries
-} from '../history-archive.js'
+import { archiveRawToolOutput, listSessionArchives, pageArchivedTurns } from '../history-archive.js'
 import { readHistoryLog, historyLogExists, mergeIntoHistoryLog } from '../history-log.js'
 import { attachmentToContentBlock } from './attachment.js'
 import { publishDenial, publishReason } from '../publish-guard.js'
@@ -298,9 +290,6 @@ interface PersistedClaudeSessionState {
   harness?: string
   /** agents_spawn run: start time, and whether the parent got its message. */
   run?: { startedAt: number; done?: boolean }
-  lastRecycleAt?: number
-  recycleFloor?: number
-  liveSubagents: string[]
   streamLastLength: number
   thinkingAccum: string
   textAccum: string[]
@@ -322,14 +311,6 @@ export function createClaudeCodeBackend(
     sessions: new Map(),
     subagentToParent: new Map()
   }
-
-  // In-progress guard for recycleSession — prevents double-trigger from the
-  // interrupted-result race: when recycleSession calls liveQuery.interrupt(),
-  // the SDK emits a second `result` message which fires a concurrent
-  // maybeAutoRecycle before the first recycle updates state.lastRecycleAt.
-  // Settles when a session's recycle finishes. A message sent meanwhile waits
-  // for it, so its turn never starts on a transcript that is being pruned.
-  const recycleDone = new Map<string, Promise<void>>()
 
   // Reverse index from the SDK's session_id (backendSessionId) to our session
   // state. Every SDK hook input carries `session_id` — using this map to
@@ -445,9 +426,6 @@ export function createClaudeCodeBackend(
       parentSessionKey: state.parentSessionKey,
       harness: state.harness,
       run: state.run && { startedAt: state.run.startedAt, done: state.run.done },
-      lastRecycleAt: state.lastRecycleAt,
-      recycleFloor: state.recycleFloor,
-      liveSubagents: [...state.liveSubagents],
       streamLastLength: state.streamLastLength,
       thinkingAccum: state.thinkingAccum,
       textAccum: state.textAccum,
@@ -480,12 +458,7 @@ export function createClaudeCodeBackend(
         label: value.label,
         parentSessionKey: value.parentSessionKey,
         harness: value.harness,
-        lastRecycleAt: value.lastRecycleAt,
-        recycleFloor: value.recycleFloor,
-        // Recycle count resets on restart — it gates dedup within a process.
-        recycleCount: 0,
         compactionCount: value.compactionCount ?? 0,
-        liveSubagents: new Set(), // cleared on restart — nothing survives the process boundary
         // In memory only: a restored session gets a fresh one, as a new session does.
         contextFilter: newContextFilter(),
         streamLastLength: value.streamLastLength,
@@ -710,8 +683,6 @@ export function createClaudeCodeBackend(
       parentSessionKey: opts.parentSessionKey,
       harness: opts.harness,
       contextFilter,
-      recycleCount: 0,
-      liveSubagents: new Set(),
       streamLastLength: 0,
       thinkingAccum: '',
       textAccum: [],
@@ -1061,11 +1032,8 @@ export function createClaudeCodeBackend(
         parentSessionKey: parentKey,
         label: inp.agent_type
       })
-      parent.liveSubagents.add(inp.agent_id)
-      // Persist BOTH parent (its liveSubagents Set just changed) and child
-      // (its status just flipped). Without this, the next restart loses the
-      // tracking even though the records exist on disk.
-      persistState(parent)
+      // Persist the child: its status just flipped. Without this, the next
+      // restart loses the tracking even though the records exist on disk.
       persistState(child)
       emitter.emit('subagent.spawned', {
         parentKey,
@@ -1084,11 +1052,8 @@ export function createClaudeCodeBackend(
       const parentKey = internal.subagentToParent.get(inp.agent_id) ?? stateForHook(input)?.sessionKey
       if (!parentKey) return { continue: true }
       const childKey = inp.agent_id
-      const parent = internal.sessions.get(parentKey)
-      parent?.liveSubagents.delete(inp.agent_id)
       const child = internal.sessions.get(childKey)
       if (child) child.agentStatus = 'idle'
-      if (parent) persistState(parent)
       if (child) persistState(child)
       emitter.emit('subagent.completed', {
         parentKey,
@@ -1102,14 +1067,8 @@ export function createClaudeCodeBackend(
       if (input.hook_event_name !== 'PreCompact') return { continue: true }
       const state = stateForHook(input)
       if (!state) return { continue: true }
-      // Archive the full JSONL BEFORE the SDK truncates it for compaction.
-      // Without this, SDK auto-compaction destroys pre-compaction history
-      // with no recovery path. Sovereign's own recycleSession() also
-      // archives, but that only covers explicit recycling — this catches
-      // the SDK's automatic compaction events.
-      if (state.sessionFile && fs.existsSync(state.sessionFile)) {
-        archiveJsonlBeforeRecycle(dataDir, state.backendSessionId, state.sessionFile)
-      }
+      // No archive copy: the SDK appends the compaction to the JSONL and
+      // keeps every line before it, so nothing is lost.
       emitter.emit('chat.compacting', { sessionKey: state.sessionKey, active: true })
       return { continue: true }
     }
@@ -1118,8 +1077,9 @@ export function createClaudeCodeBackend(
       const state = stateForHook(input)
       if (!state) return { continue: true }
       state.compactionCount = (state.compactionCount ?? 0) + 1
-      // A compaction summarised the session: the recycle gate starts afresh.
-      state.recycleFloor = undefined
+      // The summary replaced every block the filter saw before: a later copy
+      // must come through whole, not as a stub pointing at text that is gone.
+      state.contextFilter?.reset()
       persistState(state)
       emitter.emit('chat.compacting', { sessionKey: state.sessionKey, active: false })
       // MCP rehydration: compact tears down the SDK's deferred-tool catalog
@@ -1151,9 +1111,6 @@ export function createClaudeCodeBackend(
           )
         }
       }
-      // No cozempic prune here: the compaction already shrank the live
-      // context, and the SDK keeps writing this transcript, so a rewrite now
-      // could drop its lines. Pruning runs in recycleNow, after the query stops.
       return { continue: true }
     }
     const onStop = async (input: HookInput) => {
@@ -1387,7 +1344,7 @@ export function createClaudeCodeBackend(
       ...process.env,
       ...BASH_FIRST_OFF_ENV,
       // Subagents get exactly SUBAGENT_MCP_SERVERS (no claude.ai connectors),
-      // and they compact mid-turn: the auto-recycle only runs between turns.
+      // and their own compaction window.
       ...(isSubagent
         ? {
             ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
@@ -1533,19 +1490,10 @@ export function createClaudeCodeBackend(
 
           // After each completed turn, sync the CC session JSONL into the
           // shared history log so it stays current without waiting for a
-          // backend switch. Runs BEFORE auto-recycle — recycling may rotate
-          // the session file, so capture the current state first.
+          // backend switch.
           if (msg?.type === 'result') {
             syncToHistoryLog(state)
-            // Layer 2 auto-trigger: check context fill after each turn
-            // completes. Skip subagent sessions (recycling them mid-flight
-            // strands the parent — that guard also lives in
-            // maybeAutoRecycle itself, this avoids the async call entirely).
-            if (!state.parentSessionKey) {
-              maybeAutoRecycle(state).catch((err) => {
-                console.warn('[context-recycle] auto-trigger error:', err)
-              })
-            }
+            if (!state.parentSessionKey) recordContextFill(state)
             // An agents_spawn run ends with its turn's result (handleResult
             // has just recorded the text), unless background tasks continue it.
             if (state.run && !state.backgroundTaskCount) finishRun(state)
@@ -1576,11 +1524,7 @@ export function createClaudeCodeBackend(
         state.agentStatus = 'idle'
         // A child process that exits mid-run still owes its parent a message.
         if (state.run) finishRun(state)
-        // A recycle announces its own status; an idle from its teardown would
-        // release the chat layer's gate for a message still being sent.
-        if (!recycleDone.has(state.sessionKey)) {
-          emitter.emit('chat.status', { sessionKey: state.sessionKey, status: 'idle' })
-        }
+        emitter.emit('chat.status', { sessionKey: state.sessionKey, status: 'idle' })
       }
     })()
 
@@ -1737,21 +1681,6 @@ export function createClaudeCodeBackend(
 
   async function sendMessage(sessionKey: string, text: string, attachments?: import('@sovereign/core').Attachment[]) {
     const state = sessionStateFor(sessionKey)
-    // A due auto-recycle runs here, while the session is known to be idle,
-    // rather than after the last turn's result: by then a queued message, a
-    // cron or a finished background task may have started the next turn.
-    if (
-      (state.recycleDue || coldRecycleWanted(state)) &&
-      state.agentStatus === 'idle' &&
-      !recycleDone.has(sessionKey)
-    ) {
-      recycleSession(sessionKey, { metricsMethod: 'auto-recycle' }).catch((err) =>
-        console.warn('[context-recycle] auto-recycle error:', err)
-      )
-    }
-    // Never start a turn on a transcript that is being pruned.
-    const pruning = recycleDone.get(sessionKey)
-    if (pruning) await pruning
     getOrStartSession(state)
     state.streamLastLength = 0
     state.thinkingAccum = ''
@@ -1860,10 +1789,10 @@ export function createClaudeCodeBackend(
   }
 
   /**
-   * Load archived (pre-compaction) conversation history.
-   * Reads all pre-recycle JSONL snapshots for a session, merges them,
-   * deduplicates against the current live history by timestamp, and
-   * returns only turns that predate the live history.
+   * Load archived conversation history: the turns older than the live
+   * history, from the pre-recycle JSONL snapshots that the retired session
+   * recycle wrote. One page per call, newest first, read with async I/O
+   * (`pageArchivedTurns`): one session's snapshots can sum to gigabytes.
    */
   async function getArchivedHistory(
     sessionKey: string,
@@ -1874,65 +1803,41 @@ export function createClaudeCodeBackend(
     const backendId = state?.backendSessionId ?? sk
 
     // Primary lookup: archives filed under the current backendSessionId.
-    let archives = listSessionArchives(dataDir, backendId)
+    let archives = await listSessionArchives(dataDir, backendId)
 
     // Secondary: the registry may hold a different backendSessionId (e.g.
     // after machine migration or SDK session rotation). Check that too.
     if (archives.length === 0) {
       const existing = deps.registry?.lookupSession?.(sk)
       if (existing?.backendSessionId && existing.backendSessionId !== backendId) {
-        archives = listSessionArchives(dataDir, existing.backendSessionId)
+        archives = await listSessionArchives(dataDir, existing.backendSessionId)
       }
     }
 
     if (archives.length === 0) return { turns: [], hasMore: false, archiveCount: 0 }
 
-    // Get the oldest timestamp from live history — archived turns before
-    // this cutoff represent pre-compaction content.
+    // Archived turns end where the live history starts.
     const liveResult = await getHistory(sessionKey)
     const oldestLiveTs = liveResult.turns.reduce(
       (min, t) => (t.timestamp && t.timestamp < min ? t.timestamp : min),
       Infinity
     )
 
-    // Read all archives, normalize + parse each, collect turns
-    const allTurns: ParsedTurn[] = []
-    const seenTimestamps = new Set<number>()
-
-    for (const archive of archives) {
-      const entries = readArchiveEntries(archive.path)
-      const normalized: any[] = []
-      for (const entry of entries) {
-        const msg = normalizeClaudeCodeEntry(entry)
-        if (msg) normalized.push(msg)
+    const { turns, hasMore } = await pageArchivedTurns(archives, {
+      before: Math.min(oldestLiveTs, opts?.before ?? Infinity),
+      limit: opts?.limit ?? 50,
+      parse: (entries) => {
+        const normalized: any[] = []
+        for (const entry of entries) {
+          const msg = normalizeClaudeCodeEntry(entry)
+          if (msg) normalized.push(msg)
+        }
+        return parseClaudeCodeTurns(normalized)
       }
-      const parsed = parseClaudeCodeTurns(normalized)
-      for (const turn of parsed) {
-        // Skip turns that exist in the live history (overlap zone)
-        if (turn.timestamp >= oldestLiveTs) continue
-        // Deduplicate across archives (same turn may appear in multiple snapshots)
-        if (turn.timestamp && seenTimestamps.has(turn.timestamp)) continue
-        if (turn.timestamp) seenTimestamps.add(turn.timestamp)
-        allTurns.push(turn)
-      }
-    }
+    })
+    const oldestTimestamp = turns.length > 0 ? turns[0].timestamp : undefined
 
-    // Sort chronologically
-    allTurns.sort((a, b) => a.timestamp - b.timestamp)
-
-    // Apply cursor filter
-    let filtered = allTurns
-    if (opts?.before) {
-      filtered = allTurns.filter((t) => t.timestamp < opts.before!)
-    }
-
-    // Paginate: take the last `limit` turns
-    const limit = opts?.limit ?? 50
-    const hasMore = filtered.length > limit
-    const page = filtered.length > limit ? filtered.slice(-limit) : filtered
-    const oldestTimestamp = page.length > 0 ? page[0].timestamp : undefined
-
-    return { turns: page, hasMore, oldestTimestamp, archiveCount: archives.length }
+    return { turns, hasMore, oldestTimestamp, archiveCount: archives.length }
   }
 
   /**
@@ -2144,21 +2049,16 @@ export function createClaudeCodeBackend(
       parentKey: state.parentSessionKey ?? null,
       backendSessionId: state.backendSessionId ?? null,
       backendSessionFile: state.sessionFile ?? null,
-      lastRecycleAt: state.lastRecycleAt ?? null,
       backendKind: KIND
     }
   }
 
-  /** Layer 1 + Layer 2 context-management telemetry for one session. Feeds
-   *  the Sovereign UI's Service Health "Context Management" row. */
+  /** Layer 1 filter telemetry for one session. Feeds the Sovereign UI's
+   *  Service Health "Context Management" row. */
   async function getContextManagementStatus(sessionKey: string): Promise<ContextManagementStatus | null> {
     const state = internal.sessions.get(sessionKey)
     if (!state) return null
-    return {
-      filter: state.contextFilter?.stats() ?? null,
-      recycleCount: state.recycleCount ?? 0,
-      lastRecycleAt: state.lastRecycleAt ?? null
-    }
+    return { filter: state.contextFilter?.stats() ?? null }
   }
 
   /** Query MCP server connection status for a Claude Code session.
@@ -2196,7 +2096,7 @@ export function createClaudeCodeBackend(
 
   /** Reconnect MCP servers for a Claude Code session.
    *  Uses per-server `reconnectMcpServer()` or `setMcpServers()` re-registration.
-   *  Never recycles sessions — recycle is destructive and risks data loss. */
+   *  Never restarts the session. */
   async function reconnectMcp(sessionKey: string): Promise<{ reconnected: string[]; failed: string[] }> {
     const state = internal.sessions.get(sessionKey)
     if (!state) return { reconnected: [], failed: [] }
@@ -2365,7 +2265,7 @@ export function createClaudeCodeBackend(
     }
     if (!usage) return null
     // Context fill = input + cacheRead + cacheCreate (matches getSessionMeta
-    // and maybeAutoRecycle — single source of truth).
+    // and recordContextFill — single source of truth).
     const filled = (usage.inputTokens ?? 0) + (usage.cacheReadInputTokens ?? 0) + (usage.cacheCreationInputTokens ?? 0)
     return {
       source: 'sovereign',
@@ -2383,54 +2283,14 @@ export function createClaudeCodeBackend(
     } as ContextBudget
   }
 
-  // ── Layer 2: Auto-Trigger ──────────────────────────────────────────
-  //
-  // Called after each normal turn completion. Compares the session's
-  // current context fill against the configured threshold and triggers
-  // a recycle when the fill exceeds it.
-
-  /** The prompt cache's lifetime: past it, the next call writes the whole prompt again. */
-  const PROMPT_CACHE_TTL_MS = 60 * 60_000
-
-  /** A session idle past the cache TTL rewrites its whole prompt on the next call anyway,
-   *  so a prune before that call costs no extra cache write: the gate's cold threshold applies. */
-  function coldRecycleWanted(state: ClaudeSessionState): boolean {
-    const cfg = getConfig().contextManagement?.recycle
-    if (cfg?.enabled === false || state.parentSessionKey || !state.sessionFile) return false
-    let idleMs: number
-    try {
-      idleMs = Date.now() - fs.statSync(state.sessionFile).mtimeMs
-    } catch {
-      return false
-    }
-    if (idleMs < PROMPT_CACHE_TTL_MS) return false
-    const latest = latestUsageFromFile(state.sessionFile)
-    return recycleWanted({
-      filled: latest.inputTokens + latest.cacheRead + latest.cacheWrite,
-      maxTokens: state.contextWindow ?? contextWindowFor(state.model),
-      thresholdPercent: cfg?.thresholdPercent ?? 45,
-      floor: state.recycleFloor,
-      regrowPercent: cfg?.regrowPercent ?? 10,
-      idleMs,
-      cacheTtlMs: PROMPT_CACHE_TTL_MS,
-      coldThresholdPercent: cfg?.coldThresholdPercent ?? 20
-    })
-  }
-
-  async function maybeAutoRecycle(state: ClaudeSessionState): Promise<void> {
-    const recycleCfg = getConfig().contextManagement?.recycle
-    if (recycleCfg?.enabled === false) return
-    // Skip subagent sessions — recycling them mid-flight strands the parent.
-    if (state.parentSessionKey) return
-
-    // The session's own window (most use 200K), else the model default.
+  /** Record the session's context fill (the last API call's prompt) for the
+   *  metrics, after each completed turn. */
+  function recordContextFill(state: ClaudeSessionState): void {
+    if (!deps.metrics) return
     const maxTokens = state.contextWindow ?? contextWindowFor(state.model)
     if (maxTokens <= 0) return
-    const threshold = recycleCfg?.thresholdPercent ?? 45
-
-    // Read actual context fill from the LAST API call in the JSONL.
-    // `state.lastUsage` contains the SDK's accumulated turn total (all API
-    // calls in one agentic loop), which inflates by N× for N tool uses.
+    // The JSONL's last API call, not `state.lastUsage`: that one sums every
+    // call of the turn's tool loop, N times the fill for N tool uses.
     let filled = 0
     if (state.sessionFile && fs.existsSync(state.sessionFile)) {
       const latest = latestUsageFromFile(state.sessionFile)
@@ -2442,391 +2302,15 @@ export function createClaudeCodeBackend(
         (state.lastUsage.cacheCreationInputTokens ?? 0)
     }
     if (filled <= 0) return
-
-    // The floor is an estimate from the byte ratio. A measured fill below it
-    // shows the recycle left less: wait for regrowth from the real value.
-    if (state.recycleFloor !== undefined && filled < state.recycleFloor) {
-      state.recycleFloor = filled
-      persistState(state)
-    }
-
-    // Cooldown: mcp-rehydrate refills the context right after a recycle.
-    const minInterval = recycleCfg?.minIntervalMs ?? 300_000
-    if (state.lastRecycleAt && Date.now() - state.lastRecycleAt < minInterval) return
-
-    const fillPercent = (filled / maxTokens) * 100
-
-    // Record context snapshot after every turn (regardless of recycle decision)
-    if (deps.metrics) {
-      deps.metrics.recordContextSnapshot({
-        ts: Date.now(),
-        sessionKey: state.sessionKey,
-        backendKind: 'claude-code',
-        model: state.model ?? 'unknown',
-        totalTokens: filled,
-        contextWindow: maxTokens,
-        fillPercent
-      })
-    }
-
-    if (
-      !recycleWanted({
-        filled,
-        maxTokens,
-        thresholdPercent: threshold,
-        floor: state.recycleFloor,
-        regrowPercent: recycleCfg?.regrowPercent ?? 10
-      })
-    )
-      return
-
-    if (state.recycleDue) return
-    console.log(
-      `[context-recycle] auto-trigger: ${fillPercent.toFixed(1)}% of ${maxTokens} tokens filled ` +
-        `(threshold: ${threshold}%), recycling session ${state.sessionKey} before its next message`
-    )
-    state.recycleDue = true
-  }
-
-  // ── Layer 2: Session Recycle ───────────────────────────────────────
-  //
-  // Interrupt the live Query, prune the JSONL transcript, then resume
-  // with the smaller file. The session continues with less context.
-
-  async function recycleSession(
-    sessionKey: string,
-    opts?: { force?: boolean; metricsMethod?: 'recycle' | 'auto-recycle' }
-  ): Promise<{
-    preTokens: number
-    postTokens: number
-    reclaimedTokens: number
-    reclaimedBytes: number
-    method: 'cozempic' | 'native'
-  } | null> {
-    const state = internal.sessions.get(sessionKey)
-    if (!state) return null
-    if (!state.sessionFile) return null
-    if (recycleDone.has(sessionKey)) return null
-    const run = recycleNow(state, sessionKey, opts)
-    const done = run.then(
-      () => {},
-      () => {}
-    )
-    recycleDone.set(sessionKey, done)
-    void done.then(() => {
-      if (recycleDone.get(sessionKey) === done) recycleDone.delete(sessionKey)
+    deps.metrics.recordContextSnapshot({
+      ts: Date.now(),
+      sessionKey: state.sessionKey,
+      backendKind: 'claude-code',
+      model: state.model ?? 'unknown',
+      totalTokens: filled,
+      contextWindow: maxTokens,
+      fillPercent: (filled / maxTokens) * 100
     })
-    return run
-  }
-
-  async function recycleNow(
-    state: ClaudeSessionState,
-    sessionKey: string,
-    opts?: { force?: boolean; metricsMethod?: 'recycle' | 'auto-recycle' }
-  ): Promise<{
-    preTokens: number
-    postTokens: number
-    reclaimedTokens: number
-    reclaimedBytes: number
-    method: 'cozempic' | 'native'
-  } | null> {
-    if (!state.sessionFile) return null
-    // An automatic recycle is silent: the session is idle already, and the
-    // chat layer treats a new idle as the end of the message now being sent.
-    const announce = opts?.metricsMethod !== 'auto-recycle'
-
-    // The SDK binary may still flush the JSONL after handleResult fires
-    // setIdle. Retry briefly before bailing — the file usually appears
-    // within a few hundred milliseconds of the idle signal.
-    if (!fs.existsSync(state.sessionFile)) {
-      let found = false
-      for (let attempt = 0; attempt < 5; attempt++) {
-        await new Promise((r) => setTimeout(r, 500))
-        if (fs.existsSync(state.sessionFile!)) {
-          found = true
-          break
-        }
-      }
-      if (!found) return null
-    }
-
-    const recycleCfg = getConfig().contextManagement?.recycle
-    if (recycleCfg?.enabled === false) return null
-
-    // Rate-limit: skip if recycled recently (bypass with force flag
-    // for scheduled cleanup sweeps that must prune regardless).
-    if (!opts?.force) {
-      const minInterval = recycleCfg?.minIntervalMs ?? 300_000
-      if (state.lastRecycleAt && Date.now() - state.lastRecycleAt < minInterval) return null
-    }
-
-    // Skip when subagents run (interrupting the parent strands them).
-    if (recycleCfg?.skipDuringSubagents !== false && state.liveSubagents.size > 0) return null
-    // Only a recycle someone asked for may cut a turn short. The automatic
-    // one and the scheduled size sweep (force) wait for an idle session.
-    const busy = state.agentStatus !== 'idle' || (state.backgroundTaskCount ?? 0) > 0
-    if ((!announce || opts?.force) && busy) return null
-
-    // 1. Measure pre-recycle size.
-    //    Use the LAST turn's usage (not cumulative sum) — that represents the
-    //    actual context fill the model saw on its most recent response.
-    const preBytes = fs.statSync(state.sessionFile).size
-    const preUsage = latestUsageFromFile(state.sessionFile)
-    const preTokens = preUsage.inputTokens + preUsage.cacheRead + preUsage.cacheWrite
-
-    // 2. Interrupt the live query if one exists (graceful — session stays
-    //    resumable). Idle sessions (no liveQuery) skip straight to pruning.
-    if (state.liveQuery) {
-      if (announce) emitter.emit('chat.status', { sessionKey, status: 'idle' })
-      try {
-        // An idle session has no turn to interrupt: interrupt() leaves its
-        // iterator open until the timeout below. Ending the input closes it.
-        if (state.agentStatus === 'idle' && state.endInput) state.endInput()
-        else await state.liveQuery.interrupt()
-      } catch {
-        // Fall through — hard abort as fallback.
-        try {
-          state.abortController?.abort()
-        } catch {
-          /* ignore */
-        }
-      }
-
-      // 3. Wait for the iterator to complete (the for-await-of loop in
-      //    startSessionLoop exits cleanly after interrupt). Cap at 10s so
-      //    a stuck iterator never blocks the cleanup endpoint indefinitely.
-      if (state.iteratorDone) {
-        try {
-          await Promise.race([
-            state.iteratorDone,
-            new Promise((_, reject) => setTimeout(() => reject(new Error('iterator-timeout')), 10_000))
-          ])
-        } catch {
-          // Timed out or errored — force-abort and move on.
-          try {
-            state.abortController?.abort()
-          } catch {
-            /* ignore */
-          }
-        }
-      }
-
-      // 4. Reset pump bindings so startSessionLoop can re-create them.
-      state.pushUserMessage = undefined
-      state.endInput = undefined
-      state.abortController = undefined
-      state.liveQuery = undefined
-    }
-
-    // 4b. Archive the full JSONL BEFORE any pruning modifies it.
-    //     The archive preserves the complete, unmodified conversation
-    //     history as a write-once snapshot. Pruning only affects the
-    //     working JSONL that the SDK reads for context.
-    archiveJsonlBeforeRecycle(dataDir, state.backendSessionId, state.sessionFile)
-
-    // 5. Prune the JSONL. First keep only the newest copy of each injected
-    //    instructions file (CLAUDE.md) and stub old images and bulky tool
-    //    inputs (which cozempic leaves), then cozempic, falling back to native.
-    let supersededChars = 0
-    let bulkChars = 0
-    let stubbedImages = 0
-    try {
-      supersededChars = stubSupersededInstructions(state.sessionFile)
-    } catch (e) {
-      console.warn('[context-recycle] instructions stub failed:', e)
-    }
-    try {
-      const bulk = stubAgedBulk(state.sessionFile)
-      bulkChars = bulk.chars
-      stubbedImages = bulk.images
-    } catch (e) {
-      console.warn('[context-recycle] aged bulk stub failed:', e)
-    }
-    const stubbedChars = supersededChars + bulkChars
-    let method: 'cozempic' | 'native' = 'native'
-    const rx = recycleCfg?.prescription ?? 'standard'
-
-    try {
-      const { execFileSync } = await import('node:child_process')
-      const cozStdout = execFileSync('cozempic', ['treat', state.backendSessionId, '-rx', rx, '--execute'], {
-        timeout: 30_000,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        encoding: 'utf-8'
-      })
-      method = 'cozempic'
-
-      // Record context strategy metrics from cozempic output
-      if (deps.metrics && cozStdout) {
-        const parsed = parseCozempicOutput(cozStdout)
-        if (parsed) {
-          deps.metrics.recordContextStrategy({
-            ts: Date.now(),
-            sessionKey,
-            backendKind: 'claude-code',
-            model: state.model ?? 'unknown',
-            ...parsed
-          })
-        }
-      }
-    } catch {
-      // Cozempic unavailable or failed — native fallback: truncate old
-      // tool_result blocks in the JSONL directly.
-      try {
-        nativePruneJsonl(state.sessionFile)
-      } catch (e) {
-        console.warn('[context-recycle] native prune failed:', e)
-      }
-    }
-
-    // 5b. Compact-boundary trim — runs after cozempic/native prune.
-    //     Removes all pre-compaction content from the JSONL, keeping only
-    //     the last compact_boundary + its anchor entry + post-boundary content.
-    //     This prevents unbounded JSONL growth when cozempic has already
-    //     stripped all tool_result blocks (reclaimed ≤ 0 byte case).
-    //     The compacted summary (first message after the boundary) already
-    //     contains the full conversation context, so no agent memory is lost.
-    try {
-      const trimmedBytes = trimJsonlToLastCompaction(state.sessionFile)
-      if (trimmedBytes > 1_024 * 1_024) {
-        // Only log when the trim reclaims a meaningful amount — small files
-        // that cozempic already handled well don't need noise in the logs.
-        console.log(`[context-recycle] compact-boundary trim: ${(trimmedBytes / 1_024 / 1_024).toFixed(1)} MB freed`)
-      }
-    } catch (e) {
-      console.warn('[context-recycle] compact-boundary trim failed:', e)
-    }
-
-    // 6. Estimate the post-recycle prompt from what Sovereign stubbed: text at
-    //    ~4 characters a token; an image at a fixed ~1,600 tokens, an estimate
-    //    of the API's per-image cost (width × height / 750 for a ~1.2-megapixel
-    //    screenshot), not its base64 length. Cozempic's own Before/After is a
-    //    characters-per-token guess: it claimed a 52 % cut where the API
-    //    measured 0.3 %, and set a floor far below the real prompt (so recycles
-    //    repeated, freeing nothing). Its real effect counts once the next call
-    //    measures the fill: the gate lowers the floor to it. Without cozempic,
-    //    fall back to bytes.
-    const postBytes = fs.existsSync(state.sessionFile) ? fs.statSync(state.sessionFile).size : 0
-    const afterStub = Math.max(0, preTokens - Math.round(stubbedChars / 4) - stubbedImages * 1_600)
-    const postTokens =
-      method === 'cozempic' ? afterStub : preBytes > 0 ? Math.round(preTokens * (postBytes / preBytes)) : 0
-
-    // 7. Reset filter dedup state and stamp the recycle time.
-    state.contextFilter?.reset()
-    state.lastRecycleAt = Date.now()
-    state.recycleDue = false
-    state.recycleFloor = postTokens
-    state.recycleCount = (state.recycleCount ?? 0) + 1
-    state.lastUsage = undefined
-
-    // 8. Resume the session — the next sendMessage triggers
-    //    startSessionLoop which sees the existing sessionFile and
-    //    passes `resume: backendSessionId` to the SDK.
-    persistState(state)
-
-    const result = {
-      preTokens,
-      postTokens,
-      reclaimedTokens: preTokens - postTokens,
-      reclaimedBytes: preBytes - postBytes,
-      method
-    }
-
-    // Record compaction metric
-    if (deps.metrics) {
-      deps.metrics.recordCompaction({
-        ts: Date.now(),
-        sessionKey,
-        backendKind: 'claude-code',
-        model: state.model ?? 'unknown',
-        preTokens,
-        postTokens,
-        tokensReclaimed: preTokens - postTokens,
-        method: opts?.metricsMethod ?? 'recycle',
-        isSubagent: !!state.parentSessionKey,
-        ...(state.harness ? { harness: state.harness } : {}),
-        supersededChars,
-        bulkChars,
-        bulkImages: stubbedImages
-      })
-    }
-
-    emitter.emit('session.recycled', {
-      sessionKey,
-      preTokens,
-      postTokens,
-      reclaimedBytes: result.reclaimedBytes,
-      method: opts?.metricsMethod ?? 'recycle'
-    })
-    if (announce) emitter.emit('chat.status', { sessionKey, status: 'idle' })
-    if (!announce) {
-      console.log(
-        `[context-recycle] auto-recycle complete: ${result.reclaimedBytes} bytes reclaimed (${result.method})`
-      )
-    }
-    return result
-  }
-
-  /**
-   * Native JSONL pruner — strips large tool_result content blocks from old
-   * entries. Operates line-by-line; replaces tool_result text content over
-   * 1KB with a short stub. Used as a fallback when cozempic isn't available.
-   */
-  function nativePruneJsonl(filePath: string): void {
-    const raw = fs.readFileSync(filePath, 'utf-8')
-    const lines = raw.split('\n')
-    const totalLines = lines.length
-    // Keep the last 30% of entries untouched (recent context).
-    const pruneUpTo = Math.floor(totalLines * 0.7)
-    let changed = false
-
-    for (let i = 0; i < pruneUpTo; i++) {
-      const line = lines[i]
-      if (!line.trim()) continue
-      try {
-        const entry = JSON.parse(line)
-        if (pruneEntryToolResults(entry)) {
-          lines[i] = JSON.stringify(entry)
-          changed = true
-        }
-      } catch {
-        // Not valid JSON — skip.
-      }
-    }
-
-    if (changed) {
-      fs.writeFileSync(filePath, lines.join('\n'), 'utf-8')
-    }
-  }
-
-  /** Mutates a JSONL entry: replaces large tool_result text with stubs.
-   *  Returns true if any replacement happened. */
-  function pruneEntryToolResults(entry: Record<string, unknown>): boolean {
-    let changed = false
-    const content = entry.content
-    if (!Array.isArray(content)) return false
-    for (let i = 0; i < content.length; i++) {
-      const block = content[i]
-      if (typeof block !== 'object' || block === null) continue
-      const b = block as Record<string, unknown>
-      if (b.type !== 'tool_result') continue
-      const inner = b.content
-      if (typeof inner === 'string' && inner.length > 1024) {
-        b.content = `[pruned — ${inner.length} chars removed by context recycle]`
-        changed = true
-      } else if (Array.isArray(inner)) {
-        for (let j = 0; j < inner.length; j++) {
-          const tb = inner[j]
-          if (typeof tb === 'object' && tb !== null && (tb as Record<string, unknown>).type === 'text') {
-            const text = (tb as Record<string, string>).text
-            if (typeof text === 'string' && text.length > 1024) {
-              ;(tb as Record<string, string>).text = `[pruned — ${text.length} chars removed by context recycle]`
-              changed = true
-            }
-          }
-        }
-      }
-    }
-    return changed
   }
 
   /**
@@ -2935,7 +2419,6 @@ export function createClaudeCodeBackend(
     setSessionContextWindow,
     listAvailableEfforts,
     getContextBudget,
-    recycleSession,
     spawnSubagent,
     stopSubagent,
     getSessionFilePath,

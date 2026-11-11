@@ -28,7 +28,6 @@ interface ThreadInfo {
   agentStatus: string
   sessionKey: string | null
   backendKind: string | null
-  lastRecycleAt: number | null
 }
 
 interface CronJob {

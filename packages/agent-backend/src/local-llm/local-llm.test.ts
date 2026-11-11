@@ -636,7 +636,7 @@ describe('local-llm backend: persistence across restarts', () => {
   })
 })
 
-describe('local-llm backend: context budget + recycle', () => {
+describe('local-llm backend: context budget', () => {
   it('getContextBudget reports system prompt and tool schema sizes', async () => {
     const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
     const key = await backend.createSession('t')
@@ -676,41 +676,6 @@ describe('local-llm backend: context budget + recycle', () => {
   it('getContextBudget returns null for an unknown session', async () => {
     const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
     expect(await backend.getContextBudget('nope')).toBeNull()
-  })
-
-  it('recycleSession truncates a large tool result once it falls outside the recent-keep window', async () => {
-    const bigFile = path.join(tmpDir, 'big.txt')
-    fs.writeFileSync(bigFile, 'A'.repeat(5000))
-
-    const responses: CompletionResponse[] = [
-      toolCallResponse('Read', { file_path: bigFile }),
-      textResponse('read the big file')
-    ]
-    // Pad with plain rounds (2 messages each) so the big tool-result message
-    // (currently near the front of the transcript) ends up outside the last
-    // RECYCLE_KEEP_RECENT_MESSAGES (20) once enough turns accumulate.
-    for (let i = 0; i < 12; i++) responses.push(textResponse(`filler ${i}`))
-
-    const { client } = makeFakeClient(...responses)
-    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: client })
-    const key = await backend.createSession('t', { cwd: tmpDir })
-
-    let idle = waitForIdle(backend)
-    await backend.sendMessage(key, 'read the big file') // user, assistant(tool_call), tool(result), assistant(final)
-    await idle
-    for (let i = 0; i < 12; i++) {
-      idle = waitForIdle(backend)
-      await backend.sendMessage(key, `filler question ${i}`) // user, assistant
-      await idle
-    }
-
-    const result = await backend.recycleSession?.(key, { force: true })
-    expect(result).not.toBeNull()
-    expect(result?.reclaimedBytes ?? 0).toBeGreaterThan(0)
-    expect(result?.postTokens ?? Infinity).toBeLessThan(result?.preTokens ?? 0)
-
-    const turns = await backend.getFullHistory(key)
-    expect(JSON.stringify(turns)).toContain('pruned')
   })
 })
 

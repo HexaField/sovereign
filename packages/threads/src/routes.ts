@@ -1,6 +1,5 @@
 // Threads — REST API endpoints
 
-import fs from 'node:fs'
 import { Router } from 'express'
 import type { ThreadManager } from './types.js'
 import type { ForwardHandler } from './forward.js'
@@ -111,12 +110,8 @@ export function createThreadRoutes(
     backend?: RoutingBackend | AgentBackend
     cronService?: CronService
     askUserQuestionStore?: AskUserQuestionRouteStore
-    /** Context management config getter — three-layer enabled flags + cleanup thresholds. */
-    getContextManagementConfig?: () => {
-      filter?: { enabled?: boolean }
-      recycle?: { enabled?: boolean }
-      cleanup?: { enabled?: boolean; maxSessionSizeMB?: number; schedule?: string }
-    }
+    /** Context management config getter: the Layer 1 filter's enabled flag. */
+    getContextManagementConfig?: () => { filter?: { enabled?: boolean } }
     /** Harness profiles + endpoints (`agentBackend.harnesses` / `agentBackend.endpoints`), read live. */
     harnesses?: HarnessRoutesConfig
   }
@@ -803,7 +798,6 @@ export function createThreadRoutes(
         thinkingLevel: meta?.thinkingLevel ?? null,
         reasoningEffort: meta?.reasoningEffort ?? null,
         agentStatus: thread.agentStatus ?? 'idle',
-        lastRecycleAt: meta?.lastRecycleAt ?? null,
         backendKind: meta?.backendKind ?? null,
         sessionKey
       })
@@ -824,19 +818,15 @@ export function createThreadRoutes(
     }
   })
 
-  // ── Context Management health — Layers 1/2/3 ─────────────────────────
-  // Sovereign's built-in context management (real-time filter, session
-  // recycle, scheduled cleanup) replaced the Cozempic guard daemon. This
-  // reports the three layers' live status for the Service Health dropdown.
+  // ── Context Management health — the Layer 1 filter ─────────────────
+  // Sovereign's real-time tool-output filter replaced the Cozempic guard
+  // daemon. This reports its live status for the Service Health dropdown.
   router.get('/api/threads/:key/context-health', async (_req, res) => {
     const threadKey = _req.params.key
     const thread = threadManager.get(threadKey)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
 
-    const cmCfg = opts?.getContextManagementConfig?.()
-    const layer1Enabled = cmCfg?.filter?.enabled !== false
-    const layer2Enabled = cmCfg?.recycle?.enabled !== false
-    const layer3Enabled = cmCfg?.cleanup?.enabled !== false
+    const layer1Enabled = opts?.getContextManagementConfig?.()?.filter?.enabled !== false
 
     let filterStats: {
       trimCount: number
@@ -844,64 +834,26 @@ export function createThreadRoutes(
       dedupCount: number
       dedupBytesReclaimed: number
     } | null = null
-    let recycleCount = 0
-    let lastRecycleAt: number | null = null
 
     try {
       const sessionKey = opts?.chatModule?.getSessionKeyForThread(threadKey) ?? deriveSessionKey(threadKey)
-      const backend = backendForSession(sessionKey)
-      if (backend) {
-        const [meta, status] = await Promise.all([
-          backend.getSessionMeta(sessionKey),
-          backend.getContextManagementStatus?.(sessionKey) ?? Promise.resolve(null)
-        ])
-        lastRecycleAt = meta?.lastRecycleAt ?? null
-        if (status) {
-          recycleCount = status.recycleCount
-          if (status.filter) filterStats = status.filter
-        }
-      }
+      const status = await backendForSession(sessionKey)?.getContextManagementStatus?.(sessionKey)
+      if (status?.filter) filterStats = status.filter
     } catch {
       // Fall through — the response below still carries the config-derived
-      // enabled flags even when the live session lookup fails.
+      // enabled flag even when the live session lookup fails.
     }
 
     res.json({
-      healthy: layer1Enabled && layer2Enabled && layer3Enabled,
+      healthy: layer1Enabled,
       layer1: {
         enabled: layer1Enabled,
         trimCount: filterStats?.trimCount ?? 0,
         trimBytesReclaimed: filterStats?.trimBytesReclaimed ?? 0,
         dedupCount: filterStats?.dedupCount ?? 0,
         dedupBytesReclaimed: filterStats?.dedupBytesReclaimed ?? 0
-      },
-      layer2: { enabled: layer2Enabled, lastRecycleAt, recycleCount },
-      layer3: { enabled: layer3Enabled }
-    })
-  })
-
-  // ── Session Recycle — Layer 2 context management ────────────────────
-  // Interrupt the live query, prune the JSONL, resume with reduced context.
-  router.post('/api/threads/:key/recycle', async (req, res) => {
-    const threadKey = req.params.key
-    const thread = threadManager.get(threadKey)
-    if (!thread) return res.status(404).json({ error: 'Thread not found' })
-
-    const sessionKey = opts?.chatModule?.getSessionKeyForThread(threadKey) ?? deriveSessionKey(threadKey)
-    const backend = backendForSession(sessionKey)
-    if (!backend?.recycleSession) {
-      return res.status(400).json({ error: 'Backend does not support session recycle' })
-    }
-
-    try {
-      const result = await backend.recycleSession(sessionKey)
-      if (!result) {
-        return res.json({ ok: false, reason: 'no-live-session', message: 'No active session available for recycle' })
       }
-      res.json({ ok: true, ...result })
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message ?? 'recycle failed' })
-    }
+    })
   })
 
   // ── MCP Status — per-thread MCP server health ──────────────────────
@@ -928,8 +880,7 @@ export function createThreadRoutes(
   })
 
   // ── MCP Reconnect — re-establish MCP for a thread's session ────────
-  // User-triggered reconnect: recycles the session or reconnects MCP
-  // bridges depending on the backend type. Must never fire automatically.
+  // User-triggered reconnect of the session's MCP servers. Must never fire automatically.
   router.post('/api/threads/:key/mcp-reconnect', async (req, res) => {
     const threadKey = req.params.key
     const thread = threadManager.get(threadKey)
@@ -1265,79 +1216,6 @@ export function createThreadRoutes(
     } catch (err: any) {
       res.status(500).json({ error: err.message })
     }
-  })
-
-  // ── Session Cleanup — Layer 3 context management ────────────────────
-  // Prune oversized session JONLs via cozempic or native pruning.
-  router.post('/api/sessions/cleanup', async (_req, res) => {
-    const backend = defaultBackend()
-    if (!backend) {
-      return res.status(500).json({ error: 'No backend available' })
-    }
-
-    const sessions = await backend.listSessions()
-    const results: Array<{
-      key: string
-      sizeBytes: number
-      pruned: boolean
-      method?: string
-      reclaimedBytes?: number
-      error?: string
-    }> = []
-
-    for (const session of sessions) {
-      const filePath = backend.getSessionFilePath?.(session.key)
-      if (!filePath) continue
-      let stat: { size: number }
-      try {
-        stat = fs.statSync(filePath)
-      } catch {
-        continue
-      }
-
-      // Prune sessions above the configured threshold (default 50MB).
-      const cleanupCfg = opts?.getContextManagementConfig?.()?.cleanup
-      const thresholdBytes = (cleanupCfg?.maxSessionSizeMB ?? 50) * 1024 * 1024
-      if (stat.size < thresholdBytes) continue
-
-      try {
-        if (backend.recycleSession) {
-          const result = await backend.recycleSession(session.key, { force: true })
-          if (result) {
-            results.push({
-              key: session.key,
-              sizeBytes: stat.size,
-              pruned: result.reclaimedBytes > 0,
-              method: result.method,
-              reclaimedBytes: result.reclaimedBytes
-            })
-          } else {
-            // recycleSession returned null — session disabled recycling,
-            // hit rate limit, or had no file. Report as skipped.
-            results.push({
-              key: session.key,
-              sizeBytes: stat.size,
-              pruned: false,
-              error: 'session skipped recycle (rate-limited or disabled)'
-            })
-          }
-        }
-      } catch (err: any) {
-        results.push({
-          key: session.key,
-          sizeBytes: stat.size,
-          pruned: false,
-          error: err?.message
-        })
-      }
-    }
-
-    res.json({
-      ok: true,
-      sessionsScanned: sessions.length,
-      sessionsPruned: results.filter((r) => r.pruned).length,
-      results
-    })
   })
 
   // Session tree — flat list of threads at top level (no special "main"

@@ -152,50 +152,6 @@ export interface BootstrapResult {
 
 const authMiddleware = (_req: any, _res: any, next: any) => next()
 
-// ── Layer 3 orphan-sweep helpers ─────────────────────────────────────────
-// Pure helpers for the context-cleanup cron below. Kept outside
-// `bootstrapServer` because they take no closure state — easier to reason
-// about and to unit test in isolation.
-
-/**
- * Reconstruct the shared `.claude/projects` root from a known session file
- * path. Session files nest at varying depth — top-level sessions sit one
- * level under the root, subagents nest three levels deep — so we anchor on
- * the literal `projects` path segment that every backend inserts (see
- * `sessionJsonlPath` in `@sovereign/agent-backend`) rather than assume a
- * fixed number of parent hops. Returns null when no candidate path contains
- * that segment (e.g. no tracked sessions yet).
- */
-function deriveProjectsDir(knownSessionFilePaths: string[]): string | null {
-  for (const filePath of knownSessionFilePaths) {
-    const segments = filePath.split(path.sep)
-    const idx = segments.lastIndexOf('projects')
-    if (idx !== -1) return segments.slice(0, idx + 1).join(path.sep)
-  }
-  return null
-}
-
-/**
- * Recursively lists every `.jsonl` file under `dir`. Best-effort — a missing
- * or unreadable directory yields an empty list rather than throwing, so one
- * bad path never aborts the wider cleanup sweep.
- */
-function listJsonlFilesRecursive(dir: string): string[] {
-  let entries: fs.Dirent[]
-  try {
-    entries = fs.readdirSync(dir, { recursive: true, withFileTypes: true })
-  } catch {
-    return []
-  }
-  const out: string[] = []
-  for (const entry of entries) {
-    if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-      out.push(path.join(entry.parentPath, entry.name))
-    }
-  }
-  return out
-}
-
 export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const { app, server, wss, bus, configDir, dataDir, configStore } = input
   const wsHandler = createWsHandler(bus)
@@ -1526,93 +1482,12 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     })
   )
 
-  // ── Layer 3: scheduled cleanup cron ──────────────────────────────────
-  // Register a system job that sweeps oversized session JSONLs on the
-  // configured schedule (default: daily at 04:00 UTC). Enabled by default
-  // even without explicit config — matches Layers 1/2 default-on behaviour.
-  const CLEANUP_JOB_KIND = 'system-context-cleanup'
-  const cleanupCfg = cfg.contextManagement?.cleanup
-  const cleanupSchedule = cleanupCfg?.schedule ?? '0 4 * * *'
-  if (cleanupCfg?.enabled !== false && scheduler) {
-    // Remove stale instances from prior boots (hot-reload safe).
+  // The scheduled context-cleanup sweep is retired. Earlier boots registered
+  // its job in the scheduler's store; take it out so it never fires unhandled.
+  if (scheduler) {
     for (const j of scheduler.list()) {
-      if ((j.payload?.kind as string) === CLEANUP_JOB_KIND) scheduler.remove(j.id)
+      if ((j.payload?.kind as string) === 'system-context-cleanup') scheduler.remove(j.id)
     }
-    scheduler.add({
-      name: 'context-cleanup-sweep',
-      schedule: { kind: 'cron', expr: cleanupSchedule, tz: 'UTC' },
-      payload: { kind: CLEANUP_JOB_KIND },
-      enabled: true,
-      tags: ['system']
-    })
-    bus.on('scheduler.job.due', async (event) => {
-      const payload = event.payload as { job?: { id: string; payload?: Record<string, unknown> }; runId?: string }
-      const job = payload.job
-      if (!job || (job.payload?.kind as string) !== CLEANUP_JOB_KIND) return
-      const cmCfg = configStore.get<SovereignConfig['contextManagement']>('contextManagement')
-      const thresholdBytes = (cmCfg?.cleanup?.maxSessionSizeMB ?? 50) * 1024 * 1024
-      const be = routingBackend.default()
-      if (!be?.recycleSession || !be?.listSessions) return
-      const sessions = await be.listSessions()
-      let pruned = 0
-      const trackedFiles = new Set<string>()
-      for (const session of sessions) {
-        const filePath = be.getSessionFilePath?.(session.key)
-        if (!filePath) continue
-        trackedFiles.add(filePath)
-        try {
-          const stat = fs.statSync(filePath)
-          if (stat.size < thresholdBytes) continue
-          const result = await be.recycleSession(session.key, { force: true })
-          if (result && result.reclaimedBytes > 0) pruned++
-        } catch {
-          /* skip — session may have ended mid-sweep */
-        }
-      }
-
-      // ── Orphan sweep ────────────────────────────────────────────────
-      // `listSessions()` above only returns sessions Sovereign currently
-      // tracks in memory against a live thread. A crashed or stale session
-      // leaves its JSONL transcript on disk with nothing tracking it, so it
-      // never reaches the loop above. Scan the raw session directory and
-      // flag oversized files that don't belong to any tracked session.
-      //
-      // We only LOG here — pruning needs a live session context
-      // (`recycleSession` interrupts a running query and resumes it).
-      // Editing an untracked transcript blind risks corrupting a session
-      // that later resumes. `cozempic doctor` or a manual pass handles the
-      // actual reclaim.
-      let orphanCount = 0
-      // Derive from tracked session file paths only — no HOME fallback.
-      // Non-production contexts must never scan production ~/.claude/projects.
-      const projectsDir = deriveProjectsDir([...trackedFiles])
-      if (projectsDir && fs.existsSync(projectsDir)) {
-        for (const jsonlPath of listJsonlFilesRecursive(projectsDir)) {
-          if (trackedFiles.has(jsonlPath)) continue
-          try {
-            const stat = fs.statSync(jsonlPath)
-            if (stat.size < thresholdBytes) continue
-          } catch {
-            continue // file may have been removed mid-sweep
-          }
-          orphanCount++
-          console.warn(`[context-cleanup] orphaned session file over threshold (untracked, not pruned): ${jsonlPath}`)
-        }
-      }
-
-      bus.emit({
-        type: 'scheduler.job.completed',
-        timestamp: new Date().toISOString(),
-        source: 'context-cleanup',
-        payload: {
-          runId: payload.runId,
-          jobId: job.id,
-          jobName: 'context-cleanup-sweep',
-          summary: `pruned ${pruned} session(s)`,
-          orphanedOversized: orphanCount
-        }
-      })
-    })
   }
   // Forward AskUserQuestion lifecycle events from the bus to the chat WS
   // channel so every connected client learns of new pending questions +

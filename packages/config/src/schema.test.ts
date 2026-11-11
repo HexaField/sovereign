@@ -29,6 +29,32 @@ describe('Config Schema', () => {
       expect(invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm } })).toEqual([])
     })
 
+    it('accepts the retired contextManagement.recycle and .cleanup a config may still set', () => {
+      // The live config's shape when the session recycle and the cleanup sweep were removed.
+      const live = { contextManagement: { recycle: { enabled: false }, cleanup: { enabled: false } } }
+      expect(invalidConfigPaths(live)).toEqual([])
+      expect(
+        validate({ ...defaults, contextManagement: { ...defaults.contextManagement, ...live.contextManagement } }).valid
+      ).toBe(true)
+      // Every retired key, as a config written from the old defaults holds them.
+      const recycle = {
+        enabled: true,
+        thresholdPercent: 55,
+        minIntervalMs: 300_000,
+        prescription: 'standard',
+        skipDuringSubagents: true,
+        regrowPercent: 10,
+        coldThresholdPercent: 20
+      }
+      const cleanup = { enabled: true, maxSessionSizeMB: 50, schedule: '0 4 * * *' }
+      expect(invalidConfigPaths({ contextManagement: { recycle, cleanup } })).toEqual([])
+      // The defaults no longer hold them, and the filter is all that is left.
+      expect(Object.keys(defaults.contextManagement)).toEqual(['filter'])
+      expect(invalidConfigPaths({ contextManagement: { recycle: { unknown: 1 } } })).toContain(
+        '/contextManagement/recycle/unknown'
+      )
+    })
+
     it('accepts the retired forge.rethink.threads a config may still set, and the rethink harness', () => {
       const rethink = { ...defaults.forge.rethink, threads: { acme: 'acme main' } }
       expect(defaults.forge.rethink.harness).toBe('devin')

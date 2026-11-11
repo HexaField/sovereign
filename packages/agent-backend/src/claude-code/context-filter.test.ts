@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { createContextFilter, CONTEXT_FILTER_DEFAULTS } from './context-filter.js'
+import { defaults } from '@sovereign/config'
+import { createContextFilter } from './context-filter.js'
 
-const { trimThresholdBytes, trimMaxLines, dedupMinBytes } = CONTEXT_FILTER_DEFAULTS
+const FILTER_DEFAULTS = defaults.contextManagement.filter
+const { trimThresholdBytes, trimMaxLines, dedupMinBytes } = FILTER_DEFAULTS
 
 /**
  * A single unbroken line of `bytes` bytes. Long enough to trip the dedup
@@ -19,8 +21,8 @@ function bigBlob(bytes: number): string {
  * trim line-count threshold, so trimLargeOutput's head+tail rewrite fires.
  * Each line is uniquely identifiable via its index for head/tail assertions.
  *
- * With `trimMaxLines=40` (default), pass `count >= 41` to trigger trimming.
- * Typical usage: `manyLines(trimMaxLines * 2)` → 80 lines, always trimmable.
+ * Pass `count > trimMaxLines` to trigger trimming.
+ * Typical usage: `manyLines(trimMaxLines * 2)`, always trimmable.
  */
 function manyLines(count: number): string {
   const padWidth = Math.ceil(trimThresholdBytes / count) + 16
@@ -82,7 +84,7 @@ describe('ContextFilter', () => {
 
     it('leaves a 30-line output under trimMaxLines unchanged', () => {
       const filter = createContextFilter()
-      // 30 lines < trimMaxLines(40), so even if byte threshold exceeded,
+      // 30 lines < trimMaxLines, so even if byte threshold exceeded,
       // the line count guard prevents trimming.
       const text = manyLines(30)
       expect(filter.filterToolOutput('Bash', text)).toBeNull()
@@ -111,19 +113,7 @@ describe('ContextFilter', () => {
       expect(filter.filterToolOutput('Grep', block)).toBeNull() // first sight
       const second = filter.filterToolOutput('Grep', block)
 
-      expect(second).toBe(`[duplicate content — first seen at turn 0, ${block.length} chars omitted]`)
-    })
-
-    it('stamps the stub with the turn active when the block was first seen, not the current turn', () => {
-      const filter = createContextFilter()
-      const block = bigBlob(dedupMinBytes + 500)
-
-      filter.filterToolOutput('Grep', block) // first sight at turn 0
-      filter.advanceTurn() // turn -> 1
-      filter.advanceTurn() // turn -> 2
-
-      const second = filter.filterToolOutput('Grep', block)
-      expect(second).toBe(`[duplicate content — first seen at turn 0, ${block.length} chars omitted]`)
+      expect(second).toBe(`[duplicate content — seen earlier in this session, ${block.length} chars omitted]`)
     })
 
     it('leaves blocks below dedupMinBytes unstubbed even when duplicated', () => {
@@ -201,9 +191,11 @@ describe('ContextFilter', () => {
         const lines = result.stdout.split('\n')
         expect(lines[0]).toBe(stdout.split('\n')[0])
         expect(lines[lines.length - 1]).toMatch(
-          /^\[context filter: output cut after line \d+ of 80\. Print a narrower range for more\.\]$/
+          new RegExp(
+            `^\\[context filter: output cut after line \\d+ of ${trimMaxLines * 2}\\. Print a narrower range for more\\.\\]$`
+          )
         )
-        expect(result.stdout).not.toContain('line 79 ')
+        expect(result.stdout).not.toContain(`line ${trimMaxLines * 2 - 1} `)
       }
     })
 
@@ -215,9 +207,7 @@ describe('ContextFilter', () => {
           stdout: string
         }
         const lines = result.stdout.split('\n')
-        expect(Buffer.byteLength(lines.slice(0, -1).join('\n'))).toBeLessThanOrEqual(
-          CONTEXT_FILTER_DEFAULTS.searchTrimBytes
-        )
+        expect(Buffer.byteLength(lines.slice(0, -1).join('\n'))).toBeLessThanOrEqual(FILTER_DEFAULTS.searchTrimBytes)
         expect(lines[lines.length - 1]).toBe(
           `[context filter: ${201 - lines.length} more lines of matches left out. Narrow the pattern or the path.]`
         )
@@ -231,7 +221,7 @@ describe('ContextFilter', () => {
         stdout: string
       }
       expect(result.stdout).toContain('lines trimmed by context filter')
-      expect(result.stdout).toContain('line 79 ')
+      expect(result.stdout).toContain(`line ${trimMaxLines * 2 - 1} `)
     })
 
     it('preserves other fields on the output object', () => {
@@ -260,7 +250,9 @@ describe('ContextFilter', () => {
       expect(result).not.toBeNull()
       expect(result!.type).toBe('text')
       expect(result!.file.content).toMatch(
-        /\[context filter: showed lines 1-\d+ of 80\. Read with offset=\d+ for more\.\]$/
+        new RegExp(
+          `\\[context filter: showed lines 1-\\d+ of ${trimMaxLines * 2}\\. Read with offset=\\d+ for more\\.\\]$`
+        )
       )
       expect(result!.file.otherProp).toBe('kept')
     })
@@ -294,7 +286,7 @@ describe('ContextFilter', () => {
         /\n\[context filter: \d+ more lines of matches left out\. Narrow the pattern or the path\.\]$/
       )
       expect(Buffer.byteLength(result!.content.split('\n').slice(0, -1).join('\n'))).toBeLessThanOrEqual(
-        CONTEXT_FILTER_DEFAULTS.searchTrimBytes
+        FILTER_DEFAULTS.searchTrimBytes
       )
       expect(result!.filenames).toEqual(['a.ts', 'b.ts'])
     })
@@ -453,56 +445,35 @@ describe('ContextFilter', () => {
       const filter = createContextFilter()
       const block = bigBlob(dedupMinBytes + 500)
 
-      expect(filter.filterToolOutput('Grep', block)).toBeNull() // first sight, turn 0
+      expect(filter.filterToolOutput('Grep', block)).toBeNull() // first sight
       expect(filter.filterToolOutput('Grep', block)).toBe(
-        `[duplicate content — first seen at turn 0, ${block.length} chars omitted]`
+        `[duplicate content — seen earlier in this session, ${block.length} chars omitted]`
       )
 
       filter.reset()
 
       expect(filter.filterToolOutput('Grep', block)).toBeNull() // treated as new again
     })
-
-    it('resets the turn counter back to 0, not just the hash table', () => {
-      const filter = createContextFilter()
-      const block = bigBlob(dedupMinBytes + 500)
-
-      filter.advanceTurn()
-      filter.advanceTurn()
-      filter.advanceTurn() // turn is now 3
-
-      filter.reset()
-
-      expect(filter.filterToolOutput('Grep', block)).toBeNull() // first sight post-reset
-      expect(filter.filterToolOutput('Grep', block)).toBe(
-        `[duplicate content — first seen at turn 0, ${block.length} chars omitted]`
-      )
-    })
   })
 
-  describe('updateConfig', () => {
-    it('live-toggles enabled without touching existing dedup state', () => {
+  describe('config', () => {
+    it('takes its defaults from the config defaults', () => {
+      // A block one byte under the configured dedup minimum is never stubbed; one at it is.
       const filter = createContextFilter()
-      const block = bigBlob(dedupMinBytes + 500)
-
-      filter.updateConfig({ enabled: false })
-      expect(filter.filterToolOutput('Grep', block)).toBeNull()
-      expect(filter.filterToolOutput('Grep', block)).toBeNull() // still disabled, never registered
-
-      filter.updateConfig({ enabled: true })
-      // Nothing was hashed while disabled, so this is still "first sight".
-      expect(filter.filterToolOutput('Grep', block)).toBeNull()
-      expect(filter.filterToolOutput('Grep', block)).toBe(
-        `[duplicate content — first seen at turn 0, ${block.length} chars omitted]`
-      )
+      const under = 'u'.repeat(dedupMinBytes - 1)
+      const at = 'a'.repeat(dedupMinBytes)
+      filter.filterToolOutput('Grep', under)
+      expect(filter.filterToolOutput('Grep', under)).toBeNull()
+      filter.filterToolOutput('Grep', at)
+      expect(filter.filterToolOutput('Grep', at)).toContain('[duplicate content')
+      // A plain output of exactly trimMaxLines lines over the byte threshold is kept whole.
+      expect(filter.filterToolOutput('Bash', manyLines(trimMaxLines))).toBeNull()
+      expect(filter.filterToolOutput('Bash', manyLines(trimMaxLines + 1))).toContain('lines trimmed by context filter')
     })
 
-    it('live-adjusts trimThresholdBytes', () => {
-      const filter = createContextFilter()
-      const text = manyLines(trimMaxLines * 2) // exceeds the default threshold
-
-      filter.updateConfig({ trimThresholdBytes: Number.MAX_SAFE_INTEGER })
-      expect(filter.filterToolOutput('Bash', text)).toBeNull()
+    it('a config override replaces the default', () => {
+      const filter = createContextFilter({ trimThresholdBytes: Number.MAX_SAFE_INTEGER })
+      expect(filter.filterToolOutput('Bash', manyLines(trimMaxLines * 2))).toBeNull()
     })
   })
 
@@ -522,8 +493,7 @@ describe('ContextFilter', () => {
         dedupCount: 0,
         dedupBytesReclaimed: 0,
         signatureStripCount: 0,
-        seenHashes: 0,
-        turnCounter: 0
+        seenHashes: 0
       })
     })
 
@@ -557,13 +527,6 @@ describe('ContextFilter', () => {
       expect(filter.stats().signatureStripCount).toBe(1)
     })
 
-    it('tracks the turn counter', () => {
-      const filter = createContextFilter()
-      filter.advanceTurn()
-      filter.advanceTurn()
-      expect(filter.stats().turnCounter).toBe(2)
-    })
-
     it('does not clear accumulated telemetry on reset() — only dedup state resets', () => {
       const filter = createContextFilter()
       const block = bigBlob(dedupMinBytes + 500)
@@ -575,7 +538,6 @@ describe('ContextFilter', () => {
       const s = filter.stats()
       expect(s.dedupCount).toBe(1) // telemetry survives reset
       expect(s.seenHashes).toBe(0) // hash table was cleared
-      expect(s.turnCounter).toBe(0)
     })
   })
 

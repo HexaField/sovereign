@@ -5,6 +5,7 @@
 // in real time — no batch processing, no JSONL rewriting.
 
 import { createHash } from 'node:crypto'
+import { defaults } from '@sovereign/config'
 
 export interface ContextFilterConfig {
   enabled: boolean
@@ -18,15 +19,6 @@ export interface ContextFilterConfig {
   dedupMinBytes: number
   /** Strip model signature blocks from tool outputs. */
   stripSignatures: boolean
-}
-
-export const CONTEXT_FILTER_DEFAULTS: ContextFilterConfig = {
-  enabled: true,
-  trimThresholdBytes: 8192,
-  trimMaxLines: 40,
-  searchTrimBytes: 4096,
-  dedupMinBytes: 1024,
-  stripSignatures: true
 }
 
 /** A Bash command whose output is a search (grep, rg, git grep anywhere in it). */
@@ -55,15 +47,16 @@ const SIGNATURE_PATTERNS = [
   /\nCo-Authored-By: Claude[^\n]*$/s
 ]
 
+/** A session's filter. Unset fields take the config defaults (`contextManagement.filter` in
+ *  `@sovereign/config` defaults.ts), the one source of the default values. */
 export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>) {
-  const cfg: ContextFilterConfig = { ...CONTEXT_FILTER_DEFAULTS, ...initialConfig }
-  /** MD5 → first-seen turn index. Blocks seen before get stubbed. */
-  const seenHashes = new Map<string, number>()
-  let turnCounter = 0
+  const cfg: ContextFilterConfig = { ...defaults.contextManagement.filter, ...initialConfig }
+  /** MD5 of every block at or over `dedupMinBytes` seen since the last `reset()`. */
+  const seenHashes = new Set<string>()
 
   // Telemetry counters — accumulate for the lifetime of the session (NOT
-  // cleared by `reset()`, which only clears dedup state on recycle). Exposed
-  // via `stats()` for observability into how much the filter is reclaiming.
+  // cleared by `reset()`, which only clears dedup state after a compaction).
+  // Exposed via `stats()` for observability into how much the filter is reclaiming.
   let trimCount = 0
   let trimBytesReclaimed = 0
   let dedupCount = 0
@@ -144,14 +137,13 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
   function dedup(text: string): string {
     if (Buffer.byteLength(text, 'utf-8') < cfg.dedupMinBytes) return text
     const hash = md5(text)
-    const firstSeen = seenHashes.get(hash)
-    if (firstSeen !== undefined) {
-      const stub = `[duplicate content — first seen at turn ${firstSeen}, ${text.length} chars omitted]`
+    if (seenHashes.has(hash)) {
+      const stub = `[duplicate content — seen earlier in this session, ${text.length} chars omitted]`
       dedupCount++
       dedupBytesReclaimed += text.length - stub.length
       return stub
     }
-    seenHashes.set(hash, turnCounter)
+    seenHashes.add(hash)
     return text
   }
 
@@ -354,23 +346,12 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
     return null
   }
 
-  /** Advance the turn counter. Call once per assistant turn. */
-  function advanceTurn(): void {
-    turnCounter++
-  }
-
-  /** Reset dedup state. Call on session recycle. Telemetry counters are
-   *  intentionally NOT reset here — they accumulate across the session's
-   *  full lifetime so `stats()` reflects total reclaim, not just since the
-   *  last recycle. */
+  /** Forget the blocks seen so far. Call after a compaction: the summary
+   *  replaced the first copies, so a stub would point at nothing. Telemetry
+   *  counters are intentionally NOT reset here — they accumulate across the
+   *  session's full lifetime so `stats()` reflects total reclaim. */
   function reset(): void {
     seenHashes.clear()
-    turnCounter = 0
-  }
-
-  /** Live-update configuration (hot-reload from configStore). */
-  function updateConfig(patch: Partial<ContextFilterConfig>): void {
-    Object.assign(cfg, patch)
   }
 
   /** Snapshot of accumulated filter telemetry, for observability. */
@@ -381,7 +362,6 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
     dedupBytesReclaimed: number
     signatureStripCount: number
     seenHashes: number
-    turnCounter: number
   } {
     return {
       trimCount,
@@ -389,12 +369,11 @@ export function createContextFilter(initialConfig?: Partial<ContextFilterConfig>
       dedupCount,
       dedupBytesReclaimed,
       signatureStripCount,
-      seenHashes: seenHashes.size,
-      turnCounter
+      seenHashes: seenHashes.size
     }
   }
 
-  return { filterToolOutput, advanceTurn, reset, updateConfig, stats }
+  return { filterToolOutput, reset, stats }
 }
 
 export type ContextFilter = ReturnType<typeof createContextFilter>

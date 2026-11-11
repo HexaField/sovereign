@@ -66,9 +66,6 @@ const PROVIDER = 'local-llm'
 const SESSION_STATE_SCHEMA_VERSION = 1
 const HISTORY_LIMIT = 1000
 const DEFAULT_MAX_ITERATIONS = 20
-const RECYCLE_KEEP_RECENT_MESSAGES = 20
-const RECYCLE_TRUNCATE_THRESHOLD_CHARS = 2000
-const RECYCLE_MIN_INTERVAL_MS = 300_000
 /** Rough chars-per-token heuristic — no local tokenizer is bundled, so token
  *  counts reported by this backend (getSessionMeta/getContextBudget) are
  *  estimates, not exact. Good enough for a usage bar. */
@@ -294,7 +291,6 @@ interface LocalLlmSessionState {
   /** True while a turn is actively running for this session. */
   processing: boolean
   abortController?: AbortController
-  lastRecycleAt?: number
   compactionCount?: number
   /** Last server-reported prompt token count from inference — used for
    *  compaction threshold checks instead of the inaccurate char estimate.
@@ -1935,7 +1931,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       parentKey: state.parentSessionKey ?? null,
       backendSessionId: state.backendSessionId,
       backendSessionFile: sessionFilePath(sessionKey),
-      lastRecycleAt: state.lastRecycleAt ?? null,
       backendKind: KIND
     }
   }
@@ -2148,67 +2143,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     }
   }
 
-  /** Layer-2-style context recycle: truncate old tool-result content beyond
-   *  the most recent N messages. No live query to interrupt (local-llm is
-   *  stateless-per-request), so this is just a transcript prune + persist. */
-  async function recycleSession(
-    sessionKey: string,
-    opts?: { force?: boolean }
-  ): Promise<{
-    preTokens: number
-    postTokens: number
-    reclaimedTokens: number
-    reclaimedBytes: number
-    method: 'cozempic' | 'native'
-  } | null> {
-    const state = sessions.get(sessionKey)
-    if (!state) return null
-    if (state.processing && !opts?.force) return null
-    if (!opts?.force && state.lastRecycleAt && Date.now() - state.lastRecycleAt < RECYCLE_MIN_INTERVAL_MS) return null
-
-    const preTokens = estimateSessionTokens(state)
-
-    // Archive the full message array BEFORE truncation modifies it.
-    archiveMessagesBeforeStrategies(deps.dataDir, sessionKey, state.messages)
-
-    const keepFromIndex = Math.max(0, state.messages.length - RECYCLE_KEEP_RECENT_MESSAGES)
-    let changed = false
-    for (let i = 0; i < keepFromIndex; i++) {
-      const m = state.messages[i]
-      if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > RECYCLE_TRUNCATE_THRESHOLD_CHARS) {
-        m.content = `[pruned — ${m.content.length} chars removed by context recycle]`
-        changed = true
-      }
-    }
-
-    const postTokens = estimateSessionTokens(state)
-    state.lastRecycleAt = Date.now()
-    if (changed) persist(state)
-
-    // Record recycle metric
-    if (deps.metrics) {
-      deps.metrics.recordCompaction({
-        ts: Date.now(),
-        sessionKey,
-        backendKind: 'local-llm',
-        model: state.model,
-        preTokens,
-        postTokens,
-        tokensReclaimed: preTokens - postTokens,
-        method: 'recycle',
-        isSubagent: !!state.parentSessionKey
-      })
-    }
-
-    return {
-      preTokens,
-      postTokens,
-      reclaimedTokens: preTokens - postTokens,
-      reclaimedBytes: (preTokens - postTokens) * CHARS_PER_TOKEN_ESTIMATE,
-      method: 'native'
-    }
-  }
-
   function getDeviceInfo(): DeviceInfo {
     const cfg = getConfig()
     // Report the primary (first) endpoint URL. When no endpoints are configured,
@@ -2285,7 +2219,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     listAvailableEfforts,
     setSessionContextWindow,
     getContextBudget,
-    recycleSession,
     getSessionFilePath,
     getActivityMap,
     getDeviceInfo,

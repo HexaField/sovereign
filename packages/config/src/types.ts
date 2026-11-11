@@ -74,7 +74,7 @@ export interface SovereignConfig {
       defaultModel: string
       /**
        * Overrides of model alias → max context window tokens. Drives the
-       * usage display and the recycle threshold. Unlisted models use their
+       * usage display. Unlisted models use their
        * native window (1M from Opus/Sonnet 4.6 on, 200K for Haiku and older).
        * Keys match what the SDK accepts (opus, sonnet, haiku, opusplan, or
        * fully-qualified ids).
@@ -269,8 +269,9 @@ export interface SovereignConfig {
     threadLabel: string
   }
   /**
-   * Context management — three-layer system that keeps agent sessions lean.
-   * See plans/archive/context-management.md for the full design.
+   * Context management — the Layer 1 tool-output filter. The session
+   * recycle (Layer 2) and the scheduled cleanup sweep (Layer 3) are retired.
+   * See plans/archive/context-management.md for the original design.
    */
   contextManagement: {
     /** Layer 1: real-time PostToolUse hook trims/deduplicates tool results. */
@@ -287,29 +288,21 @@ export interface SovereignConfig {
       /** Strip model signature blocks from tool outputs. */
       stripSignatures: boolean
     }
-    /** Layer 2: session recycle — interrupt, prune JSONL, resume. */
-    recycle: {
-      enabled: boolean
-      /** Recycle when context exceeds this % of maxTokens. */
-      thresholdPercent: number
-      /** Minimum ms between recycles. */
-      minIntervalMs: number
-      /** Cozempic prescription tier (gentle | standard | aggressive). */
-      prescription: string
-      /** Skip recycle when subagents run in the session. */
-      skipDuringSubagents: boolean
-      /** After a recycle, wait for the context to grow this % of the window before the next one. */
-      regrowPercent: number
-      /** The threshold after an idle gap past the prompt-cache TTL, when the next call rewrites the whole prompt anyway. */
-      coldThresholdPercent: number
+    /** @deprecated The session recycle is retired; read by nothing. Accepted so a config that still sets it stays valid. */
+    recycle?: {
+      enabled?: boolean
+      thresholdPercent?: number
+      minIntervalMs?: number
+      prescription?: string
+      skipDuringSubagents?: boolean
+      regrowPercent?: number
+      coldThresholdPercent?: number
     }
-    /** Layer 3: between-session JSONL cleanup via cron. */
-    cleanup: {
-      enabled: boolean
-      /** Sessions above this size (MB) get pruned. */
-      maxSessionSizeMB: number
-      /** Cron expression for the cleanup schedule. */
-      schedule: string
+    /** @deprecated The scheduled cleanup sweep is retired; read by nothing. Accepted so a config that still sets it stays valid. */
+    cleanup?: {
+      enabled?: boolean
+      maxSessionSizeMB?: number
+      schedule?: string
     }
   }
   /**

@@ -116,11 +116,6 @@ export function routingAsBackend(routing: RoutingBackend): AgentBackend {
     async getContextBudget(sessionKey): Promise<ContextBudget | null> {
       return await forSession(sessionKey).getContextBudget(sessionKey)
     },
-    async recycleSession(sessionKey, opts) {
-      const b = forSession(sessionKey)
-      if (!b.recycleSession) return null
-      return await b.recycleSession(sessionKey, opts)
-    },
     async getContextManagementStatus(sessionKey) {
       const b = forSession(sessionKey)
       if (!b.getContextManagementStatus) return null

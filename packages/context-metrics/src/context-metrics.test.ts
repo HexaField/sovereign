@@ -195,7 +195,7 @@ describe('buildReview', () => {
 // ── Log metrics ───────────────────────────────────────────────────────
 
 describe('log metrics', () => {
-  it('reads auto-recycles, strategies (with table), tool filter and stubs', () => {
+  it('reads compactions, strategies (with table) and the tool filter, and skips retired recycle lines', () => {
     writeLog([
       `[metrics] auto-recycle session=abcd1234 model=m pre=100000 post=40000 reclaimed=60000 superseded=300 bulk=200 images=1 at=${iso(UNTIL - 3000)}`,
       `[metrics] auto-recycle session=abcd1234 model=m pre=100000 post=99000 reclaimed=1000 superseded=0 bulk=0 images=0 at=${iso(UNTIL - 2000)}`,
@@ -205,10 +205,13 @@ describe('log metrics', () => {
       `[metrics] tool session=old with no timestamp`,
       `[metrics] compaction session=abcd1234 model=m pre=90000 post=30000 reclaimed=60000 at=${iso(UNTIL - 9 * DAY)}`
     ])
-    const r = buildReview(collect(), { days: 1, until: UNTIL })
-    expect(r.recycles).toHaveLength(2)
-    expect(r.recycles[0].reclaimed).toBe(60_000)
-    expect(r.stubs).toEqual({ superseded: 300, bulk: 200, images: 1, runs: 2 })
+    const collected = collect()
+    // The session recycle is gone: its lines in older logs parse to nothing.
+    expect(collected.metrics.map((m) => m.kind)).toEqual(['context-strategy', 'tool', 'subagent-tool', 'compaction'])
+    expect(collected.metrics[3]).toMatchObject({ session: 'abcd1234', pre: 90_000, post: 30_000, reclaimed: 60_000 })
+    const r = buildReview(collected, { days: 1, until: UNTIL })
+    expect(r).not.toHaveProperty('recycles')
+    expect(r).not.toHaveProperty('stubs')
     expect(r.strategies).toHaveLength(1)
     expect(r.strategies[0].savedPct).toBe(47.9)
     expect(r.strategies[0].strategies).toEqual([
@@ -217,8 +220,6 @@ describe('log metrics', () => {
     ])
     expect(r.filter).toEqual({ results: 2, out: 13_000, trimmed: 3000, hit: 1 })
     expect(r.untimedMetrics).toBe(1)
-    // A `recycle`/`compaction` method line is not an auto-recycle — and this one is out of window anyway.
-    expect(r.recycles.every((x) => x.reclaimed !== 60_000 || x.session === 'abcd1234')).toBe(true)
   })
 })
 
@@ -229,14 +230,15 @@ describe('renderReviewMarkdown', () => {
     writeState('thread-1', { backendSessionId: 'sess-md', label: 'Main' })
     writeTranscript('sess-md', [usage(UNTIL - 1000, { read: 42_000, write: 8_000, output: 500 }, 'm1')])
     writeLog([
-      `[metrics] auto-recycle session=abcd1234 model=m pre=100000 post=40000 reclaimed=60000 at=${iso(UNTIL - 3000)}`
+      `[metrics] auto-recycle session=abcd1234 model=m pre=100000 post=40000 reclaimed=60000 at=${iso(UNTIL - 3000)}`,
+      `[metrics] context-strategy session=abcd1234 model=m saved=500chars (25.0%) removed=1 replaced=0 dur=1ms at=${iso(UNTIL - 2000)}`
     ])
     const md = renderReviewMarkdown(buildReview(collect(), { days: 1, until: UNTIL }))
     expect(md).toContain('# Context review: 2026-11-08 to 2026-11-09')
     expect(md).toContain('| Cache reads | 42,000 tokens |')
     expect(md).toContain('| thread | 1 | 1 | 42,000 | 100.0% | 50,000 |')
-    expect(md).toContain('| Auto-recycles | 1 in 1 sessions |')
-    expect(md).toContain('| Median reclaimed | 60.0% of the context |')
+    expect(md).toContain('| Local-LLM context-strategy passes, median saved | 1, 25.0% |')
+    expect(md).not.toMatch(/recycl|cozempic/i)
   })
 })
 
@@ -279,6 +281,8 @@ describe('buildReport', () => {
       contextWindow: 200_000,
       lastRecycleAt: UNTIL - 3500
     })
+    // `lastRecycleAt` above is what a state file written before the recycle
+    // was removed still holds; the report ignores it.
     writeState('sub-key', {
       backendSessionId: 'sess-s',
       label: 'worker',
@@ -314,7 +318,7 @@ describe('buildReport', () => {
     expect(row.contextWindow).toBe(200_000)
     expect(row.callsToday).toBe(2)
     expect(row.cacheReadsToday).toBe(355_000)
-    expect(row.lastRecycle).toEqual({ at: UNTIL - 3500, pre: 190_000, post: 80_000 })
+    expect(row).not.toHaveProperty('lastRecycle')
 
     // Headline.
     expect(r.headline.callsToday).toBe(3)
@@ -332,10 +336,10 @@ describe('buildReport', () => {
     expect(r.topSessions[0].id).toBe('sess-t')
 
     // Optimisations.
-    expect(r.optimisations.recycles.count).toBe(1)
-    expect(r.optimisations.recycles.tokensReclaimed).toBe(110_000)
-    expect(r.optimisations.cozempic.passes).toBe(1)
-    expect(r.optimisations.cozempic.strategies[0].name).toBe('stale-reads')
+    expect(Object.keys(r.optimisations)).toEqual(['strategies', 'toolFilter', 'coldRewrites'])
+    expect(r.optimisations.strategies.runs).toBe(1)
+    expect(r.optimisations.strategies.strategies[0].name).toBe('stale-reads')
+    expect(r.overTime.every((s) => !('recycles' in s))).toBe(true)
 
     // Subagents by harness.
     const claude = r.subagentsByHarness.find((h) => h.harness === 'claude')!
@@ -376,26 +380,28 @@ describe('buildReport', () => {
     expect(hidden[0].items).toEqual([{ label: 'ghost', sessionId: 'ghost-key' }])
   })
 
-  it('groups weak recycles into one alert naming the worst five', () => {
+  it('groups thrashing subagents into one alert naming the worst five', () => {
+    writeState('p', { backendSessionId: 'sess-p' })
     for (let i = 0; i < 6; i++) {
-      writeState(`key-${i}`, { backendSessionId: `sess-${i}`, label: `L${i}` })
+      writeState(`sub-${i}`, { backendSessionId: `sess-${i}`, parentSessionKey: 'p', label: `L${i}` })
+      writeTranscript(`sess-${i}`, [
+        ...Array.from({ length: 3 + i }, (_, j) => compactBoundary(UNTIL - 3000 + j, 100_000)),
+        usage(UNTIL - 500, { read: 1000 }, `u${i}`)
+      ])
     }
-    writeLog(
-      Array.from(
-        { length: 6 },
-        (_, i) =>
-          `[metrics] auto-recycle session=key-${i} model=m pre=100000 post=${100_000 - (i + 1) * 100} reclaimed=${(i + 1) * 100} at=${iso(UNTIL - 1000)}`
-      )
-    )
+    // A retired auto-recycle line no longer raises an alert of its own.
+    writeLog([
+      `[metrics] auto-recycle session=sub-0 model=m pre=100000 post=99900 reclaimed=100 at=${iso(UNTIL - 1000)}`
+    ])
     const r = buildReport(collect(), { days: 1, until: UNTIL })
-    const weak = r.alerts.filter((a) => a.kind === 'weak-recycle')
-    expect(weak).toHaveLength(1)
-    expect(weak[0].message).toBe('6 recycles freed under 5% today')
-    expect(weak[0].count).toBe(6)
-    // The worst five, lowest freed share first.
-    expect(weak[0].items).toHaveLength(5)
-    expect(weak[0].items[0].label).toBe('L0 freed 0.1%')
-    expect(weak[0].items[0].sessionId).toBe('key-0')
+    expect(r.alerts.map((a) => a.kind)).toEqual(['thrashing-subagent'])
+    const thrash = r.alerts[0]
+    expect(thrash.message).toBe('6 subagents compacted 3+ times today')
+    expect(thrash.count).toBe(6)
+    // The worst five, most compactions first.
+    expect(thrash.items).toHaveLength(5)
+    expect(thrash.items[0].label).toBe('L5 compacted 8 times')
+    expect(thrash.items[0].sessionId).toBe('sess-5')
   })
 
   it('flags a thrashing subagent and cold-write dominance', () => {

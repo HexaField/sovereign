@@ -15,7 +15,7 @@ const median = (xs: number[]): number => {
 
 export function renderReviewMarkdown(review: ContextReview): string {
   const { since, until, files, usage, byKind, sessionStats, seen, tools, toolCalls, cold, coldBySession } = review
-  const { recycles, strategies, filter, untimedMetrics: untimed } = review
+  const { strategies, filter, untimedMetrics: untimed } = review
 
   const out: string[] = []
   const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
@@ -32,7 +32,7 @@ export function renderReviewMarkdown(review: ContextReview): string {
     `| Cold rewrites after > 60 min idle | ${fmt(cold.idle.n)} calls, ${fmt(cold.idle.tok)} tokens (${pct(cold.idle.tok, usage.write)} of writes) |`
   )
   out.push(
-    `| Cold rewrites without idle (restart, recycle) | ${fmt(cold.other.n)} calls, ${fmt(cold.other.tok)} tokens |`
+    `| Cold rewrites without idle (restart, model switch) | ${fmt(cold.other.n)} calls, ${fmt(cold.other.tok)} tokens |`
   )
   const topCold = [...coldBySession].sort((a, b) => b[1] - a[1]).slice(0, 5)
   if (topCold.length) out.push('', `Most cold-rewrite tokens: ${topCold.map(([s, n]) => `${s} ${fmt(n)}`).join(', ')}.`)
@@ -78,27 +78,16 @@ export function renderReviewMarkdown(review: ContextReview): string {
   out.push(`| **All** | **${fmt(toolCalls)}** | |`)
 
   out.push('', '## Context management (server log)', '')
-  if (!recycles.length && !strategies.length && !filter.results) {
+  if (!strategies.length && !filter.results) {
     out.push(`No timed \`[metrics]\` lines in this window (${fmt(untimed)} older lines have no time).`)
   } else {
-    const share = recycles.map((r) => (r.pre ? (r.reclaimed / r.pre) * 100 : 0))
-    const bySession = new Map<string, number>()
-    for (const r of recycles) bySession.set(r.session, (bySession.get(r.session) ?? 0) + 1)
     out.push('| Measure | Value |', '|---|---|')
-    out.push(`| Auto-recycles | ${fmt(recycles.length)} in ${fmt(bySession.size)} sessions |`)
-    out.push(`| Median reclaimed | ${median(share).toFixed(1)}% of the context |`)
     out.push(
-      `| Reclaimed < 5% / ≥ 30% | ${fmt(share.filter((s) => s < 5).length)} / ${fmt(share.filter((s) => s >= 30).length)} |`
-    )
-    out.push(`| Tokens reclaimed | ${fmt(recycles.reduce((a, r) => a + r.reclaimed, 0))} |`)
-    out.push(
-      `| Cozempic passes, median saved (of the transcript file) | ${fmt(strategies.length)}, ${median(strategies.map((s) => s.savedPct)).toFixed(1)}% |`
+      `| Local-LLM context-strategy passes, median saved | ${fmt(strategies.length)}, ${median(strategies.map((s) => s.savedPct)).toFixed(1)}% |`
     )
     out.push(
       `| Tool-output filter (threads and subagents) | ${fmt(filter.hit)} of ${fmt(filter.results)} results trimmed, ${pct(filter.trimmed, filter.out)} of the raw tool responses |`
     )
-    const top = [...bySession].sort((a, b) => b[1] - a[1]).slice(0, 5)
-    if (top.length) out.push('', `Most recycled: ${top.map(([s, n]) => `${s} (${n})`).join(', ')}.`)
   }
   return out.join('\n')
 }

@@ -9,7 +9,6 @@ import type { LogsChannel } from './ws.js'
 import { readPersistedLogs } from './ws.js'
 import type { HealthHistory } from './health-history.js'
 import type { RoutingBackend, ActiveSessions } from '@sovereign/agent-backend'
-import { parseCozempicOutput } from '@sovereign/agent-backend'
 import { createContextMetricsWorker, type ContextMetricsWorker } from '@sovereign/context-metrics'
 import type { ContextBudget, EventBus } from '@sovereign/core'
 import type { EventStream } from './event-stream.js'
@@ -63,8 +62,6 @@ export interface SystemRoutesOptions {
   contextMetrics?: {
     /** Transcript root; defaults to `<agentDir>/projects`. */
     projectsDir?: string
-    /** cozempic binary for the reclaimable dry run. Default 'cozempic'. */
-    cozempicBin?: string
     /** Inject a worker (tests); default builds one over dataDir + projectsDir. */
     worker?: ContextMetricsWorker
   }
@@ -616,7 +613,6 @@ export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): Sy
           projectsDir: ctxCfg?.projectsDir ?? path.join(agentDir || '', 'projects')
         })
       : null)
-  const cozempicBin = ctxCfg?.cozempicBin ?? 'cozempic'
   if (ctxWorker) {
     router.dispose = () => ctxWorker.close()
     router.get('/api/system/context', async (req, res) => {
@@ -626,49 +622,6 @@ export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): Sy
       } catch (err: any) {
         res.status(500).json({ error: err?.message ?? 'context report failed' })
       }
-    })
-
-    // `POST /api/system/context/reclaimable` — a cozempic dry run over one
-    // session's transcript: how much a recycle would free, per strategy.
-    // Computed on demand (the tab's button), never on the refresh path.
-    router.post('/api/system/context/reclaimable', (req, res) => {
-      const session = typeof req.body?.session === 'string' ? req.body.session.trim() : ''
-      if (!session || !/^[0-9a-zA-Z._-]+$/.test(session)) {
-        res.status(400).json({ error: 'session required' })
-        return
-      }
-      const rx =
-        typeof req.body?.prescription === 'string' && /^[a-z]+$/.test(req.body.prescription)
-          ? req.body.prescription
-          : 'standard'
-      execFile(
-        cozempicBin,
-        ['treat', session, '-rx', rx],
-        { timeout: 30_000, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
-        (err, stdout, stderr) => {
-          if (err) {
-            res.status(503).json({ error: `cozempic dry run failed: ${stderr || err.message}` })
-            return
-          }
-          const parsed = parseCozempicOutput(stdout)
-          if (!parsed) {
-            res.status(502).json({ error: 'unparseable cozempic output' })
-            return
-          }
-          res.json({
-            session,
-            prescription: rx,
-            savedChars: parsed.prunedChars,
-            savedPct: parsed.originalChars > 0 ? (parsed.prunedChars / parsed.originalChars) * 100 : 0,
-            originalChars: parsed.originalChars,
-            strategies: parsed.strategies.map((s) => ({
-              name: s.name,
-              charsSaved: s.charsSaved,
-              messagesAffected: s.messagesAffected
-            }))
-          })
-        }
-      )
     })
   }
 

@@ -110,7 +110,6 @@ export function readSessionInfos(dataDir: string): Map<string, SessionInfo> {
         harness: d.harness,
         model: d.model ?? undefined,
         contextWindow: d.contextWindow,
-        lastRecycleAt: d.lastRecycleAt,
         compactionCount: d.compactionCount,
         run: d.run ? { startedAt: d.run.startedAt, done: d.run.done } : undefined
       })
@@ -165,25 +164,19 @@ export function readLogMetrics(dataDir: string): { metrics: LogMetric[]; untimed
     const t = Date.parse(at[1])
     if (!Number.isFinite(t)) continue
     let m: RegExpExecArray | null
-    if ((m = /\] (auto-recycle|recycle|compaction) session=(\S+) .*?pre=(\d+) post=(\d+) reclaimed=(\d+)/.exec(line))) {
-      const superseded = / superseded=(\d+)/.exec(line)
-      const bulk = / bulk=(\d+)/.exec(line)
-      const images = / images=(\d+)/.exec(line)
+    // Only SDK compactions: the retired session recycle's `auto-recycle` /
+    // `recycle` lines in older logs are skipped.
+    if ((m = /\] compaction session=(\S+) .*?pre=(\d+) post=(\d+) reclaimed=(\d+)/.exec(line))) {
       const harness = / harness=(\S+)/.exec(line)
-      const model = / model=(\S+)/.exec(line)
       metrics.push({
-        kind: m[1] as 'auto-recycle' | 'recycle' | 'compaction',
+        kind: 'compaction',
         at: t,
-        session: m[2],
-        ...(m[1] === 'auto-recycle' && model ? { model: model[1] } : {}),
-        pre: +m[3],
-        post: +m[4],
-        reclaimed: +m[5],
+        session: m[1],
+        pre: +m[2],
+        post: +m[3],
+        reclaimed: +m[4],
         subagent: line.includes('(subagent)'),
-        ...(harness ? { harness: harness[1] } : {}),
-        ...(superseded ? { superseded: +superseded[1] } : {}),
-        ...(bulk ? { bulk: +bulk[1] } : {}),
-        ...(images ? { images: +images[1] } : {})
+        ...(harness ? { harness: harness[1] } : {})
       })
     } else if (
       (m =

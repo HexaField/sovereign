@@ -19,8 +19,6 @@ const avg = (prompt: number, calls: number): number | null => (calls ? prompt / 
 const WEEK_DAYS = 7
 /** A thread this far into its context window gets the red gauge. */
 const HOT_PCT = 0.85
-/** A recycle that freed under this share of the context is flagged. */
-const WEAK_RECYCLE = 0.05
 /** A subagent with this many SDK compactions in a day is thrashing. */
 const THRASH_COMPACTIONS = 3
 /** Cold rewrites over this share of all cache writes are flagged. */
@@ -54,20 +52,8 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
   const over400k = [...today.byKind.values()].reduce((a, k) => a + k.bands[3], 0)
 
   // ── Threads now ─────────────────────────────────────────────────────
-  // Recycle log lines name the session by its 8-char prefix — match each
-  // session's Sovereign key (thread id for threads) to the latest line.
-  const recycleBySession = new Map<string, { at: number; pre: number; post: number }>()
-  for (const r of [...review.recycles].sort((a, b) => a.at - b.at)) recycleBySession.set(r.session, r)
   const stateBySessionKey = new Map<string, SessionInfo>()
   for (const s of collected.sessions.values()) stateBySessionKey.set(s.sessionKey, s)
-  const recycleFor = (sessionKey: string): { at: number; pre: number | null; post: number | null } | null => {
-    const prefix = sessionKey.slice(0, 8)
-    const hit =
-      recycleBySession.get(prefix) ?? [...recycleBySession.entries()].find(([k]) => sessionKey.startsWith(k))?.[1]
-    if (hit) return { at: hit.at, pre: hit.pre, post: hit.post }
-    const st = stateBySessionKey.get(sessionKey)
-    return st?.lastRecycleAt ? { at: st.lastRecycleAt, pre: null, post: null } : null
-  }
 
   const todayStatsBySession = new Map<string, { calls: number; reads: number; compactions: number }>()
   for (const s of today.sessionStats) {
@@ -102,8 +88,7 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
         contextWindow: t.contextWindow ?? info?.contextWindow ?? defaultContextWindowForModel(info?.model),
         callsToday: calls?.calls ?? 0,
         cacheReadsToday: calls?.reads ?? 0,
-        compactionsToday: calls?.compactions ?? 0,
-        lastRecycle: recycleFor(t.id)
+        compactionsToday: calls?.compactions ?? 0
       }
     })
     .sort((a, b) => (b.contextTokens ?? -1) - (a.contextTokens ?? -1))
@@ -113,14 +98,11 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
     .sort((a, b) => b.read - a.read)
     .slice(0, 5)
     .map((s) => {
-      const info = collected.sessions.get(s.id)
-      const prefix = (info?.sessionKey ?? s.id).slice(0, 8)
       return {
         sessionId: s.id,
         kind: s.kind,
         label: s.label,
         points: s.promptSeries,
-        recycles: review.recycles.filter((r) => r.session === prefix).map((r) => ({ t: r.at, freed: r.reclaimed })),
         compactions: s.compactions
       }
     })
@@ -140,9 +122,6 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
   }
 
   // ── Optimisations ───────────────────────────────────────────────────
-  const freedShare = review.recycles.map((r) => (r.pre ? (r.reclaimed / r.pre) * 100 : 0))
-  const recyclesBySession = new Map<string, number>()
-  for (const r of review.recycles) recyclesBySession.set(r.session, (recyclesBySession.get(r.session) ?? 0) + 1)
   const strategyTotals = new Map<string, { charsSaved: number; messagesAffected: number }>()
   for (const s of review.strategies)
     for (const st of s.strategies) {
@@ -195,8 +174,8 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
 
   // ── Alerts ──────────────────────────────────────────────────────────
   // One alert per kind: `count` covers every offender while `items` names
-  // the worst five (highest `rank` first), so 16 weak recycles collapse to
-  // one line instead of sixteen.
+  // the worst five (highest `rank` first), so 16 thrashing subagents collapse
+  // to one line instead of sixteen.
   const flagged = new Map<
     ContextAlert['kind'],
     { rank: number; label: string; sessionId?: string; threadId?: string }[]
@@ -217,17 +196,6 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
         label: `${t.label ?? t.threadId} at ${Math.round((t.contextTokens / t.contextWindow) * 100)}%`,
         threadId: t.threadId,
         sessionId: t.sessionId
-      })
-    }
-  }
-  for (const r of review.recycles) {
-    if (r.pre > 0 && r.reclaimed / r.pre < WEAK_RECYCLE) {
-      const info = [...collected.sessions.values()].find((s) => s.sessionKey.startsWith(r.session))
-      flag('weak-recycle', {
-        // Worst = smallest freed share.
-        rank: -(r.reclaimed / r.pre),
-        label: `${info?.label ?? r.session} freed ${((r.reclaimed / r.pre) * 100).toFixed(1)}%`,
-        sessionId: r.session
       })
     }
   }
@@ -265,12 +233,6 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
     })
   }
   emit('hot-thread', 'error', (n) => `${plural(n, 'thread')} over ${Math.round(HOT_PCT * 100)}% of the context window`)
-  emit(
-    'weak-recycle',
-    'warning',
-    (n) =>
-      `${plural(n, 'recycle')} freed under ${Math.round(WEAK_RECYCLE * 100)}% ${days === 1 ? 'today' : 'this week'}`
-  )
   emit('thrashing-subagent', 'warning', (n) => `${plural(n, 'subagent')} compacted ${THRASH_COMPACTIONS}+ times today`)
   emit(
     'hidden-session',
@@ -396,21 +358,8 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
       .map(([tool, calls]) => ({ tool, calls })),
     toolCallsTotal: review.toolCalls,
     optimisations: {
-      recycles: {
-        count: review.recycles.length,
-        sessions: recyclesBySession.size,
-        tokensReclaimed: review.recycles.reduce((a, r) => a + r.reclaimed, 0),
-        medianPctFreed: freedShare.length ? median(freedShare) : null,
-        under5: freedShare.filter((s) => s < 5).length,
-        over30: freedShare.filter((s) => s >= 30).length,
-        byDay: week.bounds.map((start, i) => ({ start, count: week.recycleCount[i], freed: week.recycleFreed[i] })),
-        topSessions: [...recyclesBySession]
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 5)
-          .map(([session, count]) => ({ session, count }))
-      },
-      cozempic: {
-        passes: review.strategies.length,
+      strategies: {
+        runs: review.strategies.length,
         medianSavedPct: review.strategies.length ? median(review.strategies.map((s) => s.savedPct)) : null,
         strategies: [...strategyTotals]
           .sort((a, b) => b[1].charsSaved - a[1].charsSaved)
@@ -422,14 +371,6 @@ export function buildReport(collected: CollectedContext, opts: BuildReportOption
         trimmedChars: review.filter.trimmed,
         rawChars: review.filter.out
       },
-      stubs: review.stubs.runs
-        ? {
-            supersededChars: review.stubs.superseded,
-            agedBulkChars: review.stubs.bulk,
-            images: review.stubs.images,
-            runs: review.stubs.runs
-          }
-        : null,
       coldRewrites: {
         idle: { calls: review.cold.idle.n, tokens: review.cold.idle.tok },
         other: { calls: review.cold.other.n, tokens: review.cold.other.tok }

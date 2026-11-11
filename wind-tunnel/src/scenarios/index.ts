@@ -12,11 +12,8 @@ import { s8ConfigMembranes } from './s8-config-membranes.js'
 import { s9SessionResume } from './s9-session-resume.js'
 import { s10Ad4mWaker } from './s10-ad4m-waker.js'
 import { s11ContextFilter } from './s11-context-filter.js'
-import { s12SessionRecycle } from './s12-session-recycle.js'
-import { s13SessionCleanup } from './s13-session-cleanup.js'
 import { s14LocalLlmBackend } from './s14-local-llm-backend.js'
 import { s15SummaryService } from './s15-summary-service.js'
-import { s16AutoRecycle } from './s16-auto-recycle.js'
 import { s17BackendMixing } from './s17-backend-mixing.js'
 import { s18LlmBenchmark } from './s18-llm-benchmark.js'
 import { s19PresenceTools } from './s19-presence-tools.js'
@@ -41,7 +38,6 @@ import { s37OneSpeaker } from './s37-one-speaker.js'
 import { s38StreamingStt } from './s38-streaming-stt.js'
 import { s39OverlappingReplies } from './s39-overlapping-replies.js'
 import { s40PttStream } from './s40-ptt-stream.js'
-import { s41RecycleGate } from './s41-recycle-gate.js'
 import { s42DeviceFiles } from './s42-device-files.js'
 import { s43ForgeGithub } from './s43-forge-github.js'
 import { s44TaskPersistence } from './s44-task-persistence.js'
@@ -66,16 +62,13 @@ export const ALL_SCENARIOS: Scenario[] = [
   // Context management (plans/archive/context-management.md) — self-skip when
   // feature endpoints return 404 (pre-implementation baseline).
   s11ContextFilter,
-  s12SessionRecycle,
-  s13SessionCleanup,
   // local-llm-backend.md (plans/) — s14 tests the mock's OpenAI-compatible
   // surface directly (no real backend to route through yet); s15 self-skips
   // when the summary service's endpoints return 404 (pre-implementation).
   s14LocalLlmBackend,
   s15SummaryService,
-  // Auto-recycle (Layer 2 auto-trigger) and backend mixing (per-thread
-  // backend selection). Both self-skip when their endpoints return 404.
-  s16AutoRecycle,
+  // Backend mixing (per-thread backend selection). Self-skips when its
+  // endpoints return 404.
   s17BackendMixing,
   // LLM benchmark — configurable prompt via SWT_BENCHMARK_PROMPT env var.
   // Self-skips when the variable has no value or local-llm backend absent.
@@ -146,7 +139,6 @@ export const ALL_SCENARIOS: Scenario[] = [
   s38StreamingStt,
   s39OverlappingReplies,
   s40PttStream,
-  s41RecycleGate,
   s42DeviceFiles,
   // Forge: the GitHub adapter (packages/forges) driven from the runner
   // against the mock GitHub container.
