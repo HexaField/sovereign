@@ -211,5 +211,14 @@ describe('card sections', () => {
       agentStatusLine(o({ ...idle, prWatch: { since: 0, events: ['ci', 'comments', 'reviews'], ciWaiting: false } }))
     ).toEqual({ label: 'Watching comments, reviews', tone: 'waiting' })
     expect(agentStatusLine(o({ ...idle, prWatch: { since: 0, events: ['ci'], ciWaiting: false } })).label).toBe('Idle')
+    // The fine CI kinds are CI too.
+    expect(
+      agentStatusLine(
+        o({ ...idle, prWatch: { since: 0, events: ['ci_failed', 'ci_passed', 'approved'], ciWaiting: false } })
+      )
+    ).toEqual({ label: 'Watching approved', tone: 'waiting' })
+    expect(agentStatusLine(o({ ...idle, prWatch: { since: 0, events: ['ci_passed'], ciWaiting: false } })).label).toBe(
+      'Idle'
+    )
   })
 })

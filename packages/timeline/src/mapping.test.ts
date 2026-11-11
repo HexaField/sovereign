@@ -203,6 +203,13 @@ describe('PR watch', () => {
       title: 'Stopped watching CI on acme-labs/widget#12',
       detail: 'timed out'
     })
+    // The fine CI kinds are a CI-only watch too; any other kind is a longer watch.
+    expect(
+      one('pr.watch.ended', { ...base, events: ['ci_failed'], result: 'timed-out', message: 'timed out' })
+    ).toMatchObject({ action: 'ci.stopped' })
+    expect(
+      one('pr.watch.ended', { ...base, events: ['ci_passed', 'approved'], result: 'timed-out', message: 'timed out' })
+    ).toMatchObject({ action: 'watch.stopped' })
   })
 })
 

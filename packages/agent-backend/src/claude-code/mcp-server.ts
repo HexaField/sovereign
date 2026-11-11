@@ -7,7 +7,7 @@ import { z } from 'zod'
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk'
 import { decisionTools, type DecisionMcpDeps } from './decision-tools.js'
 import { forgeTools, type ForgeMcpDeps } from './forge-tools.js'
-import { FORGE_TOOLS } from '@sovereign/core'
+import { FORGE_TOOLS, PR_WATCH_EVENTS, prWatchCiOnly, type PrWatchEvent } from '@sovereign/core'
 
 /** @sovereign/tasks TASK_STATES (this package does not depend on it). `paused` = set aside: an epic's paused status. */
 const TASK_STATES = ['pending', 'in_progress', 'paused', 'completed', 'cancelled'] as const
@@ -123,27 +123,31 @@ export interface SovereignToolDeps {
   decisions?: DecisionMcpDeps
 }
 
-/** What a PR watch can tell a thread about. */
-export const PR_WATCH_EVENTS = ['ci', 'comments', 'reviews', 'state'] as const
-export type PrWatchEvent = (typeof PR_WATCH_EVENTS)[number]
+/** What a PR watch can tell a thread about: the fine kinds, plus the `ci` and `reviews` aliases (@sovereign/core). */
+export { PR_WATCH_EVENTS, type PrWatchEvent }
 
 /** A ci-only watch times out after at most 2 days; one that follows anything else after 14. */
 export const PR_WATCH_CI_MAX_MINUTES = 2880
 export const PR_WATCH_MAX_MINUTES = 14 * 24 * 60
 
 export const PR_WATCH_DESCRIPTION = [
-  'Watch a GitHub PR (or the CI of a branch or commit) and get told what happens to it. Sovereign polls GitHub itself (no model turns; conditional requests, so a quiet PR costs nothing) and delivers messages into the calling thread through the chat queue, never interrupting a turn.',
-  'After pushing a PR, call pr_watch with events ["ci","comments","reviews"] and end your turn; do not schedule crons for reviews. Do not poll or schedule crons for CI either.',
-  'events (default ["ci"]):',
-  '- ci: ONE message within a poll (10 s) of the checks going red (the first failed check) or green (every check passed, confirmed by the next poll). Works for GitHub Actions and commit-status CI such as CircleCI. A watch with only ci then ends. In a watch that also follows comments, reviews or state, CI is reported once per head commit: with follow (default), a push re-arms it for the new head.',
-  '- comments: new issue comments and inline review comments on the PR.',
-  '- reviews: newly submitted reviews, with their state (APPROVED, CHANGES_REQUESTED, COMMENTED) and body.',
-  '- state: the PR merged, closed, reopened, or turned draft or ready. A merge or close always ends a watch that follows comments, reviews or state, with a last message.',
-  'comments, reviews and state need a pr; a branch or sha watch takes ci only.',
+  'Watch a GitHub PR (or the CI of a branch or commit) and get told what happens to it. Sovereign polls GitHub itself (no model turns; conditional requests, so a quiet PR costs nothing) and delivers messages into the calling thread through the chat queue, never interrupting a turn. Do not poll or schedule crons for CI or reviews.',
+  'Every message costs a turn. Ask only for the events that change your next step, and name that step in label (e.g. "merge after green", "answer Lal\'s review"). There is no default: events is required.',
+  'events (one or more):',
+  '- ci_failed: CI went red on the head (the first failed check), within a poll (10 s), with the failed checks and links.',
+  '- ci_passed: CI settled green on the head (every check finished, confirmed by the next poll).',
+  '  Both work for GitHub Actions and commit-status CI such as CircleCI. A watch with only CI kinds ends after the result, whether or not it asked for that result (ci_failed alone ends quietly on green). In a watch that also follows other events, CI is reported once per head commit: with follow (default), a push re-arms it for the new head.',
+  '- changes_requested: a review that requests changes, with its body.',
+  '- approved: an approving review (bots too).',
+  '- comments: new comments by humans: issue comments, inline review comments, and COMMENTED reviews.',
+  '- bot_comments: the same from bots (a login ending in [bot] or with a bot name segment, e.g. lal-bot).',
+  '- state: the PR merged, closed, reopened, or turned draft or ready. A merge or close always ends a watch that follows anything but CI, with a last message.',
+  'Aliases: ci = ci_failed + ci_passed; reviews = every submitted review (changes_requested, approved, commented, dismissed), from anyone.',
+  'Everything but CI needs a pr; a branch or sha watch takes CI kinds only.',
   'Batching: comments, reviews and state changes are collected into ONE message, sent once nothing new arrived for 60 s, or 5 minutes after the first (so a burst of inline comments arrives together). Each entry gives the kind, author, time, file:line for inline comments, the body (cut to about 1,500 characters) and a link. CI messages stay separate.',
   "Trust: only authors on the thread's membrane's forge.trustedAuthors list get their text into a message (no list configured: everyone). For anyone else the entry reads only \"<kind> by <login> (untrusted), not read\"; an untrusted PR author's title is left out too.",
   "Own login: comments and inline comments by the watcher's own GitHub login (the gh account) are ignored: they are the agents' own replies, and waking on them would loop. Reviews submitted from that login ARE delivered (the user reviews from it), with their new inline comments; an empty COMMENTED review that only wraps a reply is skipped.",
-  `Lifetime: a ci-only watch ends with its CI message (timeout default 720, max ${PR_WATCH_CI_MAX_MINUTES} minutes). A watch with comments, reviews or state lives until the PR merges or closes, it times out (default 7 days, max 14 days = ${PR_WATCH_MAX_MINUTES} minutes), or pr_unwatch.`
+  `Lifetime: a CI-only watch ends with its CI result (timeout default 720, max ${PR_WATCH_CI_MAX_MINUTES} minutes). A watch with any other event lives until the PR merges or closes, it times out (default 7 days, max 14 days = ${PR_WATCH_MAX_MINUTES} minutes), or pr_unwatch.`
 ].join('\n')
 
 const prWatchSchema = {
@@ -154,8 +158,9 @@ const prWatchSchema = {
   events: z
     .array(z.enum(PR_WATCH_EVENTS))
     .min(1)
-    .optional()
-    .describe('What to be told about: ci, comments, reviews, state. Default ["ci"].'),
+    .describe(
+      'Required, no default. Only what changes your next step: ci_failed, ci_passed, changes_requested, approved, comments (humans), bot_comments, state; aliases ci, reviews.'
+    ),
   checks: z
     .array(z.string())
     .optional()
@@ -173,9 +178,12 @@ const prWatchSchema = {
     .max(PR_WATCH_MAX_MINUTES)
     .optional()
     .describe(
-      `Give up after this long. ci only: default 720, max ${PR_WATCH_CI_MAX_MINUTES}. With comments, reviews or state: default 10080 (7 days), max ${PR_WATCH_MAX_MINUTES}.`
+      `Give up after this long. CI kinds only: default 720, max ${PR_WATCH_CI_MAX_MINUTES}. With any other event: default 10080 (7 days), max ${PR_WATCH_MAX_MINUTES}.`
     ),
-  label: z.string().optional().describe('Shown in the notification.')
+  label: z
+    .string()
+    .optional()
+    .describe('The step this watch waits for, e.g. "merge after green". Shown in every message.')
 }
 
 /** Subset of the server's PR watcher the MCP layer needs. Methods are bound
@@ -185,7 +193,7 @@ export interface PrWatchMcpDeps {
     threadKey: string
     repo: string
     target: { kind: 'pr'; number: number } | { kind: 'branch'; name: string } | { kind: 'sha'; sha: string }
-    events?: PrWatchEvent[]
+    events: PrWatchEvent[]
     follow?: boolean
     checks?: string[]
     label?: string
@@ -1003,10 +1011,15 @@ export function createSovereignMcpServer(
       tool('pr_watch', PR_WATCH_DESCRIPTION, prWatchSchema, async (args) => {
         const given = [args.pr !== undefined, !!args.branch, !!args.sha].filter(Boolean).length
         if (given !== 1) throw new Error('pr_watch: give exactly one of pr, branch, sha')
-        const events = [...new Set(args.events?.length ? args.events : (['ci'] as PrWatchEvent[]))]
-        const long = events.some((e) => e !== 'ci')
+        if (!args.events?.length) {
+          throw new Error(
+            `pr_watch: events is required (no default); ask only for what changes your next step: ${PR_WATCH_EVENTS.join(', ')}`
+          )
+        }
+        const events = [...new Set(args.events)]
+        const long = !prWatchCiOnly(events)
         if (long && args.pr === undefined) {
-          throw new Error('pr_watch: comments, reviews and state need a pr target (a branch or sha has none)')
+          throw new Error('pr_watch: events other than CI need a pr target (a branch or sha has none)')
         }
         if (!long && args.timeoutMinutes !== undefined && args.timeoutMinutes > PR_WATCH_CI_MAX_MINUTES) {
           throw new Error(`pr_watch: a ci-only watch times out after at most ${PR_WATCH_CI_MAX_MINUTES} minutes`)

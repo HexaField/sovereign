@@ -12,6 +12,7 @@ import {
   epicStatusOf,
   leafState,
   parseRefKey,
+  prWatchHears,
   stateOfEpicStatus,
   trustedAuthorsOf,
   WORK_CATEGORIES,
@@ -21,6 +22,7 @@ import {
   type ForgeGraph,
   type ForgeRef,
   type ForgeView,
+  type PrWatchItem,
   type RethinkNote,
   type WorkCategory,
   type WorkEdgeKind,
@@ -692,17 +694,38 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     }
   }
 
-  /** CI results a thread hears from its own `pr_watch` (with `ci`) on that change: the forge does not repeat them. */
-  function heardByPrWatch(n: { threadId: string; nodeId: string; type: string }, nodes: Map<string, WorkNode>) {
+  /**
+   * What the thread already hears from its own `pr_watch` on that change: the
+   * forge does not send it again. A CI red, a review or new comments the watch
+   * delivers (`prWatchHears`, the rule PR watch filters with) go out once, as
+   * the watch's message, which carries the text; the forge's is only a pointer.
+   */
+  function heardByPrWatch(
+    n: { threadId: string; nodeId: string; type: string; detail?: Record<string, unknown> },
+    nodes: Map<string, WorkNode>
+  ) {
     const node = nodes.get(n.nodeId)
-    if (n.type !== 'ci_failed' || !node?.repo) return false
+    if (!node?.repo) return false
+    const d = n.detail ?? {}
+    const items: PrWatchItem[] =
+      n.type === 'ci_failed'
+        ? [{ kind: 'ci_failed' }]
+        : n.type === 'reviewed'
+          ? [{ kind: 'review', author: String(d.login ?? ''), state: String(d.state ?? '') }]
+          : n.type === 'commented'
+            ? (Array.isArray(d.authors) && d.authors.length ? d.authors : [undefined]).map((a) => ({
+                kind: 'comment' as const,
+                ...(typeof a === 'string' ? { author: a } : {})
+              }))
+            : []
+    if (!items.length) return false
     return (deps.prWatch?.list() ?? []).some(
       (w) =>
         w.threadKey === n.threadId &&
-        w.events.includes('ci') &&
         w.repo.toLowerCase() === node.repo!.toLowerCase() &&
         ((w.target.kind === 'pr' && w.target.number === node.number) ||
-          (w.target.kind === 'branch' && w.target.name === node.branch?.head))
+          (w.target.kind === 'branch' && w.target.name === node.branch?.head)) &&
+        items.every((item) => prWatchHears(w, item))
     )
   }
 

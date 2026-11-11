@@ -164,7 +164,8 @@ describe('syncTasks', () => {
         threadId: 'thread-1',
         text: '[PR #1] CI check failed: build. Run `gh pr checks 1 -R acme-labs/widget` for details.',
         nodeId: merged.id,
-        type: 'ci_failed'
+        type: 'ci_failed',
+        detail: expect.objectContaining({ failed: ['build'] })
       }
     ])
     expect(events).toEqual(

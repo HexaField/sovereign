@@ -7,7 +7,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import type { WorkNode, WorkStream } from '@sovereign/core'
+import { isBotLogin, type WorkNode, type WorkStream } from '@sovereign/core'
 import type {
   DigestGroup,
   ForgeClassifier,
@@ -71,8 +71,8 @@ function mentioned(text: string, ctx: TriageContext): boolean {
   })
 }
 
-/** A bot account: GitHub App bots end in `[bot]`; machine users carry `bot` as a name segment (`lal-bot`). */
-const isBot = (login: unknown) => typeof login === 'string' && /\[bot\]$|(^|[-_])bot([-_]|$)/i.test(login)
+/** A bot account (shared with PR watch's `bot_comments`): `isBotLogin` in @sovereign/core. */
+const isBot = isBotLogin
 
 const approved = (n?: WorkNode) =>
   Boolean(

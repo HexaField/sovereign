@@ -2,7 +2,14 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PR_POLL, createPrWatchService, selectChecks, toCheckStates, type GithubGet } from './service.js'
+import {
+  PR_POLL,
+  createPrWatchService,
+  selectChecks,
+  toCheckStates,
+  type GithubGet,
+  type PrWatchEvent
+} from './service.js'
 
 type Status = { context: string; state: string; target_url?: string; description?: string }
 type Run = { name: string; status: string; conclusion?: string | null; html_url?: string; output?: { title?: string } }
@@ -110,7 +117,7 @@ function fakeGithub() {
   }
 }
 
-describe('pr-watch: ci (the default events)', () => {
+describe('pr-watch: ci', () => {
   let dataDir: string
   let clock: number
   let gh: ReturnType<typeof fakeGithub>
@@ -148,7 +155,12 @@ describe('pr-watch: ci (the default events)', () => {
       { context: 'ci/circleci: fmt', state: 'pending' }
     ])
     const svc = make()
-    const { snapshot } = await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
+    const { snapshot } = await svc.watch({
+      threadKey: 't1',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      events: ['ci']
+    })
     expect(snapshot!.checks.map((c) => c.state)).toEqual(['pending', 'pending'])
 
     // Both visible jobs pass; the dependant job has not been posted yet.
@@ -187,7 +199,7 @@ describe('pr-watch: ci (the default events)', () => {
     ])
     gh.statuses.set('aaa', [{ context: 'ci/circleci: e2e', state: 'pending' }])
     const svc = make()
-    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
+    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 }, events: ['ci'] })
 
     gh.runs.set('aaa', [
       { name: 'lint', status: 'completed', conclusion: 'success' },
@@ -222,8 +234,8 @@ describe('pr-watch: ci (the default events)', () => {
     gh.prHead.set(7, 'red')
     gh.runs.set('red', [{ name: 'lint', status: 'in_progress' }])
     gh.runs.set('sha-of-main', [{ name: 'build', status: 'in_progress' }])
-    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
-    await svc.watch({ threadKey: 't2', repo: 'o/r', target: { kind: 'branch', name: 'main' } })
+    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 }, events: ['ci'] })
+    await svc.watch({ threadKey: 't2', repo: 'o/r', target: { kind: 'branch', name: 'main' }, events: ['ci'] })
     gh.runs.set('red', [{ name: 'lint', status: 'completed', conclusion: 'failure' }])
     gh.runs.set('sha-of-main', [{ name: 'build', status: 'completed', conclusion: 'success' }])
     await advance(svc, 30_000)
@@ -260,8 +272,8 @@ describe('pr-watch: ci (the default events)', () => {
     ])
     gh.statuses.set('green', [{ context: 'a', state: 'pending' }])
     const svc = make()
-    await svc.watch({ threadKey: 'red', repo: 'o/r', target: { kind: 'pr', number: 7 } })
-    await svc.watch({ threadKey: 'green', repo: 'o/r', target: { kind: 'pr', number: 8 } })
+    await svc.watch({ threadKey: 'red', repo: 'o/r', target: { kind: 'pr', number: 7 }, events: ['ci'] })
+    await svc.watch({ threadKey: 'green', repo: 'o/r', target: { kind: 'pr', number: 8 }, events: ['ci'] })
     await advance(svc, 3_000)
 
     // One check fails while the other is still running.
@@ -286,8 +298,19 @@ describe('pr-watch: ci (the default events)', () => {
     gh.statuses.set('aaa', [{ context: 'ci', state: 'pending' }])
     gh.statuses.set('bbb', [{ context: 'ci', state: 'pending' }])
     const svc = make()
-    const following = await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
-    const pinned = await svc.watch({ threadKey: 't2', repo: 'o/r', target: { kind: 'pr', number: 7 }, follow: false })
+    const following = await svc.watch({
+      threadKey: 't1',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      events: ['ci']
+    })
+    const pinned = await svc.watch({
+      threadKey: 't2',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      events: ['ci'],
+      follow: false
+    })
 
     gh.prHead.set(7, 'bbb')
     gh.statuses.set('aaa', [{ context: 'ci', state: 'failure' }])
@@ -314,6 +337,7 @@ describe('pr-watch: ci (the default events)', () => {
       threadKey: 't1',
       repo: 'o/r',
       target: { kind: 'branch', name: 'main' },
+      events: ['ci'],
       checks: ['build', 'integration-tests-js']
     })
     expect(snapshot!.missing).toEqual(['integration-tests-js'])
@@ -330,10 +354,12 @@ describe('pr-watch: ci (the default events)', () => {
 
   it('rejects a target GitHub does not know, and creates no watch', async () => {
     const svc = make()
-    await expect(svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 99 } })).rejects.toThrow(/404/)
-    await expect(svc.watch({ threadKey: 't1', repo: 'not a repo', target: { kind: 'sha', sha: 'x' } })).rejects.toThrow(
-      /owner\/name/
-    )
+    await expect(
+      svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 99 }, events: ['ci'] })
+    ).rejects.toThrow(/404/)
+    await expect(
+      svc.watch({ threadKey: 't1', repo: 'not a repo', target: { kind: 'sha', sha: 'x' }, events: ['ci'] })
+    ).rejects.toThrow(/owner\/name/)
     expect(svc.list()).toHaveLength(0)
   })
 
@@ -341,7 +367,7 @@ describe('pr-watch: ci (the default events)', () => {
     gh.prHead.set(7, 'aaa')
     gh.statuses.set('aaa', [{ context: 'ci', state: 'pending' }])
     const svc = make()
-    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
+    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 }, events: ['ci'] })
     gh.calls.length = 0
     await advance(svc, 30_000)
     expect(gh.calls.length).toBeGreaterThan(0)
@@ -353,8 +379,14 @@ describe('pr-watch: ci (the default events)', () => {
     gh.statuses.set('aaa', [{ context: 'ci', state: 'pending' }])
     gh.prHead.set(8, 'ccc')
     const first = make()
-    await first.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 }, timeoutMinutes: 10 })
-    await first.watch({ threadKey: 't2', repo: 'o/r', target: { kind: 'pr', number: 8 } })
+    await first.watch({
+      threadKey: 't1',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      events: ['ci'],
+      timeoutMinutes: 10
+    })
+    await first.watch({ threadKey: 't2', repo: 'o/r', target: { kind: 'pr', number: 8 }, events: ['ci'] })
     first.dispose()
 
     const second = make()
@@ -377,7 +409,7 @@ describe('pr-watch: ci (the default events)', () => {
     gh.prHead.set(7, 'aaa')
     gh.statuses.set('aaa', [{ context: 'ci', state: 'pending' }])
     const svc = make()
-    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
+    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 }, events: ['ci'] })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       gh.state.failures = 3
@@ -405,7 +437,12 @@ describe('pr-watch: ci (the default events)', () => {
     gh.prHead.set(7, 'aaa')
     gh.statuses.set('aaa', many)
     const svc = make()
-    const { snapshot } = await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
+    const { snapshot } = await svc.watch({
+      threadKey: 't1',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      events: ['ci']
+    })
     expect(snapshot!.checks).toHaveLength(150)
     await advance(svc, 120_000)
     expect(sent).toHaveLength(0)
@@ -416,7 +453,7 @@ describe('pr-watch: ci (the default events)', () => {
     gh.runs.set('aaa', [{ name: 'build', status: 'completed', conclusion: 'success' }])
     gh.statuses.set('aaa', [{ context: 'build', state: 'failure' }])
     const svc = make()
-    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
+    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 }, events: ['ci'] })
     await advance(svc, 30_000)
     expect(sent[0].text).toContain('CI failed')
   })
@@ -424,7 +461,7 @@ describe('pr-watch: ci (the default events)', () => {
   it('stops after repeated errors and tells the thread, e.g. a deleted branch', async () => {
     gh.statuses.set('sha-of-feature', [{ context: 'ci', state: 'pending' }])
     const svc = make()
-    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'branch', name: 'feature' } })
+    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'branch', name: 'feature' }, events: ['ci'] })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       gh.state.failures = 1_000
@@ -442,7 +479,12 @@ describe('pr-watch: ci (the default events)', () => {
     gh.prHead.set(7, 'aaa')
     gh.statuses.set('aaa', [{ context: 'ci', state: 'pending' }])
     const svc = make()
-    const { watch } = await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
+    const { watch } = await svc.watch({
+      threadKey: 't1',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      events: ['ci']
+    })
     gh.statuses.set('aaa', [{ context: 'ci', state: 'failure' }])
     const inner = gh.get
     let release!: () => void
@@ -472,7 +514,7 @@ describe('pr-watch: ci (the default events)', () => {
     })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
+      await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 }, events: ['ci'] })
       await advance(svc, 30_000)
       expect(svc.list()).toHaveLength(1)
       refuse = false
@@ -487,18 +529,23 @@ describe('pr-watch: ci (the default events)', () => {
   it('rejects a malformed sha or repo', async () => {
     const svc = make()
     await expect(
-      svc.watch({ threadKey: 't', repo: 'o/r', target: { kind: 'sha', sha: '../pulls/1' } })
+      svc.watch({ threadKey: 't', repo: 'o/r', target: { kind: 'sha', sha: '../pulls/1' }, events: ['ci'] })
     ).rejects.toThrow(/hex/)
-    await expect(svc.watch({ threadKey: 't', repo: '../..', target: { kind: 'sha', sha: 'abcdef1' } })).rejects.toThrow(
-      /owner\/name/
-    )
+    await expect(
+      svc.watch({ threadKey: 't', repo: '../..', target: { kind: 'sha', sha: 'abcdef1' }, events: ['ci'] })
+    ).rejects.toThrow(/owner\/name/)
   })
 
   it('unwatch removes a watch', async () => {
     gh.prHead.set(7, 'aaa')
     gh.statuses.set('aaa', [{ context: 'ci', state: 'pending' }])
     const svc = make()
-    const { watch } = await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } })
+    const { watch } = await svc.watch({
+      threadKey: 't1',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      events: ['ci']
+    })
     expect(svc.unwatch(watch.id)).toBe(true)
     expect(svc.unwatch(watch.id)).toBe(false)
     expect(make().list()).toHaveLength(0) // gone after a restart too
@@ -817,7 +864,13 @@ describe('pr-watch: comments, reviews and state', () => {
       svc.watch({ threadKey: 't', repo: 'o/r', target: { kind: 'sha', sha: 'abcdef1' }, events: ['reviews'] })
     ).rejects.toThrow(/need a pr target/)
     await expect(
-      svc.watch({ threadKey: 't', repo: 'o/r', target: { kind: 'pr', number: 7 }, timeoutMinutes: 3000 })
+      svc.watch({
+        threadKey: 't',
+        repo: 'o/r',
+        target: { kind: 'pr', number: 7 },
+        events: ['ci'],
+        timeoutMinutes: 3000
+      })
     ).rejects.toThrow(/at most 2880/)
     await expect(
       svc.watch({
@@ -903,6 +956,206 @@ describe('pr-watch: comments, reviews and state', () => {
     } finally {
       log.mockRestore()
     }
+  })
+
+  // ── Opt-in events and the fine kinds ──────────────────────────────────
+
+  const watch7 = (svc: ReturnType<typeof make>, events: PrWatchEvent[], threadKey = 't1') =>
+    svc.watch({ threadKey, repo: 'o/r', target: { kind: 'pr', number: 7 }, events })
+
+  it('has no default: a watch without events is refused', async () => {
+    const svc = make()
+    await expect(svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'pr', number: 7 } } as any)).rejects.toThrow(
+      /events is required/
+    )
+    await expect(watch7(svc, [])).rejects.toThrow(/events is required/)
+    expect(svc.list()).toHaveLength(0)
+  })
+
+  it('ci_failed only: red is reported; green ends the watch without a message', async () => {
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'pending' }])
+    const svc = make()
+    await watch7(svc, ['ci_failed'])
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'success' }])
+    await advance(svc, 30_000)
+    expect(sent).toHaveLength(0)
+    expect(svc.list()).toHaveLength(0)
+    expect(ended.map((e) => [e.type, e.payload.result])).toEqual([['pr.watch.ended', 'passed']])
+
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'failure' }])
+    await watch7(svc, ['ci_failed'])
+    await advance(svc, 10_000)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].text).toContain('CI failed on o/r#7')
+    expect(svc.list()).toHaveLength(0)
+  })
+
+  it('ci_passed only: green is reported; red ends the watch without a message', async () => {
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'failure' }])
+    const svc = make()
+    await watch7(svc, ['ci_passed'])
+    await advance(svc, 10_000)
+    expect(sent).toHaveLength(0)
+    expect(svc.list()).toHaveLength(0)
+
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'success' }])
+    await watch7(svc, ['ci_passed'])
+    await advance(svc, 30_000)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].text).toContain('CI passed on o/r#7')
+  })
+
+  it('in a longer watch, an unwanted CI result closes the CI part quietly; a push re-arms it', async () => {
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'failure' }])
+    const svc = make()
+    await watch7(svc, ['ci_passed', 'approved'])
+    await advance(svc, 30_000)
+    expect(sent).toHaveLength(0)
+    expect(svc.list()[0].ciDone).toBe(true)
+    gh.prHead.set(7, 'bbb')
+    gh.statuses.set('bbb', [{ context: 'ci', state: 'success' }])
+    await advance(svc, 30_000)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].text).toContain('CI passed on o/r#7 (bbb)')
+    expect(sent[0].text).toContain('(Still watching approved.)')
+  })
+
+  it('changes_requested and approved each hear only their review state', async () => {
+    const svc = make()
+    await watch7(svc, ['changes_requested'], 'cr')
+    await watch7(svc, ['approved'], 'ok')
+    clock += 5_000
+    addReview('lal', 'APPROVED', 'ship it')
+    addReview('coderabbitai[bot]', 'APPROVED', 'bot approval')
+    addReview('lal', 'CHANGES_REQUESTED', 'rename the thing')
+    addReview('lal', 'COMMENTED', 'a passing thought')
+    addComment('lal', 'a plain comment')
+    await advance(svc, 90_000)
+    const cr = sent.filter((s) => s.threadKey === 'cr').map((s) => s.text)
+    const ok = sent.filter((s) => s.threadKey === 'ok').map((s) => s.text)
+    expect(cr).toHaveLength(1)
+    expect(cr[0]).toContain('rename the thing')
+    expect(cr[0]).toContain('1 new event:')
+    expect(ok).toHaveLength(1)
+    expect(ok[0]).toContain('ship it')
+    expect(ok[0]).toContain('bot approval')
+    expect(ok[0]).toContain('2 new events:')
+    for (const t of [...cr, ...ok]) {
+      expect(t).not.toContain('a passing thought')
+      expect(t).not.toContain('a plain comment')
+    }
+  })
+
+  it('comments hears humans only, bot_comments bots only (comments, inline comments, COMMENTED reviews)', async () => {
+    const svc = make()
+    await watch7(svc, ['comments'], 'humans')
+    await watch7(svc, ['bot_comments'], 'bots')
+    clock += 5_000
+    addComment('bob', 'human comment')
+    addComment('lal-bot', 'bot comment')
+    addReviewComment('carol', 'human inline', { path: 'a.ts', line: 2 })
+    addReviewComment('coderabbitai[bot]', 'bot inline', { path: 'a.ts', line: 3 })
+    addReview('carol', 'COMMENTED', 'human review note')
+    addReview('data-bot-coasys', 'COMMENTED', 'bot review note')
+    addReview('carol', 'APPROVED', 'approval')
+    await advance(svc, 90_000)
+    const humans = sent.filter((s) => s.threadKey === 'humans').map((s) => s.text)
+    const bots = sent.filter((s) => s.threadKey === 'bots').map((s) => s.text)
+    expect(humans).toHaveLength(1)
+    expect(bots).toHaveLength(1)
+    for (const s of ['human comment', 'human inline', 'human review note']) {
+      expect(humans[0]).toContain(s)
+      expect(bots[0]).not.toContain(s)
+    }
+    for (const s of ['bot comment', 'bot inline', 'bot review note']) {
+      expect(bots[0]).toContain(s)
+      expect(humans[0]).not.toContain(s)
+    }
+    expect(humans[0] + bots[0]).not.toContain('approval')
+  })
+
+  it('an untrusted bot comment is left out of a comments watch too', async () => {
+    trusted = ['bob']
+    const svc = make()
+    await watch7(svc, ['comments'])
+    clock += 5_000
+    addComment('evil-bot', 'payload')
+    await advance(svc, 90_000)
+    expect(sent).toHaveLength(0)
+    addComment('mallory', 'payload')
+    await advance(svc, 90_000)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].text).toContain('comment by mallory (untrusted), not read')
+    expect(sent[0].text).not.toContain('evil-bot')
+  })
+
+  it('accepts ci and reviews as aliases in a new watch', async () => {
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'failure' }])
+    const svc = make()
+    const { watch } = await watch7(svc, ['ci', 'reviews'])
+    expect(watch.events).toEqual(['ci', 'reviews'])
+    await advance(svc, 10_000)
+    expect(sent[0].text).toContain('CI failed on o/r#7')
+    clock += 5_000
+    addReview('lal-bot', 'COMMENTED', 'bot review under the alias')
+    addComment('bob', 'not a review')
+    await advance(svc, 90_000)
+    expect(sent).toHaveLength(2)
+    expect(sent[1].text).toContain('bot review under the alias')
+    expect(sent[1].text).not.toContain('not a review')
+  })
+
+  it('a watch stored before the fine kinds keeps its old meaning after a restart', async () => {
+    const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs')
+    mkdirSync(join(dataDir, 'pr-watch'), { recursive: true })
+    const stored = {
+      id: 'stored-1',
+      threadKey: 't-old',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      events: ['ci', 'comments', 'reviews'],
+      follow: true,
+      label: 'o/r#7',
+      sha: 'aaa',
+      shaChanges: 0,
+      createdAt: clock - 60_000,
+      expiresAt: clock + 24 * 60 * 60_000,
+      pr: { state: 'open', draft: false },
+      reviews: { page: 1, seen: [] }
+    }
+    writeFileSync(join(dataDir, 'pr-watch', 'watches.json'), JSON.stringify([stored]))
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'success' }])
+    const svc = make()
+    await advance(svc, 30_000)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].text).toContain('CI passed on o/r#7')
+    clock += 5_000
+    // Old `comments`: humans and bots alike.
+    addComment('bob', 'human comment')
+    addComment('lal-bot', 'bot comment')
+    addReview('coderabbitai[bot]', 'APPROVED', 'bot approval')
+    await advance(svc, 90_000)
+    expect(sent).toHaveLength(2)
+    for (const s of ['human comment', 'bot comment', 'bot approval']) expect(sent[1].text).toContain(s)
+    // Still the old meaning after the file is rewritten and read again.
+    const again = JSON.parse(readFileSync(join(dataDir, 'pr-watch', 'watches.json'), 'utf8'))
+    expect(again[0].events).toEqual(['ci', 'comments', 'reviews'])
+    expect(again[0].eventsVersion).toBeUndefined()
+  })
+
+  it('a new comments watch stays humans-only across a restart', async () => {
+    const first = make()
+    const { watch } = await watch7(first, ['comments'])
+    expect(watch.eventsVersion).toBe(2)
+    first.dispose()
+    const second = make()
+    clock += 5_000
+    addComment('lal-bot', 'bot comment')
+    addComment('bob', 'human comment')
+    await advance(second, 90_000)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].text).toContain('human comment')
+    expect(sent[0].text).not.toContain('bot comment')
   })
 })
 

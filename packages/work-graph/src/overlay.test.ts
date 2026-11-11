@@ -99,6 +99,15 @@ describe('buildOverlay', () => {
           createdAt: 200,
           events: ['ci'],
           ciWaiting: true
+        },
+        {
+          threadKey: 'thread-c',
+          repo: 'acme-labs/widget',
+          target: { kind: 'pr', number: 1 },
+          createdAt: 300,
+          events: ['bot_comments', 'ci_passed', 'approved'],
+          eventsVersion: 2,
+          ciWaiting: true
         }
       ],
       checkouts: new Map([
@@ -112,7 +121,11 @@ describe('buildOverlay', () => {
       thread: { id: 'thread-a', label: 'Widget work', status: 'working' },
       subagents: [],
       // Two watches on #1, merged: the oldest start, every event, CI still awaited by one.
-      prWatch: { since: 50, events: ['ci', 'comments', 'reviews'], ciWaiting: true },
+      prWatch: {
+        since: 50,
+        events: ['ci', 'ci_passed', 'comments', 'bot_comments', 'reviews', 'approved'],
+        ciWaiting: true
+      },
       waitingOn: 'ci'
     })
     // feat/2 is the head of the open #2 and the merged #3: the open one wins.

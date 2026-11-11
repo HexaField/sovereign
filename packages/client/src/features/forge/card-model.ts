@@ -1,6 +1,6 @@
 // Node card model — pure. What the card shows, and the assign request it sends.
 
-import { WORK_CATEGORIES } from '@sovereign/core/forge'
+import { prWatchWantsCi, WORK_CATEGORIES } from '@sovereign/core/forge'
 import type { AgentOverlay, WorkCategory, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
 import { CATEGORY_COLORS, CATEGORY_LABELS, EDGE_LABELS, EDGE_LABELS_IN } from './style.js'
 
@@ -176,6 +176,6 @@ export function agentStatusLine(o: AgentOverlay | undefined): AgentLine {
 
 /** "Watching comments, reviews" when a PR watch follows more than CI; undefined otherwise. */
 export function prWatchLabel(o: AgentOverlay | undefined): string | undefined {
-  const rest = (o?.prWatch?.events ?? []).filter((e) => e !== 'ci')
+  const rest = (o?.prWatch?.events ?? []).filter((e) => !prWatchWantsCi([e]))
   return rest.length ? `Watching ${rest.join(', ')}` : undefined
 }

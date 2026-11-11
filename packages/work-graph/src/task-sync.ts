@@ -184,7 +184,14 @@ export interface TaskSyncInput {
 
 export interface TaskSyncResult {
   updated: number
-  notifications: Array<{ threadId: string; text: string; nodeId: string; type: ForgeEvent['type'] }>
+  notifications: Array<{
+    threadId: string
+    text: string
+    nodeId: string
+    type: ForgeEvent['type']
+    /** The event's detail (who reviewed or commented), for the PR watch overlap check. */
+    detail: ForgeEvent['detail']
+  }>
 }
 
 /** Write status, state and transientState onto every task attached to a node. */
@@ -241,7 +248,8 @@ export async function syncTasks(port: TaskPort, input: TaskSyncInput): Promise<T
       for (const e of input.events) {
         if (e.nodeId !== node.id || e.triage !== 'needs-agent') continue
         const text = notificationFor(e, node)
-        if (text) result.notifications.push({ threadId: t.threadId, text, nodeId: node.id, type: e.type })
+        if (text)
+          result.notifications.push({ threadId: t.threadId, text, nodeId: node.id, type: e.type, detail: e.detail })
       }
     }
   }
