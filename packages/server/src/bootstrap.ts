@@ -1006,7 +1006,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
           const sessions = await inst.backend.listSessions({ kind: 'subagent' }).catch(() => [])
           for (const s of sessions) {
             const st = s.agentStatus ?? 'done'
-            if (!s.parentKey || !['running', 'working', 'thinking'].includes(st)) continue
+            if (!s.parentKey || !['running', 'working', 'thinking', 'waiting'].includes(st)) continue
             out.push({
               key: s.key,
               label: s.label ?? s.key.slice(0, 8),
