@@ -8,8 +8,8 @@ import {
   setSelectedCommit,
   diffViewMode,
   setDiffViewMode,
-  fetchGitContext,
-  fetchFileDiff,
+  createThreadGitContext,
+  loadFileDiff,
   type ThreadGitContext,
   type DiffViewMode
 } from './store.js'
@@ -111,10 +111,8 @@ export function DiffContentPanel() {
 
   preloadHighlighter()
 
-  const [contexts] = createResource(threadKey, async (tid) => {
-    if (!tid) return null
-    return fetchGitContext(tid)
-  })
+  // One copy per thread, shared with the header and the sidebar
+  const { contexts, loading: contextsLoading } = createThreadGitContext(threadKey)
 
   const sortedContexts = createMemo<ThreadGitContext[]>(() => {
     const ctxs = contexts()
@@ -129,17 +127,20 @@ export function DiffContentPanel() {
     return ctxs.find((c) => c.repoRoot === sel) ?? ctxs[0]
   })
 
+  // The repo as a string: a new copy of the context (the header's poll) must not refetch and blank the diff
+  const activeRepo = createMemo(() => activeContext()?.repoRoot ?? null)
+
   const [commitFullDiff] = createResource(
     () => {
       const tid = threadKey()
-      const ctx = activeContext()
+      const repo = activeRepo()
       const commit = selectedCommit()
-      if (!tid || !ctx || !commit) return null
-      return { threadId: tid, repo: ctx.repoRoot, commit }
+      if (!tid || !repo || !commit) return null
+      return { threadId: tid, repo, commit }
     },
     async (params) => {
       if (!params) return null
-      return fetchFileDiff(params.threadId, params.repo, undefined, params.commit)
+      return loadFileDiff(params.threadId, params.repo, undefined, params.commit)
     }
   )
 
@@ -160,18 +161,18 @@ export function DiffContentPanel() {
   const [diffContent] = createResource(
     () => {
       const tid = threadKey()
-      const ctx = activeContext()
-      if (!tid || !ctx) return null
+      const repo = activeRepo()
+      if (!tid || !repo) return null
       return {
         threadId: tid,
-        repo: ctx.repoRoot,
+        repo,
         file: selectedFile() ?? undefined,
         commit: selectedCommit() ?? undefined
       }
     },
     async (params) => {
       if (!params) return null
-      return fetchFileDiff(params.threadId, params.repo, params.file, params.commit)
+      return loadFileDiff(params.threadId, params.repo, params.file, params.commit)
     }
   )
 
@@ -266,7 +267,7 @@ export function DiffContentPanel() {
 
       {/* Diff content */}
       <div class="flex-1 overflow-auto">
-        <Show when={contexts.loading || diffContent.loading}>
+        <Show when={contextsLoading() || diffContent.loading}>
           <div
             style={{
               display: 'flex',
@@ -280,7 +281,7 @@ export function DiffContentPanel() {
           </div>
         </Show>
 
-        <Show when={!contexts.loading && !diffContent.loading && totalFiles() === 0}>
+        <Show when={!contextsLoading() && !diffContent.loading && totalFiles() === 0}>
           <div
             style={{
               display: 'flex',

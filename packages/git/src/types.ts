@@ -5,6 +5,8 @@ export interface GitStatus {
   staged: FileChange[]
   modified: FileChange[]
   untracked: string[]
+  /** Unmerged paths of a merge, rebase or cherry-pick in progress. */
+  conflicted: string[]
 }
 
 export interface FileChange {

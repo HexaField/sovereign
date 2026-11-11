@@ -4,10 +4,16 @@ import os from 'node:os'
 import path from 'node:path'
 import express from 'express'
 import request from 'supertest'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createGitCli } from '@sovereign/git'
+import { runGit } from '@sovereign/primitives'
 import { worktreeList } from '@sovereign/worktrees'
 import { createCodeIndexGraphSource, createSovereignGitPort, mountGraphcoder } from './graphcoder.js'
+
+vi.mock('@sovereign/primitives', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@sovereign/primitives')>()
+  return { ...actual, runGit: vi.fn(actual.runGit) }
+})
 
 let tmp: string | undefined
 afterEach(() => {
@@ -150,6 +156,26 @@ describe('Sovereign GitPort', () => {
     expect(fs.existsSync(left.path)).toBe(false)
     expect((await worktreeList(repo)).map((w) => w.worktree)).toEqual([repo])
     expect(await next.releaseLeftovers()).toBe(0)
+  })
+
+  it('runs its git through the shared limiter, in the background lane', async () => {
+    const { repo, checkouts, port } = setup()
+    const spy = vi.mocked(runGit)
+    spy.mockClear()
+    await port.resolve(repo, 'main')
+    await port.mergeBase(repo, 'main', 'feature')
+    await port.diffRefs(repo, 'main', 'feature')
+    const checkout = await port.checkout(repo, 'main')
+    await checkout.switchTo('feature')
+    // The leftover is released through mainRepoOf (rev-parse --git-common-dir)
+    expect(await createSovereignGitPort(createGitCli(), checkouts).releaseLeftovers()).toBe(1)
+    const subcommands = spy.mock.calls.map((c) => c[1].find((a) => !a.startsWith('-') && !a.includes('=')))
+    expect(subcommands).toEqual(expect.arrayContaining(['rev-parse', 'merge-base', 'diff', 'checkout']))
+    expect(spy.mock.calls.some((c) => c[1].includes('--git-common-dir'))).toBe(true)
+    for (const call of spy.mock.calls) expect(call[2]?.lane).toBe('background')
+    // The diff of a large change still fits
+    const diffCall = spy.mock.calls.find((c) => c[1].includes('diff'))
+    expect(diffCall?.[2]?.maxBuffer).toBe(256 * 1024 * 1024)
   })
 })
 

@@ -67,13 +67,16 @@ async function lookupGitHubPr(owner: string, repo: string, branch: string): Prom
       state: string
       title: string
       draft?: boolean
+      merged_at?: string | null
     }>
     if (!prs.length) return null
     const pr = prs[0]
+    // A closed PR is merged only when it has merged_at; otherwise it was closed unmerged.
+    const state = pr.state === 'closed' ? (pr.merged_at ? 'merged' : 'closed') : pr.draft ? 'draft' : pr.state
     return {
       number: pr.number,
       url: pr.html_url,
-      state: pr.draft ? 'draft' : pr.state === 'closed' ? 'merged' : pr.state,
+      state,
       title: pr.title
     }
   } catch {
@@ -82,16 +85,21 @@ async function lookupGitHubPr(owner: string, repo: string, branch: string): Prom
 }
 
 /**
- * Resolve the best base ref for merge-base computation.
- * Prefers `origin/<branch>` (remote tracking ref — stays current with fetch)
- * over the local `<branch>` (may not have been pulled in weeks).
+ * The merge base a branch is diffed against: the newest fork point HEAD shares
+ * with `origin/<base>` or the local `<base>`, whichever is further along. The
+ * remote ref goes stale without a fetch, and the local branch without a pull;
+ * worktree branches often sit on a local main that was never pushed, where a
+ * diff from `origin/main` showed main's own later work as the branch's
+ * (−24,722 lines on a branch already merged locally). One spawn when both
+ * refs exist; otherwise the one that does.
  */
-async function resolveBaseRef(gitCli: GitCli, repoRoot: string, baseBranch: string): Promise<string> {
+async function resolveBaseRef(gitCli: GitCli, repoRoot: string, baseBranch: string): Promise<string | null> {
   const remoteRef = `origin/${baseBranch}`
-  const mergeBase = await gitCli.mergeBase(repoRoot, remoteRef)
-  if (mergeBase) return remoteRef
-  // No remote tracking ref — fall back to local branch
-  return baseBranch
+  return (
+    (await gitCli.mergeBase(repoRoot, [remoteRef, baseBranch])) ??
+    (await gitCli.mergeBase(repoRoot, [baseBranch])) ??
+    (await gitCli.mergeBase(repoRoot, [remoteRef]))
+  )
 }
 
 /** Build git context for a single repo root. */
@@ -110,12 +118,11 @@ async function buildRepoContext(gitCli: GitCli, repoRoot: string): Promise<Threa
     let aheadBy = 0
     let commits: CommitInfo[] | undefined
     if (!onDefaultBranch) {
-      const baseRef = await resolveBaseRef(gitCli, repoRoot, baseBranch)
-      const mergeBase = await gitCli.mergeBase(repoRoot, baseRef)
+      const mergeBase = await resolveBaseRef(gitCli, repoRoot, baseBranch)
       if (mergeBase) {
         ;[files, aheadBy, commits] = await Promise.all([
           gitCli.branchDiffStat(repoRoot, mergeBase),
-          gitCli.aheadCount(repoRoot, baseRef),
+          gitCli.aheadCount(repoRoot, mergeBase),
           gitCli.branchCommits(repoRoot, mergeBase, 50)
         ])
       }
@@ -163,20 +170,33 @@ async function buildRepoContext(gitCli: GitCli, repoRoot: string): Promise<Threa
 export function createThreadGitRoutes(
   gitCli: GitCli,
   resolveRepos: ThreadRepoResolver,
-  opts: { contextTtlMs?: number } = {}
+  opts: {
+    contextTtlMs?: number
+    /** git for the context builds (background lane); default `gitCli`. Diffs a user opens use `gitCli`. */
+    contextGit?: GitCli
+  } = {}
 ): Router {
   const router = Router()
   const contextTtlMs = opts.contextTtlMs ?? 30_000
+  const contextGit = opts.contextGit ?? gitCli
 
   // Every open view polls git-context, and one context costs ~8 git spawns.
-  // Callers share a build in progress and reuse a result for contextTtlMs.
+  // Callers share a build in progress and reuse a result for contextTtlMs,
+  // counted from when the build settles: a build slower than the TTL (45 s for
+  // a 52-repo thread under load) was stale on arrival and rebuilt on every poll.
+  // A failed build is not kept.
   const contexts = new Map<string, { at: number; value: Promise<ThreadGitContext | null> }>()
   function repoContext(repoRoot: string): Promise<ThreadGitContext | null> {
     const hit = contexts.get(repoRoot)
     if (hit && Date.now() - hit.at < contextTtlMs) return hit.value
-    const value = buildRepoContext(gitCli, repoRoot)
-    contexts.set(repoRoot, { at: Date.now(), value })
-    return value
+    const entry = { at: Infinity, value: buildRepoContext(contextGit, repoRoot) }
+    contexts.set(repoRoot, entry)
+    void entry.value.then((ctx) => {
+      if (contexts.get(repoRoot) !== entry) return
+      if (ctx) entry.at = Date.now()
+      else contexts.delete(repoRoot)
+    })
+    return entry.value
   }
 
   // GET /api/threads/:threadId/git-context
@@ -184,8 +204,21 @@ export function createThreadGitRoutes(
   router.get('/api/threads/:threadId/git-context', async (req: Request, res: Response) => {
     const threadId = req.params.threadId
     // The tracker records every repo a thread ever touched, removed worktrees
-    // included. Skip those gone from disk — recorded history is never deleted.
-    const repoPaths = (await resolveRepos(threadId)).filter((repoRoot) => fs.existsSync(repoRoot))
+    // included. Skip those gone from disk — recorded history is never deleted —
+    // and list a repo reached through two paths (a symlink, a repeat) once.
+    const seen = new Set<string>()
+    const repoPaths: string[] = []
+    for (const repoRoot of await resolveRepos(threadId)) {
+      let real: string
+      try {
+        real = fs.realpathSync(repoRoot)
+      } catch {
+        continue
+      }
+      if (seen.has(real)) continue
+      seen.add(real)
+      repoPaths.push(repoRoot)
+    }
     if (!repoPaths.length) {
       return res.json({ contexts: [] })
     }
@@ -246,8 +279,7 @@ export function createThreadGitRoutes(
           diff = await gitCli.branchDiff(targetRepo)
         }
       } else {
-        const baseRef = await resolveBaseRef(gitCli, targetRepo, baseBranch)
-        const mergeBase = await gitCli.mergeBase(targetRepo, baseRef)
+        const mergeBase = await resolveBaseRef(gitCli, targetRepo, baseBranch)
         if (!mergeBase) {
           diff = file ? await gitCli.diff(targetRepo, file) : await gitCli.branchDiff(targetRepo)
         } else {

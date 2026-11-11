@@ -7,8 +7,11 @@ import {
   setSelectedRepo,
   selectedCommit,
   setSelectedCommit,
-  fetchGitContext,
-  fetchFileDiff,
+  createThreadGitContext,
+  invalidateGitContext,
+  loadGitContext,
+  loadFileDiff,
+  repoLabels,
   fetchThreadPinnedRepo,
   pinRepoToThread,
   unpinRepoFromThread,
@@ -99,10 +102,8 @@ export function DiffSidebar() {
     return fetchThreadPinnedRepo(tid)
   })
 
-  const [contexts] = createResource(threadKey, async (tid) => {
-    if (!tid) return null
-    return fetchGitContext(tid)
-  })
+  // One copy per thread, shared with the header and the content panel
+  const { contexts, loading: contextsLoading } = createThreadGitContext(threadKey)
 
   const sortedContexts = createMemo<ThreadGitContext[]>(() => {
     const ctxs = contexts()
@@ -140,6 +141,8 @@ export function DiffSidebar() {
   })
 
   const hasMultipleRepos = createMemo(() => allContexts().length > 1)
+  // Two repos with one name (`acme/.specs`, `labs/.specs`) get their parent directory in the label
+  const labels = createMemo(() => repoLabels(allContexts()))
 
   const handlePin = async (repoRoot: string) => {
     const tid = threadKey()
@@ -150,21 +153,27 @@ export function DiffSidebar() {
     } else {
       await pinRepoToThread(tid, repoRoot)
     }
+    // A pin changes which repos the thread shows
+    invalidateGitContext(tid)
+    void loadGitContext(tid)
     refetchPinned()
   }
   const commits = createMemo<CommitInfo[]>(() => activeContext()?.commits ?? [])
 
+  // The repo as a string: a new copy of the context (the header's poll) must not refetch the commit diff
+  const activeRepo = createMemo(() => activeContext()?.repoRoot ?? null)
+
   const [commitFullDiff] = createResource(
     () => {
       const tid = threadKey()
-      const ctx = activeContext()
+      const repo = activeRepo()
       const commit = selectedCommit()
-      if (!tid || !ctx || !commit) return null
-      return { threadId: tid, repo: ctx.repoRoot, commit }
+      if (!tid || !repo || !commit) return null
+      return { threadId: tid, repo, commit }
     },
     async (params) => {
       if (!params) return null
-      return fetchFileDiff(params.threadId, params.repo, undefined, params.commit)
+      return loadFileDiff(params.threadId, params.repo, undefined, params.commit)
     }
   )
 
@@ -227,7 +236,7 @@ export function DiffSidebar() {
           >
             <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'flex-wrap': 'wrap' }}>
               <span style={{ 'font-weight': '600', color: 'var(--c-text-heading)', 'font-size': '13px' }}>
-                {ctx.repoName}
+                {labels().get(ctx.repoRoot) ?? ctx.repoName}
               </span>
               <span
                 style={{
@@ -298,6 +307,7 @@ export function DiffSidebar() {
                 <div style={{ display: 'inline-flex', 'align-items': 'center', gap: '0', 'flex-shrink': '0' }}>
                   <button
                     onClick={() => switchRepo(ctx.repoRoot)}
+                    title={ctx.repoRoot}
                     style={{
                       display: 'inline-flex',
                       'align-items': 'center',
@@ -312,7 +322,9 @@ export function DiffSidebar() {
                       'font-size': '11px'
                     }}
                   >
-                    <span style={{ 'font-weight': active() ? '600' : '400' }}>{ctx.repoName}</span>
+                    <span style={{ 'font-weight': active() ? '600' : '400' }}>
+                      {labels().get(ctx.repoRoot) ?? ctx.repoName}
+                    </span>
                     <Show when={fileCount > 0}>
                       <span
                         style={{
@@ -363,12 +375,12 @@ export function DiffSidebar() {
       {/* Scrollable content: commits + files */}
       <div class="flex-1 overflow-auto">
         {/* Loading state */}
-        <Show when={contexts.loading}>
+        <Show when={contextsLoading()}>
           <div style={{ padding: '12px', color: 'var(--c-text-muted)', 'font-size': '12px' }}>Loading…</div>
         </Show>
 
         {/* Empty state */}
-        <Show when={!contexts.loading && sortedContexts().length === 0}>
+        <Show when={!contextsLoading() && sortedContexts().length === 0}>
           <div
             style={{
               padding: '24px 12px',

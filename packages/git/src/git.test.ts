@@ -4,41 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createGitCli, createLimiter, type GitCli } from './git.js'
-
-describe('createLimiter', () => {
-  it('runs at most max tasks at once, starts waiters in FIFO order, and frees the slot of a failed task', async () => {
-    const run = createLimiter(2)
-    let active = 0
-    let peak = 0
-    const started: number[] = []
-    const gates = Array.from({ length: 5 }, () => {
-      let open!: (fail: boolean) => void
-      const done = new Promise<boolean>((r) => (open = r))
-      return { open, done }
-    })
-    const results = gates.map((g, i) =>
-      run(async () => {
-        started.push(i)
-        peak = Math.max(peak, ++active)
-        const fail = await g.done
-        active--
-        if (fail) throw new Error(`task ${i}`)
-        return i
-      }).catch((e: Error) => e.message)
-    )
-    const tick = () => new Promise((r) => setImmediate(r))
-    await tick()
-    expect(started).toEqual([0, 1])
-    gates[0].open(true) // a failure frees its slot
-    await tick()
-    expect(started).toEqual([0, 1, 2])
-    for (const g of gates.slice(1)) g.open(false)
-    expect(await Promise.all(results)).toEqual(['task 0', 1, 2, 3, 4])
-    expect(started).toEqual([0, 1, 2, 3, 4])
-    expect(peak).toBe(2)
-  })
-})
+import { createGitCli, type GitCli } from './git.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -268,6 +234,76 @@ describe('Git CLI Wrapper', () => {
     const diffOutput = await cli.diff(repoDir, 'README.md')
     expect(diffOutput).toContain('Changed content')
     expect(diffOutput).toContain('diff --git')
+  })
+
+  it('shows the diff of a staged file with staged, and of an untracked file as a new file', async () => {
+    await writeFile(join(repoDir, 'README.md'), '# Staged change')
+    await gitCmd(repoDir, ['add', 'README.md'])
+    expect(await cli.diff(repoDir, 'README.md')).toBe('')
+    const staged = await cli.diff(repoDir, 'README.md', { staged: true })
+    expect(staged).toContain('+# Staged change')
+
+    await writeFile(join(repoDir, 'fresh.txt'), 'brand new\n')
+    const fresh = await cli.diff(repoDir, 'fresh.txt', { untracked: true })
+    expect(fresh).toContain('new file mode')
+    expect(fresh).toContain('+brand new')
+  })
+
+  it('refuses an untracked diff of a path outside the repo', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'git-outside-'))
+    await writeFile(join(outside, 'secret.txt'), 'secret\n')
+    try {
+      await expect(cli.diff(repoDir, join(outside, 'secret.txt'), { untracked: true })).rejects.toThrow(/outside/)
+      await expect(
+        cli.diff(repoDir, '../' + outside.split('/').pop() + '/secret.txt', { untracked: true })
+      ).rejects.toThrow(/outside/)
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('lists conflicted files of a merge', async () => {
+    await gitCmd(repoDir, ['checkout', '-b', 'side'])
+    await writeFile(join(repoDir, 'README.md'), '# side')
+    await gitCmd(repoDir, ['commit', '-am', 'side'])
+    await gitCmd(repoDir, ['checkout', 'main'])
+    await writeFile(join(repoDir, 'README.md'), '# main')
+    await gitCmd(repoDir, ['commit', '-am', 'main'])
+    await expect(gitCmd(repoDir, ['merge', 'side'])).rejects.toThrow()
+    const status = await cli.status(repoDir)
+    expect(status.conflicted).toEqual(['README.md'])
+    expect(status.modified).toEqual([])
+  })
+
+  it('branchCommits lists every commit of the branch, the oldest included', async () => {
+    const base = (await gitCmd(repoDir, ['rev-parse', 'HEAD'])).trim()
+    await gitCmd(repoDir, ['checkout', '-b', 'feat'])
+    for (const n of [1, 2, 3]) {
+      await writeFile(join(repoDir, `f${n}.txt`), `${n}`)
+      await gitCmd(repoDir, ['add', '.'])
+      await gitCmd(repoDir, ['commit', '-m', `commit ${n}`])
+    }
+    const commits = await cli.branchCommits(repoDir, base, 50)
+    expect(commits.map((c) => c.message)).toEqual(['commit 3', 'commit 2', 'commit 1'])
+    expect(commits[0].refs).toContain('HEAD -> feat')
+    expect(commits[2].refs).toBeUndefined()
+    expect(await cli.branchCommits(repoDir, base, 2)).toHaveLength(2)
+  })
+
+  it('mergeBase over several refs returns the newest fork point any of them shares with HEAD', async () => {
+    const old = (await gitCmd(repoDir, ['rev-parse', 'HEAD'])).trim()
+    await gitCmd(repoDir, ['update-ref', 'refs/remotes/origin/main', old])
+    await writeFile(join(repoDir, 'main-only.txt'), 'x')
+    await gitCmd(repoDir, ['add', '.'])
+    await gitCmd(repoDir, ['commit', '-m', 'local main moves on'])
+    const tip = (await gitCmd(repoDir, ['rev-parse', 'HEAD'])).trim()
+    await gitCmd(repoDir, ['checkout', '-b', 'feat'])
+    await writeFile(join(repoDir, 'feat.txt'), 'y')
+    await gitCmd(repoDir, ['add', '.'])
+    await gitCmd(repoDir, ['commit', '-m', 'feature'])
+    expect(await cli.mergeBase(repoDir, 'origin/main')).toBe(old)
+    expect(await cli.mergeBase(repoDir, ['origin/main', 'main'])).toBe(tip)
+    expect(await cli.mergeBase(repoDir, ['origin/gone', 'main'])).toBeNull()
   })
 
   it('handles renamed files in status', async () => {

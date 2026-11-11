@@ -33,7 +33,7 @@ import { createMultiRootFileWatcher } from '@sovereign/files'
 import { createGitCli } from '@sovereign/git'
 import { createGitService } from '@sovereign/git'
 import { createGitRoutes } from '@sovereign/git'
-import { createThreadGitRoutes, createRepoTracker } from '@sovereign/git'
+import { createThreadGitRoutes, createRepoTracker, GitProjectNotFoundError } from '@sovereign/git'
 import { createTerminalManager } from '@sovereign/terminal'
 import { createTerminalRoutes } from '@sovereign/terminal'
 import { registerTerminalChannel } from '@sovereign/terminal'
@@ -272,7 +272,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // <dataDir>/projects/<org>/<project>, a path built from the URL.
   const resolveProject = (orgId: string, projectId: string, _w?: string) => {
     const p = orgManager.getProject(orgId, projectId)
-    if (!p) throw new Error(`Project not found: ${orgId}/${projectId}`)
+    if (!p) throw new GitProjectNotFoundError(`Project not found: ${orgId}/${projectId}`)
     return { repoPath: p.repoPath, defaultBranch: p.defaultBranch ?? 'main' }
   }
   const gitService = createGitService(bus, createGitCli(), resolveProject)
@@ -1444,11 +1444,14 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // Thread-centric git routes — resolve threadId → workspace projects → repo paths.
   // Resolution: threadId → thread.workspaceIds[0] → org → projects[].repoPath.
   // Each project's repoPath points to an actual git repository root.
+  // Diffs a user opens run in git's interactive lane; context builds and repo
+  // tracking in the background lane, behind them.
   const gitCliInstance = createGitCli()
+  const backgroundGit = createGitCli({ lane: 'background' })
 
   // Track which repos each thread's agent has touched via tool call paths.
   // Persists to disk so tracked repos survive server restarts.
-  const repoTracker = createRepoTracker(gitCliInstance, {
+  const repoTracker = createRepoTracker(backgroundGit, {
     persistPath: path.join(dataDir, 'agent-backend', 'repo-tracker.json')
   })
   bus.on('chat.work', (event) => {
@@ -1462,10 +1465,24 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       repoTracker.trackWorkItem(threadId, payload.work.name, payload.work.input)
     }
   })
+  // A thread's repo list: repos it touched in the last 7 days plus its pinned
+  // repo, on disk only, no temp checkouts unless pinned. The tracker keeps the
+  // full history. A repo recorded before touch times were kept counts as touched
+  // at the thread's last activity.
+  const THREAD_REPO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
   app.use(
-    createThreadGitRoutes(gitCliInstance, async (threadId) => {
-      return repoTracker.getRepos(threadId)
-    })
+    createThreadGitRoutes(
+      gitCliInstance,
+      async (threadId) => {
+        const thread = threadManager.get(threadId)
+        return repoTracker.viewRepos(threadId, {
+          sinceMs: Date.now() - THREAD_REPO_WINDOW_MS,
+          pinned: thread?.pinnedRepoPath ? [thread.pinnedRepoPath] : [],
+          untimedAt: thread?.lastActivity
+        })
+      },
+      { contextGit: backgroundGit }
+    )
   )
   app.use(
     createThreadRoutes(threadManager, createForwardHandler(bus, threadManager), {

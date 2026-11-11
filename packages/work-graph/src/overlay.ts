@@ -2,20 +2,17 @@
 // waits on: the task's owner thread (the one source of ownership) and its
 // presence, subagents mapped cwd → branch → change, and PR watches.
 
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import type { AgentOverlay, PrWatchEvent, WorkNode } from '@sovereign/core'
 import { primaryRepo } from '@sovereign/forges'
+import { runGit } from '@sovereign/primitives'
 import type { ActivePrWatch, ActiveSubagent, PortTask, ThreadPresence } from './types.js'
 
 const EVENT_ORDER: PrWatchEvent[] = ['ci', 'comments', 'reviews', 'state']
 
-const execFileAsync = promisify(execFile)
-
-/** `git -C <cwd> branch --show-current`; undefined on a detached head or no repo. */
+/** `git branch --show-current` in `cwd` (background lane); undefined on a detached head or no repo. */
 export async function currentBranch(cwd: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, 'branch', '--show-current'], { timeout: 5000 })
+    const stdout = await runGit(cwd, ['branch', '--show-current'], { lane: 'background', timeoutMs: 5000 })
     return stdout.trim() || undefined
   } catch {
     return undefined

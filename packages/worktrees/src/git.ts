@@ -1,10 +1,8 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { runGit, GIT_NETWORK_TIMEOUT_MS } from '@sovereign/primitives'
 
-const execFileAsync = promisify(execFile)
-
-const git = async (cwd: string, args: string[]): Promise<string> => {
-  const { stdout } = await execFileAsync('git', args, { cwd })
+// Worktree upkeep is not interactive: it queues in the shared limiter's background lane.
+const git = async (cwd: string, args: string[], timeoutMs?: number): Promise<string> => {
+  const stdout = await runGit(cwd, args, { lane: 'background', timeoutMs })
   return stdout.trim()
 }
 
@@ -43,12 +41,17 @@ export async function worktreeAdd(
 ): Promise<void> {
   const args = ['worktree', 'add', '-b', assertRef(branch, 'branch'), '--end-of-options', worktreePath]
   if (baseBranch) args.push(assertRef(baseBranch, 'base branch'))
-  await git(repoPath, args)
+  // A checkout of a large tree can take longer than a local query.
+  await git(repoPath, args, GIT_NETWORK_TIMEOUT_MS)
 }
 
 /** Checks `ref` out, detached (no branch), into a new worktree at `worktreePath`. */
 export async function worktreeAddDetached(repoPath: string, worktreePath: string, ref: string): Promise<void> {
-  await git(repoPath, ['worktree', 'add', '--detach', '--end-of-options', worktreePath, assertRef(ref)])
+  await git(
+    repoPath,
+    ['worktree', 'add', '--detach', '--end-of-options', worktreePath, assertRef(ref)],
+    GIT_NETWORK_TIMEOUT_MS
+  )
 }
 
 export async function worktreeRemove(repoPath: string, worktreePath: string): Promise<void> {
