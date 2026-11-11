@@ -1918,7 +1918,7 @@ describe('claude-code/session-conflict detection', () => {
  * session (raw string systemPrompt) yields `child` messages after init, or
  * stays open until aborted when `child` is null.
  */
-function runnerSdkQuery(child: any[] | null) {
+function runnerSdkQuery(child: any[] | null, backgroundTasks: any[] = []) {
   const calls: any[] = []
   const results: any[] = []
   const factory = (args: any) => {
@@ -1934,9 +1934,10 @@ function runnerSdkQuery(child: any[] | null) {
         // The real SDK fires the Stop hook (which marks the session idle)
         // before it yields the turn's result message.
         const onStop = options.hooks?.Stop?.[0]?.hooks?.[0]
-        await onStop?.({ hook_event_name: 'Stop', session_id: options.sessionId, background_tasks: [] })
+        await onStop?.({ hook_event_name: 'Stop', session_id: options.sessionId, background_tasks: backgroundTasks })
         for (const m of child) yield m
-        return
+        // Background tasks keep the real SDK's stream open past the result.
+        if (!backgroundTasks.length) return
       }
       await new Promise<void>((r) => options.abortController?.signal.addEventListener('abort', () => r()))
     })()
@@ -1978,8 +1979,8 @@ describe('claude-code/spawnSubagent — agents_spawn runner', () => {
     for (const d of [dataDir, configDir, repo]) rmSync(d, { recursive: true, force: true })
   })
 
-  async function setup(child: any[] | null, opts: { mcpServers?: Record<string, any> } = {}) {
-    const stub = runnerSdkQuery(child)
+  async function setup(child: any[] | null, opts: { mcpServers?: Record<string, any>; backgroundTasks?: any[] } = {}) {
+    const stub = runnerSdkQuery(child, opts.backgroundTasks)
     const backend = createClaudeCodeBackend(
       { dataDir, cwd: dataDir, agentDir: join(dataDir, 'agent'), configDir, mcpServers: opts.mcpServers },
       { sdkQuery: stub }
@@ -2153,6 +2154,18 @@ describe('claude-code/spawnSubagent — agents_spawn runner', () => {
     expect(failed[0].data.error).toBe('timed out after 1 min')
     expect(failed[0].data.ended).toBe('timed-out')
     expect(stub.calls.find((o: any) => o.sessionId === childKey).abortController.signal.aborted).toBe(true)
+  })
+
+  it('lists a run that waits on a background task as live, not idle', async () => {
+    const { backend, events } = await setup([{ type: 'result', subtype: 'success', result: 'Build started.' }], {
+      backgroundTasks: [{ id: 'task-1', type: 'shell', status: 'running', description: 'cargo build' }]
+    })
+    const childKey = await backend.spawnSubagent!('parent', { task: 't', cwd: repo, label: 'build' })
+    await tick()
+
+    expect(events.some((e) => e.type === 'subagent.completed')).toBe(false)
+    const listed = await backend.listSubagents('parent')
+    expect(listed).toEqual([expect.objectContaining({ sessionKey: childKey, label: 'build', status: 'waiting' })])
   })
 
   it('tells the parent after a restart that cut a run off', async () => {

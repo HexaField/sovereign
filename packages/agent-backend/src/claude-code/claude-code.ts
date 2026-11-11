@@ -1938,7 +1938,7 @@ export function createClaudeCodeBackend(
         kind,
         label: state.label,
         lastActivity,
-        agentStatus: state.agentStatus,
+        agentStatus: listedStatus(state),
         parentKey: state.parentSessionKey,
         ...(state.cwd ? { cwd: state.cwd } : {}),
         ...(state.run?.startedAt ? { startedAt: state.run.startedAt } : {})
@@ -1978,6 +1978,12 @@ export function createClaudeCodeBackend(
     return map
   }
 
+  /** A run that ended its turn to wait on background tasks is idle but not
+   *  finished: it still owes its parent a message, so it lists as waiting. */
+  function listedStatus(state: ClaudeSessionState): string {
+    return state.run && !state.run.done && state.agentStatus === 'idle' ? 'waiting' : state.agentStatus
+  }
+
   async function listSubagents(parentKey?: string): Promise<SubagentSummary[]> {
     const out: SubagentSummary[] = []
     for (const state of internal.sessions.values()) {
@@ -1998,7 +2004,7 @@ export function createClaudeCodeBackend(
       out.push({
         sessionKey: state.sessionKey,
         label: state.label ?? state.backendSessionId.slice(0, 8),
-        status: state.agentStatus,
+        status: listedStatus(state),
         lastActivity
       })
     }
