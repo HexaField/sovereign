@@ -1,36 +1,13 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import fs from 'node:fs'
+import path from 'node:path'
+import { runGit, GIT_NETWORK_TIMEOUT_MS, type GitLane } from '@sovereign/primitives'
 import type { GitStatus, FileChange, CommitInfo } from './types.js'
 
-const execFileAsync = promisify(execFile)
+export type { GitLane }
 
-/** Runs at most `max` tasks at once; later ones wait in FIFO order. A failed task frees its slot. */
-export function createLimiter(max: number): <T>(fn: () => Promise<T>) => Promise<T> {
-  let running = 0
-  const waiting: Array<() => void> = []
-  return async (fn) => {
-    // A finishing task hands its slot straight to the next waiter.
-    if (running >= max) await new Promise<void>((resolve) => waiting.push(resolve))
-    else running++
-    try {
-      return await fn()
-    } finally {
-      const next = waiting.shift()
-      if (next) next()
-      else running--
-    }
-  }
-}
-
-// Each spawn blocks the event loop while Node forks the server process, so
-// a burst of git calls (one thread can touch dozens of repos) starved every
-// request. Four at a time keeps the server responsive.
-const gitSlot = createLimiter(4)
-
-async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await gitSlot(() => execFileAsync('git', args, { cwd, maxBuffer: 10 * 1024 * 1024 }))
-  return stdout
-}
+// Field and record separators for `git log` formats: a subject or a ref name never holds them.
+const FS = '\x1f'
+const RS = '\x1e'
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -53,10 +30,16 @@ export function assertRev(value: string, what = 'revision'): string {
   return value
 }
 
-function parseStatusLines(lines: string[]): { staged: FileChange[]; modified: FileChange[]; untracked: string[] } {
+function parseStatusLines(lines: string[]): {
+  staged: FileChange[]
+  modified: FileChange[]
+  untracked: string[]
+  conflicted: string[]
+} {
   const staged: FileChange[] = []
   const modified: FileChange[] = []
   const untracked: string[] = []
+  const conflicted: string[] = []
 
   for (const line of lines) {
     if (!line) continue
@@ -65,6 +48,12 @@ function parseStatusLines(lines: string[]): { staged: FileChange[]; modified: Fi
 
     if (line.startsWith('? ')) {
       untracked.push(line.slice(2))
+      continue
+    }
+
+    // Unmerged: u XY sub m1 m2 m3 mW h1 h2 h3 path
+    if (line.startsWith('u ')) {
+      conflicted.push(line.split(' ').slice(10).join(' '))
       continue
     }
 
@@ -105,7 +94,7 @@ function parseStatusLines(lines: string[]): { staged: FileChange[]; modified: Fi
     }
   }
 
-  return { staged, modified, untracked }
+  return { staged, modified, untracked, conflicted }
 }
 
 function statusChar(c: string): 'added' | 'modified' | 'deleted' | 'renamed' {
@@ -132,13 +121,15 @@ export interface GitCli {
   checkout(cwd: string, branch: string, create?: boolean): Promise<void>
   /** Commits reachable from HEAD, newest first. `since`: a ref; only commits after it. `paths`: only commits touching them. */
   log(cwd: string, limit?: number, opts?: { since?: string; paths?: string[] }): Promise<CommitInfo[]>
-  diff(cwd: string, path: string): Promise<string>
+  /** One file's diff: unstaged changes by default; `staged`: index vs HEAD; `untracked`: the whole file as new. */
+  diff(cwd: string, path: string, opts?: { staged?: boolean; untracked?: boolean }): Promise<string>
   /** Repo root for a path. Returns null when not inside a git repo. */
   repoRoot(cwd: string): Promise<string | null>
   /** Detect the default branch (main/master/dev). Checks remote HEAD first, falls back to common names. */
   defaultBranch(cwd: string): Promise<string>
-  /** Merge-base (fork point) between HEAD and the given base branch. */
-  mergeBase(cwd: string, baseBranch: string): Promise<string | null>
+  /** Merge-base (fork point) between HEAD and the given base branch. With several refs: the newest fork point
+   *  HEAD shares with any of them (`git merge-base HEAD a b`); null when a ref is missing. */
+  mergeBase(cwd: string, baseBranch: string | string[]): Promise<string | null>
   /** Branch diff stat — files `head` (default HEAD) changes since its merge base with baseBranch, with
    *  addition/deletion counts. When baseBranch omitted, diffs working tree + staged against HEAD. */
   branchDiffStat(cwd: string, baseBranch?: string, head?: string): Promise<FileChange[]>
@@ -157,7 +148,15 @@ export interface GitCli {
   uncommittedDiff(cwd: string, filePath?: string): Promise<string>
 }
 
-export function createGitCli(): GitCli {
+/**
+ * `lane`: `interactive` (default) for calls a user waits on; `background` for
+ * builds and scans, which queue behind interactive calls (see runGit).
+ */
+export function createGitCli(opts: { lane?: GitLane } = {}): GitCli {
+  const lane = opts.lane ?? 'interactive'
+  const git = (cwd: string, args: string[], extra: { timeoutMs?: number; okExitCodes?: number[] } = {}) =>
+    runGit(cwd, args, { lane, ...extra })
+
   return {
     async status(cwd: string): Promise<GitStatus> {
       const output = await git(cwd, ['status', '--porcelain=v2', '--branch'])
@@ -180,9 +179,9 @@ export function createGitCli(): GitCli {
         }
       }
 
-      const { staged, modified, untracked } = parseStatusLines(lines)
+      const { staged, modified, untracked, conflicted } = parseStatusLines(lines)
 
-      return { branch, ahead, behind, staged, modified, untracked }
+      return { branch, ahead, behind, staged, modified, untracked, conflicted }
     },
 
     async stage(cwd: string, paths: string[]): Promise<void> {
@@ -201,11 +200,11 @@ export function createGitCli(): GitCli {
     },
 
     async push(cwd: string): Promise<void> {
-      await gitSlot(() => execFileAsync('git', ['push'], { cwd }))
+      await git(cwd, ['push'], { timeoutMs: GIT_NETWORK_TIMEOUT_MS })
     },
 
     async pull(cwd: string): Promise<void> {
-      await gitSlot(() => execFileAsync('git', ['pull'], { cwd }))
+      await git(cwd, ['pull'], { timeoutMs: GIT_NETWORK_TIMEOUT_MS })
     },
 
     async branches(cwd: string): Promise<string[]> {
@@ -242,9 +241,16 @@ export function createGitCli(): GitCli {
       return commits
     },
 
-    async diff(cwd: string, filePath: string): Promise<string> {
-      const output = await git(cwd, ['diff', '--', filePath])
-      return output
+    async diff(cwd: string, filePath: string, opts: { staged?: boolean; untracked?: boolean } = {}): Promise<string> {
+      if (opts.untracked) {
+        // --no-index reads any path, so the file must resolve (symlinks too) inside the repo.
+        const root = fs.realpathSync(cwd)
+        const abs = path.resolve(cwd, filePath)
+        const real = fs.existsSync(abs) ? fs.realpathSync(abs) : abs
+        if (!real.startsWith(root + path.sep)) throw new Error(`path is outside the repo: ${filePath}`)
+        return git(cwd, ['diff', '--no-index', '--', '/dev/null', path.relative(root, real)], { okExitCodes: [1] })
+      }
+      return git(cwd, opts.staged ? ['diff', '--cached', '--', filePath] : ['diff', '--', filePath])
     },
 
     async repoRoot(cwd: string): Promise<string | null> {
@@ -277,9 +283,10 @@ export function createGitCli(): GitCli {
       return 'main'
     },
 
-    async mergeBase(cwd: string, baseBranch: string): Promise<string | null> {
+    async mergeBase(cwd: string, baseBranch: string | string[]): Promise<string | null> {
       try {
-        const output = await git(cwd, ['merge-base', '--end-of-options', 'HEAD', assertRev(baseBranch)])
+        const refs = (Array.isArray(baseBranch) ? baseBranch : [baseBranch]).map((r) => assertRev(r))
+        const output = await git(cwd, ['merge-base', '--end-of-options', 'HEAD', ...refs])
         return output.trim() || null
       } catch {
         return null
@@ -383,20 +390,24 @@ export function createGitCli(): GitCli {
     },
 
     async branchCommits(cwd: string, mergeBase: string, limit?: number): Promise<CommitInfo[]> {
-      const args = ['log', '--format=%H%n%h%n%s%n%an%n%ai%n%D']
+      // One record per commit, fields split by FS: an empty `%D` (no ref names, the usual case
+      // for the oldest commit) used to vanish under trim() and drop that commit.
+      const args = ['log', `--format=%H${FS}%h${FS}%s${FS}%an${FS}%ai${FS}%D${RS}`]
       if (limit) args.push(`-n`, `${limit}`)
       args.push('--end-of-options', `${assertRev(mergeBase)}..HEAD`)
       const output = await git(cwd, args)
-      const lines = output.trim().split('\n')
       const commits: CommitInfo[] = []
-      for (let i = 0; i + 5 < lines.length; i += 6) {
-        const refs = lines[i + 5].trim()
+      for (const record of output.split(RS)) {
+        const fields = record.replace(/^\n/, '').split(FS)
+        if (fields.length < 6) continue
+        const [hash, shortHash, message, author, date, refsField] = fields
+        const refs = refsField.trim()
         commits.push({
-          hash: lines[i],
-          shortHash: lines[i + 1],
-          message: lines[i + 2],
-          author: lines[i + 3],
-          date: lines[i + 4],
+          hash,
+          shortHash,
+          message,
+          author,
+          date,
           ...(refs ? { refs: refs.split(',').map((r) => r.trim()) } : {})
         })
       }

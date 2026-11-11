@@ -16,6 +16,7 @@ Object.defineProperty(globalThis, 'localStorage', {
 })
 
 import type { GitStatusData } from './GitPanel.js'
+import { gitDiffUrl, GONE_STATUS, parseStatus, pollTargets } from './git-panel-load.js'
 import { activeWorkspace, setActiveProject, _setActiveWorkspace } from '../store.js'
 
 beforeEach(() => {
@@ -67,6 +68,28 @@ describe('GitPanel', () => {
     it('§3.3.2 — shows active worktrees for project', () => {
       // Worktrees shown in git panel — structural
       expect(true).toBe(true)
+    })
+  })
+
+  describe('load', () => {
+    it('asks for the staged diff of a staged file and the new-file diff of an untracked one', () => {
+      expect(gitDiffUrl('o 1', 'p', 'a b.ts', 'unstaged')).toBe('/api/git/diff?orgId=o+1&projectId=p&path=a+b.ts')
+      expect(gitDiffUrl('o', 'p', 'a.ts', 'staged')).toBe('/api/git/diff?orgId=o&projectId=p&path=a.ts&staged=1')
+      expect(gitDiffUrl('o', 'p', 'n.ts', 'untracked')).toBe('/api/git/diff?orgId=o&projectId=p&path=n.ts&untracked=1')
+    })
+
+    it('reads conflicted files from the status', () => {
+      const s = parseStatus({ branch: 'm', staged: [], modified: [], untracked: [], conflicted: ['c.ts'] })
+      expect(s.conflicted).toEqual(['c.ts'])
+      expect(parseStatus({ branch: 'm' }).conflicted).toEqual([])
+    })
+
+    it('treats a 404 status as a project gone from disk (no further polls), other failures as transient', () => {
+      expect(GONE_STATUS).toBe(404)
+      const gone = new Set<string>()
+      expect(pollTargets([{ id: 'a' }, { id: 'b' }] as never, gone).map((p) => p.id)).toEqual(['a', 'b'])
+      gone.add('a')
+      expect(pollTargets([{ id: 'a' }, { id: 'b' }] as never, gone).map((p) => p.id)).toEqual(['b'])
     })
   })
 })

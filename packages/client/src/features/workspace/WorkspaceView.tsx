@@ -73,6 +73,7 @@ import {
   initChatStore
 } from '../chat/store.js'
 import { threadKey } from '../threads/store.js'
+import { createDesktopLayout } from '../../lib/media-query.js'
 import { wsStore } from '../../ws/index.js'
 import { draftsStore } from '../drafts/index.js'
 import type { ChatMessage } from '../chat/types.js'
@@ -828,6 +829,7 @@ const MobileWorkspace: Component = () => {
 
 // Main Workspace View
 const WorkspaceView: Component = () => {
+  const desktop = createDesktopLayout()
   // Clear subagent nav stack when thread changes
   createEffect(() => {
     threadKey() // track dependency
@@ -867,77 +869,82 @@ const WorkspaceView: Component = () => {
 
   return (
     <div class="flex h-full flex-col" style={{ background: 'var(--c-bg)' }}>
-      {/* Mobile layout — visible only below 768px */}
-      <div class="flex h-full flex-col md:hidden">
-        <Show when={chatExpanded()} fallback={<MobileWorkspace />}>
-          <MobileChatPanel />
-        </Show>
-      </div>
-
-      {/* Desktop layout — visible only at 768px and above */}
-      <div class="hidden h-full md:flex md:flex-col">
-        {chatExpanded() ? (
-          <ExpandedChatView />
-        ) : (
-          <div class="relative flex flex-1 overflow-hidden">
-            {/* Sidebar reopen button */}
-            <Show when={sidebarCollapsed()}>
-              <ReopenButton
-                side="left"
-                onClick={() => {
-                  setSidebarCollapsed(false)
-                  setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)
-                }}
-              />
-            </Show>
-
-            {/* §3.1 — Sidebar */}
-            <Show when={!sidebarCollapsed()}>
-              <div
-                class="flex flex-col border-r"
-                style={{
-                  width: `${sidebarWidth()}px`,
-                  'min-width': `${SIDEBAR_MIN_WIDTH}px`,
-                  'max-width': `${SIDEBAR_MAX_WIDTH}px`,
-                  'border-color': 'var(--c-border)',
-                  background: 'var(--c-bg-raised)',
-                  transition: sidebarResize.dragging() ? 'none' : 'width 200ms ease',
-                  'flex-shrink': '0'
-                }}
-              >
-                <SidebarTabBar />
-                <SidebarContent />
-              </div>
-            </Show>
-
-            {/* Sidebar resize divider */}
-            <ResizeDivider
-              dragging={sidebarResize.dragging()}
-              hovered={sidebarResize.hovered()}
-              onMouseDown={sidebarResize.onMouseDown}
-              onMouseEnter={() => sidebarResize.setHovered(true)}
-              onMouseLeave={() => sidebarResize.setHovered(false)}
-            />
-
-            {/* §3.1 — Main Content with file tabs */}
-            <MainContentArea />
-
-            {/* §3.5 — Chat panel (right side, resizable) */}
-            <ChatPanel />
-
-            {/* Chat reopen button when collapsed */}
-            <Show when={chatCollapsed()}>
-              <ReopenButton
-                side="right"
-                onClick={() => {
-                  setChatCollapsed(false)
-                  setChatPanelWidth(CHAT_PANEL_DEFAULT_WIDTH)
-                }}
-              />
+      {/* One layout is mounted: the mobile one below 768px, the desktop one from 768px up. Hiding the other with
+          CSS kept both mounted, so every panel in it (files, git, diff) fetched and polled twice. */}
+      <Show
+        when={desktop()}
+        fallback={
+          <div class="flex h-full flex-col">
+            <Show when={chatExpanded()} fallback={<MobileWorkspace />}>
+              <MobileChatPanel />
             </Show>
           </div>
-        )}
-      </div>
+        }
+      >
+        <div class="flex h-full flex-col">
+          {chatExpanded() ? (
+            <ExpandedChatView />
+          ) : (
+            <div class="relative flex flex-1 overflow-hidden">
+              {/* Sidebar reopen button */}
+              <Show when={sidebarCollapsed()}>
+                <ReopenButton
+                  side="left"
+                  onClick={() => {
+                    setSidebarCollapsed(false)
+                    setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)
+                  }}
+                />
+              </Show>
+
+              {/* §3.1 — Sidebar */}
+              <Show when={!sidebarCollapsed()}>
+                <div
+                  class="flex flex-col border-r"
+                  style={{
+                    width: `${sidebarWidth()}px`,
+                    'min-width': `${SIDEBAR_MIN_WIDTH}px`,
+                    'max-width': `${SIDEBAR_MAX_WIDTH}px`,
+                    'border-color': 'var(--c-border)',
+                    background: 'var(--c-bg-raised)',
+                    transition: sidebarResize.dragging() ? 'none' : 'width 200ms ease',
+                    'flex-shrink': '0'
+                  }}
+                >
+                  <SidebarTabBar />
+                  <SidebarContent />
+                </div>
+              </Show>
+
+              {/* Sidebar resize divider */}
+              <ResizeDivider
+                dragging={sidebarResize.dragging()}
+                hovered={sidebarResize.hovered()}
+                onMouseDown={sidebarResize.onMouseDown}
+                onMouseEnter={() => sidebarResize.setHovered(true)}
+                onMouseLeave={() => sidebarResize.setHovered(false)}
+              />
+
+              {/* §3.1 — Main Content with file tabs */}
+              <MainContentArea />
+
+              {/* §3.5 — Chat panel (right side, resizable) */}
+              <ChatPanel />
+
+              {/* Chat reopen button when collapsed */}
+              <Show when={chatCollapsed()}>
+                <ReopenButton
+                  side="right"
+                  onClick={() => {
+                    setChatCollapsed(false)
+                    setChatPanelWidth(CHAT_PANEL_DEFAULT_WIDTH)
+                  }}
+                />
+              </Show>
+            </div>
+          )}
+        </div>
+      </Show>
     </div>
   )
 }

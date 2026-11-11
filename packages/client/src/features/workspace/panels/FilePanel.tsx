@@ -15,6 +15,7 @@ import { renderMermaidIn } from '../../../lib/mermaid.js'
 import { currentTheme } from '../../theme/store.js'
 import { processMarkdown } from '../../../lib/markdown.js'
 import { formatBytes as sharedFormatBytes } from '../../../lib/format.js'
+import { createLatest, isAbort } from '../../../lib/latest.js'
 import {
   lastOpenFilePath,
   setLastOpenFilePath,
@@ -141,8 +142,8 @@ async function fetchSubtree(projectPath: string, dirPath: string): Promise<FileN
   return res.json()
 }
 
-async function fetchFileAbsolute(filePath: string): Promise<FileData> {
-  const res = await fetch(`/api/files/read?path=${encodeURIComponent(filePath)}`)
+async function fetchFileAbsolute(filePath: string, signal?: AbortSignal): Promise<FileData> {
+  const res = await fetch(`/api/files/read?path=${encodeURIComponent(filePath)}`, { signal })
   if (!res.ok) throw new Error(`Failed to load file: ${res.statusText}`)
   return res.json()
 }
@@ -583,6 +584,8 @@ const FilePanel: Component = () => {
   )
 
   // ── File operations (always absolute paths) ──
+  const fileRequests = createLatest()
+  onCleanup(() => fileRequests.cancel())
   const openFile = async (filePath: string) => {
     setLoading(true)
     setError(null)
@@ -597,8 +600,11 @@ const FilePanel: Component = () => {
     if (isMobile()) setMobileFileShowTree(false)
     setDrawerOpen(false)
 
+    // A slow response for a file opened earlier must not replace this one (nor clear its loading state)
+    const token = fileRequests.begin()
     try {
-      const data = await fetchFileAbsolute(filePath)
+      const data = await fetchFileAbsolute(filePath, token.signal)
+      if (!fileRequests.isCurrent(token)) return
       setFileData(data)
       setEditorContent(data.content)
 
@@ -607,10 +613,10 @@ const FilePanel: Component = () => {
         setRenderedHtml(processMarkdown(data.content))
       }
     } catch (e: any) {
+      if (isAbort(e) || !fileRequests.isCurrent(token)) return
       setError(e.message)
-    } finally {
-      setLoading(false)
     }
+    if (fileRequests.isCurrent(token)) setLoading(false)
   }
 
   // Switch to an already-open tab

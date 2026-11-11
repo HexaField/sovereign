@@ -3,8 +3,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { WorkNode } from '@sovereign/core'
-import { describe, expect, it } from 'vitest'
+import { runGit } from '@sovereign/primitives'
+import { describe, expect, it, vi } from 'vitest'
 import { buildOverlay, currentBranch, resolveCheckouts, waitingOn } from './overlay.js'
+
+vi.mock('@sovereign/primitives', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@sovereign/primitives')>()
+  return { ...actual, runGit: vi.fn(actual.runGit) }
+})
 import type { PortTask } from './types.js'
 
 const node = (n: number, over: Partial<WorkNode> = {}): WorkNode => ({
@@ -149,6 +155,21 @@ describe('resolveCheckouts', () => {
       const m = await resolveCheckouts([{ key: 's', label: 's', parentThreadId: 't', cwd: dir, startedAt: 0 }])
       expect(m.get(dir)).toEqual({ repo: 'acme-labs/widget', branch: 'feat/x' })
       expect(await currentBranch(path.join(dir, 'nope'))).toBeUndefined()
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reads the branch through the shared git limiter, in the background lane', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-lane-'))
+    try {
+      execFileSync('git', ['init', '-q', '-b', 'feat/lane', dir])
+      const spy = vi.mocked(runGit)
+      spy.mockClear()
+      expect(await currentBranch(dir)).toBe('feat/lane')
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy.mock.calls[0]?.[0]).toBe(dir)
+      expect(spy.mock.calls[0]?.[2]).toMatchObject({ lane: 'background', timeoutMs: 5000 })
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

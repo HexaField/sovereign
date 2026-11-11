@@ -1,17 +1,20 @@
 import type { Component } from 'solid-js'
 import { Show, For, createSignal, createEffect, on, onCleanup } from 'solid-js'
 import { activeWorkspace } from '../store.js'
+import { createLatest, isAbort } from '../../../lib/latest.js'
+import { startVisiblePoll } from '../../../lib/visible-poll.js'
+import {
+  gitDiffUrl,
+  GONE_STATUS,
+  parseStatus,
+  pollTargets,
+  type DiffKind,
+  type GitStatusData
+} from './git-panel-load.js'
+
+export type { GitStatusData }
 
 // ── Types ────────────────────────────────────────────────────────────
-
-export interface GitStatusData {
-  branch: string
-  ahead: number
-  behind: number
-  staged: { path: string; status: string }[]
-  unstaged: { path: string; status: string }[]
-  untracked: string[]
-}
 
 interface Project {
   id: string
@@ -38,32 +41,14 @@ interface CommitInfo {
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-function parseStatus(data: Record<string, unknown>): GitStatusData {
-  return {
-    branch: (data.branch as string) ?? 'unknown',
-    ahead: (data.ahead as number) ?? 0,
-    behind: (data.behind as number) ?? 0,
-    staged: ((data.staged as unknown[]) ?? []).map((f: unknown) =>
-      typeof f === 'string'
-        ? { path: f, status: 'modified' }
-        : { path: (f as Record<string, string>).path, status: (f as Record<string, string>).status ?? 'modified' }
-    ),
-    unstaged: (((data.modified ?? data.unstaged) as unknown[]) ?? []).map((f: unknown) =>
-      typeof f === 'string'
-        ? { path: f, status: 'modified' }
-        : { path: (f as Record<string, string>).path, status: (f as Record<string, string>).status ?? 'modified' }
-    ),
-    untracked: ((data.untracked as unknown[]) ?? []).map((f: unknown) =>
-      typeof f === 'string' ? f : (f as Record<string, string>).path
-    )
-  }
-}
+const GONE_MESSAGE = 'Repo not found on disk'
 
 function changeSummary(s: GitStatusData): { text: string; clean: boolean } {
   const parts: string[] = []
   if (s.staged.length > 0) parts.push(`${s.staged.length} staged`)
   if (s.unstaged.length > 0) parts.push(`${s.unstaged.length} modified`)
   if (s.untracked.length > 0) parts.push(`${s.untracked.length} untracked`)
+  if (s.conflicted?.length) parts.push(`${s.conflicted.length} conflicted`)
   if (parts.length === 0) return { text: '✓ Clean', clean: true }
   return { text: parts.join(', '), clean: false }
 }
@@ -114,6 +99,9 @@ const GitPanel: Component = () => {
   // Determine which view to show
   const showDetail = () => effectiveProjectId() !== null
 
+  // Projects whose repo is gone from disk (the status route answered 404): no more polls until the list reloads
+  const goneProjects = new Set<string>()
+
   // ── Overview: fetch projects ──────────────────────────────────────
 
   const fetchProjects = async () => {
@@ -124,6 +112,8 @@ const GitPanel: Component = () => {
     }
     setOverviewLoading(true)
     setOverviewError(null)
+    // A new project list (a detect, another org) may bring a repo back: ask about every project again
+    goneProjects.clear()
     try {
       const res = await fetch(`/api/orgs/${encodeURIComponent(o)}/projects`)
       if (!res.ok) {
@@ -148,15 +138,27 @@ const GitPanel: Component = () => {
     if (!o || projs.length === 0) return
 
     const newStatuses = new Map<string, ProjectStatus>()
+    // A project gone from disk keeps its last entry and is not asked again
+    for (const proj of projs) {
+      if (goneProjects.has(proj.id)) {
+        newStatuses.set(proj.id, { project: proj, status: null, loading: false, error: GONE_MESSAGE })
+      }
+    }
 
     await Promise.all(
-      projs.map(async (proj) => {
+      pollTargets(projs, goneProjects).map(async (proj) => {
         const entry: ProjectStatus = { project: proj, status: null, loading: true, error: null }
         newStatuses.set(proj.id, entry)
         try {
           const res = await fetch(
             `/api/git/status?orgId=${encodeURIComponent(o)}&projectId=${encodeURIComponent(proj.id)}`
           )
+          if (res.status === GONE_STATUS) {
+            goneProjects.add(proj.id)
+            entry.error = GONE_MESSAGE
+            entry.loading = false
+            return
+          }
           if (!res.ok) {
             entry.error = 'Failed to load status'
             entry.loading = false
@@ -204,10 +206,21 @@ const GitPanel: Component = () => {
       setStatus(null)
       return
     }
+    if (goneProjects.has(p)) {
+      setStatus(null)
+      setError(GONE_MESSAGE)
+      return
+    }
     setLoading(true)
     setError(null)
     try {
       const res = await fetch(`/api/git/status?orgId=${encodeURIComponent(o)}&projectId=${encodeURIComponent(p)}`)
+      if (res.status === GONE_STATUS) {
+        goneProjects.add(p)
+        setStatus(null)
+        setError(GONE_MESSAGE)
+        return
+      }
       if (!res.ok) {
         setError('Failed to load status')
         setLoading(false)
@@ -297,32 +310,41 @@ const GitPanel: Component = () => {
     }
   }
 
-  const showDiff = async (path: string) => {
-    if (diffPath() === path) {
-      setDiffPath(null)
-      setDiffText(null)
+  // Which diff is open (`kind:path`: a file can be both staged and changed), and the newest request for it
+  let openDiffKey: string | null = null
+  const diffRequests = createLatest()
+
+  const closeDiff = () => {
+    openDiffKey = null
+    diffRequests.cancel()
+    setDiffPath(null)
+    setDiffText(null)
+    setDiffLoading(false)
+  }
+
+  const showDiff = async (path: string, kind: DiffKind) => {
+    const key = `${kind}:${path}`
+    if (openDiffKey === key) {
+      closeDiff()
       return
     }
+    openDiffKey = key
+    // A slow response for a file clicked earlier must not replace this one
+    const token = diffRequests.begin()
     setDiffPath(path)
     setDiffLoading(true)
     setDiffText(null)
+    let text: string
     try {
-      const o = orgId()
-      const p = effectiveProjectId()
-      const res = await fetch(
-        `/api/git/diff?orgId=${encodeURIComponent(o!)}&projectId=${encodeURIComponent(p!)}&path=${encodeURIComponent(path)}`
-      )
-      if (!res.ok) {
-        setDiffText('Failed to load diff')
-      } else {
-        const data = await res.json()
-        setDiffText(data.diff || '(no changes)')
-      }
-    } catch {
-      setDiffText('Failed to load diff')
-    } finally {
-      setDiffLoading(false)
+      const res = await fetch(gitDiffUrl(orgId()!, effectiveProjectId()!, path, kind), { signal: token.signal })
+      text = res.ok ? ((await res.json()).diff as string) || '(no changes)' : 'Failed to load diff'
+    } catch (err) {
+      if (isAbort(err)) return
+      text = 'Failed to load diff'
     }
+    if (!diffRequests.isCurrent(token)) return
+    setDiffText(text)
+    setDiffLoading(false)
   }
 
   // ── New actions (VS Code UX) ───────────────────────────────────
@@ -435,8 +457,7 @@ const GitPanel: Component = () => {
     // Reset detail state
     setStatus(null)
     setCommitMsg('')
-    setDiffPath(null)
-    setDiffText(null)
+    closeDiff()
     setActionError(null)
     setBranches([])
     setCommits([])
@@ -450,8 +471,7 @@ const GitPanel: Component = () => {
     setSelectedProjectName('')
     setStatus(null)
     setCommitMsg('')
-    setDiffPath(null)
-    setDiffText(null)
+    closeDiff()
     setActionError(null)
     setBranches([])
     setCommits([])
@@ -504,19 +524,15 @@ const GitPanel: Component = () => {
     })
   )
 
-  // Polling: overview polls every 15s, detail polls every 10s
-  let pollInterval: ReturnType<typeof setInterval> | null = null
+  // Polling: overview polls every 15s, detail polls every 10s. A hidden tab skips its polls (each one runs git on
+  // the server) and catches up once when shown again.
+  let stopPoll: (() => void) | null = null
 
   const setupPolling = () => {
-    if (pollInterval) {
-      clearInterval(pollInterval)
-      pollInterval = null
-    }
-    if (showDetail()) {
-      pollInterval = setInterval(() => void fetchDetailStatus(), 10_000)
-    } else {
-      pollInterval = setInterval(() => void fetchAllStatuses(), 15_000)
-    }
+    stopPoll?.()
+    stopPoll = showDetail()
+      ? startVisiblePoll(() => void fetchDetailStatus(), 10_000)
+      : startVisiblePoll(() => void fetchAllStatuses(), 15_000)
   }
 
   createEffect(
@@ -526,7 +542,8 @@ const GitPanel: Component = () => {
   )
 
   onCleanup(() => {
-    if (pollInterval) clearInterval(pollInterval)
+    stopPoll?.()
+    diffRequests.cancel()
   })
 
   // ── File display helpers ──────────────────────────────────────────
@@ -545,6 +562,8 @@ const GitPanel: Component = () => {
         return 'D'
       case 'renamed':
         return 'R'
+      case 'conflicted':
+        return 'U'
       default:
         return 'M'
     }
@@ -555,6 +574,7 @@ const GitPanel: Component = () => {
       case 'added':
         return 'var(--c-success, #22c55e)'
       case 'deleted':
+      case 'conflicted':
         return 'var(--c-error, #ef4444)'
       default:
         return 'var(--c-warning, #f59e0b)'
@@ -1137,6 +1157,31 @@ const GitPanel: Component = () => {
                   </div>
                 </Show>
 
+                {/* ── Merge conflicts (collapsible): staging a file marks it resolved ── */}
+                <Show when={(s().conflicted ?? []).length > 0}>
+                  <div>
+                    <SectionHeader
+                      label="Merge Conflicts"
+                      count={(s().conflicted ?? []).length}
+                      sectionKey="conflicted"
+                      color="var(--c-error, #ef4444)"
+                    />
+                    <Show when={!isSectionCollapsed('conflicted')}>
+                      <For each={s().conflicted ?? []}>
+                        {(f) => (
+                          <FileRow
+                            path={f}
+                            status="conflicted"
+                            color="var(--c-error, #ef4444)"
+                            onStage={() => void stageFile(f)}
+                            onClickFile={() => void showDiff(f, 'unstaged')}
+                          />
+                        )}
+                      </For>
+                    </Show>
+                  </div>
+                </Show>
+
                 {/* ── Staged changes (collapsible) ── */}
                 <Show when={s().staged.length > 0}>
                   <div>
@@ -1157,7 +1202,7 @@ const GitPanel: Component = () => {
                             color="var(--c-text)"
                             staged={true}
                             onUnstage={() => void unstageFile(f.path)}
-                            onClickFile={() => void showDiff(f.path)}
+                            onClickFile={() => void showDiff(f.path, 'staged')}
                           />
                         )}
                       </For>
@@ -1184,7 +1229,7 @@ const GitPanel: Component = () => {
                             status={f.status}
                             color="var(--c-text)"
                             onStage={() => void stageFile(f.path)}
-                            onClickFile={() => void showDiff(f.path)}
+                            onClickFile={() => void showDiff(f.path, 'unstaged')}
                           />
                         )}
                       </For>
@@ -1213,7 +1258,7 @@ const GitPanel: Component = () => {
                             path={f}
                             color="var(--c-text-muted)"
                             onStage={() => void stageFile(f)}
-                            onClickFile={() => void showDiff(f)}
+                            onClickFile={() => void showDiff(f, 'untracked')}
                           />
                         )}
                       </For>
@@ -1222,7 +1267,14 @@ const GitPanel: Component = () => {
                 </Show>
 
                 {/* Clean state */}
-                <Show when={s().staged.length === 0 && s().unstaged.length === 0 && s().untracked.length === 0}>
+                <Show
+                  when={
+                    s().staged.length === 0 &&
+                    s().unstaged.length === 0 &&
+                    s().untracked.length === 0 &&
+                    !(s().conflicted ?? []).length
+                  }
+                >
                   <p class="px-1 py-2 text-xs" style={{ color: 'var(--c-text-muted)' }}>
                     ✓ Working tree clean
                   </p>
@@ -1289,8 +1341,7 @@ const GitPanel: Component = () => {
                         class="text-xs"
                         style={{ color: 'var(--c-text-muted)', background: 'none', border: 'none', cursor: 'pointer' }}
                         onClick={() => {
-                          setDiffPath(null)
-                          setDiffText(null)
+                          closeDiff()
                         }}
                       >
                         ✕

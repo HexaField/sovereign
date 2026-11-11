@@ -8,7 +8,8 @@ import { ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../th
 import { ChatSettingsButton } from '../chat/ChatSettings.js'
 import { startNotificationPolling } from '../notifications/store.js'
 import { ExpandIcon, CollapseIcon } from '../../ui/icons.js'
-import { fetchGitContext, type ThreadGitContext } from '../diff/store.js'
+import { createThreadGitContext, loadGitContext } from '../diff/store.js'
+import { startVisiblePoll } from '../../lib/visible-poll.js'
 
 interface OrgListItem {
   id: string
@@ -382,16 +383,14 @@ export function WorkspaceHeaderContent() {
   // Ticks every 60s so relative-time strings re-compute even when thread data is unchanged.
   const [nowTick, setNowTick] = createSignal(Date.now())
 
-  const [gitContexts, setGitContexts] = createSignal<ThreadGitContext[] | null>(null)
-  let gitPollTimer: ReturnType<typeof setInterval> | undefined
+  // The shared copy (diff/store): the diff panels read the same one. It follows the thread itself, and a slow
+  // response for the previous thread never lands after a switch.
+  const { contexts: gitContexts } = createThreadGitContext(threadKey)
 
+  /** Refresh the shared copy; every view re-reads it when it lands. */
   const pollGitContext = async () => {
     const tid = threadKey()
-    if (!tid) {
-      setGitContexts(null)
-      return
-    }
-    setGitContexts(await fetchGitContext(tid))
+    if (tid) await loadGitContext(tid)
   }
 
   const totalChangedFiles = createMemo(() => {
@@ -400,11 +399,6 @@ export function WorkspaceHeaderContent() {
     let n = 0
     for (const c of ctxs) n += c.files.length
     return n
-  })
-
-  createMemo(() => {
-    threadKey()
-    pollGitContext()
   })
 
   const fetchActiveSubagents = async () => {
@@ -444,25 +438,16 @@ export function WorkspaceHeaderContent() {
 
     // Each poll costs the server several git spawns per repo: a hidden tab
     // skips it and catches up when it is shown again.
-    const pollWhenVisible = () => {
-      if (document.visibilityState !== 'hidden') void pollGitContext()
-    }
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void pollGitContext()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    pollGitContext()
-    gitPollTimer = setInterval(pollWhenVisible, 30_000)
+    const stopGitPoll = startVisiblePoll(() => void pollGitContext(), 30_000)
 
     onCleanup(() => {
-      document.removeEventListener('visibilitychange', onVisible)
+      stopGitPoll()
       offSpawned()
       offCompleted()
       offFailed()
       if (subagentRefetchTimer) clearTimeout(subagentRefetchTimer)
       clearInterval(clockInterval)
       clearInterval(pollInterval)
-      if (gitPollTimer) clearInterval(gitPollTimer)
     })
   })
 
