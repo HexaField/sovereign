@@ -173,6 +173,7 @@ export function InputArea(props: InputAreaProps) {
   const [isDragging, setIsDragging] = createSignal(false)
   const [uploading, setUploading] = createSignal(false)
   let dragCounter = 0
+  let fileInputRef!: HTMLInputElement
 
   const [textFocused, setTextFocused] = createSignal(false)
   let editRef: HTMLTextAreaElement | undefined
@@ -752,7 +753,7 @@ export function InputArea(props: InputAreaProps) {
       {/* Status indicator removed — header dot is sufficient */}
 
       {/* Attached files */}
-      <Show when={attachedFiles().length > 0}>
+      <Show when={attachedFiles().length > 0 || uploading()}>
         <div class="flex w-full flex-wrap gap-1.5 px-0.5">
           <For each={attachedFiles()}>
             {(file, idx) => (
@@ -931,6 +932,36 @@ export function InputArea(props: InputAreaProps) {
         {/* Text input (hidden when recording) */}
         <Show when={!hasActiveSession()}>
           <div class="flex flex-1 items-end gap-1">
+            {/* Attach: the file picker (a phone has no drag-and-drop) */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              class="hidden"
+              onChange={(e) => {
+                const files = e.currentTarget.files
+                if (files?.length) handleUploadFiles(files)
+                // Clear it so choosing the same file again fires onChange.
+                e.currentTarget.value = ''
+              }}
+            />
+            <button
+              type="button"
+              class="flex shrink-0 cursor-pointer items-center justify-center rounded-xl transition-colors hover:opacity-80"
+              style={{
+                background: 'var(--c-bg)',
+                border: '1px solid var(--c-border)',
+                color: 'var(--c-text-muted)',
+                width: `${INPUT_MIN_HEIGHT}px`,
+                height: `${INPUT_MIN_HEIGHT}px`
+              }}
+              onClick={() => fileInputRef.click()}
+              title="Attach files"
+              aria-label="Attach files"
+              disabled={props.disabled || uploading()}
+            >
+              <AttachIcon class="h-4 w-4" />
+            </button>
             <textarea
               ref={textareaRef}
               rows={1}
