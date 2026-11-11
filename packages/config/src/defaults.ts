@@ -150,20 +150,6 @@ export const defaults: SovereignConfig = {
       searchTrimBytes: 4096,
       dedupMinBytes: 1024,
       stripSignatures: true
-    },
-    recycle: {
-      enabled: true,
-      thresholdPercent: 55,
-      minIntervalMs: 300_000,
-      prescription: 'standard',
-      skipDuringSubagents: true,
-      regrowPercent: 10,
-      coldThresholdPercent: 20
-    },
-    cleanup: {
-      enabled: true,
-      maxSessionSizeMB: 50,
-      schedule: '0 4 * * *'
     }
   },
   hazards: {

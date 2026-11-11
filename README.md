@@ -56,13 +56,7 @@ A native agent core built on the Claude Agent SDK — no external bridge. Durabl
 
 ### Context Management
 
-Three-layer context management keeps sessions lean without losing conversation history, powered by [Cozempic](https://github.com/Ruya-AI/cozempic)'s composable pruning strategies. Full design in [plans/context-management.md](plans/archive/context-management.md).
-
-- **Layer 1 — Prevent.** A `PostToolUse` hook intercepts every tool result before it enters the model's context window. Large outputs get trimmed, duplicate content blocks get stubbed, and signature blocks get stripped — all in real time, via the SDK's `updatedToolOutput` field. Targets a 20–40% reduction in per-turn context growth.
-- **Layer 2 — Reclaim.** When accumulated tokens cross a configurable threshold (default 55% of the context window), Sovereign interrupts the SDK Query, shells out to `cozempic treat` for batch pruning of the JSONL transcript, then resumes with the smaller file. Surgical removal of stale tool results replaces the SDK's blunt auto-compaction summariser and runs well before it would trigger.
-- **Layer 3 — Clean.** Automated between-session cleanup via the scheduler: a cron task prunes oversized session transcripts on disk, and (once the alpha API stabilises) a `SessionStore` adapter filters stale entries on resume.
-
-Cozempic provides the pruning engine — 18 battle-tested strategies across three severity tiers (gentle, standard, aggressive) with safety validation, parent-chain relinking, and fallback ladders. Sovereign provides the lifecycle integration — monitoring, threshold triggers, interrupt/resume orchestration, and real-time interception that Cozempic's CLI-oriented guard daemon cannot deliver for SDK-managed sessions.
+A `PostToolUse` hook filters every tool result before it enters the model's context window: large outputs get trimmed, a repeat of a block already in context gets a short stub, and signature blocks get stripped, all in real time through the SDK's `updatedToolOutput` field. After an SDK compaction the filter forgets what it saw, so a re-read comes back whole. The SDK's own compaction does the rest; Sovereign never rewrites a session transcript. Local-LLM threads run their own pruning strategies (`packages/agent-backend/src/context-strategies/`) before each turn. The System → Context tab reports cache use, compactions and what the filter saved.
 
 ## Integrations
 
@@ -75,10 +69,6 @@ Sovereign is standalone but reaches for a few external services when they're ava
 ### WE
 
 [WE](https://github.com/coasys/we) is a decentralised application framework and design system built on AD4M — schema-driven UI, a component library, and launchers for web, Electron, and Tauri. Sovereign runs the web launcher as a separate service on the same host as the AD4M executor so a single tailnet address serves both. Add it to `services.external` in `config.json` to get a health row and a one-click "open in new tab" button in the dropdown.
-
-### Cozempic
-
-[Cozempic](https://github.com/Ruya-AI/cozempic) provides the pruning engine behind Sovereign's [context management](#context-management) — 18 composable strategies that strip stale file reads, thinking blocks, duplicate CLAUDE.md injections, and oversized tool outputs while preserving the working conversation. Sovereign calls `cozempic treat` as a subprocess during session recycle (Layer 2) rather than relying on the guard daemon, which targets CLI process lifecycles incompatible with SDK-managed sessions. The features that do operate through hooks — digest (behavioural rule extraction), checkpoint/post-compact (state recovery), and doctor (diagnostics) — remain active. Sovereign surfaces Cozempic health per thread (`/api/threads/:key/cozempic-health`) with a Restore action when a guard has stalled.
 
 ### Semble
 

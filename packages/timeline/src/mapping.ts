@@ -40,8 +40,6 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
-const kTokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
-
 /** `github:github.com/owner/name#12` → `owner/name#12`; anything else as is. */
 export function shortRef(id: string): string {
   const m = /^[a-z]+:[^/]+\/([^#@]+)([#@].+)$/.exec(id)
@@ -310,25 +308,6 @@ const MAPPERS: Record<string, Mapper> = {
         kind: 'agent',
         action: 'session.compacted',
         title: `${t.label}: context compacted`,
-        ...t.fields,
-        origin: 'system'
-      })
-    ]
-  },
-  'chat.recycled': (p, at, ctx) => {
-    const t = threadOf(p, ctx)
-    if (!t.label) return []
-    const pre = num(p.preTokens)
-    const post = num(p.postTokens)
-    const how = p.method === 'auto-recycle' ? 'auto' : str(p.method) ? 'requested' : undefined
-    const tokens = pre !== undefined && post !== undefined ? `${kTokens(pre)} → ${kTokens(post)} tokens` : undefined
-    return [
-      finish({
-        at,
-        kind: 'agent',
-        action: 'session.recycled',
-        title: `${t.label}: session recycled`,
-        detail: [how, tokens].filter(Boolean).join(' · '),
         ...t.fields,
         origin: 'system'
       })

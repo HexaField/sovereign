@@ -288,6 +288,8 @@ export const schema = {
           },
           additionalProperties: false
         },
+        // Retired (the session recycle and the cleanup sweep are gone; nothing
+        // reads these); accepted so a config that still sets them deploys.
         recycle: {
           type: 'object',
           properties: {

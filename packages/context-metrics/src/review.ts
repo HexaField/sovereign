@@ -34,8 +34,6 @@ export interface DayBuckets {
   threadPrompt: number[]
   subagentCalls: number[]
   subagentPrompt: number[]
-  recycleCount: number[]
-  recycleFreed: number[]
 }
 
 export function createDayBuckets(days: number, until: number): DayBuckets {
@@ -49,9 +47,7 @@ export function createDayBuckets(days: number, until: number): DayBuckets {
     threadCalls: zeros(),
     threadPrompt: zeros(),
     subagentCalls: zeros(),
-    subagentPrompt: zeros(),
-    recycleCount: zeros(),
-    recycleFreed: zeros()
+    subagentPrompt: zeros()
   }
 }
 
@@ -206,11 +202,9 @@ export function buildReview(collected: CollectedContext, opts: BuildReviewOption
     toolCalls: 0,
     cold: { idle: { n: 0, tok: 0 }, other: { n: 0, tok: 0 } },
     coldBySession: new Map(),
-    recycles: [],
     strategies: [],
     filter: { results: 0, out: 0, trimmed: 0, hit: 0 },
-    untimedMetrics: collected.untimedMetrics,
-    stubs: { superseded: 0, bulk: 0, images: 0, runs: 0 }
+    untimedMetrics: collected.untimedMetrics
   }
 
   for (const t of collected.transcripts) {
@@ -223,30 +217,7 @@ export function buildReview(collected: CollectedContext, opts: BuildReviewOption
 
   for (const m of collected.metrics) {
     if (m.at < since || m.at > until) continue
-    if (m.kind === 'auto-recycle') {
-      review.recycles.push({
-        session: m.session,
-        at: m.at,
-        pre: m.pre,
-        post: m.post,
-        reclaimed: m.reclaimed,
-        subagent: m.subagent,
-        harness: m.harness
-      })
-      if (m.superseded !== undefined || m.bulk !== undefined || m.images !== undefined) {
-        review.stubs.superseded += m.superseded ?? 0
-        review.stubs.bulk += m.bulk ?? 0
-        review.stubs.images += m.images ?? 0
-        review.stubs.runs++
-      }
-      if (opts.buckets) {
-        const bi = bucketIndex(opts.buckets, m.at)
-        if (bi >= 0) {
-          opts.buckets.recycleCount[bi]++
-          opts.buckets.recycleFreed[bi] += m.reclaimed
-        }
-      }
-    } else if (m.kind === 'context-strategy') {
+    if (m.kind === 'context-strategy') {
       review.strategies.push({
         session: m.session,
         at: m.at,

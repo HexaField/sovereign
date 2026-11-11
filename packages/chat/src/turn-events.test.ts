@@ -1,6 +1,6 @@
 // The bus events the timeline reads from chat: a turn's start and end with
-// its origin, subagent lifecycle with the parent thread, compactions and
-// recycles. Made-up threads only.
+// its origin, subagent lifecycle with the parent thread, compactions.
+// Made-up threads only.
 
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -196,15 +196,11 @@ describe('chat → timeline bus events', () => {
     expect(JSON.stringify(bus.events)).not.toContain('long result text')
   })
 
-  it('a compaction ending and a recycle reach the bus with the thread', () => {
+  it('a compaction ending reaches the bus with the thread', () => {
     start()
     fire('chat.compacting', { sessionKey: key, active: true })
     fire('chat.compacting', { sessionKey: key, active: false })
-    fire('session.recycled', { sessionKey: key, preTokens: 600_000, postTokens: 200_000, method: 'auto-recycle' })
     expect(of('chat.compacted')).toEqual([{ threadId: T }])
-    expect(of('chat.recycled')).toEqual([
-      { threadId: T, preTokens: 600_000, postTokens: 200_000, method: 'auto-recycle' }
-    ])
   })
 
   it('the stuck-status reset ends the turn as stuck', () => {

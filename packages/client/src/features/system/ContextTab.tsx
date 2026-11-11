@@ -2,11 +2,7 @@
 // nowhere else. Polls /api/system/context every 60 s while open.
 
 import { createSignal, onMount, onCleanup, For, Show, type Component } from 'solid-js'
-import {
-  formatRelativeTime as sharedFormatRelativeTime,
-  formatTokens as sharedFormatTokens,
-  formatDuration
-} from '../../lib/format.js'
+import { formatTokens as sharedFormatTokens, formatDuration } from '../../lib/format.js'
 import { switchThread } from '../threads/store.js'
 import { setActiveView } from '../nav/store.js'
 
@@ -63,14 +59,12 @@ export interface ContextReport {
     callsToday: number
     cacheReadsToday: number
     compactionsToday: number
-    lastRecycle: { at: number; pre: number | null; post: number | null } | null
   }[]
   overTime: {
     sessionId: string
     kind: string
     label?: string
     points: { t: number; prompt: number }[]
-    recycles: { t: number; freed: number }[]
     compactions: { t: number; preTokens: number }[]
   }[]
   tokensByKind: { kind: string; reads: number }[]
@@ -88,23 +82,13 @@ export interface ContextReport {
   toolCalls: { tool: string; calls: number }[]
   toolCallsTotal: number
   optimisations: {
-    recycles: {
-      count: number
-      sessions: number
-      tokensReclaimed: number
-      medianPctFreed: number | null
-      under5: number
-      over30: number
-      byDay: { start: number; count: number; freed: number }[]
-      topSessions: { session: string; count: number }[]
-    }
-    cozempic: {
-      passes: number
+    /** The local-llm context-strategy pipeline's passes. */
+    strategies: {
+      runs: number
       medianSavedPct: number | null
       strategies: { name: string; charsSaved: number; messagesAffected: number }[]
     }
     toolFilter: { results: number; hits: number; trimmedChars: number; rawChars: number }
-    stubs: { supersededChars: number; agedBulkChars: number; images: number; runs: number } | null
     coldRewrites: { idle: { calls: number; tokens: number }; other: { calls: number; tokens: number } }
   }
   subagentsByHarness: {
@@ -220,9 +204,6 @@ const ContextTab: Component = () => {
   const [report, setReport] = createSignal<ContextReport | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [days, setDays] = createSignal<1 | 7>(1)
-  const [reclaim, setReclaim] = createSignal<Record<string, { loading?: boolean; savedPct?: number; error?: string }>>(
-    {}
-  )
 
   async function load() {
     try {
@@ -232,22 +213,6 @@ const ContextTab: Component = () => {
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
-    }
-  }
-
-  async function runReclaimable(threadId: string, sessionId: string) {
-    setReclaim((r) => ({ ...r, [threadId]: { loading: true } }))
-    try {
-      const res = await fetch('/api/system/context/reclaimable', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session: sessionId })
-      })
-      const body = await res.json()
-      if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
-      setReclaim((r) => ({ ...r, [threadId]: { savedPct: body.savedPct } }))
-    } catch (e) {
-      setReclaim((r) => ({ ...r, [threadId]: { error: e instanceof Error ? e.message : 'failed' } }))
     }
   }
 
@@ -400,7 +365,6 @@ const ContextTab: Component = () => {
                 <For each={r().threadsNow}>
                   {(t) => {
                     const pct = () => fillPct(t)
-                    const rec = () => reclaim()[t.threadId]
                     return (
                       <div
                         class="cursor-pointer rounded-lg border p-3 transition-colors hover:ring-1 hover:ring-white/10"
@@ -454,42 +418,6 @@ const ContextTab: Component = () => {
                           <Show when={t.compactionsToday > 0}>
                             <span>{t.compactionsToday} compactions</span>
                           </Show>
-                          <Show when={t.lastRecycle}>
-                            {(rc) => (
-                              <span>
-                                last recycle {sharedFormatRelativeTime(rc().at, { style: 'simple' })}
-                                <Show when={rc().pre != null}>
-                                  {' '}
-                                  ({sharedFormatTokens(rc().pre!)} → {sharedFormatTokens(rc().post!)})
-                                </Show>
-                              </span>
-                            )}
-                          </Show>
-                          <span class="ml-auto" onClick={(e) => e.stopPropagation()}>
-                            <Show when={t.sessionId}>
-                              <Show
-                                when={!rec()?.loading && rec()?.savedPct == null}
-                                fallback={
-                                  <span style={{ color: rec()?.error ? '#ef4444' : '#22c55e' }}>
-                                    {rec()?.loading
-                                      ? 'measuring…'
-                                      : rec()?.error
-                                        ? 'dry run failed'
-                                        : `reclaimable ≈ ${rec()!.savedPct!.toFixed(0)}%`}
-                                  </span>
-                                }
-                              >
-                                <button
-                                  class="cursor-pointer rounded border px-2 py-0.5 text-[10px]"
-                                  style={{ 'border-color': 'var(--c-border)', color: 'var(--c-text-muted)' }}
-                                  onClick={() => runReclaimable(t.threadId, t.sessionId!)}
-                                  title="Cozempic dry run — how much a recycle would free"
-                                >
-                                  Reclaimable?
-                                </button>
-                              </Show>
-                            </Show>
-                          </span>
                         </div>
                       </div>
                     )
@@ -524,11 +452,6 @@ const ContextTab: Component = () => {
                         return (
                           <>
                             <path d={path()} fill="none" stroke={color()} stroke-width="1.5" opacity="0.85" />
-                            <For each={s.recycles}>
-                              {(rc) => (
-                                <path d={`M ${x(rc.t)} ${y(0) - 146} l 5 8 l -10 0 z`} fill={color()} opacity="0.9" />
-                              )}
-                            </For>
                             <For each={s.compactions}>
                               {(c) => <circle cx={x(c.t)} cy={y(c.preTokens)} r="3" fill={color()} opacity="0.7" />}
                             </For>
@@ -546,7 +469,7 @@ const ContextTab: Component = () => {
                         </span>
                       )}
                     </For>
-                    <span class="ml-auto opacity-60">▼ recycle · ● compaction</span>
+                    <span class="ml-auto opacity-60">● compaction</span>
                   </div>
                 </div>
               </Section>
@@ -649,49 +572,16 @@ const ContextTab: Component = () => {
                   class="rounded-lg border p-3"
                   style={{ background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' }}
                 >
-                  <div class="mb-2 text-[10px] tracking-wider uppercase opacity-60">Recycles</div>
-                  <div class="text-xs" style={{ color: 'var(--c-text)' }}>
-                    {r().optimisations.recycles.count} in {r().optimisations.recycles.sessions} sessions ·{' '}
-                    {sharedFormatTokens(r().optimisations.recycles.tokensReclaimed)} freed
-                    <Show when={r().optimisations.recycles.medianPctFreed != null}>
-                      {' '}
-                      · median {r().optimisations.recycles.medianPctFreed!.toFixed(1)}%
-                    </Show>
-                  </div>
-                  <div class="mt-1 text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
-                    {r().optimisations.recycles.under5} weak (&lt;5%) · {r().optimisations.recycles.over30} strong
-                    (≥30%)
-                  </div>
-                  <div class="mt-2 flex items-end gap-1" style={{ height: '24px' }}>
-                    <For each={r().optimisations.recycles.byDay}>
-                      {(d) => (
-                        <div
-                          class="w-3 rounded-sm"
-                          style={{
-                            height: `${Math.min(100, (d.freed / Math.max(...r().optimisations.recycles.byDay.map((x) => x.freed), 1)) * 100)}%`,
-                            'min-height': d.count ? '3px' : '0',
-                            background: '#8b5cf6'
-                          }}
-                          title={`${d.count} recycles, ${sharedFormatTokens(d.freed)} freed`}
-                        />
-                      )}
-                    </For>
-                  </div>
-                </div>
-                <div
-                  class="rounded-lg border p-3"
-                  style={{ background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' }}
-                >
-                  <div class="mb-2 text-[10px] tracking-wider uppercase opacity-60">Cozempic strategies</div>
+                  <div class="mb-2 text-[10px] tracking-wider uppercase opacity-60">Local-LLM context strategies</div>
                   <Show
-                    when={r().optimisations.cozempic.passes > 0}
+                    when={r().optimisations.strategies.runs > 0}
                     fallback={<div class="text-xs opacity-50">No passes in window</div>}
                   >
                     <div class="mb-1 text-xs" style={{ color: 'var(--c-text)' }}>
-                      {r().optimisations.cozempic.passes} passes · median{' '}
-                      {r().optimisations.cozempic.medianSavedPct?.toFixed(1) ?? '–'}% saved
+                      {r().optimisations.strategies.runs} passes · median{' '}
+                      {r().optimisations.strategies.medianSavedPct?.toFixed(1) ?? '–'}% saved
                     </div>
-                    <For each={r().optimisations.cozempic.strategies.slice(0, 6)}>
+                    <For each={r().optimisations.strategies.strategies.slice(0, 6)}>
                       {(s) => (
                         <div class="flex justify-between text-[11px]" style={{ color: 'var(--c-text-muted)' }}>
                           <span class="font-mono">{s.name}</span>
@@ -724,17 +614,8 @@ const ContextTab: Component = () => {
                   class="rounded-lg border p-3"
                   style={{ background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' }}
                 >
-                  <div class="mb-2 text-[10px] tracking-wider uppercase opacity-60">Stubs & cold rewrites</div>
-                  <Show when={r().optimisations.stubs}>
-                    {(st) => (
-                      <div class="text-xs" style={{ color: 'var(--c-text)' }}>
-                        {sharedFormatTokens(st().supersededChars / 4)} superseded ·{' '}
-                        {sharedFormatTokens(st().agedBulkChars / 4)} aged bulk
-                        <Show when={st().images > 0}> · {st().images} images</Show>
-                      </div>
-                    )}
-                  </Show>
-                  <div class="mt-1 text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
+                  <div class="mb-2 text-[10px] tracking-wider uppercase opacity-60">Cold rewrites</div>
+                  <div class="text-xs" style={{ color: 'var(--c-text)' }}>
                     cold: {r().optimisations.coldRewrites.idle.calls} idle (
                     {sharedFormatTokens(r().optimisations.coldRewrites.idle.tokens)}) +{' '}
                     {r().optimisations.coldRewrites.other.calls} other (

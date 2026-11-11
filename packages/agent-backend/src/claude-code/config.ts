@@ -146,12 +146,7 @@ export function claudeCodeConfigFromStore(
   const modelContextWindows =
     configStore.get<Record<string, number>>('agentBackend.claudeCode.modelContextWindows') || undefined
 
-  const contextManagement =
-    configStore.get<{
-      filter?: Record<string, unknown>
-      recycle?: Record<string, unknown>
-      cleanup?: Record<string, unknown>
-    }>('contextManagement') ?? undefined
+  const contextManagement = configStore.get<{ filter?: Record<string, unknown> }>('contextManagement') ?? undefined
 
   // LiteLLM proxy — env vars take precedence over config store so the overlay
   // can be injected per-run (e.g. from a Docker Compose env section or systemd

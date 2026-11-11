@@ -1,5 +1,5 @@
 // Context & tool-call metrics — structured telemetry for tool I/O sizing,
-// context filter effectiveness, compaction/recycle reclaim, and per-session
+// context filter effectiveness, compaction reclaim, and per-session
 // budget tracking.  Emits structured JSON log lines to stdout and keeps
 // in-memory aggregates queryable via API.
 //
@@ -31,17 +31,11 @@ export interface CompactionMetric {
   preTokens: number
   postTokens: number
   tokensReclaimed: number
-  /** 'compaction' = LLM summary, 'recycle' = JSONL prune, 'auto-recycle' = threshold-triggered recycle */
-  method: 'compaction' | 'recycle' | 'auto-recycle'
+  /** 'compaction' = the backend's LLM summary of the conversation. */
+  method: 'compaction'
   isSubagent: boolean
   /** Harness profile the subagent runs under ('claude' when unset upstream). */
   harness?: string
-  /** Chars the superseded-instructions stub reclaimed before the prune. */
-  supersededChars?: number
-  /** Chars the aged-bulk stub reclaimed (tool results, big inputs). */
-  bulkChars?: number
-  /** Image blocks the aged-bulk stub replaced. */
-  bulkImages?: number
 }
 
 export interface ContextSnapshotMetric {
@@ -150,7 +144,7 @@ export interface MetricsAccumulator {
   recordContextStrategy(m: ContextStrategyMetric): void
   /** Recent tool-call entries (ring buffer, newest last). */
   recentToolCalls(): ToolCallMetric[]
-  /** Recent compaction/recycle entries. */
+  /** Recent compaction entries. */
   recentCompactions(): CompactionMetric[]
   /** Recent context snapshots. */
   recentSnapshots(): ContextSnapshotMetric[]
@@ -271,22 +265,16 @@ export function createMetricsAccumulator(): MetricsAccumulator {
     gCompactions++
     gTokensReclaimed += m.tokensReclaimed
 
-    // The stub pass (superseded CLAUDE.md copies, aged bulk) runs before the
-    // prune — its savings ride on this line so a review sees both halves.
-    const stubs =
-      m.supersededChars !== undefined || m.bulkChars !== undefined || m.bulkImages !== undefined
-        ? ` superseded=${m.supersededChars ?? 0} bulk=${m.bulkChars ?? 0} images=${m.bulkImages ?? 0}`
-        : ''
     console.log(
       `[metrics] ${m.method} session=${short(m.sessionKey)} model=${m.model} ` +
         `pre=${m.preTokens} post=${m.postTokens} reclaimed=${m.tokensReclaimed}` +
-        `${m.isSubagent ? ' (subagent)' : ''}${m.harness ? ` harness=${m.harness}` : ''}${stubs} at=${now()}`
+        `${m.isSubagent ? ' (subagent)' : ''}${m.harness ? ` harness=${m.harness}` : ''} at=${now()}`
     )
   }
 
   function recordContextSnapshot(m: ContextSnapshotMetric): void {
     snapRing.push(m)
-    // No log line — snapshots happen every turn, log only on recycle/compact.
+    // No log line — snapshots happen every turn, log only on compact.
   }
 
   function recordContextStrategy(m: ContextStrategyMetric): void {

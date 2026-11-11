@@ -1,18 +1,16 @@
-// S30: History Archive — prove that full thread history survives every
-// destructive operation (context strategies, session recycle) and that
-// the history API always returns the complete user+assistant conversation.
+// S30: History Archive — prove that full thread history survives the
+// local-LLM context strategies and that the history API (with its archive
+// reader) always returns the complete user+assistant conversation.
 //
 // Verifies:
 //   1. Local-LLM: 12 rounds of messaging → strategies fire (>20 messages) →
 //      every user message and every assistant response still appears in the
-//      history API response.
-//   2. Local-LLM: session recycle triggered → user/assistant messages still
-//      appear in history.
-//   3. Claude-Code: 3 rounds → recycle → user/assistant messages survive.
+//      history API response, and a later message still lands in it.
+//   2. Claude-Code: 3 rounds, then a fourth → every user message appears.
 //
-// The archive layer (history-archive.ts) preserves the full state before
-// mutations. Unit tests cover the archive mechanism directly; this scenario
-// proves the end-to-end behaviour visible to the UI.
+// The session recycle that once rewrote history is gone; the archives it
+// left (history-archive.ts) are still read and merged. Unit tests cover the
+// reader directly; this scenario proves the end-to-end behaviour the UI sees.
 //
 // Self-skips when no local-llm or claude-code backend available.
 
@@ -45,7 +43,7 @@ export const s30HistoryArchive: Scenario = {
   id: 's30',
   name: 'History Archive Preservation',
   description:
-    'Full user+assistant history survives context strategies and session recycle — ' +
+    'Full user+assistant history survives context strategies — ' +
     'verifies both local-llm and claude-code backends via the history API',
 
   async run(ctx: ScenarioContext): Promise<ScenarioResult> {
@@ -96,11 +94,11 @@ export const s30HistoryArchive: Scenario = {
       summary:
         `history archive OK — ` +
         (hasLocalLlm
-          ? `local-llm: ${metrics.llmUsersSentTotal}/${metrics.llmUsersSentTotal} user msgs survived strategies+recycle`
+          ? `local-llm: ${metrics.llmUsersSentTotal}/${metrics.llmUsersSentTotal} user msgs survived strategies`
           : 'local-llm: skipped') +
         '; ' +
         (hasClaudeCode
-          ? `claude-code: ${metrics.ccUsersSentTotal}/${metrics.ccUsersSentTotal} user msgs survived recycle`
+          ? `claude-code: ${metrics.ccUsersSentTotal}/${metrics.ccUsersSentTotal} user msgs in history`
           : 'claude-code: skipped'),
       metrics,
       samples: client.samples
@@ -223,64 +221,7 @@ async function testLocalLlmHistory(
     })
   }
 
-  // ── Phase 3: Trigger recycle → verify history survives ─────────────
-  let recycleResp: any = null
-  try {
-    recycleResp = await client.timed('llm-recycle', () => client.post(`/api/threads/${thread.id}/recycle`))
-    metrics.llmRecycleResponse = recycleResp
-  } catch (err: any) {
-    if (is404(err)) {
-      metrics.llmRecycleSkipped = true
-    } else {
-      return cleanup({
-        passed: false,
-        summary: `local-llm recycle failed: ${err?.message}`,
-        metrics,
-        samples: client.samples
-      })
-    }
-  }
-
-  if (!metrics.llmRecycleSkipped) {
-    // Verify user messages survived the recycle
-    let history2: any
-    try {
-      history2 = await client.timed('llm-history-post-recycle', () => client.threadHistory(thread.id))
-    } catch (err: any) {
-      return cleanup({
-        passed: false,
-        summary: `local-llm post-recycle history fetch failed: ${err?.message}`,
-        metrics,
-        samples: client.samples
-      })
-    }
-    const turns2 = history2?.turns ?? history2 ?? []
-    metrics.llmTurnsPostRecycle = turns2.length
-
-    const userCount2 = countMarked(turns2, 'user', MARKER)
-    const assistantCount2 = countRole(turns2, 'assistant')
-    metrics.llmUsersPostRecycle = userCount2
-    metrics.llmAssistantsPostRecycle = assistantCount2
-
-    if (userCount2 < ROUNDS) {
-      return cleanup({
-        passed: false,
-        summary: `local-llm user messages lost after recycle: sent ${ROUNDS}, found ${userCount2}`,
-        metrics,
-        samples: client.samples
-      })
-    }
-    if (assistantCount2 < ROUNDS) {
-      return cleanup({
-        passed: false,
-        summary: `local-llm assistant messages lost after recycle: expected ${ROUNDS}, found ${assistantCount2}`,
-        metrics,
-        samples: client.samples
-      })
-    }
-  }
-
-  // ── Phase 4: Send one more message → history grows ─────────────────
+  // ── Phase 3: Send one more message → history grows ─────────────────
   await fetch(`${mockLlmUrl}/mock/scripts`, { method: 'DELETE' })
   await fetch(`${mockLlmUrl}/mock/script`, {
     method: 'POST',
@@ -393,81 +334,34 @@ async function testClaudeCodeHistory(
     client.drainWs('chat.turn')
   }
 
-  // ── Phase 2: Verify history before recycle ─────────────────────────
+  // ── Phase 2: Verify history ────────────────────────────────────────
   await new Promise((r) => setTimeout(r, 200))
   let history1: any
   try {
-    history1 = await client.timed('cc-history-pre-recycle', () => client.threadHistory(thread.id))
+    history1 = await client.timed('cc-history', () => client.threadHistory(thread.id))
   } catch (err: any) {
     return cleanup({
       passed: false,
-      summary: `claude-code pre-recycle history failed: ${err?.message}`,
+      summary: `claude-code history failed: ${err?.message}`,
       metrics,
       samples: client.samples
     })
   }
   const turns1 = history1?.turns ?? history1 ?? []
-  metrics.ccTurnsPreRecycle = turns1.length
+  metrics.ccTurns = turns1.length
   const userCount1 = countMarked(turns1, 'user', MARKER)
-  metrics.ccUsersPreRecycle = userCount1
+  metrics.ccUsers = userCount1
 
   if (userCount1 < ROUNDS) {
     return cleanup({
       passed: false,
-      summary: `claude-code user messages missing pre-recycle: sent ${ROUNDS}, found ${userCount1}`,
+      summary: `claude-code user messages missing: sent ${ROUNDS}, found ${userCount1}`,
       metrics,
       samples: client.samples
     })
   }
 
-  // ── Phase 3: Trigger recycle ──────────────────────────────────────
-  let recycleResp: any = null
-  try {
-    recycleResp = await client.timed('cc-recycle', () => client.post(`/api/threads/${thread.id}/recycle`))
-    metrics.ccRecycleResponse = recycleResp
-  } catch (err: any) {
-    if (is404(err)) {
-      metrics.ccRecycleSkipped = true
-    } else {
-      return cleanup({
-        passed: false,
-        summary: `claude-code recycle failed: ${err?.message}`,
-        metrics,
-        samples: client.samples
-      })
-    }
-  }
-
-  // ── Phase 4: Verify history after recycle ──────────────────────────
-  if (!metrics.ccRecycleSkipped) {
-    let history2: any
-    try {
-      history2 = await client.timed('cc-history-post-recycle', () => client.threadHistory(thread.id))
-    } catch (err: any) {
-      return cleanup({
-        passed: false,
-        summary: `claude-code post-recycle history failed: ${err?.message}`,
-        metrics,
-        samples: client.samples
-      })
-    }
-    const turns2 = history2?.turns ?? history2 ?? []
-    metrics.ccTurnsPostRecycle = turns2.length
-    const userCount2 = countMarked(turns2, 'user', MARKER)
-    metrics.ccUsersPostRecycle = userCount2
-
-    if (userCount2 < ROUNDS) {
-      return cleanup({
-        passed: false,
-        summary: `claude-code user messages lost after recycle: sent ${ROUNDS}, found ${userCount2}`,
-        metrics,
-        samples: client.samples
-      })
-    }
-  }
-
-  // ── Phase 5: Post-recycle send → history grows ────────────────────
-  // Drain stale WS events from the recycle
+  // ── Phase 3: One more send → history grows ────────────────────────
   client.drainWs('chat.status')
   client.drainWs('chat.turn')
 
@@ -476,7 +370,7 @@ async function testClaudeCodeHistory(
   } catch (err: any) {
     return cleanup({
       passed: false,
-      summary: `claude-code post-recycle send failed: ${err?.message}`,
+      summary: `claude-code fourth send failed: ${err?.message}`,
       metrics,
       samples: client.samples
     })
@@ -502,7 +396,7 @@ async function testClaudeCodeHistory(
   if (ccFinalUserCount < ccExpectedUsers) {
     return cleanup({
       passed: false,
-      summary: `claude-code user messages missing after post-recycle send: expected ${ccExpectedUsers}, found ${ccFinalUserCount} (after polling)`,
+      summary: `claude-code user messages missing after the fourth send: expected ${ccExpectedUsers}, found ${ccFinalUserCount} (after polling)`,
       metrics,
       samples: client.samples
     })

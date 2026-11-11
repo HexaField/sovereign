@@ -17,8 +17,7 @@ export const SUBAGENT_BUILTIN_TOOLS = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 
 export const MAIN_DISALLOWED_TOOLS = ['Agent', 'Task']
 
 /** Tokens at which a subagent's SDK compacts mid-turn. A subagent works in
- *  one long turn, so the between-turn auto-recycle never runs for it; without
- *  this it grows towards the model's 1M window and re-reads it on every call.
+ *  one long turn; without this it grows towards the model's 1M window and re-reads it on every call.
  *  It must stay well above the subagent's starting prompt, or the SDK
  *  compacts again at once and aborts ("Autocompact is thrashing"): see
  *  REPO_CONTEXT_MAX_CHARS. */

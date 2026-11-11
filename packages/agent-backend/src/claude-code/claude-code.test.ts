@@ -1,24 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { createClaudeCodeBackend } from './claude-code.js'
 import { readHistoryLog, historyLogExists } from '../history-log.js'
-
-// A recycle runs `cozempic treat` on the session. Never the real binary in
-// tests: it rewrites real transcripts, and its npm shim calls `cozempic` on
-// PATH, itself when its own bin dir comes first, so each call forked without
-// end until the 30 s timeout. A missing cozempic is the code's own fallback
-// (native recycle).
-vi.mock('node:child_process', async (importOriginal) => {
-  const actual: typeof import('node:child_process') = await importOriginal()
-  const execFileSync = (cmd: string, ...rest: unknown[]) => {
-    if (cmd === 'cozempic') throw Object.assign(new Error('spawnSync cozempic ENOENT'), { code: 'ENOENT' })
-    return (actual.execFileSync as (...a: unknown[]) => unknown)(cmd, ...rest)
-  }
-  return { ...actual, execFileSync }
-})
 
 /**
  * Stub `sdkQuery` so we never spawn the real Claude Code runtime in tests.
@@ -494,25 +480,22 @@ describe('claude-code/createClaudeCodeBackend', () => {
   })
 
   describe('getContextManagementStatus — Service Health "Context Management" row', () => {
-    it('reports zeroed Layer 1 filter stats + Layer 2 recycle state for a fresh session', async () => {
+    it('reports zeroed Layer 1 filter stats for a fresh session, and nothing of the retired recycle', async () => {
       const backend = createClaudeCodeBackend(
         { dataDir, cwd, agentDir: join(dataDir, 'agent'), contextManagement: { filter: { enabled: true } } },
         { sdkQuery: stubSdkQuery() }
       )
       await backend.createSession('t', { threadKey: 'ctx-mgmt-fresh' })
       const status = await backend.getContextManagementStatus!('ctx-mgmt-fresh')
-      expect(status).toMatchObject({
+      expect(status).toEqual({
         filter: {
           trimCount: 0,
           trimBytesReclaimed: 0,
           dedupCount: 0,
           dedupBytesReclaimed: 0,
           signatureStripCount: 0,
-          seenHashes: 0,
-          turnCounter: 0
-        },
-        recycleCount: 0,
-        lastRecycleAt: null
+          seenHashes: 0
+        }
       })
     })
 
@@ -755,53 +738,6 @@ describe('claude-code/SubagentStart + SubagentStop tracking', () => {
     expect(child!.agentStatus).toBe('idle')
   })
 
-  it('SubagentStart persists the parent state with liveSubagents populated', async () => {
-    const { backend, stub, parentSessionId } = await spinUpSession()
-    const onSubagentStart = getHook(stub.captured.options, 'SubagentStart')
-
-    await onSubagentStart({
-      hook_event_name: 'SubagentStart',
-      session_id: parentSessionId,
-      agent_id: 'live-child-1',
-      agent_type: 'general-purpose'
-    })
-
-    // Flush the write-through store synchronously so the test can read disk.
-    ;(backend as any).flushState?.()
-
-    // Persisted state file path mirrors what `createWriteThroughStore` writes.
-    const stateFile = join(dataDir, 'agent-backend', 'claude-code-state', 'parent.json')
-    const raw = require('node:fs').readFileSync(stateFile, 'utf-8')
-    const persisted = JSON.parse(raw)
-    expect(persisted.data.liveSubagents).toContain('live-child-1')
-  })
-
-  it('SubagentStop removes the agent_id from the parent.liveSubagents persisted set', async () => {
-    const { backend, stub, parentSessionId } = await spinUpSession()
-    const onSubagentStart = getHook(stub.captured.options, 'SubagentStart')
-    const onSubagentStop = getHook(stub.captured.options, 'SubagentStop')
-
-    await onSubagentStart({
-      hook_event_name: 'SubagentStart',
-      session_id: parentSessionId,
-      agent_id: 'live-child-2',
-      agent_type: 'general-purpose'
-    })
-    await onSubagentStop({
-      hook_event_name: 'SubagentStop',
-      session_id: parentSessionId,
-      agent_id: 'live-child-2',
-      last_assistant_message: 'done'
-    })
-
-    ;(backend as any).flushState?.()
-
-    const stateFile = join(dataDir, 'agent-backend', 'claude-code-state', 'parent.json')
-    const raw = require('node:fs').readFileSync(stateFile, 'utf-8')
-    const persisted = JSON.parse(raw)
-    expect(persisted.data.liveSubagents ?? []).not.toContain('live-child-2')
-  })
-
   it('subagent.spawned event carries the parent key + agent_type as label', async () => {
     const { backend, stub, parentSessionId } = await spinUpSession()
     const onSubagentStart = getHook(stub.captured.options, 'SubagentStart')
@@ -983,14 +919,11 @@ describe('claude-code/SubagentStart + SubagentStop tracking', () => {
 })
 
 /**
- * Auto-recycle trigger: after the fix, `maybeAutoRecycle` fires INSIDE
- * the `for await` iterator loop on every `result` message — not deferred
- * to the `finally` block (which never runs during normal session lifetime
- * because the SDK iterator stays open). These tests verify the auto-trigger
- * path executes after turn completion and that the metrics pipeline records
- * the context snapshot.
+ * Each `result` message of a top-level session records a context snapshot
+ * (prompt size against the window) for the Context metrics. Subagents record
+ * none. Nothing else runs on it: the session recycle is retired.
  */
-describe('claude-code/auto-recycle trigger on result message', () => {
+describe('claude-code/context snapshot on result message', () => {
   let dataDir: string
   let cwd: string
 
@@ -1003,19 +936,16 @@ describe('claude-code/auto-recycle trigger on result message', () => {
     rmSync(cwd, { recursive: true, force: true })
   })
 
-  it('fires maybeAutoRecycle after a result message (records context snapshot via metrics)', async () => {
+  it('records a context snapshot after a result message', async () => {
     const contextSnapshots: any[] = []
     const metrics = {
       recordToolCall: vi.fn(),
       recordContextSnapshot: vi.fn((s) => contextSnapshots.push(s)),
       recordCompaction: vi.fn(),
-      recordContextStrategy: vi.fn(),
-      recordRecycle: vi.fn()
+      recordContextStrategy: vi.fn()
     }
-    // Script the SDK to emit a result with usage tokens. dispatchSdkMessage
-    // calls handleResult which sets state.lastUsage, then the auto-trigger
-    // calls maybeAutoRecycle which reads state.lastUsage and records a
-    // context snapshot.
+    // Script the SDK to emit a result with usage tokens: handleResult sets
+    // state.lastUsage, and the iterator loop records the snapshot from it.
     const sdk = stubSdkQuery([
       {
         type: 'result',
@@ -1031,31 +961,29 @@ describe('claude-code/auto-recycle trigger on result message', () => {
     ])
 
     const backend = createClaudeCodeBackend(
-      { dataDir, cwd, agentDir: join(dataDir, 'agent'), contextManagement: { recycle: { enabled: true } } },
+      { dataDir, cwd, agentDir: join(dataDir, 'agent') },
       { sdkQuery: sdk, metrics: metrics as any }
     )
-    await backend.createSession('t', { threadKey: 'auto-recycle-test' })
-    await backend.sendMessage('auto-recycle-test', 'trigger turn')
+    await backend.createSession('t', { threadKey: 'snapshot-test' })
+    await backend.sendMessage('snapshot-test', 'trigger turn')
 
-    // Let the async iterator and maybeAutoRecycle settle
+    // Let the async iterator settle
     await new Promise((r) => setTimeout(r, 100))
 
-    // maybeAutoRecycle ran and recorded a context snapshot — proof the
-    // auto-trigger fires inside the iterator loop, not after loop exit.
+    // Recorded inside the iterator loop, not after loop exit.
     expect(metrics.recordContextSnapshot).toHaveBeenCalled()
     const snap = contextSnapshots[0]
-    expect(snap.sessionKey).toBe('auto-recycle-test')
+    expect(snap.sessionKey).toBe('snapshot-test')
     expect(snap.totalTokens).toBeGreaterThan(0)
     expect(snap.fillPercent).toBeGreaterThan(0)
   })
 
-  it('does NOT fire auto-recycle for subagent sessions (parentSessionKey set)', async () => {
+  it('records no snapshot for subagent sessions (parentSessionKey set)', async () => {
     const metrics = {
       recordToolCall: vi.fn(),
       recordContextSnapshot: vi.fn(),
       recordCompaction: vi.fn(),
-      recordContextStrategy: vi.fn(),
-      recordRecycle: vi.fn()
+      recordContextStrategy: vi.fn()
     }
     // Spin up a parent session first so the subagent can reference it.
     const stub = capturingSdkQuery()
@@ -1073,18 +1001,17 @@ describe('claude-code/auto-recycle trigger on result message', () => {
     await onSubagentStart({
       hook_event_name: 'SubagentStart',
       session_id: parentSessionId,
-      agent_id: 'child-no-recycle',
+      agent_id: 'child-no-snapshot',
       agent_type: 'general-purpose'
     })
 
     await new Promise((r) => setTimeout(r, 100))
 
     // The child session state has parentSessionKey set, so the
-    // `!state.parentSessionKey` guard in the iterator loop should skip
-    // auto-recycle entirely. The metrics spy should NOT have been called
-    // for the child session.
+    // `!state.parentSessionKey` guard in the iterator loop skips the
+    // snapshot. The metrics spy should NOT have been called for the child.
     const childSnaps = metrics.recordContextSnapshot.mock.calls.filter(
-      (args: any[]) => args[0]?.sessionKey === 'child-no-recycle'
+      (args: any[]) => args[0]?.sessionKey === 'child-no-snapshot'
     )
     expect(childSnaps).toHaveLength(0)
   })
@@ -1095,8 +1022,7 @@ describe('claude-code/auto-recycle trigger on result message', () => {
       recordToolCall: vi.fn(),
       recordContextSnapshot: vi.fn((s) => contextSnapshots.push(s)),
       recordCompaction: vi.fn(),
-      recordContextStrategy: vi.fn(),
-      recordRecycle: vi.fn()
+      recordContextStrategy: vi.fn()
     }
     const sdk = stubSdkQuery([
       {
@@ -1117,8 +1043,7 @@ describe('claude-code/auto-recycle trigger on result message', () => {
       {
         dataDir,
         cwd,
-        agentDir: join(dataDir, 'agent'),
-        contextManagement: { recycle: { enabled: true, thresholdPercent: 90 } }
+        agentDir: join(dataDir, 'agent')
       },
       { sdkQuery: sdk, metrics: metrics as any }
     )
@@ -1132,533 +1057,6 @@ describe('claude-code/auto-recycle trigger on result message', () => {
     expect(snap.totalTokens).toBe(200)
     expect(snap.contextWindow).toBe(1000)
     expect(snap.fillPercent).toBeCloseTo(20, 0)
-  })
-})
-
-/**
- * Double-trigger guard: concurrent recycleSession calls on the same session
- * must not both run — the second should return null (blocked by the
- * recyclingInProgress Set). This regression test covers the race where
- * liveQuery.interrupt() emits an extra `result` message that fires a second
- * maybeAutoRecycle before the first recycle updates state.lastRecycleAt.
- */
-/**
- * An automatic recycle interrupts the session. It must never land inside a
- * turn: it waits until the next message and runs only if the session is idle.
- */
-describe('claude-code/auto-recycle waits for the next message', () => {
-  let dataDir: string
-  let cwd: string
-
-  beforeEach(() => {
-    dataDir = mkdtempSync(join(tmpdir(), 'sov-cc-data-'))
-    cwd = mkdtempSync(join(tmpdir(), 'sov-cc-cwd-'))
-  })
-  afterEach(() => {
-    rmSync(dataDir, { recursive: true, force: true })
-    rmSync(cwd, { recursive: true, force: true })
-  })
-
-  /** An SDK whose first query ends a turn with a full context, then stays open until interrupted. */
-  function fullContextSdk() {
-    const queries: Array<{ interrupt: ReturnType<typeof vi.fn>; options: any }> = []
-    let endTurn!: () => void
-    const factory: any = (args: any) => {
-      let release!: () => void
-      const interrupted = new Promise<void>((r) => (release = r))
-      // Like the CLI, the query also ends when its input stream closes.
-      void (async () => {
-        if (args?.prompt && typeof args.prompt !== 'string') for await (const _ of args.prompt) void _
-        release()
-      })()
-      const first = queries.length === 0
-      const turnEnded = new Promise<void>((r) => {
-        if (first) endTurn = r
-      })
-      const gen = (async function* () {
-        if (!first) {
-          await interrupted // later queries stay open, like a live session
-          return
-        }
-        await turnEnded
-        yield {
-          type: 'result',
-          subtype: 'success',
-          result: 'done',
-          usage: {
-            input_tokens: 900_000,
-            output_tokens: 10,
-            cache_read_input_tokens: 0,
-            cache_creation_input_tokens: 0
-          }
-        }
-        await interrupted
-      })()
-      const interrupt = vi.fn(async () => release())
-      queries.push({ interrupt, options: args?.options })
-      return Object.assign(gen, {
-        interrupt,
-        setPermissionMode: vi.fn(async () => {}),
-        setModel: vi.fn(async () => {}),
-        setMaxTurns: vi.fn(async () => {}),
-        setMaxThinkingTokens: vi.fn(async () => {}),
-        mcpServerStatus: vi.fn(async () => []),
-        setMcpServers: vi.fn(async () => {}),
-        initializationResult: vi.fn(async () => ({})),
-        supportedCommands: vi.fn(async () => []),
-        supportedModels: vi.fn(async () => []),
-        close: vi.fn(() => {})
-      })
-    }
-    return { factory, queries, endTurn: () => endTurn() }
-  }
-
-  async function sessionWithFullTurn() {
-    const sdk = fullContextSdk()
-    const compactions: any[] = []
-    const metrics = {
-      recordToolCall: vi.fn(),
-      recordContextSnapshot: vi.fn(),
-      recordCompaction: vi.fn((c: any) => compactions.push(c)),
-      recordContextStrategy: vi.fn(),
-      recordRecycle: vi.fn()
-    }
-    const backend = createClaudeCodeBackend(
-      { dataDir, cwd, agentDir: join(dataDir, 'agent'), contextManagement: { recycle: { enabled: true } } },
-      { sdkQuery: sdk.factory, metrics: metrics as any }
-    )
-    await backend.createSession('t', { threadKey: 'r', model: { provider: 'anthropic', model: 'claude-opus-5-5' } })
-    const file = backend.getSessionFilePath!('r')!
-    mkdirSync(dirname(file), { recursive: true })
-    const usage = {
-      input_tokens: 900_000,
-      output_tokens: 10,
-      cache_read_input_tokens: 0,
-      cache_creation_input_tokens: 0
-    }
-    writeFileSync(
-      file,
-      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [], usage } }) + '\n'
-    )
-
-    await backend.sendMessage('r', 'first')
-    sdk.endTurn()
-    await new Promise((r) => setTimeout(r, 50))
-    return { backend, sdk, compactions }
-  }
-
-  it('does not interrupt after the turn ends; recycles before the next message instead', async () => {
-    const { backend, sdk, compactions } = await sessionWithFullTurn()
-    // 90% of a 1M window is past the threshold, yet nothing was interrupted.
-    expect(sdk.queries[0].interrupt).not.toHaveBeenCalled()
-    expect(compactions).toHaveLength(0)
-
-    const statuses: string[] = []
-    backend.on('chat.status', (d: any) => statuses.push(d.status))
-    const recycled: any[] = []
-    backend.on('session.recycled', (d: any) => recycled.push(d))
-    const started = Date.now()
-    await backend.sendMessage('r', 'second')
-    // The idle session's input is closed, not interrupted: interrupt() would
-    // leave its iterator open until the 10 s timeout and hold this message.
-    expect(Date.now() - started).toBeLessThan(2_000)
-    await new Promise((r) => setTimeout(r, 20))
-    expect(sdk.queries[0].interrupt).not.toHaveBeenCalled()
-    expect(compactions).toEqual([expect.objectContaining({ method: 'auto-recycle' })])
-    // One line for the timeline (the chat layer names the thread).
-    expect(recycled).toEqual([
-      expect.objectContaining({ sessionKey: 'r', method: 'auto-recycle', preTokens: expect.any(Number) })
-    ])
-    // No idle while the message is being sent: the chat layer would take it
-    // as the end of that message's turn and release its queue gate early.
-    expect(statuses).not.toContain('idle')
-    // The next message runs in a fresh query on the pruned transcript.
-    expect(sdk.queries).toHaveLength(2)
-  })
-
-  it('recycles below the threshold when the session was idle past the prompt-cache TTL', async () => {
-    // 30 % of a 1M window: under the 55 % threshold, over the cold threshold.
-    const run = async (idleMinutes: number) => {
-      const sdk = fullContextSdk()
-      const compactions: any[] = []
-      const metrics = {
-        recordToolCall: vi.fn(),
-        recordContextSnapshot: vi.fn(),
-        recordCompaction: vi.fn((c: any) => compactions.push(c)),
-        recordContextStrategy: vi.fn(),
-        recordRecycle: vi.fn()
-      }
-      const key = `cold-${idleMinutes}`
-      const backend = createClaudeCodeBackend(
-        { dataDir, cwd, agentDir: join(dataDir, 'agent'), contextManagement: { recycle: { enabled: true } } },
-        { sdkQuery: sdk.factory, metrics: metrics as any }
-      )
-      await backend.createSession('t', { threadKey: key, model: { provider: 'anthropic', model: 'claude-opus-5-5' } })
-      const file = backend.getSessionFilePath!(key)!
-      mkdirSync(dirname(file), { recursive: true })
-      const usage = {
-        input_tokens: 300_000,
-        output_tokens: 10,
-        cache_read_input_tokens: 0,
-        cache_creation_input_tokens: 0
-      }
-      writeFileSync(
-        file,
-        JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [], usage } }) + '\n'
-      )
-      await backend.sendMessage(key, 'first')
-      sdk.endTurn()
-      await new Promise((r) => setTimeout(r, 50))
-      const then = new Date(Date.now() - idleMinutes * 60_000)
-      utimesSync(file, then, then)
-      await backend.sendMessage(key, 'second')
-      await new Promise((r) => setTimeout(r, 20))
-      return compactions
-    }
-    expect(await run(61)).toEqual([expect.objectContaining({ method: 'auto-recycle' })])
-    expect(await run(10)).toHaveLength(0)
-  })
-
-  it('never recycles a session that a background task has made busy again', async () => {
-    const { backend, sdk, compactions } = await sessionWithFullTurn()
-    const onNotification = getHook(sdk.queries[0].options, 'Notification')
-    await onNotification({
-      hook_event_name: 'Notification',
-      session_id: sdk.queries[0].options.sessionId ?? sdk.queries[0].options.resume,
-      message: 'background task done'
-    })
-
-    await backend.sendMessage('r', 'second')
-    expect(sdk.queries[0].interrupt).not.toHaveBeenCalled()
-    expect(compactions).toHaveLength(0)
-    expect(sdk.queries).toHaveLength(1)
-  })
-
-  it('keeps background tasks alive: no recycle while the last Stop reported any', async () => {
-    const { backend, sdk, compactions } = await sessionWithFullTurn()
-    const onStop = getHook(sdk.queries[0].options, 'Stop')
-    const sessionId = sdk.queries[0].options.sessionId ?? sdk.queries[0].options.resume
-    await onStop({ hook_event_name: 'Stop', session_id: sessionId, stop_hook_active: false, background_tasks: [{}] })
-
-    await backend.sendMessage('r', 'second')
-    expect(sdk.queries[0].interrupt).not.toHaveBeenCalled()
-    expect(compactions).toHaveLength(0)
-  })
-
-  it('never lets the scheduled size sweep (force) interrupt a turn in progress', async () => {
-    const sdk = fullContextSdk()
-    const backend = createClaudeCodeBackend(
-      { dataDir, cwd, agentDir: join(dataDir, 'agent'), contextManagement: { recycle: { enabled: true } } },
-      { sdkQuery: sdk.factory }
-    )
-    await backend.createSession('t', { threadKey: 'r' })
-    const file = backend.getSessionFilePath!('r')!
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, '{}\n')
-    await backend.sendMessage('r', 'long turn')
-
-    expect(await backend.recycleSession!('r', { force: true })).toBeNull()
-    expect(sdk.queries[0].interrupt).not.toHaveBeenCalled()
-  })
-
-  it("re-announces the parent's busy status when a subagent works, at most once a minute", async () => {
-    const sdk = fullContextSdk()
-    const backend = createClaudeCodeBackend(
-      { dataDir, cwd, agentDir: join(dataDir, 'agent') },
-      { sdkQuery: sdk.factory }
-    )
-    await backend.createSession('t', { threadKey: 'p' })
-    await backend.sendMessage('p', 'delegate')
-    const onPreToolUse = getHook(sdk.queries[0].options, 'PreToolUse')
-    const sessionId = sdk.queries[0].options.sessionId ?? sdk.queries[0].options.resume
-    const statuses: string[] = []
-    backend.on('chat.status', (d: any) => d.sessionKey === 'p' && statuses.push(d.status))
-    const subagentTool = {
-      hook_event_name: 'PreToolUse',
-      session_id: sessionId,
-      agent_id: 'a1',
-      tool_name: 'Bash',
-      tool_input: {}
-    }
-
-    await onPreToolUse(subagentTool)
-    await onPreToolUse(subagentTool)
-    expect(statuses).toEqual(['working'])
-    // The parent's own tool calls are not subagent activity.
-    await onPreToolUse({ ...subagentTool, agent_id: undefined })
-    expect(statuses).toEqual(['working'])
-  })
-
-  it('sizes the context window by model when the thread sets none', async () => {
-    const backend = createClaudeCodeBackend(
-      { dataDir, cwd, agentDir: join(dataDir, 'agent'), modelContextWindows: { sonnet: 300_000 } },
-      { sdkQuery: fullContextSdk().factory }
-    )
-    const windowFor = async (threadKey: string, model: string) => {
-      await backend.createSession('t', { threadKey, model: { provider: 'anthropic', model } })
-      return (await backend.getSessionMeta(threadKey))?.contextTokens
-    }
-    expect(await windowFor('a', 'claude-opus-5-5')).toBe(1_000_000)
-    expect(await windowFor('b', 'opus')).toBe(1_000_000)
-    expect(await windowFor('c', 'claude-haiku-4-5')).toBe(200_000)
-    expect(await windowFor('d', 'claude-sonnet-5')).toBe(300_000)
-    expect(await windowFor('e', 'qwen3.8-27b')).toBe(200_000)
-    expect(await windowFor('f', 'claude-opus-4-6')).toBe(1_000_000)
-    expect(await windowFor('g', 'claude-opus-4-5-20251101')).toBe(200_000)
-    expect(await windowFor('h', 'claude-haiku-4-5-20251001')).toBe(200_000)
-    expect(await windowFor('i', 'claude-opus-4-5[1m]')).toBe(1_000_000)
-    expect(await windowFor('j', 'claude-opus-4-20250514')).toBe(200_000)
-  })
-})
-
-describe('claude-code/auto-recycle stops when pruning cannot shrink the session', () => {
-  let dataDir: string
-  let cwd: string
-
-  beforeEach(() => {
-    dataDir = mkdtempSync(join(tmpdir(), 'sov-cc-data-'))
-    cwd = mkdtempSync(join(tmpdir(), 'sov-cc-cwd-'))
-  })
-  afterEach(() => {
-    rmSync(dataDir, { recursive: true, force: true })
-    rmSync(cwd, { recursive: true, force: true })
-  })
-
-  /** An SDK that answers every message with a result, its context still 90 % full. */
-  function everyTurnFullSdk() {
-    const factory: any = (args: any) => {
-      const gen = (async function* () {
-        if (!args?.prompt || typeof args.prompt === 'string') return
-        for await (const _ of args.prompt) {
-          void _
-          yield {
-            type: 'result',
-            subtype: 'success',
-            result: 'done',
-            usage: {
-              input_tokens: 900_000,
-              output_tokens: 10,
-              cache_read_input_tokens: 0,
-              cache_creation_input_tokens: 0
-            }
-          }
-        }
-      })()
-      return Object.assign(gen, {
-        interrupt: vi.fn(async () => {}),
-        setPermissionMode: vi.fn(async () => {}),
-        setModel: vi.fn(async () => {}),
-        setMaxTurns: vi.fn(async () => {}),
-        setMaxThinkingTokens: vi.fn(async () => {}),
-        mcpServerStatus: vi.fn(async () => []),
-        setMcpServers: vi.fn(async () => {}),
-        initializationResult: vi.fn(async () => ({})),
-        supportedCommands: vi.fn(async () => []),
-        supportedModels: vi.fn(async () => []),
-        close: vi.fn(() => {})
-      })
-    }
-    return factory
-  }
-
-  function backendWith(compactions: any[], recycle: Record<string, number> = {}) {
-    const metrics = {
-      recordToolCall: vi.fn(),
-      recordContextSnapshot: vi.fn(),
-      recordCompaction: vi.fn((c: any) => compactions.push(c)),
-      recordContextStrategy: vi.fn(),
-      recordRecycle: vi.fn()
-    }
-    return createClaudeCodeBackend(
-      {
-        dataDir,
-        cwd,
-        agentDir: join(dataDir, 'agent'),
-        // No cooldown: only the gate stands between turns and a recycle.
-        contextManagement: { recycle: { enabled: true, minIntervalMs: 0, ...recycle } }
-      },
-      { sdkQuery: everyTurnFullSdk(), metrics: metrics as any }
-    )
-  }
-
-  const turn = async (backend: ReturnType<typeof createClaudeCodeBackend>, text: string) => {
-    await backend.sendMessage('r', text)
-    await new Promise((r) => setTimeout(r, 50))
-  }
-
-  it('recycles once, then no more — also after a restart — while the context stays full', async () => {
-    const compactions: any[] = []
-    const backend = backendWith(compactions)
-    await backend.createSession('t', { threadKey: 'r', model: { provider: 'anthropic', model: 'claude-opus-5-5' } })
-    const file = backend.getSessionFilePath!('r')!
-    mkdirSync(dirname(file), { recursive: true })
-    // Real conversation only: nothing for pruning to free.
-    const usage = {
-      input_tokens: 900_000,
-      output_tokens: 10,
-      cache_read_input_tokens: 0,
-      cache_creation_input_tokens: 0
-    }
-    writeFileSync(
-      file,
-      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [], usage } }) + '\n'
-    )
-
-    await turn(backend, 'one') // 90 % full: recycle due
-    await turn(backend, 'two') // recycles first; frees ~nothing
-    expect(compactions).toHaveLength(1)
-    await turn(backend, 'three')
-    await turn(backend, 'four')
-    expect(compactions).toHaveLength(1) // without the gate: a recycle before every message
-
-    const compactionsAfterRestart: any[] = []
-    const restarted = backendWith(compactionsAfterRestart)
-    await turn(restarted, 'five')
-    await turn(restarted, 'six')
-    expect(compactionsAfterRestart).toHaveLength(0)
-  })
-
-  it('measures regrowth from the real fill when it sits below the estimated floor', async () => {
-    const compactions: any[] = []
-    const backend = backendWith(compactions, { thresholdPercent: 55, regrowPercent: 10 })
-    await backend.createSession('t', { threadKey: 'r', model: { provider: 'anthropic', model: 'claude-opus-5-5' } })
-    const file = backend.getSessionFilePath!('r')!
-    mkdirSync(dirname(file), { recursive: true })
-    const fill = (tokens: number) =>
-      writeFileSync(
-        file,
-        JSON.stringify({
-          type: 'assistant',
-          message: {
-            role: 'assistant',
-            content: [],
-            usage: {
-              input_tokens: tokens,
-              output_tokens: 10,
-              cache_read_input_tokens: 0,
-              cache_creation_input_tokens: 0
-            }
-          }
-        }) + '\n'
-      )
-
-    fill(900_000)
-    await turn(backend, 'one') // recycle due
-    await turn(backend, 'two') // recycles; the byte estimate leaves the floor at 900k
-    expect(compactions).toHaveLength(1)
-    fill(600_000) // the next API call shows the recycle left 600k
-    await turn(backend, 'three')
-    fill(720_000) // 12 % of the window past the real floor
-    await turn(backend, 'four') // recycle due
-    await turn(backend, 'five')
-    expect(compactions).toHaveLength(2)
-  })
-})
-
-describe('claude-code/recycleSession double-trigger guard', () => {
-  let dataDir: string
-  let cwd: string
-
-  beforeEach(() => {
-    dataDir = mkdtempSync(join(tmpdir(), 'sov-cc-data-'))
-    cwd = mkdtempSync(join(tmpdir(), 'sov-cc-cwd-'))
-  })
-  afterEach(() => {
-    rmSync(dataDir, { recursive: true, force: true })
-    rmSync(cwd, { recursive: true, force: true })
-  })
-
-  it('returns null for the second concurrent recycleSession call on the same session', async () => {
-    const compactions: any[] = []
-    const metrics = {
-      recordToolCall: vi.fn(),
-      recordContextSnapshot: vi.fn(),
-      recordCompaction: vi.fn((c: any) => compactions.push(c)),
-      recordContextStrategy: vi.fn(),
-      recordRecycle: vi.fn()
-    }
-
-    // SDK that keeps the session alive with a live query (generator awaits
-    // indefinitely until interrupt() is called). The interrupt is async so
-    // recycleSession yields at `await liveQuery.interrupt()` — creating a
-    // window where the second concurrent call checks the in-progress guard.
-    let resolveInterrupt: (() => void) | undefined
-    const sdk: any = (_args: any) => {
-      const gen = (async function* () {
-        // Wait until interrupted — keeps liveQuery alive in the session.
-        await new Promise<void>((r) => {
-          resolveInterrupt = r
-        })
-      })()
-      return Object.assign(gen, {
-        interrupt: vi.fn(async () => {
-          resolveInterrupt?.()
-        }),
-        setPermissionMode: vi.fn(async () => {}),
-        setModel: vi.fn(async () => {}),
-        setMaxTurns: vi.fn(async () => {}),
-        setMaxThinkingTokens: vi.fn(async () => {}),
-        mcpServerStatus: vi.fn(async () => []),
-        setMcpServers: vi.fn(async () => {}),
-        initializationResult: vi.fn(async () => ({})),
-        supportedCommands: vi.fn(async () => []),
-        supportedModels: vi.fn(async () => []),
-        close: vi.fn(() => {})
-      })
-    }
-
-    const agentDir = join(dataDir, 'agent')
-    const backend = createClaudeCodeBackend(
-      {
-        dataDir,
-        cwd,
-        agentDir,
-        contextManagement: { recycle: { enabled: true, thresholdPercent: 50 } }
-      },
-      { sdkQuery: sdk, metrics: metrics as any }
-    )
-
-    await backend.createSession('t', { threadKey: 'double-trigger' })
-    backend.sendMessage('double-trigger', 'hello').catch(() => {})
-
-    // Let the session loop start and liveQuery become active.
-    await new Promise((r) => setTimeout(r, 50))
-
-    // Write a JSONL with enough tokens (150K on 200K window = 75%) so
-    // recycleSession passes the token-fill threshold check.
-    // Both getSessionFilePath and recycleSession are optional on AgentBackend;
-    // assert non-null to satisfy TS — createClaudeCodeBackend always provides them.
-    const getSessionFilePath = backend.getSessionFilePath!.bind(backend)
-    const recycleSessionFn = backend.recycleSession!.bind(backend)
-
-    const sessionFilePath = getSessionFilePath('double-trigger')
-    expect(sessionFilePath).not.toBeNull()
-    mkdirSync(dirname(sessionFilePath!), { recursive: true })
-    writeFileSync(
-      sessionFilePath!,
-      JSON.stringify({
-        message: {
-          usage: {
-            input_tokens: 150000,
-            output_tokens: 100,
-            cache_read_input_tokens: 0,
-            cache_creation_input_tokens: 0
-          }
-        }
-      }) + '\n'
-    )
-
-    // Fire two concurrent recycleSession calls.
-    // Call A: executes synchronously, adds sessionKey to recyclingInProgress,
-    //   then yields at `await liveQuery.interrupt()`.
-    // Call B: starts synchronously immediately after Call A yields, sees the
-    //   sessionKey already in recyclingInProgress → returns null.
-    const [r1, r2] = await Promise.all([recycleSessionFn('double-trigger'), recycleSessionFn('double-trigger')])
-
-    // Exactly one call should succeed; the other returns null.
-    const nonNull = [r1, r2].filter((r) => r !== null)
-    expect(nonNull).toHaveLength(1)
-    expect(metrics.recordCompaction).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -1686,11 +1084,11 @@ describe('claude-code/PostToolUse metrics trimmedChars', () => {
       recordToolCall: vi.fn((t) => toolCalls.push(t)),
       recordContextSnapshot: vi.fn(),
       recordCompaction: vi.fn(),
-      recordContextStrategy: vi.fn(),
-      recordRecycle: vi.fn()
+      recordContextStrategy: vi.fn()
     }
     // Generate a large stdout that the context filter will trim (>8KB, >40 lines).
-    const lines = Array.from({ length: 100 }, (_, i) => `line-${i} ${'x'.repeat(200)}`).join('\n')
+    // Over the default trimMaxLines (100, config defaults.ts) and trimThresholdBytes.
+    const lines = Array.from({ length: 300 }, (_, i) => `line-${i} ${'x'.repeat(200)}`).join('\n')
     const toolUseId = 'toolu_trim_metrics'
 
     let capturedHooks: any = null
@@ -1763,6 +1161,51 @@ describe('claude-code/PostToolUse metrics trimmedChars', () => {
     // Pre-fix: outputTrimmedChars was always 0 for structured returns.
     // Post-fix: the filter trims stdout → trimmedChars > 0.
     expect(lastBash!.outputTrimmedChars).toBeGreaterThan(0)
+  })
+
+  // B2: the dedup set outlived a compaction, so a file read again after the
+  // summary came back as a stub pointing at text the model no longer had.
+  it('returns a re-read in full after a compaction, not the duplicate stub', async () => {
+    const stub = capturingSdkQuery()
+    const backend = createClaudeCodeBackend(
+      { dataDir, cwd, agentDir: join(dataDir, 'agent'), contextManagement: { filter: { enabled: true } } },
+      { sdkQuery: stub }
+    )
+    await backend.createSession('t', { threadKey: 'reread' })
+    backend.sendMessage('reread', 'go').catch(() => {})
+    for (let i = 0; i < 20 && !stub.captured.options; i++) await new Promise((r) => setImmediate(r))
+    const session_id = stub.captured.sessionId as string
+    const postToolUse = getHook(stub.captured.options, 'PostToolUse') as (input: any) => Promise<any>
+    const postCompact = getHook(stub.captured.options, 'PostCompact')
+
+    // 2 KB over 20 lines: over the dedup floor, under the trim threshold.
+    const content = Array.from({ length: 20 }, (_, i) => `${i} ${'y'.repeat(100)}`).join('\n')
+    const read = (id: string) =>
+      postToolUse({
+        hook_event_name: 'PostToolUse',
+        session_id,
+        tool_name: 'Read',
+        tool_input: { file_path: '/repo/a.ts' },
+        tool_response: {
+          type: 'text',
+          file: { filePath: '/repo/a.ts', content, numLines: 20, startLine: 1, totalLines: 20 }
+        },
+        tool_use_id: id
+      })
+    const contentOf = (out: any) => out?.hookSpecificOutput?.updatedToolOutput?.file?.content ?? content
+
+    // First read passes whole; the second, before any compaction, is the stub.
+    expect(contentOf(await read('r1'))).toBe(content)
+    expect(contentOf(await read('r2'))).toMatch(
+      /^\[duplicate content — seen earlier in this session, \d+ chars omitted\]$/
+    )
+
+    await postCompact({ hook_event_name: 'PostCompact', session_id, trigger: 'auto', compact_summary: 's' })
+
+    // After the compaction the summary holds no copy: the read comes back whole.
+    expect(contentOf(await read('r3'))).toBe(content)
+    const status = await backend.getContextManagementStatus!('reread')
+    expect(status?.filter?.dedupCount).toBe(1)
   })
 })
 

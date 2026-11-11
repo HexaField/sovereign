@@ -780,18 +780,6 @@ export function createChatModule(
     })
   }
 
-  // A session recycle (pruned and resumed): the timeline's line.
-  backend.on('session.recycled', (data) => {
-    const threadId = threadOfKey(data.sessionKey)
-    if (!threadId) return
-    bus.emit({
-      type: 'chat.recycled',
-      timestamp: new Date().toISOString(),
-      source: 'chat',
-      payload: { threadId, preTokens: data.preTokens, postTokens: data.postTokens, method: data.method }
-    })
-  })
-
   // ── Persistent error state — survives SSE reconnect ──────────────────
   // chat.error events arrive from two sources:
   //   1. Backend errors forwarded through the backend.on loop above (which

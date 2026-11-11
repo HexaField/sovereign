@@ -45,8 +45,7 @@ const report: ContextReport = {
       contextWindow: 200_000,
       callsToday: 20,
       cacheReadsToday: 1_900_000,
-      compactionsToday: 2,
-      lastRecycle: { at: 1_000, pre: 190_000, post: 80_000 }
+      compactionsToday: 2
     }
   ],
   overTime: [
@@ -58,7 +57,6 @@ const report: ContextReport = {
         { t: 10_000, prompt: 80_000 },
         { t: 20_000, prompt: 160_000 }
       ],
-      recycles: [{ t: 15_000, freed: 110_000 }],
       compactions: [{ t: 18_000, preTokens: 188_000 }]
     }
   ],
@@ -69,23 +67,12 @@ const report: ContextReport = {
   toolCalls: [{ tool: 'Read', calls: 40 }],
   toolCallsTotal: 40,
   optimisations: {
-    recycles: {
-      count: 1,
-      sessions: 1,
-      tokensReclaimed: 110_000,
-      medianPctFreed: 57.9,
-      under5: 0,
-      over30: 1,
-      byDay: [],
-      topSessions: []
-    },
-    cozempic: {
-      passes: 1,
+    strategies: {
+      runs: 1,
       medianSavedPct: 47.9,
       strategies: [{ name: 'compact-summary-collapse', charsSaved: 10_000_000, messagesAffected: 3583 }]
     },
     toolFilter: { results: 10, hits: 4, trimmedChars: 30_000, rawChars: 100_000 },
-    stubs: { supersededChars: 1_200, agedBulkChars: 3_400, images: 1, runs: 1 },
     coldRewrites: { idle: { calls: 2, tokens: 140_000 }, other: { calls: 1, tokens: 70_000 } }
   },
   subagentsByHarness: [

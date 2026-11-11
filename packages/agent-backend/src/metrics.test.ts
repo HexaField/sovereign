@@ -32,7 +32,7 @@ function compactionMetric(overrides: Partial<CompactionMetric> = {}): Compaction
     preTokens: 100000,
     postTokens: 40000,
     tokensReclaimed: 60000,
-    method: 'recycle',
+    method: 'compaction',
     isSubagent: false,
     ...overrides
   }
@@ -124,7 +124,7 @@ describe('MetricsAccumulator', () => {
     const m = createMetricsAccumulator()
 
     m.recordCompaction(compactionMetric({ tokensReclaimed: 60000 }))
-    m.recordCompaction(compactionMetric({ tokensReclaimed: 20000, method: 'auto-recycle' }))
+    m.recordCompaction(compactionMetric({ tokensReclaimed: 20000 }))
 
     expect(m.globalTotals().compactions).toBe(2)
     expect(m.globalTotals().totalTokensReclaimed).toBe(80000)
@@ -176,13 +176,11 @@ describe('MetricsAccumulator', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
     const m = createMetricsAccumulator()
 
-    m.recordCompaction(
-      compactionMetric({ method: 'auto-recycle', preTokens: 90000, postTokens: 35000, tokensReclaimed: 55000 })
-    )
+    m.recordCompaction(compactionMetric({ preTokens: 90000, postTokens: 35000, tokensReclaimed: 55000 }))
 
     expect(logSpy).toHaveBeenCalledOnce()
     const line = logSpy.mock.calls[0][0] as string
-    expect(line).toContain('[metrics] auto-recycle ')
+    expect(line).toContain('[metrics] compaction ')
     expect(line).toContain('pre=90000')
     expect(line).toContain('post=35000')
     expect(line).toContain('reclaimed=55000')
@@ -350,7 +348,7 @@ describe('MetricsAccumulator', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
     const m = createMetricsAccumulator()
 
-    m.recordCompaction(compactionMetric({ isSubagent: true, harness: 'claude', method: 'auto-recycle' }))
+    m.recordCompaction(compactionMetric({ isSubagent: true, harness: 'claude' }))
 
     const line = logSpy.mock.calls[0][0] as string
     expect(line).toContain('harness=claude')

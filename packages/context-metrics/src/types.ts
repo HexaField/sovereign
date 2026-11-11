@@ -29,7 +29,6 @@ export interface SessionInfo {
   harness?: string
   model?: string
   contextWindow?: number
-  lastRecycleAt?: number
   compactionCount?: number
   run?: { startedAt: number; done?: boolean }
 }
@@ -47,21 +46,7 @@ export interface ThreadInfoLite {
 /** One `[metrics]` line parsed out of the server log. */
 export type LogMetric =
   | {
-      kind: 'auto-recycle'
-      at: number
-      session: string
-      model?: string
-      pre: number
-      post: number
-      reclaimed: number
-      subagent: boolean
-      harness?: string
-      superseded?: number
-      bulk?: number
-      images?: number
-    }
-  | {
-      kind: 'recycle' | 'compaction'
+      kind: 'compaction'
       at: number
       session: string
       pre: number
@@ -137,16 +122,6 @@ export interface SessionStats {
   compactions: { t: number; preTokens: number }[]
 }
 
-export interface RecycleEntry {
-  session: string
-  at: number
-  pre: number
-  post: number
-  reclaimed: number
-  subagent: boolean
-  harness?: string
-}
-
 export interface StrategyEntry {
   session: string
   at: number
@@ -170,11 +145,9 @@ export interface ContextReview {
   toolCalls: number
   cold: { idle: { n: number; tok: number }; other: { n: number; tok: number } }
   coldBySession: Map<string, number>
-  recycles: RecycleEntry[]
   strategies: StrategyEntry[]
   filter: { results: number; out: number; trimmed: number; hit: number }
   untimedMetrics: number
-  stubs: { superseded: number; bulk: number; images: number; runs: number }
 }
 
 // ── Endpoint report ───────────────────────────────────────────────────
@@ -201,7 +174,6 @@ export interface ThreadNow {
   callsToday: number
   cacheReadsToday: number
   compactionsToday: number
-  lastRecycle: { at: number; pre: number | null; post: number | null } | null
 }
 
 export interface ContextAlertItem {
@@ -213,7 +185,7 @@ export interface ContextAlertItem {
 /** One alert per kind: `count` covers every offender, `items` names the
  *  worst five so the strip stays one line per problem. */
 export interface ContextAlert {
-  kind: 'hot-thread' | 'weak-recycle' | 'thrashing-subagent' | 'hidden-session' | 'cold-writes'
+  kind: 'hot-thread' | 'thrashing-subagent' | 'hidden-session' | 'cold-writes'
   severity: 'warning' | 'error'
   message: string
   count: number
@@ -262,7 +234,6 @@ export interface ContextReport {
     kind: string
     label?: string
     points: { t: number; prompt: number }[]
-    recycles: { t: number; freed: number }[]
     compactions: { t: number; preTokens: number }[]
   }[]
   tokensByKind: { kind: string; reads: number }[]
@@ -281,23 +252,13 @@ export interface ContextReport {
   toolCalls: { tool: string; calls: number }[]
   toolCallsTotal: number
   optimisations: {
-    recycles: {
-      count: number
-      sessions: number
-      tokensReclaimed: number
-      medianPctFreed: number | null
-      under5: number
-      over30: number
-      byDay: { start: number; count: number; freed: number }[]
-      topSessions: { session: string; count: number }[]
-    }
-    cozempic: {
-      passes: number
+    /** The local-llm context-strategy pipeline's passes (`[metrics] context-strategy`). */
+    strategies: {
+      runs: number
       medianSavedPct: number | null
       strategies: { name: string; charsSaved: number; messagesAffected: number }[]
     }
     toolFilter: { results: number; hits: number; trimmedChars: number; rawChars: number }
-    stubs: { supersededChars: number; agedBulkChars: number; images: number; runs: number } | null
     coldRewrites: { idle: { calls: number; tokens: number }; other: { calls: number; tokens: number } }
   }
   subagentsByHarness: {

@@ -165,34 +165,8 @@ describe('GET /api/system/context', () => {
 })
 
 describe('POST /api/system/context/reclaimable', () => {
-  it('rejects a missing session', async () => {
-    const res = await request(app()).post('/api/system/context/reclaimable').send({})
-    expect(res.status).toBe(400)
-  })
-
-  it('runs the cozempic dry run and reports per-strategy savings', async () => {
-    const bin = path.join(root, 'fake-cozempic')
-    fs.writeFileSync(
-      bin,
-      '#!/bin/sh\necho "Before 61.0K tokens 11.63MB 3,803 messages"\necho "After 31.8K tokens 1.33MB 220 messages"\necho "Saved 29.3K tokens (47.9%) 10.30MB freed"\necho ""\necho "What changed:"\necho "  compact-summary-collapse 10.20MB 3583 msgs"\necho "  tool-use-result-strip 77.4KB 18 msgs"\n'
-    )
-    fs.chmodSync(bin, 0o755)
-    const a = express()
-    a.use(express.json())
-    const r = createSystemRoutes({
-      system,
-      dataDir,
-      contextMetrics: { projectsDir, cozempicBin: bin }
-    } as any)
-    routers.push(r)
-    a.use(r)
-    const res = await request(a).post('/api/system/context/reclaimable').send({ session: 'sess-1' })
-    expect(res.status).toBe(200)
-    expect(res.body.savedPct).toBeGreaterThan(85)
-    expect(res.body.strategies[0]).toEqual({
-      name: 'compact-summary-collapse',
-      charsSaved: 10_695_475,
-      messagesAffected: 3583
-    })
+  it('is gone: the cozempic dry run was removed with the session recycle', async () => {
+    const res = await request(app()).post('/api/system/context/reclaimable').send({ session: 'sess-1' })
+    expect(res.status).toBe(404)
   })
 })

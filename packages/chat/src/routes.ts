@@ -187,8 +187,7 @@ export function createChatRoutes(
   })
 
   // Context budget for a thread — resolves threadId → sessionKey, then
-  // delegates to backend.getContextBudget(). Used by the wind tunnel's
-  // s12-session-recycle scenario and the UI context bar.
+  // delegates to backend.getContextBudget(). Used by the UI context bar.
   router.get('/api/chat/context-budget', async (req, res) => {
     const threadId = (req.query.threadId as string) ?? ''
     if (!threadId) return res.status(400).json({ error: 'threadId query param required' })

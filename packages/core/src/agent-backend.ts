@@ -204,15 +204,6 @@ export interface AgentBackendEvents {
     errorType?: string
     backendKind?: AgentBackendKind
   }
-  /** A session was recycled: its transcript pruned, to resume on the next message. */
-  'session.recycled': {
-    sessionKey: string
-    preTokens: number
-    postTokens: number
-    reclaimedBytes: number
-    method: 'recycle' | 'auto-recycle'
-    backendKind?: AgentBackendKind
-  }
   /** A subagent was spawned by a parent session */
   'subagent.spawned': {
     parentKey: string
@@ -353,8 +344,6 @@ export interface SessionMeta {
   backendSessionId?: string | null
   /** Absolute path to the backend session file (e.g. Claude Code JSONL). */
   backendSessionFile?: string | null
-  /** Wall-clock ms of the last context recycle (Layer 2). Null when never recycled. */
-  lastRecycleAt?: number | null
   /** Which backend kind owns this session. */
   backendKind?: AgentBackendKind | null
 }
@@ -442,21 +431,16 @@ export interface ContextFilterStats {
   dedupBytesReclaimed: number
   signatureStripCount: number
   seenHashes: number
-  turnCounter: number
 }
 
 /**
- * Snapshot of Sovereign's built-in context management (Layer 1 filter +
- * Layer 2 recycle) for one session. Backends without native context
+ * Snapshot of Sovereign's built-in context management (the Layer 1 filter)
+ * for one session. Backends without native context
  * management omit `getContextManagementStatus` entirely.
  */
 export interface ContextManagementStatus {
   /** Layer 1 filter telemetry, or null when this session runs no filter. */
   filter: ContextFilterStats | null
-  /** Recycles completed since process start (in-memory only — resets on restart). */
-  recycleCount: number
-  /** Wall-clock ms of the last recycle, or null when the session never recycled. */
-  lastRecycleAt: number | null
 }
 
 /**
@@ -502,7 +486,7 @@ export interface AgentBackend {
     opts?: { before?: number; limit?: number }
   ): Promise<{ turns: ParsedTurn[]; hasMore: boolean; oldestTimestamp?: number }>
   getFullHistory(sessionKey: string): Promise<ParsedTurn[]>
-  /** Load pre-compaction archived history, optionally paginated.
+  /** Load archived history (older than the live transcript), optionally paginated.
    *  `before` — cursor: return only turns with timestamp < this value.
    *  `limit` — page size (default 50). */
   getArchivedHistory?(
@@ -542,25 +526,8 @@ export interface AgentBackend {
   getContextBudget(sessionKey: string): Promise<ContextBudget | null>
 
   /**
-   * OPTIONAL — recycle a session: interrupt the live query, prune the JSONL
-   * transcript, resume with a smaller context. Returns a summary of reclaimed
-   * tokens/bytes, or null if the session has no live query or recycle failed.
-   */
-  recycleSession?(
-    sessionKey: string,
-    opts?: { force?: boolean }
-  ): Promise<{
-    preTokens: number
-    postTokens: number
-    reclaimedTokens: number
-    reclaimedBytes: number
-    method: 'cozempic' | 'native'
-  } | null>
-
-  /**
    * OPTIONAL — snapshot of Sovereign's built-in context management (Layer 1
-   * filter telemetry + Layer 2 recycle count) for a session. Returns null
-   * when the backend tracks no live state for the given session key.
+   * filter telemetry) for a session. Returns null when the backend tracks no live state for the given session key.
    */
   getContextManagementStatus?(sessionKey: string): Promise<ContextManagementStatus | null>
 

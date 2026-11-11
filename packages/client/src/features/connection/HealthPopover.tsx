@@ -39,8 +39,9 @@ export interface ExternalServiceHealth {
   status: 'ok' | 'down' | 'unknown'
 }
 
-/** Layer 1/2/3 built-in context-management status — replaces the retired
- *  Cozempic guard-daemon health check. */
+/** The tool-output filter's status (`GET /api/threads/:key/context-health`).
+ *  The filter is the only context management Sovereign runs itself; the SDK
+ *  compacts on its own. */
 export interface ContextManagementHealth {
   healthy: boolean | null
   layer1: {
@@ -50,8 +51,6 @@ export interface ContextManagementHealth {
     dedupCount: number
     dedupBytesReclaimed: number
   }
-  layer2: { enabled: boolean; lastRecycleAt: number | null; recycleCount: number }
-  layer3: { enabled: boolean }
 }
 
 export interface McpHealth {
@@ -64,9 +63,7 @@ export type OverallHealth = 'ok' | 'degraded' | 'error'
 
 const CONTEXT_MGMT_HEALTH_UNKNOWN: ContextManagementHealth = {
   healthy: null,
-  layer1: { enabled: false, trimCount: 0, trimBytesReclaimed: 0, dedupCount: 0, dedupBytesReclaimed: 0 },
-  layer2: { enabled: false, lastRecycleAt: null, recycleCount: 0 },
-  layer3: { enabled: false }
+  layer1: { enabled: false, trimCount: 0, trimBytesReclaimed: 0, dedupCount: 0, dedupBytesReclaimed: 0 }
 }
 
 const [sembleHealth, setSembleHealth] = createSignal<SembleHealth>({ status: 'unknown', version: '' })
@@ -205,13 +202,7 @@ export function initHealthPolling(): () => void {
             trimBytesReclaimed: data.layer1?.trimBytesReclaimed ?? 0,
             dedupCount: data.layer1?.dedupCount ?? 0,
             dedupBytesReclaimed: data.layer1?.dedupBytesReclaimed ?? 0
-          },
-          layer2: {
-            enabled: !!data.layer2?.enabled,
-            lastRecycleAt: data.layer2?.lastRecycleAt ?? null,
-            recycleCount: data.layer2?.recycleCount ?? 0
-          },
-          layer3: { enabled: !!data.layer3?.enabled }
+          }
         })
       })
       .catch(() => {})
@@ -406,10 +397,9 @@ export function HealthPopover(props: { open: boolean; onClose: () => void; ancho
   const ctxMgmtRow = createMemo(() => {
     const h = contextMgmtHealth()
     if (h.healthy === null) return { status: 'unknown' as const, detail: 'checking...' }
-    const enabledCount = [h.layer1.enabled, h.layer2.enabled, h.layer3.enabled].filter(Boolean).length
-    if (enabledCount === 3) return { status: 'ok' as const, detail: 'all layers active' }
-    if (enabledCount === 0) return { status: 'error' as const, detail: 'disabled' }
-    return { status: 'warning' as const, detail: `${enabledCount}/3 layers active` }
+    return h.layer1.enabled
+      ? { status: 'ok' as const, detail: 'filter active' }
+      : { status: 'warning' as const, detail: 'filter off' }
   })
 
   // Hover tooltip — trim/dedup counts and reclaim totals don't fit the
@@ -443,16 +433,10 @@ export function HealthPopover(props: { open: boolean; onClose: () => void; ancho
 
   const ctxMgmtTooltip = createMemo(() => {
     const h = contextMgmtHealth()
-    const l1 = h.layer1.enabled
-      ? `Layer 1 filter: ${h.layer1.trimCount} trims, ${h.layer1.dedupCount} dedups, ` +
-        `${formatBytes(h.layer1.trimBytesReclaimed + h.layer1.dedupBytesReclaimed)} reclaimed`
-      : 'Layer 1 filter: disabled'
-    const l2 = h.layer2.enabled
-      ? `Layer 2 recycle: ${h.layer2.recycleCount} run${h.layer2.recycleCount === 1 ? '' : 's'}` +
-        (h.layer2.lastRecycleAt ? `, last ${new Date(h.layer2.lastRecycleAt).toLocaleTimeString()}` : '')
-      : 'Layer 2 recycle: disabled'
-    const l3 = h.layer3.enabled ? 'Layer 3 cleanup: scheduled' : 'Layer 3 cleanup: disabled'
-    return [l1, l2, l3].join('\n')
+    return h.layer1.enabled
+      ? `Tool-output filter: ${h.layer1.trimCount} trims, ${h.layer1.dedupCount} dedups, ` +
+          `${formatBytes(h.layer1.trimBytesReclaimed + h.layer1.dedupBytesReclaimed)} reclaimed`
+      : 'Tool-output filter: disabled'
   })
 
   return (
@@ -477,7 +461,7 @@ export function HealthPopover(props: { open: boolean; onClose: () => void; ancho
           <SettingsContent />
           <div class="mt-4 mb-2 text-xs font-semibold tracking-wide uppercase opacity-60">Service Health</div>
           {/* Health rows: Sovereign origin, code search, code index, agent sessions,
-              per-thread context management (Layers 1/2/3), then any
+              the thread's tool-output filter, then any
               externally-configured LAN services (AD4M dapp, WE launcher, …). */}
           <div class="divide-y" style={{ 'border-color': 'var(--c-border)' }}>
             <StatusRow label="Sovereign" status={connRow().status} detail={connRow().detail} port={sovereignPort()} />
