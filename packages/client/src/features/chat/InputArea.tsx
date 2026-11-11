@@ -931,7 +931,7 @@ export function InputArea(props: InputAreaProps) {
 
         {/* Text input (hidden when recording) */}
         <Show when={!hasActiveSession()}>
-          <div class="flex flex-1 items-end gap-1">
+          <div class="flex min-w-0 flex-1 items-end gap-1">
             {/* Attach: the file picker (a phone has no drag-and-drop) */}
             <input
               ref={fileInputRef}
@@ -981,7 +981,7 @@ export function InputArea(props: InputAreaProps) {
                 setTextFocused(false)
                 autoResize()
               }}
-              class="max-h-[120px] flex-1 resize-none rounded-xl px-3.5 py-2.5 font-[inherit] text-sm transition-colors outline-none"
+              class="max-h-[120px] min-w-0 flex-1 resize-none rounded-xl px-3.5 py-2.5 font-[inherit] text-sm transition-colors outline-none"
               style={{
                 background: 'var(--c-bg)',
                 border: '1px solid var(--c-border)',
