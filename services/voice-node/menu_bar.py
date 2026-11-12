@@ -58,9 +58,9 @@ UNMUTE_SIGNAL = signal.SIGURG
 # How often the helper checks that the node still runs.
 WATCH_INTERVAL_S = 0.25
 
-# (SF Symbol, text fallback for a macOS without SF Symbols)
-SPEAKING = ("speaker.wave.2.fill", "🔊")
-MUTED = ("speaker.slash.fill", "🔇")
+# The icon states: the Sovereign hex (as in the web client's favicon.svg), with a slash when muted.
+SPEAKING = "speaking"
+MUTED = "muted"
 
 SCRIPT = Path(__file__).resolve()
 
@@ -134,6 +134,46 @@ def signal_sender(node_pid: int) -> Callable[[int], None]:
     return send
 
 
+def hex_image(muted: bool):
+    """The Sovereign hex as an 18 pt template image (macOS tints it for a light or dark bar).
+
+    Two nested hexagons, as in packages/client/public/favicon.svg; muted adds a slash.
+    """
+    import math
+
+    from AppKit import NSBezierPath, NSColor, NSImage, NSLineJoinStyleRound
+    from Foundation import NSMakePoint, NSMakeSize
+
+    size = 18.0
+    c = size / 2
+    image = NSImage.alloc().initWithSize_(NSMakeSize(size, size))
+    image.lockFocus()
+    # Outer hex full strength; inner at 40 %, as in the favicon.
+    for radius, width, alpha in ((7.6, 1.6, 1.0), (4.4, 1.0, 0.4)):
+        NSColor.colorWithWhite_alpha_(0.0, alpha).set()
+        path = NSBezierPath.bezierPath()
+        for k in range(6):
+            a = k * math.pi / 3  # pointy top, like the favicon
+            point = NSMakePoint(c + radius * math.sin(a), c + radius * math.cos(a))
+            if k == 0:
+                path.moveToPoint_(point)
+            else:
+                path.lineToPoint_(point)
+        path.closePath()
+        path.setLineWidth_(width)
+        path.setLineJoinStyle_(NSLineJoinStyleRound)
+        path.stroke()
+    if muted:
+        NSColor.colorWithWhite_alpha_(0.0, 1.0).set()
+        slash = NSBezierPath.bezierPath()
+        slash.moveToPoint_(NSMakePoint(2.5, size - 2.5))
+        slash.lineToPoint_(NSMakePoint(size - 2.5, 2.5))
+        slash.setLineWidth_(1.6)
+        slash.stroke()
+    image.unlockFocus()
+    image.setTemplate_(True)
+    return image
+
 def run(node_pid: int) -> None:
     """Show the status item and run the AppKit loop on this (the main) thread until the node ends."""
     from AppKit import (
@@ -142,7 +182,6 @@ def run(node_pid: int) -> None:
         NSApplicationActivationPolicyAccessory,
         NSControlStateValueOff,
         NSControlStateValueOn,
-        NSImage,
         NSMenu,
         NSMenuItem,
         NSStatusBar,
@@ -160,17 +199,13 @@ def run(node_pid: int) -> None:
     mute_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Mute speech", "mute:", "")
     stop_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Stop speaking", "stopSpeaking:", "")
 
+    icons = {state: hex_image(state == MUTED) for state in (SPEAKING, MUTED)}
+
     def refresh() -> None:
-        symbol, text = menu.icon()
         label = "Sovereign speech muted" if menu.muted else "Sovereign speech on"
-        image = NSImage.imageWithSystemSymbolName_accessibilityDescription_(symbol, label)
         button = item.button()
-        if image is not None:
-            image.setTemplate_(True)
-            button.setImage_(image)
-            button.setTitle_("")
-        else:
-            button.setTitle_(text)
+        button.setImage_(icons[menu.icon()])
+        button.setTitle_("")
         button.setToolTip_(label)
         mute_item.setState_(NSControlStateValueOn if menu.muted else NSControlStateValueOff)
 
