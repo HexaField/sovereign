@@ -186,14 +186,24 @@ export interface Option {
   count: number
 }
 
-/** Choices for the group, thread and source-kind filters, from every decision of the status shown. */
+/**
+ * Each filter menu's choices with their counts for the status shown. A picked
+ * choice with no decisions left (its last one resolved while the filter was on)
+ * stays in its menu at count 0, so it can be unticked there.
+ */
 export function decisionFilterOptions(
   list: Decision[],
   status: DecisionStatusFilter,
-  name: ThreadName = () => undefined
+  name: ThreadName = () => undefined,
+  picked: Partial<Pick<DecisionFilters, 'groups' | 'threads' | 'sourceKinds'>> = {}
 ): { groups: Option[]; threads: Option[]; sourceKinds: Option[] } {
   const of = list.filter((d) => status === 'all' || d.status === status)
-  const count = (keyOf: (d: Decision) => string, labelOf: (d: Decision) => string): Option[] => {
+  const count = (
+    keyOf: (d: Decision) => string,
+    labelOf: (d: Decision) => string,
+    kept: string[] | undefined,
+    labelOfKey: (k: string) => string
+  ): Option[] => {
     const m = new Map<string, Option>()
     for (const d of of) {
       const k = keyOf(d)
@@ -201,6 +211,7 @@ export function decisionFilterOptions(
       o.count++
       m.set(k, o)
     }
+    for (const k of kept ?? []) if (!m.has(k)) m.set(k, { value: k, label: labelOfKey(k), count: 0 })
     return [...m.values()].sort((a, b) =>
       byKey(
         a.value === NONE || a.value === 'none' ? undefined : a.label,
@@ -208,18 +219,25 @@ export function decisionFilterOptions(
       )
     )
   }
+  const sourceLabel = (k: string) => SOURCE_KIND_LABELS[k as DecisionSourceKind] ?? 'No source'
   return {
     groups: count(
       (d) => d.group ?? NONE,
-      (d) => groupLabel(d.group)
+      (d) => groupLabel(d.group),
+      picked.groups,
+      (k) => groupLabel(k === NONE ? undefined : k)
     ),
     threads: count(
       (d) => d.threadId ?? NONE,
-      (d) => threadLabel(d.threadId, name)
+      (d) => threadLabel(d.threadId, name),
+      picked.threads,
+      (k) => threadLabel(k === NONE ? undefined : k, name)
     ),
     sourceKinds: count(
       (d) => d.source?.kind ?? 'none',
-      (d) => (d.source ? SOURCE_KIND_LABELS[d.source.kind] : 'No source')
+      (d) => (d.source ? SOURCE_KIND_LABELS[d.source.kind] : 'No source'),
+      picked.sourceKinds,
+      sourceLabel
     )
   }
 }

@@ -22,6 +22,7 @@ import {
   answeredDecisions,
   sortDecisions,
   sourceTarget,
+  threadLabel,
   toggleSection,
   type DecisionFilters
 } from './decisions-model.js'
@@ -140,6 +141,27 @@ describe('decisions model', () => {
     ])
     expect(knownGroups(LIST)).toEqual(['Index', 'release'])
     expect(openCount(LIST)).toBe(4)
+  })
+
+  it('keeps a picked choice with no decisions left in its menu, at 0, so it can be unticked', () => {
+    // Every open decision of thread-gone was resolved while its filter was on.
+    const o = decisionFilterOptions(LIST, 'open', name, {
+      groups: ['Done'],
+      threads: ['thread-gone'],
+      sourceKinds: ['node']
+    })
+    expect(o.threads.find((t) => t.value === 'thread-gone')).toEqual({
+      value: 'thread-gone',
+      label: threadLabel('thread-gone', name),
+      count: 0
+    })
+    expect(o.groups.find((g) => g.value === 'Done')).toEqual({ value: 'Done', label: 'Done', count: 0 })
+    expect(o.sourceKinds.find((s) => s.value === 'node')?.count).toBe(0)
+    // A picked choice that still has decisions keeps its real count.
+    expect(decisionFilterOptions(LIST, 'open', name, { threads: ['thread-a'] }).threads[0]).toMatchObject({
+      value: 'thread-a',
+      count: 2
+    })
   })
 
   it('selects a whole section, and clears it when all are selected', () => {
