@@ -194,7 +194,7 @@ export function buildRethinkPrompt(input: {
   out.push(
     `- At most ${limits.maxJobs} \`forge_dispatch\` call${limits.maxJobs === 1 ? '' : 's'} this run; more are refused.`,
     `- Token budget: ${limits.tokenBudget.toLocaleString('en-US')} tokens added to the context in this run. Once it is spent, dispatches are refused: stop and summarise.`,
-    '- No new threads, except for an item in a work stream with no owner thread (`forge_dispatch` without `threadId` starts one). Anything else without an owner goes into `forge_attention`.',
+    '- No new threads, except for the user’s own item in a work stream with no owner thread (`forge_dispatch` without `threadId` starts one). Anything else without an owner, and every item by someone else, goes into `forge_attention`.',
     '- One `forge_attention` call per run.',
     '- During this run, do not edit code, push, comment on the forge or open issues.',
     '- Plans, tasks and anything else from local files stay private: never quote them in a bug draft, and never ask a thread to publish them, add a remote or create a repo.',
@@ -880,6 +880,15 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
               target = owner.threadId
               await deps.threads.send(target, text)
             } else if (node.workstreams.length) {
+              // A new thread works the user's own change only: anyone else's PR is theirs to work.
+              const me = (await svc.status(m)).identity
+              if (!me || node.author?.toLowerCase() !== me.toLowerCase())
+                return refuse(
+                  m,
+                  run,
+                  name,
+                  `${refOf(node)} is by ${node.author ?? 'an unknown author'}, not by ${me ?? 'you'}, so no thread was started: put it in forge_attention`
+                )
               const r = await svc.assign({ membrane: m, nodeId, newThread: { label: node.title }, prompt: text })
               target = r.threadId!
               newThread = true

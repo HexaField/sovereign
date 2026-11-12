@@ -875,13 +875,22 @@ describe('rethink runner', () => {
     expect(await dispatch(50)).toMatchObject({ refused: expect.stringMatching(/token budget: 12,000 of 10,000/) })
     usage = { tokens: 100, input: 100, output: 0, cacheWrite: 0, cacheRead: 0 }
 
-    // In a stream with no owner: a new thread for it.
+    // In a stream with no owner, by someone else: refused, no thread made.
     const stream = await service.createStream('acme', 'Axles')
     await service.addMember(stream.id, nid(52), 'acme')
-    const r = await dispatch(52, 'Pick this up')
+    expect(await dispatch(52, 'Pick this up')).toMatchObject({
+      refused: expect.stringMatching(/by alex-dev, not by hex-agent/)
+    })
+    expect(threads.size).toBe(before)
+
+    // In a stream with no owner, by the user: a new thread for it.
+    forge.put(change(WIDGET, 53, { updatedAt: '2026-10-12T00:00:00Z', title: 'Hub caps', author: 'hex-agent' }))
+    await service.sync('acme')
+    await service.addMember(stream.id, nid(53), 'acme')
+    const r = await dispatch(53, 'Pick this up')
     expect(r).toMatchObject({ dispatched: true, newThread: true })
-    expect(threads.get(r.threadId as string)?.label).toBe('Axle grease')
-    expect((await port.findByKey(nid(52)))?.threadId).toBe(r.threadId)
+    expect(threads.get(r.threadId as string)?.label).toBe('Hub caps')
+    expect((await port.findByKey(nid(53)))?.threadId).toBe(r.threadId)
 
     // Job limit (2).
     expect(await dispatch(50)).toMatchObject({ refused: 'job limit: 2 dispatches per run' })
@@ -889,7 +898,7 @@ describe('rethink runner', () => {
     status(rt, 'working')
     status(rt, 'idle')
     const run = runner.runs('acme')[0]
-    expect(run.actions).toMatchObject({ dispatch: 2, refused: 3 })
+    expect(run.actions).toMatchObject({ dispatch: 2, refused: 4 })
     const md = runner.report('acme', run.id)!
     expect(md).toContain('### Dispatched jobs (2 of 2)')
     expect(md).toContain('- Hit: token budget: 12,000 of 10,000 tokens added; no more dispatches this run')
