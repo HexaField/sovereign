@@ -213,6 +213,60 @@ describe('File Routes', () => {
     expect((await request(app).get('/api/files/search').query({ root: '/etc', q: 'passwd' })).status).toBe(400)
   })
 
+  it('GET /api/files/search puts a full, ~/ or :line path to a readable file first, in any root or none', async () => {
+    const express = (await import('express')).default
+    const request = (await import('supertest')).default
+    const { createFileRouter } = await import('./routes.js')
+    const home = path.join(tmpDir, 'home')
+    const orgA = path.join(home, 'workspaces/a')
+    const orgB = path.join(home, 'workspaces/b')
+    await fs.mkdir(path.join(orgA, 'repo'), { recursive: true })
+    await fs.mkdir(path.join(orgB, 'repo/docs'), { recursive: true })
+    await fs.mkdir(path.join(home, 'notes'), { recursive: true })
+    await fs.writeFile(path.join(orgA, 'repo/main.ts'), 'x')
+    await fs.writeFile(path.join(orgB, 'repo/docs/proposal.md'), 'x')
+    await fs.writeFile(path.join(home, 'notes/today.md'), 'x')
+    const lists: Record<string, string[]> = { [orgA]: ['repo/main.ts'], [orgB]: ['repo/docs/proposal.md'] }
+    const prevHome = process.env.HOME
+    process.env.HOME = home
+    try {
+      const app = express()
+      app.use(
+        '/api/files',
+        createFileRouter(service, undefined, undefined, {
+          getRoots: () => [
+            { id: 'a', name: 'A', path: orgA },
+            { id: 'b', name: 'B', path: orgB }
+          ],
+          listFiles: async (root) => ({ files: lists[root] ?? [], truncated: false })
+        })
+      )
+      const search = async (q: string) =>
+        (await request(app).get('/api/files/search').query({ root: 'a', q })).body.results as Array<{
+          rel: string
+          path: string
+        }>
+      const proposal = path.join(orgB, 'repo/docs/proposal.md')
+      // A full path into another root.
+      expect((await search(proposal))[0]).toMatchObject({ path: proposal, rel: 'repo/docs/proposal.md' })
+      // With :line and :line:col.
+      expect((await search(`${proposal}:12`))[0].path).toBe(proposal)
+      expect((await search(`${proposal}:12:4`))[0].path).toBe(proposal)
+      // ~/ into a root, and a file in no root.
+      expect((await search('~/workspaces/b/repo/docs/proposal.md'))[0].path).toBe(proposal)
+      const today = path.join(home, 'notes/today.md')
+      expect((await search(`${today}:3`))[0]).toMatchObject({ path: today })
+      expect((await search('~/notes/today.md'))[0]).toMatchObject({ path: today })
+      // A partial full path searches the root it is in, with the part after the root.
+      expect((await search(`${orgB}/repo/doc/propo`))[0].path).toBe(proposal)
+      // Fuzzy queries keep searching the asked root; a path outside home finds nothing.
+      expect((await search('main'))[0].path).toBe(path.join(orgA, 'repo/main.ts'))
+      expect(await search('/etc/hostname')).toEqual([])
+    } finally {
+      process.env.HOME = prevHome
+    }
+  })
+
   it('POST /api/files/exists returns only the paths that are files under home', async () => {
     const express = (await import('express')).default
     const request = (await import('supertest')).default
