@@ -41,6 +41,16 @@ launchctl load ~/Library/LaunchAgents/com.sovereign.voice-node.plist
 | `--silence-timeout`              | `1.5`                   | Seconds of silence to end capture    |
 | `--max-capture`                  | `30`                    | Maximum capture duration (seconds)   |
 | `--input-device`                 | system default          | PyAudio input device index           |
+| `--no-menu-bar`                  | off                     | macOS: hide the menu bar item        |
+
+## Menu bar (macOS)
+
+On macOS the node shows a speaker icon in the menu bar:
+
+- **Mute speech** (a checkbox): stops the reply that plays, clears the queue and drops new speech until you untick it. Unticking plays no backlog.
+- **Stop speaking**: stops the reply that plays and clears the queue, once.
+
+The speaker button in a Sovereign tab's header does the same stop when it turns TTS off: the server sends `voice.tts.stop` to every connection under the tab's device name. The menu uses AppKit through PyObjC (`pyobjc-framework-Cocoa`, which pynput already installs). Without it, and on Linux, the node runs without a menu.
 
 ## Wake word model
 

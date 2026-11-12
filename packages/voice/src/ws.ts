@@ -93,9 +93,24 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
   }
 
   ws.registerChannel('voice-stream', {
-    serverMessages: ['voice-stream.transcript', 'voice-stream.error', 'voice-stream.draft', 'voice-stream.capture'],
-    clientMessages: ['voice-stream.start', 'voice-stream.chunk', 'voice-stream.stop'],
+    serverMessages: [
+      'voice-stream.transcript',
+      'voice-stream.error',
+      'voice-stream.draft',
+      'voice-stream.capture',
+      'voice.tts.stop'
+    ],
+    clientMessages: ['voice-stream.start', 'voice-stream.chunk', 'voice-stream.stop', 'voice.tts.stop'],
     onMessage(type, payload, deviceId) {
+      // Stop speech now on the sender's device: every connection under its name
+      // (the voice node and each tab) stops the clip it plays and drops its queue.
+      if (type === 'voice.tts.stop') {
+        const name = ws.getDeviceName(deviceId)
+        if (name) ws.sendToDeviceName(name, { type: 'voice.tts.stop' })
+        else ws.sendTo(deviceId, { type: 'voice.tts.stop' })
+        return
+      }
+
       if (type === 'voice-stream.start') {
         const start = (payload ?? {}) as StartPayload
         const deviceName = ws.getDeviceName(deviceId)

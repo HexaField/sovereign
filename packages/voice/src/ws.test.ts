@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { WsChannelOptions } from '@sovereign/core'
+import { EventEmitter } from 'events'
+import { createWsHandler } from '@sovereign/primitives'
 import { registerVoiceStreamChannel } from './ws.js'
 
 const mockFetch = vi.fn()
@@ -192,5 +194,48 @@ describe('voice-stream channel — capture on a device name', () => {
     send('voice-stream.start', {}, 'mac-tab')
     disconnect('mac-tab')
     expect(captures).toEqual(['Mac on', 'Mac off'])
+  })
+})
+
+describe('voice-stream channel — stop speech on a device name', () => {
+  it('sends voice.tts.stop to every connection under the sender’s device name', () => {
+    const { ws, send } = setup()
+    send('voice.tts.stop', {}, 'mac-tab')
+    expect(ws.sendToDeviceName).toHaveBeenCalledTimes(1)
+    expect(ws.sendToDeviceName).toHaveBeenCalledWith('Mac', { type: 'voice.tts.stop' })
+  })
+
+  it('answers only the sender when it has announced no device name', () => {
+    const { ws, send } = setup()
+    send('voice.tts.stop', {}, 'tab')
+    expect(ws.sendToDeviceName).not.toHaveBeenCalled()
+    expect(ws.sendTo).toHaveBeenCalledWith('tab', { type: 'voice.tts.stop' })
+  })
+})
+
+describe('voice.tts.stop — through the real WS handler', () => {
+  it('reaches the voice node and every tab under the name, and no other device', () => {
+    const bus = { emit: () => {}, on: () => () => {}, once: () => () => {}, history: () => [] }
+    const handler = createWsHandler(bus as never)
+    registerVoiceStreamChannel({ ws: handler, transcribeUrl: () => 'http://stt/transcribe' })
+    const devices: Array<[string, string]> = [
+      ['node', 'Mac'],
+      ['tab-1', 'Mac'],
+      ['tab-2', 'Mac'],
+      ['phone', 'Phone']
+    ]
+    const conns = devices.map(([id, deviceName]) => {
+      const sock = Object.assign(new EventEmitter(), { sent: [] as string[], close() {} })
+      const send = (data: string) => void sock.sent.push(data)
+      handler.handleConnection(Object.assign(sock, { send }) as never, id)
+      sock.emit('message', JSON.stringify({ type: 'ws.device-name', deviceName, deviceId: id }))
+      sock.sent.length = 0
+      return sock
+    })
+
+    conns[1].emit('message', JSON.stringify({ type: 'voice.tts.stop' }))
+
+    const stops = conns.map((c) => c.sent.filter((s) => JSON.parse(s).type === 'voice.tts.stop').length)
+    expect(stops).toEqual([1, 1, 1, 0])
   })
 })

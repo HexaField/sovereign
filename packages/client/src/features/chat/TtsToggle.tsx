@@ -14,7 +14,7 @@ export function TtsToggle() {
   const otherDevice = () => ttsDeviceName()
 
   const title = () => {
-    if (activeHere()) return `TTS playing here. Click to mute.`
+    if (activeHere()) return `TTS playing here. Click to stop speech now and mute.`
     if (activeElsewhere()) return `TTS playing on ${otherDevice()}. Click to switch here.`
     return 'Enable TTS for all responses'
   }

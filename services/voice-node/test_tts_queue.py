@@ -108,6 +108,83 @@ class SpeechQueueTest(unittest.IsolatedAsyncioTestCase):
         await q.drain()
         self.assertEqual(log, ["A0", "A0", "A1"])
 
+def make_cuttable():
+    """A queue whose clips named long* play until the player is cut (stop or mute)."""
+    log: list[str] = []
+    cut = asyncio.Event()
+
+    async def play(clip: bytes):
+        log.append(clip.decode())
+        if clip.startswith(b"long"):
+            await cut.wait()
+            cut.clear()
+            log.append("cut")
+        await asyncio.sleep(0)
+
+    async def cue():
+        log.append("cue")
+
+    return SpeechQueue(play, cue, cue_within_s=0, interrupt=cut.set), log
+
+
+class StopAndMuteTest(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_cuts_the_playing_clip_and_clears_the_queue(self):
+        q, log = make_cuttable()
+        q.enqueue("A", b"long-A0", last=False)
+        q.enqueue("B", b"B0", last=True)
+        await asyncio.sleep(0.01)
+        self.assertEqual(log, ["long-A0"])
+        q.stop()
+        await q.drain()
+        self.assertEqual(log, ["long-A0", "cut"])
+        self.assertFalse(q.active())
+
+    async def test_late_chunks_of_stopped_replies_stay_silent_and_new_speech_plays(self):
+        q, log = make_cuttable()
+        q.enqueue("A", b"long-A0", last=False)
+        q.enqueue("B", b"B0", last=False)
+        await asyncio.sleep(0.01)
+        q.stop()
+        q.enqueue("A", b"A1", last=True)
+        q.enqueue("B", b"B1", last=True)
+        q.enqueue("C", b"C0", last=True)
+        await q.drain()
+        self.assertEqual(log, ["long-A0", "cut", "C0"])
+
+    async def test_stop_while_held_drops_the_waiting_clip(self):
+        q, log = make_cuttable()
+        q.hold()
+        q.enqueue("A", b"A0", last=True)
+        await asyncio.sleep(0.01)
+        q.stop()
+        q.release()
+        await q.drain()
+        self.assertEqual(log, [])
+
+    async def test_mute_cuts_the_playing_clip_and_drops_new_speech(self):
+        q, log = make_cuttable()
+        q.enqueue("A", b"long-A0", last=False)
+        await asyncio.sleep(0.01)
+        q.set_muted(True)
+        q.enqueue("A", b"A1", last=True)
+        q.enqueue("B", b"B0", last=True)
+        await q.drain()
+        self.assertTrue(q.muted())
+        self.assertEqual(log, ["long-A0", "cut"])
+
+    async def test_unmute_plays_no_backlog_and_no_rest_of_a_muted_reply(self):
+        q, log = make_cuttable()
+        q.set_muted(True)
+        q.enqueue("A", b"A0", last=False)
+        q.enqueue("B", b"B0", last=True)
+        q.set_muted(False)
+        await q.drain()
+        self.assertEqual(log, [])
+        q.enqueue("A", b"A1", last=True)  # the rest of a reply that began while muted
+        q.enqueue("C", b"C0", last=True)
+        await q.drain()
+        self.assertEqual(log, ["C0"])
+
 
 if __name__ == "__main__":
     unittest.main()
