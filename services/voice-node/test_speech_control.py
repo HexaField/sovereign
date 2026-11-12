@@ -1,17 +1,18 @@
 """Tests for stopping and muting speech on the voice node: the server's
-voice.tts.stop, the menu bar, and the menu bar's thread split.
+voice.tts.stop, the menu bar helper's signals, and the helper's lifecycle.
 Run: python3 -m unittest test_speech_control"""
 
 import asyncio
 import base64
+import os
+import subprocess
+import sys
 import threading
 import time
-import types
 import unittest
 from unittest import mock
 
 import menu_bar
-import voice_node
 from voice_node import VoiceNode
 
 
@@ -22,6 +23,14 @@ def audio(utterance: str, text: str, index: int = 0, done: bool = True) -> dict:
         "audio": base64.b64encode(text.encode()).decode(),
         "chunk": {"index": index, "total": index + 2, "done": done},
     }
+
+
+def wait_for_exit(proc: subprocess.Popen, timeout: float) -> bool:
+    try:
+        proc.wait(timeout)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
 
 
 class NodeSpeechTest(unittest.IsolatedAsyncioTestCase):
@@ -45,7 +54,15 @@ class NodeSpeechTest(unittest.IsolatedAsyncioTestCase):
         self.node = VoiceNode("http://server", "node", "model")
 
     async def asyncSetUp(self):
-        self.node._loop = asyncio.get_running_loop()  # as run() sets it
+        loop = asyncio.get_running_loop()
+        self.node.handle_speech_signals(loop)  # as run() does
+        for signum in (menu_bar.STOP_SIGNAL, menu_bar.MUTE_SIGNAL, menu_bar.UNMUTE_SIGNAL):
+            self.addCleanup(loop.remove_signal_handler, signum)
+
+    async def signal(self, signum: int):
+        """Send `signum` to this process, as the helper does, and let the loop handle it."""
+        os.kill(os.getpid(), signum)
+        await asyncio.sleep(0.05)
 
     async def test_voice_tts_stop_cuts_the_clip_at_once_and_drops_the_queue(self):
         node = self.node
@@ -64,39 +81,48 @@ class NodeSpeechTest(unittest.IsolatedAsyncioTestCase):
         await node._speech.drain()
         self.assertEqual(self.played, ["long-A0", "cut", "C0"])
 
-    async def test_mute_from_another_thread_cuts_speech_and_drops_new_speech(self):
+    async def test_mute_signal_cuts_speech_and_drops_new_speech_until_the_unmute_signal(self):
         node = self.node
         node._on_message(audio("A", "long-A0", 0, done=False))
         await asyncio.sleep(0.05)
-        menu_thread = threading.Thread(target=node.request_mute, args=(True,))
-        menu_thread.start()
-        menu_thread.join()
-        await asyncio.sleep(0.05)
+        await self.signal(menu_bar.MUTE_SIGNAL)
+        self.assertTrue(node._speech.muted())
         node._on_message(audio("B", "B0"))
         await node._speech.drain()
         self.assertEqual(self.played, ["long-A0", "cut"])
 
-        threading.Thread(target=node.request_mute, args=(False,)).start()
-        await asyncio.sleep(0.05)
+        await self.signal(menu_bar.UNMUTE_SIGNAL)
+        self.assertFalse(node._speech.muted())
         node._on_message(audio("B", "B1", 1))  # the rest of a reply sent while muted
         node._on_message(audio("C", "C0"))
         await node._speech.drain()
         self.assertEqual(self.played, ["long-A0", "cut", "C0"])
 
-    async def test_stop_speaking_from_another_thread(self):
+    async def test_mute_and_unmute_signals_set_the_state_not_toggle_it(self):
+        """Two equal signals can merge into one; an explicit state survives that, a toggle would not."""
+        await self.signal(menu_bar.MUTE_SIGNAL)
+        await self.signal(menu_bar.MUTE_SIGNAL)
+        self.assertTrue(self.node._speech.muted())
+        await self.signal(menu_bar.UNMUTE_SIGNAL)
+        await self.signal(menu_bar.UNMUTE_SIGNAL)
+        self.assertFalse(self.node._speech.muted())
+
+    async def test_stop_signal_stops_speaking_and_leaves_the_mute_alone(self):
         node = self.node
         node._on_message(audio("A", "long-A0"))
         await asyncio.sleep(0.05)
-        threading.Thread(target=node.request_stop).start()
+        with self.assertLogs("voice-node", "INFO") as logs:
+            await self.signal(menu_bar.STOP_SIGNAL)
         await node._speech.drain()
         self.assertEqual(self.played, ["long-A0", "cut"])
         self.assertFalse(node._speech.muted())
+        self.assertIn("Speech stopped from the menu bar", "\n".join(logs.output))
 
 
 class SpeechMenuTest(unittest.TestCase):
-    def test_mute_is_a_checkbox_and_stop_is_one_off(self):
-        calls: list = []
-        menu = menu_bar.SpeechMenu(on_mute=lambda on: calls.append(("mute", on)), on_stop=lambda: calls.append("stop"))
+    def test_mute_is_a_checkbox_that_sends_its_state_and_stop_is_one_off(self):
+        sent: list = []
+        menu = menu_bar.SpeechMenu(send=sent.append)
         self.assertFalse(menu.muted)
         menu.toggle_mute()
         self.assertTrue(menu.muted)
@@ -105,91 +131,93 @@ class SpeechMenuTest(unittest.TestCase):
         self.assertTrue(menu.muted)  # a stop leaves the mute alone
         menu.toggle_mute()
         self.assertEqual(menu.icon(), menu_bar.SPEAKING)
-        self.assertEqual(calls, [("mute", True), "stop", ("mute", False)])
+        self.assertEqual(sent, [menu_bar.MUTE_SIGNAL, menu_bar.STOP_SIGNAL, menu_bar.UNMUTE_SIGNAL])
+
+    def test_the_three_signals_differ_and_none_comes_from_a_terminal(self):
+        import signal
+
+        sent = {menu_bar.STOP_SIGNAL, menu_bar.MUTE_SIGNAL, menu_bar.UNMUTE_SIGNAL}
+        self.assertEqual(len(sent), 3)
+        # A terminal sends these to the node's process group; the node must not read them as a click.
+        from_terminal = {signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP, signal.SIGWINCH, signal.SIGHUP}
+        if hasattr(signal, "SIGINFO"):
+            from_terminal.add(signal.SIGINFO)
+        self.assertFalse(sent & from_terminal)
 
     def test_no_menu_bar_off_macos(self):
         with mock.patch.object(menu_bar.sys, "platform", "linux"):
             self.assertFalse(menu_bar.available())
 
 
-class MenuBarThreadsTest(unittest.TestCase):
-    def test_node_runs_in_a_worker_thread_and_menu_clicks_reach_its_loop(self):
-        """The menu runs on the calling (main) thread; the node's asyncio loop in another."""
-        main = threading.current_thread()
-        seen: dict = {}
-        quit_called = threading.Event()
+class HelperLifecycleTest(unittest.TestCase):
+    def test_node_gone(self):
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()  # reaped: the pid is free
+        self.assertTrue(menu_bar.node_gone(ended.pid, parented=False))
+        self.assertFalse(menu_bar.node_gone(os.getpid(), parented=False))
+        self.assertFalse(menu_bar.node_gone(os.getppid(), parented=True))
+        # The parent changed (the node ended and its pid was reused): gone, though the pid lives.
+        self.assertTrue(menu_bar.node_gone(os.getpid(), parented=True))
 
-        class Node:
-            def __init__(self):
-                self._loop = None
+    def test_the_node_starts_the_helper_with_its_pid_and_stops_it_when_it_ends(self):
+        helpers: list[subprocess.Popen] = []
+        commands: list[int] = []
 
-            async def run(self):
-                self._loop = asyncio.get_running_loop()
-                seen["node_thread"] = threading.current_thread()
-                self.got = asyncio.Event()
-                await asyncio.wait_for(self.got.wait(), 2)
+        def command(node_pid):
+            commands.append(node_pid)
+            return [sys.executable, "-c", "import time; time.sleep(60)"]
 
-            def request_mute(self, on):
-                seen["mute_thread"] = threading.current_thread()
-                self._loop.call_soon_threadsafe(self.got.set)
+        node = VoiceNode("http://server", "node", "model", menu_bar=True)
 
-            def request_stop(self):
-                pass
+        async def ws_listener():
+            await asyncio.Event().wait()  # cancelled when run() ends
 
-        node = Node()
+        def detection_loop():
+            helpers.append(node._menu_bar_proc)
+            self.assertIsNone(node._menu_bar_proc.poll())  # running while the node runs
 
-        def run(menu):
-            seen["menu_thread"] = threading.current_thread()
-            while node._loop is None:
-                time.sleep(0.005)
-            menu.toggle_mute()
-            self.assertTrue(quit_called.wait(2))
+        with mock.patch.object(menu_bar, "helper_command", command), \
+                mock.patch.object(node, "_ws_listener", ws_listener), \
+                mock.patch.object(node, "_detection_loop", detection_loop):
+            asyncio.run(node.run())
+        self.assertEqual(commands, [os.getpid()])
+        self.assertEqual(len(helpers), 1)
+        self.assertIsNotNone(helpers[0].poll())  # stopped and reaped
+        self.assertIsNone(node._menu_bar_proc)
 
-        fake = types.SimpleNamespace(SpeechMenu=menu_bar.SpeechMenu, run=run, quit=quit_called.set)
-        code = voice_node.run_with_menu_bar(node, fake)
-        self.assertEqual(code, 0)
-        self.assertIs(seen["menu_thread"], main)
-        self.assertIsNot(seen["node_thread"], main)
+    def test_no_helper_without_the_menu_bar(self):
+        node = VoiceNode("http://server", "node", "model")
 
-    def test_when_the_menu_ends_first_the_node_stops_and_its_thread_ends(self):
-        """Ctrl+C ends the menu loop: the node's loops must end too, or the exit waits on them."""
-        ended = threading.Event()
+        async def ws_listener():
+            await asyncio.Event().wait()
 
-        class Node:
-            _running = True
+        with mock.patch.object(menu_bar, "start_helper") as start, \
+                mock.patch.object(node, "_ws_listener", ws_listener), \
+                mock.patch.object(node, "_detection_loop", lambda: None):
+            asyncio.run(node.run())
+        start.assert_not_called()
 
-            async def run(self):
-                while self._running:  # as the push-to-talk and WebSocket loops poll it
-                    await asyncio.sleep(0.01)
-                ended.set()
+    def test_stop_helper_kills_a_helper_that_ignores_sigterm(self):
+        proc = subprocess.Popen([
+            sys.executable, "-c",
+            "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)",
+        ], stdout=subprocess.PIPE)
+        self.assertEqual(proc.stdout.readline().strip(), b"ready")
+        menu_bar.stop_helper(proc, timeout=0.2)
+        self.assertIsNotNone(proc.poll())
+        proc.stdout.close()
 
-            def request_mute(self, on):
-                pass
-
-            def request_stop(self):
-                pass
-
-        fake = types.SimpleNamespace(SpeechMenu=menu_bar.SpeechMenu, run=lambda menu: time.sleep(0.05), quit=lambda: None)
-        self.assertEqual(voice_node.run_with_menu_bar(Node(), fake), 0)
-        self.assertTrue(ended.is_set())
-
-    def test_a_failed_node_ends_the_menu_and_exits_non_zero(self):
-        quit_called = threading.Event()
-
-        class Node:
-            async def run(self):
-                raise RuntimeError("boom")
-
-            def request_mute(self, on):
-                pass
-
-            def request_stop(self):
-                pass
-
-        fake = types.SimpleNamespace(
-            SpeechMenu=menu_bar.SpeechMenu, run=lambda menu: quit_called.wait(2), quit=quit_called.set
-        )
-        self.assertEqual(voice_node.run_with_menu_bar(Node(), fake), 1)
+    @unittest.skipUnless(menu_bar.available(), "needs macOS with PyObjC")
+    def test_the_real_helper_exits_when_the_node_is_killed(self):
+        node = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(node.kill)
+        helper = subprocess.Popen(menu_bar.helper_command(node.pid))
+        self.addCleanup(lambda: helper.poll() is None and helper.kill())
+        self.assertFalse(wait_for_exit(helper, 2.0), "the helper ended while the node runs")
+        node.kill()
+        node.wait()
+        self.assertTrue(wait_for_exit(helper, 2.0), "the helper outlived the node")
+        self.assertEqual(helper.returncode, 0)
 
 
 if __name__ == "__main__":

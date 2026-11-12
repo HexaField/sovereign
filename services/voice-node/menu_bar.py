@@ -1,92 +1,143 @@
-"""macOS menu bar item for the voice node: "Mute speech" and "Stop speaking".
+#!/usr/bin/env python3
+"""macOS menu bar helper for the voice node: "Mute speech" and "Stop speaking".
+
+A separate process, started by the node:
+
+    python menu_bar.py --node-pid <pid>
 
 "Mute speech" is a checkbox. While it is ticked, the node stops the clip that
 plays, clears its queue and drops new speech; unticking it plays no backlog.
 "Stop speaking" is a one-off stop, like the speaker button in Sovereign's
 header. The icon shows whether speech is muted.
 
-AppKit comes from PyObjC (pyobjc-framework-Cocoa), which pynput already
-installs on macOS, so the menu needs no extra package. AppKit loads lazily, in
-run(): on Linux, or on a Mac without PyObjC, available() is False and the node
-runs without a menu, as before.
+Why a process of its own: AppKit and pynput's keyboard listener both call the
+Text Services Manager, and macOS aborts a process that calls it from two
+threads at once (the node's push-to-talk thread and AppKit's main thread). In
+two processes they never meet.
 
-AppKit needs the main thread and its run loop. The node then runs its asyncio
-loop in another thread (voice_node.run_with_menu_bar); the SpeechMenu
-callbacks pass each click to that loop with call_soon_threadsafe.
+The helper tells the node what to do with POSIX signals (see STOP_SIGNAL,
+MUTE_SIGNAL, UNMUTE_SIGNAL); the node handles them on its asyncio loop. The
+helper holds the checkbox, and it sends the state it shows (mute on, mute
+off), never a toggle: two equal signals that arrive together merge into one,
+which would lose a toggle but not a "mute on". The node and the helper both
+start unmuted, and the helper is new with each node.
+
+The helper ends when the node ends: it checks the node four times a second
+and quits once the node's pid is gone (or it lost the node as its parent), so
+a killed node leaves no icon behind.
+
+AppKit comes from PyObjC (pyobjc-framework-Cocoa), which pynput already
+installs on macOS. Only the helper imports it, in run(); the node imports this
+module for the signal numbers and available(), which loads no AppKit.
 """
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import logging
+import os
 import signal
+import subprocess
 import sys
+from pathlib import Path
 from typing import Callable
 
-log = logging.getLogger("voice-node")
+log = logging.getLogger("menu-bar")
+
+# Helper → node. The node handles each on its asyncio loop (VoiceNode.handle_speech_signals).
+STOP_SIGNAL = signal.SIGUSR1  # stop speaking now (a one-off)
+MUTE_SIGNAL = signal.SIGUSR2  # mute speech
+# Unmute speech. SIGURG, because its default action is to ignore it, and nothing else sends it
+# to the node: the kernel sends it only for out-of-band data on a socket that a process has
+# claimed with fcntl(F_SETOWN), which the node never does. (SIGWINCH would also be ignored by
+# default, but a terminal sends it to the node on every resize, which would unmute the node
+# while the menu shows "muted".) macOS has no real-time signals.
+UNMUTE_SIGNAL = signal.SIGURG
+
+# How often the helper checks that the node still runs.
+WATCH_INTERVAL_S = 0.25
 
 # (SF Symbol, text fallback for a macOS without SF Symbols)
 SPEAKING = ("speaker.wave.2.fill", "🔊")
 MUTED = ("speaker.slash.fill", "🔇")
 
+SCRIPT = Path(__file__).resolve()
+
 
 def available() -> bool:
-    """True on macOS with PyObjC's AppKit installed."""
+    """True on macOS with PyObjC's AppKit installed (found, not imported)."""
     return sys.platform == "darwin" and importlib.util.find_spec("AppKit") is not None
 
 
-class SpeechMenu:
-    """The menu's state and actions, without AppKit."""
+def helper_command(node_pid: int) -> list[str]:
+    """The command that starts the helper for the node with pid `node_pid`."""
+    return [sys.executable, str(SCRIPT), "--node-pid", str(node_pid)]
 
-    def __init__(self, on_mute: Callable[[bool], None], on_stop: Callable[[], None]):
+
+def start_helper(node_pid: int) -> subprocess.Popen:
+    """Start the helper as a child process. Its log goes to the node's stdout and stderr."""
+    return subprocess.Popen(helper_command(node_pid), stdin=subprocess.DEVNULL)
+
+
+def stop_helper(proc: subprocess.Popen, timeout: float = 2.0) -> None:
+    """End the helper: SIGTERM, then SIGKILL if it is still there after `timeout`."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def node_gone(node_pid: int, parented: bool) -> bool:
+    """True once the node has ended.
+
+    `parented`: the node started this helper. Then the helper's parent changes
+    the moment the node ends, which also covers a recycled pid.
+    """
+    if parented and os.getppid() != node_pid:
+        return True
+    try:
+        os.kill(node_pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False  # it exists, under another user
+    return False
+
+
+class SpeechMenu:
+    """The menu's state and actions, without AppKit. `send` delivers a signal to the node."""
+
+    def __init__(self, send: Callable[[int], None]):
         self.muted = False
-        self._on_mute = on_mute
-        self._on_stop = on_stop
+        self._send = send
 
     def toggle_mute(self) -> None:
         self.muted = not self.muted
-        self._on_mute(self.muted)
+        self._send(MUTE_SIGNAL if self.muted else UNMUTE_SIGNAL)
 
     def stop(self) -> None:
-        self._on_stop()
+        self._send(STOP_SIGNAL)
 
     def icon(self) -> tuple[str, str]:
         return MUTED if self.muted else SPEAKING
 
 
-_target_class = None
+def signal_sender(node_pid: int) -> Callable[[int], None]:
+    def send(signum: int) -> None:
+        os.kill(node_pid, signum)
+
+    return send
 
 
-def _target(menu: SpeechMenu, refresh: Callable[[], None]):
-    """An NSObject that receives the menu items' actions (one class per process)."""
-    global _target_class
-    if _target_class is None:
-        from Foundation import NSObject
-
-        class VoiceNodeMenuTarget(NSObject):
-            def mute_(self, _sender):
-                try:
-                    self.menu.toggle_mute()
-                    self.refresh()
-                except Exception:
-                    log.exception("Menu bar: mute failed")
-
-            def stopSpeaking_(self, _sender):
-                try:
-                    self.menu.stop()
-                except Exception:
-                    log.exception("Menu bar: stop failed")
-
-        _target_class = VoiceNodeMenuTarget
-    target = _target_class.alloc().init()
-    target.menu = menu
-    target.refresh = refresh
-    return target
-
-
-def run(menu: SpeechMenu) -> None:
-    """Show the status item and run the AppKit loop on this (the main) thread until quit()."""
+def run(node_pid: int) -> None:
+    """Show the status item and run the AppKit loop on this (the main) thread until the node ends."""
     from AppKit import (
+        NSApp,
         NSApplication,
         NSApplicationActivationPolicyAccessory,
         NSControlStateValueOff,
@@ -97,7 +148,10 @@ def run(menu: SpeechMenu) -> None:
         NSStatusBar,
         NSVariableStatusItemLength,
     )
-    from Foundation import NSTimer
+    from Foundation import NSObject, NSTimer
+
+    parented = os.getppid() == node_pid
+    menu = SpeechMenu(signal_sender(node_pid))
 
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)  # no Dock icon
@@ -120,43 +174,59 @@ def run(menu: SpeechMenu) -> None:
         button.setToolTip_(label)
         mute_item.setState_(NSControlStateValueOn if menu.muted else NSControlStateValueOff)
 
-    target = _target(menu, refresh)
+    def quit_if_node_gone() -> None:
+        if node_gone(node_pid, parented):
+            log.info("Voice node %d ended — menu bar helper exits", node_pid)
+            NSApp().terminate_(None)
+
+    class VoiceNodeMenuTarget(NSObject):
+        def mute_(self, _sender):
+            try:
+                menu.toggle_mute()
+                refresh()
+            except ProcessLookupError:
+                quit_if_node_gone()
+            except Exception:
+                log.exception("Menu bar: mute failed")
+
+        def stopSpeaking_(self, _sender):
+            try:
+                menu.stop()
+            except ProcessLookupError:
+                quit_if_node_gone()
+            except Exception:
+                log.exception("Menu bar: stop failed")
+
+    target = VoiceNodeMenuTarget.alloc().init()
     bar_menu = NSMenu.alloc().init()
     for entry in (mute_item, stop_item):
         entry.setTarget_(target)
         bar_menu.addItem_(entry)
     item.setMenu_(bar_menu)
     refresh()
-    log.info("Menu bar: Mute speech / Stop speaking")
+    log.info("Menu bar: Mute speech / Stop speaking (voice node %d)", node_pid)
 
-    # Ctrl+C in a terminal ends the loop. Python runs a signal handler only when the main
-    # thread runs Python code, so a timer lets it in four times a second. SIGTERM
-    # (launchd's stop) keeps its default: the process ends.
-    signal.signal(signal.SIGINT, lambda _signum, _frame: _stop())
-    NSTimer.scheduledTimerWithTimeInterval_repeats_block_(0.25, True, lambda _timer: None)
-    # The locals (status item, target) stay alive while the loop runs, so the item stays shown.
+    NSTimer.scheduledTimerWithTimeInterval_repeats_block_(WATCH_INTERVAL_S, True, lambda _timer: quit_if_node_gone())
+    # The locals (status item, target, timer) stay alive while the loop runs, so the item stays shown.
     app.run()
 
 
-def quit() -> None:
-    """Make run() return; safe from any thread, also before the loop starts.
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Sovereign voice node: macOS menu bar helper")
+    parser.add_argument("--node-pid", type=int, required=True, help="pid of the voice node to control")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [voice-node menu-bar] %(message)s")
+    # Ctrl+C in a terminal reaches the whole process group: end at once, like SIGTERM (the
+    # node's stop_helper). AppKit's loop runs no Python code that a KeyboardInterrupt could reach.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    if not available():
+        log.error("Menu bar helper needs macOS with PyObjC (AppKit)")
+        sys.exit(1)
+    if node_gone(args.node_pid, os.getppid() == args.node_pid):
+        log.error("Voice node %d is not running", args.node_pid)
+        sys.exit(1)
+    run(args.node_pid)
 
-    Not AppHelper.stopEventLoop: outside runEventLoop it calls NSApp.terminate_,
-    which exits the process with status 0 at once (a failed node would then not
-    restart under launchd).
-    """
-    from PyObjCTools import AppHelper
 
-    AppHelper.callAfter(_stop)
-
-
-def _stop() -> None:
-    """On the main thread: end NSApp.run(). stop_ takes effect after the next event, so post one."""
-    from AppKit import NSApp, NSEvent, NSEventTypeApplicationDefined
-
-    app = NSApp()
-    app.stop_(None)
-    wake = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
-        NSEventTypeApplicationDefined, (0, 0), 0, 0, 0, None, 0, 0, 0
-    )
-    app.postEvent_atStart_(wake, True)
+if __name__ == "__main__":
+    main()
