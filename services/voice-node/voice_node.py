@@ -209,6 +209,7 @@ class VoiceNode:
         push_to_talk: bool = False,
         hotkey=None,
         device_name: str | None = None,
+        menu_bar: bool = False,
     ):
         self.server_url = server_url.rstrip("/")
         self.device_id = device_id
@@ -231,8 +232,9 @@ class VoiceNode:
         self._outbox: asyncio.Queue = asyncio.Queue()
         # One POST at a time: segments of one long PTT message arrive in order.
         self._send_lock = asyncio.Lock()
-        # The asyncio loop, once run() starts: other threads (the menu bar) reach the node through it.
-        self._loop: asyncio.AbstractEventLoop | None = None
+        # macOS: run the menu bar helper (menu_bar.py) as a child process while the node runs.
+        self.menu_bar = menu_bar
+        self._menu_bar_proc = None
         # One event per clip that plays now: a stop or mute sets them, and each clip ends within ~40 ms.
         self._clip_stops: set[threading.Event] = set()
         self._speech = SpeechQueue(self._play_clip, self._play_cue, interrupt=self._cut_clips)
@@ -248,13 +250,17 @@ class VoiceNode:
     async def run(self):
         """Main event loop."""
         self._running = True
-        self._loop = asyncio.get_running_loop()
         log.info("Voice node starting")
         log.info("  Server:      %s", self.server_url)
         log.info("  Device ID:   %s", self.device_id)
         log.info("  Device name: %s", self.device_name)
         log.info("  Model:       %s", self.model_path)
         log.info("  Threshold:   %.2f", self.threshold)
+
+        # Signals first: the menu bar helper sends them as soon as it shows the menu.
+        self.handle_speech_signals(asyncio.get_running_loop())
+        if self.menu_bar:
+            self._start_menu_bar()
 
         # Start WebSocket listener for TTS playback in background
         ws_task = asyncio.create_task(self._ws_listener())
@@ -269,6 +275,7 @@ class VoiceNode:
             log.info("Shutting down...")
         finally:
             self._running = False
+            self._stop_menu_bar()
             ws_task.cancel()
             try:
                 await ws_task
@@ -710,20 +717,39 @@ class VoiceNode:
         log.info("Speech %s", "muted" if muted else "unmuted")
         self._speech.set_muted(muted)
 
-    def request_stop(self):
-        """stop_speech from any thread (the menu bar)."""
-        self._on_loop(self.stop_speech)
+    def handle_speech_signals(self, loop: asyncio.AbstractEventLoop):
+        """Take the menu bar helper's signals on `loop` (also usable by hand: kill -USR1 <pid>).
 
-    def request_mute(self, muted: bool):
-        """set_muted from any thread (the menu bar)."""
-        self._on_loop(self.set_muted, muted)
+        menu_bar.STOP_SIGNAL stops speaking; MUTE_SIGNAL and UNMUTE_SIGNAL set the mute.
+        The helper holds the checkbox and sends the state it shows, so the two cannot drift.
+        """
+        import menu_bar
 
-    def _on_loop(self, fn, *args):
-        loop = self._loop
-        if loop is None or loop.is_closed():
-            fn(*args)  # no loop yet: nothing plays, so the queue is safe to touch here
-        else:
-            loop.call_soon_threadsafe(fn, *args)
+        loop.add_signal_handler(menu_bar.STOP_SIGNAL, self._stop_from_menu)
+        loop.add_signal_handler(menu_bar.MUTE_SIGNAL, self.set_muted, True)
+        loop.add_signal_handler(menu_bar.UNMUTE_SIGNAL, self.set_muted, False)
+
+    def _stop_from_menu(self):
+        log.info("Speech stopped from the menu bar")
+        self.stop_speech()
+
+    def _start_menu_bar(self):
+        import menu_bar
+
+        try:
+            self._menu_bar_proc = menu_bar.start_helper(os.getpid())
+            log.info("Menu bar helper started (pid %d)", self._menu_bar_proc.pid)
+        except Exception as e:
+            log.warning("Menu bar helper did not start: %s — running without the menu", e)
+
+    def _stop_menu_bar(self):
+        proc, self._menu_bar_proc = self._menu_bar_proc, None
+        if proc is None:
+            return
+        import menu_bar
+
+        menu_bar.stop_helper(proc)
+        log.info("Menu bar helper stopped")
 
     def _cut_clips(self):
         for stop in self._clip_stops:
@@ -812,39 +838,6 @@ class VoiceNode:
             stream.close()
             pa.terminate()
 
-
-def run_with_menu_bar(node, menu_bar) -> int:
-    """Run the node with the macOS menu bar item; return the exit code.
-
-    AppKit needs the main thread, so the menu runs here and the node's asyncio
-    loop runs in a worker thread. A click reaches the loop through
-    node.request_mute / node.request_stop (call_soon_threadsafe). When the
-    node ends, the menu ends too; a node that failed exits non-zero, so
-    launchd starts it again. When the menu ends first, the node stops too.
-    """
-    failed = threading.Event()
-
-    def run_node():
-        try:
-            asyncio.run(node.run())
-        except BaseException:
-            log.exception("Voice node stopped")
-            failed.set()
-        finally:
-            menu_bar.quit()
-
-    worker = threading.Thread(target=run_node, name="voice-node", daemon=True)
-    worker.start()
-    menu = menu_bar.SpeechMenu(on_mute=node.request_mute, on_stop=node.request_stop)
-    menu_bar.run(menu)
-    # The menu ended first (Ctrl+C): end the node's loops too. The push-to-talk loop runs
-    # in an executor thread that Python joins at exit, so a node left running blocks the exit.
-    node._running = False
-    worker.join(timeout=5)
-    if worker.is_alive():
-        log.warning("Voice node did not stop within 5 s — exiting")
-        os._exit(1)
-    return 1 if failed.is_set() else 0
 
 def main():
     parser = argparse.ArgumentParser(
@@ -955,8 +948,7 @@ def main():
         )
     import menu_bar
 
-    if not args.no_menu_bar and menu_bar.available():
-        sys.exit(run_with_menu_bar(node, menu_bar))
+    node.menu_bar = not args.no_menu_bar and menu_bar.available()
     asyncio.run(node.run())
 
 

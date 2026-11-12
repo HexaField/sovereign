@@ -52,6 +52,20 @@ On macOS the node shows a speaker icon in the menu bar:
 
 The speaker button in a Sovereign tab's header does the same stop when it turns TTS off: the server sends `voice.tts.stop` to every connection under the tab's device name. The menu uses AppKit through PyObjC (`pyobjc-framework-Cocoa`, which pynput already installs). Without it, and on Linux, the node runs without a menu.
 
+The icon belongs to a small helper process, `menu_bar.py --node-pid <pid>`, which the node starts and stops. AppKit must stay out of the node's own process: there it collides with the push-to-talk keyboard listener, and macOS aborts the node. The helper sends the node signals, which you can also send by hand:
+
+| Signal    | Effect         |
+| --------- | -------------- |
+| `SIGUSR1` | Stop speaking  |
+| `SIGUSR2` | Mute speech    |
+| `SIGURG`  | Unmute speech  |
+
+```bash
+kill -USR1 <voice node pid>   # stop the reply that plays
+```
+
+A mute sent by hand does not change the menu's checkbox. The helper quits when the node ends, also when the node is killed.
+
 ## Wake word model
 
 The node searches for a trained model in this order:
