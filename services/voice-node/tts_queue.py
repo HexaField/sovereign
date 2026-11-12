@@ -7,6 +7,10 @@ order and the queue waits for late chunks instead of jumping ahead. A short
 cue sounds between back-to-back replies. An acknowledgement goes ahead of
 replies still waiting, but never interrupts the one playing.
 
+While push-to-talk is held (hold() .. release()), nothing starts, so speech
+never plays into the microphone. The player stops a clip that is playing when
+the hold begins; that clip plays again, whole, after the release.
+
 Playback is injected (async play(clip), async cue()), so tests run without
 audio hardware.
 """
@@ -50,6 +54,21 @@ class SpeechQueue:
         self._worker: asyncio.Task | None = None
         # When speech last finished playing: a reply starting soon after gets the cue.
         self._last_ended = float("-inf")
+        # Set while speech may play; cleared while push-to-talk is held.
+        self._open = asyncio.Event()
+        self._open.set()
+        # Counts holds, so a clip can tell that one began while it played.
+        self._holds = 0
+
+    def hold(self) -> None:
+        self._holds += 1
+        self._open.clear()
+
+    def release(self) -> None:
+        self._open.set()
+
+    def held(self) -> bool:
+        return not self._open.is_set()
 
     def enqueue(self, utterance: str, clip: bytes, last: bool, priority: bool = False) -> None:
         if utterance in self._finished:
@@ -105,11 +124,16 @@ class SpeechQueue:
             self._current = u
             started = False
             while (clip := await self._next_clip(u)) is not None:
+                await self._open.wait()
                 if not started:
                     started = True
                     if self._clock() - self._last_ended < self._cue_within_s:
                         await self._cue()
+                        await self._open.wait()
+                holds = self._holds
                 await self._play(clip)
                 self._last_ended = self._clock()
+                if self._holds != holds:
+                    u.clips.insert(0, clip)  # cut by push-to-talk: play it again after the release
             self._finish(u)
             self._current = None

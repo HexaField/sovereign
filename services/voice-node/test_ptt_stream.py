@@ -51,15 +51,16 @@ def fake_modules(node: VoiceNode, reads: int, on_read):
     return {"pyaudio": pyaudio, "pynput": pynput, "pynput.keyboard": keyboard}
 
 
-def hold(reads: int, on_read=lambda n, node: None):
+def hold(reads: int, on_read=lambda n, node: None, node: VoiceNode | None = None):
     """Hold the hotkey for `reads` frames on a connected node; return (ws messages, uploads)."""
-    node = VoiceNode("http://server", "node", "model", push_to_talk=True, hotkey="right_cmd")
+    node = node or VoiceNode("http://server", "node", "model", push_to_talk=True, hotkey="right_cmd")
     node._running = True
     node._ws_gen = 1
     node._ws_ready = True
     sent: list[dict] = []
     uploads: list[list] = []
-    loop = types.SimpleNamespace(call_soon_threadsafe=lambda _put, msg: sent.append(msg))
+    # A ws send carries its message; the speech hold and release run as they are.
+    loop = types.SimpleNamespace(call_soon_threadsafe=lambda fn, *args: sent.append(args[0]) if args else fn())
     node._send_frames = lambda frames, _loop: uploads.append(frames)
     with mock.patch.dict(sys.modules, fake_modules(node, reads, lambda n: on_read(n, node))):
         node._ptt_loop(loop)
@@ -100,6 +101,14 @@ class PushToTalkStreamTest(unittest.TestCase):
         types_, uploads = hold(3, refuse)
         self.assertEqual(types_, ["voice-stream.start"])
         self.assertEqual(len(uploads[0]), 3)
+
+    def test_speech_is_held_while_the_hotkey_is_down(self):
+        node = VoiceNode("http://server", "node", "model", push_to_talk=True, hotkey="right_cmd")
+        during: list[tuple[bool, bool]] = []
+        hold(2, lambda n, nd: during.append((nd._ptt_held.is_set(), nd._speech.held())), node)
+        self.assertEqual(during, [(True, True), (True, True)])
+        self.assertFalse(node._ptt_held.is_set())
+        self.assertFalse(node._speech.held())
 
 
 if __name__ == "__main__":
