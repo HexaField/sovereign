@@ -489,6 +489,7 @@ export interface RethinkRunnerDeps {
     | 'setStreamStatus'
     | 'setStreamParent'
     | 'mergeStreams'
+    | 'status'
     | 'supersede'
     | 'depend'
     | 'deleteEdge'
