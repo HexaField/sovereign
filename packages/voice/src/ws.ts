@@ -15,11 +15,16 @@
 //     voice-stream.transcript  { text: string, final: boolean }   (to the streaming connection)
 //     voice-stream.error       { message: string }
 //     voice-stream.draft       { source, threadId, text, done }   (deliver: 'presence' only)
+//     voice-stream.capture     { active: boolean }   (to the device name, on every start, stop and drop)
 //
 // deliver: 'presence' serves a client with no screen of its own (the voice
 // node's push-to-talk). The live text goes as a draft to every connection
 // sharing the streamer's device name, shown in the presence thread, and on
 // stop the server sends the final text to the presence thread itself.
+//
+// voice-stream.capture tells every connection under a device name whether any
+// of them captures speech now, so the device's speaker (the voice node) holds
+// its speech instead of playing into the microphone.
 
 import type { WsChannelOptions } from '@sovereign/core'
 import { createStreamingManager } from './streaming.js'
@@ -63,6 +68,16 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
   const delivering = new Map<string, Target>()
   // Per device, the last stop's send: messages land in the order spoken.
   const sends = new Map<string, Promise<void>>()
+  // Connections capturing now, with their device name (kept: a dropped connection loses its name).
+  const capturing = new Map<string, string>()
+
+  const capture = (deviceId: string, on: boolean): void => {
+    const name = capturing.get(deviceId) ?? ws.getDeviceName(deviceId)
+    if (on && name) capturing.set(deviceId, name)
+    else capturing.delete(deviceId)
+    if (!name) return
+    ws.sendToDeviceName(name, { type: 'voice-stream.capture', active: [...capturing.values()].includes(name) })
+  }
 
   // Drafts come only from the device's current stream: a stopped stream's
   // late text or `done` would otherwise overwrite the next stream's draft.
@@ -78,7 +93,7 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
   }
 
   ws.registerChannel('voice-stream', {
-    serverMessages: ['voice-stream.transcript', 'voice-stream.error', 'voice-stream.draft'],
+    serverMessages: ['voice-stream.transcript', 'voice-stream.error', 'voice-stream.draft', 'voice-stream.capture'],
     clientMessages: ['voice-stream.start', 'voice-stream.chunk', 'voice-stream.stop'],
     onMessage(type, payload, deviceId) {
       if (type === 'voice-stream.start') {
@@ -111,6 +126,7 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
           }
         })
         draft(deviceId, target, '', false)
+        capture(deviceId, true)
         return
       }
 
@@ -126,6 +142,7 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
       if (type === 'voice-stream.stop') {
         const target = delivering.get(deviceId)
         const final = manager.stopSession(deviceId)
+        capture(deviceId, false)
         const sent = (sends.get(deviceId) ?? Promise.resolve())
           .then(() => final)
           .then(async (text) => {
@@ -150,6 +167,7 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
     onDisconnect(deviceId) {
       // Clean up if client disconnects mid-stream
       manager.abortSession(deviceId)
+      if (capturing.has(deviceId)) capture(deviceId, false)
       draft(deviceId, delivering.get(deviceId), '', true)
       delivering.delete(deviceId)
     }

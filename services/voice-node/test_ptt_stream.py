@@ -105,10 +105,21 @@ class PushToTalkStreamTest(unittest.TestCase):
     def test_speech_is_held_while_the_hotkey_is_down(self):
         node = VoiceNode("http://server", "node", "model", push_to_talk=True, hotkey="right_cmd")
         during: list[tuple[bool, bool]] = []
-        hold(2, lambda n, nd: during.append((nd._ptt_held.is_set(), nd._speech.held())), node)
+        hold(2, lambda n, nd: during.append((nd._silence.is_set(), nd._speech.held())), node)
         self.assertEqual(during, [(True, True), (True, True)])
-        self.assertFalse(node._ptt_held.is_set())
+        self.assertFalse(node._silence.is_set())
         self.assertFalse(node._speech.held())
+
+    def test_speech_holds_while_another_connection_on_the_device_captures(self):
+        node = VoiceNode("http://server", "node", "model", push_to_talk=True, hotkey="right_cmd")
+        node._remote_capture = True  # the browser's in-thread mic, told by voice-stream.capture
+        node._update_hold()
+        self.assertTrue(node._silence.is_set() and node._speech.held())
+        hold(1, node=node)  # push-to-talk pressed and released during it: still held
+        self.assertTrue(node._silence.is_set() and node._speech.held())
+        node._remote_capture = False
+        node._update_hold()
+        self.assertFalse(node._silence.is_set() or node._speech.held())
 
 
 if __name__ == "__main__":
