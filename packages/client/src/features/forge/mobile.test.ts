@@ -88,7 +88,7 @@ describe('activeDecisionFilterCount', () => {
         sourceKinds: ['plan'],
         q: 'deploy',
         sort: 'oldest',
-        groupBy: 'thread'
+        groupBy: 'group'
       })
     ).toBe(6)
     expect(activeDecisionFilterCount({ ...DEFAULT_DECISION_FILTERS, q: '  ' })).toBe(0)

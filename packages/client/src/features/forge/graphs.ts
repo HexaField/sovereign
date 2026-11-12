@@ -5,6 +5,20 @@ import type { ForgeFilters, ForgeView } from '@sovereign/core'
 
 export type Arrangement = { mode: 'all' } | { mode: 'solo'; id: string }
 
+/** A saved arrangement (localStorage); anything unreadable shows all. */
+export function parseArrangement(raw: string | null | undefined): Arrangement {
+  try {
+    const v = raw ? (JSON.parse(raw) as unknown) : null
+    if (v && typeof v === 'object') {
+      const a = v as { mode?: unknown; id?: unknown }
+      if (a.mode === 'solo' && typeof a.id === 'string') return { mode: 'solo', id: a.id }
+    }
+  } catch {
+    /* fall through */
+  }
+  return { mode: 'all' }
+}
+
 export function newViewId(existing: ForgeView[], rand: () => number = Math.random): string {
   const ids = new Set(existing.map((v) => v.id))
   for (;;) {
