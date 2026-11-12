@@ -231,7 +231,7 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
       .filter((t) => !t.archived)
       .sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))
   )
-  const options = createMemo(() => decisionFilterOptions(props.decisions, filters().status, name))
+  const options = createMemo(() => decisionFilterOptions(props.decisions, filters().status, name, filters()))
   const shown = createMemo(() => sortDecisions(filterDecisions(props.decisions, filters(), name), filters().sort, name))
   const membraneName = (id: string) => props.membranes.find((m) => m.id === id)?.name
   const sections = createMemo(() =>
