@@ -232,8 +232,12 @@ class VoiceNode:
         # One POST at a time: segments of one long PTT message arrive in order.
         self._send_lock = asyncio.Lock()
         self._speech = SpeechQueue(self._play_clip, self._play_cue)
-        # Set while push-to-talk is held: playback stops at once and waits (see SpeechQueue.hold).
-        self._ptt_held = threading.Event()
+        # Speech holds while push-to-talk is down or another connection under this device
+        # name captures speech (the server's voice-stream.capture), so it never plays into a mic.
+        self._ptt_down = False
+        self._remote_capture = False
+        # Set while speech holds: playback stops at once and waits (see SpeechQueue.hold).
+        self._silence = threading.Event()
         # Fallback reply ids (thread + kind) for a server that sends no utterance id.
         self._fallback_ids: dict[str, str] = {}
 
@@ -403,8 +407,9 @@ class VoiceNode:
                 if held_keys >= target_keys and not recording:
                     recording = True
                     frames = []
-                    self._ptt_held.set()
-                    loop.call_soon_threadsafe(self._speech.hold)
+                    self._ptt_down = True
+                    self._silence.set()
+                    loop.call_soon_threadsafe(self._update_hold)
                     log.info("Recording...")
 
         def _on_release(k):
@@ -414,8 +419,8 @@ class VoiceNode:
                 # Stop recording when any combo key lifts
                 if recording:
                     recording = False
-                    self._ptt_held.clear()
-                    loop.call_soon_threadsafe(self._speech.release)
+                    self._ptt_down = False
+                    loop.call_soon_threadsafe(self._update_hold)
 
         listener = pynput.keyboard.Listener(
             on_press=_on_press,
@@ -658,6 +663,9 @@ class VoiceNode:
                                 if target and target != self.device_id:
                                     continue
                                 self._play_audio(msg)
+                            elif msg_type == "voice-stream.capture":
+                                self._remote_capture = bool(msg.get("active"))
+                                self._update_hold()
                             elif msg_type == "voice-stream.transcript" and msg.get("final"):
                                 log.info("Transcription: %s", msg.get("text") or "(empty)")
                             elif msg_type == "voice-stream.error":
@@ -669,6 +677,9 @@ class VoiceNode:
                     finally:
                         self._ws_ready = False
                         sender.cancel()
+                        # No capture news without the server: do not stay silent on a stale "on".
+                        self._remote_capture = False
+                        self._update_hold()
 
             except asyncio.CancelledError:
                 raise
@@ -676,6 +687,17 @@ class VoiceNode:
                 if self._running:
                     log.warning("WebSocket disconnected: %s — reconnecting in 5s", e)
                     await asyncio.sleep(5)
+
+    def _update_hold(self):
+        """Hold speech while push-to-talk is down or the device captures elsewhere; else let it play."""
+        if self._ptt_down or self._remote_capture:
+            self._silence.set()
+            if not self._speech.held():
+                self._speech.hold()
+        else:
+            self._silence.clear()
+            if self._speech.held():
+                self._speech.release()
 
     def _play_audio(self, msg: dict):
         """Queue a TTS clip: whole replies play in arrival order, never cut off."""
@@ -706,14 +728,14 @@ class VoiceNode:
     async def _play_clip(self, wav_data: bytes):
         log.info("Playing TTS clip (%.1f KB)", len(wav_data) / 1024)
         try:
-            await asyncio.to_thread(self._play_wav, wav_data, self._ptt_held)
+            await asyncio.to_thread(self._play_wav, wav_data, self._silence)
         except Exception as e:
             log.error("Playback failed: %s", e)
 
     async def _play_cue(self):
         """Two short rising tones between back-to-back replies."""
         try:
-            await asyncio.to_thread(self._play_wav, CUE_WAV, self._ptt_held)
+            await asyncio.to_thread(self._play_wav, CUE_WAV, self._silence)
         except Exception as e:
             log.error("Cue playback failed: %s", e)
 

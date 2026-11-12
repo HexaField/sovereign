@@ -8,15 +8,17 @@ vi.stubGlobal('fetch', mockFetch)
 function setup(transcribeUrl = () => 'http://stt/transcribe') {
   let channel: WsChannelOptions | undefined
   const log: string[] = []
+  const captures: string[] = []
   const ws = {
     registerChannel: (_name: string, options: WsChannelOptions) => {
       channel = options
     },
     sendTo: vi.fn(),
     sendToDeviceName: vi.fn((name: string, msg: Record<string, unknown>) => {
-      log.push(`draft ${name} ${msg.threadId} "${msg.text}"${msg.done ? ' done' : ''}`)
+      if (msg.type === 'voice-stream.capture') captures.push(`${name} ${msg.active ? 'on' : 'off'}`)
+      else log.push(`draft ${name} ${msg.threadId} "${msg.text}"${msg.done ? ' done' : ''}`)
     }),
-    getDeviceName: (id: string) => (id === 'node' ? 'Mac' : undefined)
+    getDeviceName: (id: string) => (id === 'node' || id === 'mac-tab' ? 'Mac' : undefined)
   }
   const presence = {
     threadId: () => 'presence-thread',
@@ -29,7 +31,7 @@ function setup(transcribeUrl = () => 'http://stt/transcribe') {
   const send = (type: string, payload: Record<string, unknown> = {}, from = 'node') =>
     channel!.onMessage!(type, { type, ...payload }, from)
   const disconnect = (from = 'node') => channel!.onDisconnect!(from)
-  return { ws, presence, log, send, disconnect }
+  return { ws, presence, log, captures, send, disconnect }
 }
 
 const pcmSeconds = (s: number) => Buffer.alloc(Math.round(s * 16000) * 2, 1).toString('base64')
@@ -154,5 +156,41 @@ describe('voice-stream channel — deliver: presence', () => {
     expect(ws.sendTo).toHaveBeenCalledWith('tab', { type: 'voice-stream.transcript', text: 'hello there', final: true })
     expect(ws.sendToDeviceName).not.toHaveBeenCalled()
     expect(presence.send).not.toHaveBeenCalled()
+  })
+})
+
+describe('voice-stream channel — capture on a device name', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mockFetch.mockReset()
+    mockFetch.mockImplementation(async () => new Response(JSON.stringify({ text: 'hello there' })))
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('tells the device name a capture is on from start to stop, so its speaker holds speech', async () => {
+    const { captures, send } = setup()
+    send('voice-stream.start', {}, 'mac-tab')
+    expect(captures).toEqual(['Mac on'])
+    send('voice-stream.stop', {}, 'mac-tab')
+    await vi.runAllTimersAsync()
+    expect(captures).toEqual(['Mac on', 'Mac off'])
+  })
+
+  it('stays on while another connection under the name still captures', async () => {
+    const { captures, send } = setup()
+    send('voice-stream.start', {}, 'mac-tab')
+    send('voice-stream.start', { format: 'pcm16', deliver: 'presence' }, 'node')
+    send('voice-stream.stop', {}, 'mac-tab')
+    expect(captures).toEqual(['Mac on', 'Mac on', 'Mac on'])
+    send('voice-stream.stop', {}, 'node')
+    await vi.runAllTimersAsync()
+    expect(captures[captures.length - 1]).toBe('Mac off')
+  })
+
+  it('turns off when the capturing connection drops', () => {
+    const { captures, send, disconnect } = setup()
+    send('voice-stream.start', {}, 'mac-tab')
+    disconnect('mac-tab')
+    expect(captures).toEqual(['Mac on', 'Mac off'])
   })
 })
