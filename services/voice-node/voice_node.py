@@ -26,6 +26,7 @@ import os
 import platform
 import struct
 import sys
+import threading
 import time
 import uuid
 import wave
@@ -231,6 +232,8 @@ class VoiceNode:
         # One POST at a time: segments of one long PTT message arrive in order.
         self._send_lock = asyncio.Lock()
         self._speech = SpeechQueue(self._play_clip, self._play_cue)
+        # Set while push-to-talk is held: playback stops at once and waits (see SpeechQueue.hold).
+        self._ptt_held = threading.Event()
         # Fallback reply ids (thread + kind) for a server that sends no utterance id.
         self._fallback_ids: dict[str, str] = {}
 
@@ -400,6 +403,8 @@ class VoiceNode:
                 if held_keys >= target_keys and not recording:
                     recording = True
                     frames = []
+                    self._ptt_held.set()
+                    loop.call_soon_threadsafe(self._speech.hold)
                     log.info("Recording...")
 
         def _on_release(k):
@@ -409,6 +414,8 @@ class VoiceNode:
                 # Stop recording when any combo key lifts
                 if recording:
                     recording = False
+                    self._ptt_held.clear()
+                    loop.call_soon_threadsafe(self._speech.release)
 
         listener = pynput.keyboard.Listener(
             on_press=_on_press,
@@ -699,20 +706,20 @@ class VoiceNode:
     async def _play_clip(self, wav_data: bytes):
         log.info("Playing TTS clip (%.1f KB)", len(wav_data) / 1024)
         try:
-            await asyncio.to_thread(self._play_wav, wav_data)
+            await asyncio.to_thread(self._play_wav, wav_data, self._ptt_held)
         except Exception as e:
             log.error("Playback failed: %s", e)
 
     async def _play_cue(self):
         """Two short rising tones between back-to-back replies."""
         try:
-            await asyncio.to_thread(self._play_wav, CUE_WAV)
+            await asyncio.to_thread(self._play_wav, CUE_WAV, self._ptt_held)
         except Exception as e:
             log.error("Cue playback failed: %s", e)
 
     @staticmethod
-    def _play_wav(wav_data: bytes):
-        """Synchronous WAV playback via PyAudio."""
+    def _play_wav(wav_data: bytes, stop: threading.Event):
+        """Synchronous WAV playback via PyAudio; ends early once `stop` is set."""
         import pyaudio
 
         buf = io.BytesIO(wav_data)
@@ -724,9 +731,9 @@ class VoiceNode:
                 rate=wf.getframerate(),
                 output=True,
             )
-            chunk = 4096
+            chunk = 1024  # about 40 ms at 24 kHz: how long speech can run on after a push-to-talk press
             data = wf.readframes(chunk)
-            while data:
+            while data and not stop.is_set():
                 stream.write(data)
                 data = wf.readframes(chunk)
             stream.stop_stream()

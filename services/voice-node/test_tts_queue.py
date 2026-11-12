@@ -77,6 +77,37 @@ class SpeechQueueTest(unittest.IsolatedAsyncioTestCase):
         await q.drain()
         self.assertEqual(log, ["A0", "B0"])
 
+    async def test_hold_starts_nothing_until_release(self):
+        q, log, _ = make()
+        q.hold()
+        q.enqueue("A", b"A0", last=True)
+        await asyncio.sleep(0.05)
+        self.assertEqual(log, [])
+        q.release()
+        await q.drain()
+        self.assertEqual(log, ["A0"])
+
+    async def test_a_clip_cut_by_a_hold_replays_whole_after_release(self):
+        log: list[str] = []
+        q: SpeechQueue
+
+        async def play(clip: bytes):
+            log.append(clip.decode())
+            if clip == b"A0" and log.count("A0") == 1:
+                q.hold()  # push-to-talk pressed while A0 plays: the player stops it
+
+        async def cue():
+            log.append("cue")
+
+        q = SpeechQueue(play, cue, cue_within_s=0)
+        q.enqueue("A", b"A0", last=False)
+        q.enqueue("A", b"A1", last=True)
+        await asyncio.sleep(0.05)
+        self.assertEqual(log, ["A0"])
+        q.release()
+        await q.drain()
+        self.assertEqual(log, ["A0", "A0", "A1"])
+
 
 if __name__ == "__main__":
     unittest.main()
