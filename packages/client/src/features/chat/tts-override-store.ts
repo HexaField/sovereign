@@ -18,6 +18,7 @@ import { createSignal, createMemo } from 'solid-js'
 import type { Accessor } from 'solid-js'
 import type { WsStore } from '../../ws/ws-store.js'
 import { deviceName } from '../settings/device-name.js'
+import { stopSpeechHere } from '../voice/tts-player.js'
 
 // Raw server state — thread-level, not device-level.
 const [ttsEnabled, setTtsEnabled] = createSignal(false)
@@ -93,7 +94,7 @@ export function initTtsOverrideStore(ws: WsStore, threadKey: Accessor<string>): 
 }
 
 /** Toggle TTS override for the current thread.
- *  - Active here → turn OFF (no TTS for anyone)
+ *  - Active here → turn OFF (no TTS for anyone) and stop speech on this device now
  *  - Not active here (off or on another device) → turn ON for this device */
 export function toggleTtsOverride(): void {
   if (!wsRef || !threadIdRef) return
@@ -105,6 +106,8 @@ export function toggleTtsOverride(): void {
   } as any)
   // Optimistic update — server confirms via state broadcast
   if (activeHere) {
+    // Turning off also stops the speech playing now on this device, and its queue.
+    stopSpeechHere(wsRef)
     setTtsEnabled(false)
     setTtsDeviceName(null)
   } else {

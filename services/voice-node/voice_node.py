@@ -231,7 +231,11 @@ class VoiceNode:
         self._outbox: asyncio.Queue = asyncio.Queue()
         # One POST at a time: segments of one long PTT message arrive in order.
         self._send_lock = asyncio.Lock()
-        self._speech = SpeechQueue(self._play_clip, self._play_cue)
+        # The asyncio loop, once run() starts: other threads (the menu bar) reach the node through it.
+        self._loop: asyncio.AbstractEventLoop | None = None
+        # One event per clip that plays now: a stop or mute sets them, and each clip ends within ~40 ms.
+        self._clip_stops: set[threading.Event] = set()
+        self._speech = SpeechQueue(self._play_clip, self._play_cue, interrupt=self._cut_clips)
         # Speech holds while push-to-talk is down or another connection under this device
         # name captures speech (the server's voice-stream.capture), so it never plays into a mic.
         self._ptt_down = False
@@ -244,6 +248,7 @@ class VoiceNode:
     async def run(self):
         """Main event loop."""
         self._running = True
+        self._loop = asyncio.get_running_loop()
         log.info("Voice node starting")
         log.info("  Server:      %s", self.server_url)
         log.info("  Device ID:   %s", self.device_id)
@@ -652,28 +657,7 @@ class VoiceNode:
                             except json.JSONDecodeError:
                                 continue
 
-                            msg_type = msg.get("type")
-                            # voice.tts.audio — from the voice-response pipeline
-                            # (ack and summary TTS, routed by sendToDeviceName)
-                            if msg_type == "voice.tts.audio":
-                                self._play_audio(msg)
-                            # Legacy tts.play — kept for backward compat
-                            elif msg_type == "tts.play":
-                                target = msg.get("deviceId")
-                                if target and target != self.device_id:
-                                    continue
-                                self._play_audio(msg)
-                            elif msg_type == "voice-stream.capture":
-                                self._remote_capture = bool(msg.get("active"))
-                                self._update_hold()
-                            elif msg_type == "voice-stream.transcript" and msg.get("final"):
-                                log.info("Transcription: %s", msg.get("text") or "(empty)")
-                            elif msg_type == "voice-stream.error":
-                                log.warning("Streaming STT error: %s", msg.get("message"))
-                            # A server without streaming STT: upload on release instead.
-                            elif msg_type == "error" and msg.get("code") in ("UNKNOWN_CHANNEL", "UNKNOWN_TYPE"):
-                                log.warning("Server has no voice-stream (%s) — push-to-talk will upload", msg.get("message"))
-                                self._can_stream = False
+                            self._on_message(msg)
                     finally:
                         self._ws_ready = False
                         sender.cancel()
@@ -687,6 +671,72 @@ class VoiceNode:
                 if self._running:
                     log.warning("WebSocket disconnected: %s — reconnecting in 5s", e)
                     await asyncio.sleep(5)
+
+    def _on_message(self, msg: dict):
+        """Handle one message from the server."""
+        msg_type = msg.get("type")
+        # voice.tts.audio — from the voice-response pipeline
+        # (ack and summary TTS, routed by sendToDeviceName)
+        if msg_type == "voice.tts.audio":
+            self._play_audio(msg)
+        # Legacy tts.play — kept for backward compat
+        elif msg_type == "tts.play":
+            target = msg.get("deviceId")
+            if target and target != self.device_id:
+                return
+            self._play_audio(msg)
+        # Speech stopped on this device name (the speaker button in a Sovereign tab).
+        elif msg_type == "voice.tts.stop":
+            log.info("Speech stopped from Sovereign")
+            self.stop_speech()
+        elif msg_type == "voice-stream.capture":
+            self._remote_capture = bool(msg.get("active"))
+            self._update_hold()
+        elif msg_type == "voice-stream.transcript" and msg.get("final"):
+            log.info("Transcription: %s", msg.get("text") or "(empty)")
+        elif msg_type == "voice-stream.error":
+            log.warning("Streaming STT error: %s", msg.get("message"))
+        # A server without streaming STT: upload on release instead.
+        elif msg_type == "error" and msg.get("code") in ("UNKNOWN_CHANNEL", "UNKNOWN_TYPE"):
+            log.warning("Server has no voice-stream (%s) — push-to-talk will upload", msg.get("message"))
+            self._can_stream = False
+
+    def stop_speech(self):
+        """Stop the clip that plays now and drop the queue, with late chunks of those replies."""
+        self._speech.stop()
+
+    def set_muted(self, muted: bool):
+        """Mute: stop now and drop new speech until unmuted. Unmute plays no backlog."""
+        log.info("Speech %s", "muted" if muted else "unmuted")
+        self._speech.set_muted(muted)
+
+    def request_stop(self):
+        """stop_speech from any thread (the menu bar)."""
+        self._on_loop(self.stop_speech)
+
+    def request_mute(self, muted: bool):
+        """set_muted from any thread (the menu bar)."""
+        self._on_loop(self.set_muted, muted)
+
+    def _on_loop(self, fn, *args):
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            fn(*args)  # no loop yet: nothing plays, so the queue is safe to touch here
+        else:
+            loop.call_soon_threadsafe(fn, *args)
+
+    def _cut_clips(self):
+        for stop in self._clip_stops:
+            stop.set()
+
+    async def _play_cuttable(self, wav_data: bytes):
+        """Play one WAV; it ends early when speech holds or a stop or mute cuts it."""
+        cut = threading.Event()
+        self._clip_stops.add(cut)
+        try:
+            await asyncio.to_thread(self._play_wav, wav_data, self._silence, cut)
+        finally:
+            self._clip_stops.discard(cut)
 
     def _update_hold(self):
         """Hold speech while push-to-talk is down or the device captures elsewhere; else let it play."""
@@ -728,20 +778,20 @@ class VoiceNode:
     async def _play_clip(self, wav_data: bytes):
         log.info("Playing TTS clip (%.1f KB)", len(wav_data) / 1024)
         try:
-            await asyncio.to_thread(self._play_wav, wav_data, self._silence)
+            await self._play_cuttable(wav_data)
         except Exception as e:
             log.error("Playback failed: %s", e)
 
     async def _play_cue(self):
         """Two short rising tones between back-to-back replies."""
         try:
-            await asyncio.to_thread(self._play_wav, CUE_WAV, self._silence)
+            await self._play_cuttable(CUE_WAV)
         except Exception as e:
             log.error("Cue playback failed: %s", e)
 
     @staticmethod
-    def _play_wav(wav_data: bytes, stop: threading.Event):
-        """Synchronous WAV playback via PyAudio; ends early once `stop` is set."""
+    def _play_wav(wav_data: bytes, *stops: threading.Event):
+        """Synchronous WAV playback via PyAudio; ends early once any of `stops` is set."""
         import pyaudio
 
         buf = io.BytesIO(wav_data)
@@ -755,13 +805,46 @@ class VoiceNode:
             )
             chunk = 1024  # about 40 ms at 24 kHz: how long speech can run on after a push-to-talk press
             data = wf.readframes(chunk)
-            while data and not stop.is_set():
+            while data and not any(stop.is_set() for stop in stops):
                 stream.write(data)
                 data = wf.readframes(chunk)
             stream.stop_stream()
             stream.close()
             pa.terminate()
 
+
+def run_with_menu_bar(node, menu_bar) -> int:
+    """Run the node with the macOS menu bar item; return the exit code.
+
+    AppKit needs the main thread, so the menu runs here and the node's asyncio
+    loop runs in a worker thread. A click reaches the loop through
+    node.request_mute / node.request_stop (call_soon_threadsafe). When the
+    node ends, the menu ends too; a node that failed exits non-zero, so
+    launchd starts it again. When the menu ends first, the node stops too.
+    """
+    failed = threading.Event()
+
+    def run_node():
+        try:
+            asyncio.run(node.run())
+        except BaseException:
+            log.exception("Voice node stopped")
+            failed.set()
+        finally:
+            menu_bar.quit()
+
+    worker = threading.Thread(target=run_node, name="voice-node", daemon=True)
+    worker.start()
+    menu = menu_bar.SpeechMenu(on_mute=node.request_mute, on_stop=node.request_stop)
+    menu_bar.run(menu)
+    # The menu ended first (Ctrl+C): end the node's loops too. The push-to-talk loop runs
+    # in an executor thread that Python joins at exit, so a node left running blocks the exit.
+    node._running = False
+    worker.join(timeout=5)
+    if worker.is_alive():
+        log.warning("Voice node did not stop within 5 s — exiting")
+        os._exit(1)
+    return 1 if failed.is_set() else 0
 
 def main():
     parser = argparse.ArgumentParser(
@@ -822,6 +905,11 @@ def main():
         default=os.environ.get("DEVICE_NAME", platform.node()),
         help="Friendly device name for TTS routing (default: $DEVICE_NAME or hostname)",
     )
+    parser.add_argument(
+        "--no-menu-bar",
+        action="store_true",
+        help="macOS: show no menu bar item (Mute speech / Stop speaking)",
+    )
     args = parser.parse_args()
 
     if args.list_devices:
@@ -865,6 +953,10 @@ def main():
             push_to_talk=False,
             device_name=args.device_name,
         )
+    import menu_bar
+
+    if not args.no_menu_bar and menu_bar.available():
+        sys.exit(run_with_menu_bar(node, menu_bar))
     asyncio.run(node.run())
 
 

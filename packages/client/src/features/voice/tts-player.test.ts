@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { initTtsPlayer, interruptTts, isTtsPlaying } from './tts-player.js'
+import { initTtsPlayer, interruptTts, isTtsPlaying, stopSpeechHere } from './tts-player.js'
 import type { WsStore } from '../../ws/ws-store.js'
 
 // jsdom implements no media playback; the lock-screen keep-alive stays out of these tests.
@@ -156,6 +156,50 @@ describe('tts-player', () => {
     await settle()
 
     expect(played().filter((p) => p !== 'cue')).toEqual(['A0', 'A1', 'B0', 'B1'])
+    cleanup()
+  })
+
+  it('stops at once and drops the queue and late chunks on voice.tts.stop', async () => {
+    const ws = createMockWsStore()
+    const cleanup = initTtsPlayer(ws)
+    const chunk = (utterance: string, index: number, text: string) =>
+      ws.fire('voice.tts.audio', {
+        threadId: 't1',
+        kind: 'summary',
+        utterance,
+        audio: b64(text),
+        chunk: { index, total: 2, done: index === 1 }
+      })
+    // Ids unused by the tests above: the player keeps finished replies for the module's life.
+    chunk('stop-A', 0, 'A0')
+    chunk('stop-B', 0, 'B0')
+    await tick()
+    expect(isTtsPlaying()).toBe(true)
+
+    ws.fire('voice.tts.stop', { type: 'voice.tts.stop' })
+    expect(isTtsPlaying()).toBe(false)
+    chunk('stop-A', 1, 'A1')
+    chunk('stop-B', 1, 'B1')
+    await settle()
+
+    expect(played()).toEqual(['A0'])
+    cleanup()
+  })
+
+  it('stopSpeechHere stops local playback at once and asks the server to stop the device name', async () => {
+    const ws = createMockWsStore()
+    const cleanup = initTtsPlayer(ws)
+    ws.fire('voice.tts.audio', { threadId: 't1', kind: 'summary', utterance: 'here-A', audio: b64('A0') })
+    ws.fire('voice.tts.audio', { threadId: 't1', kind: 'summary', utterance: 'here-B', audio: b64('B0') })
+    await tick()
+    expect(isTtsPlaying()).toBe(true)
+
+    stopSpeechHere(ws)
+
+    expect(isTtsPlaying()).toBe(false)
+    expect(ws.send).toHaveBeenCalledWith({ type: 'voice.tts.stop' })
+    await settle()
+    expect(played()).toEqual(['A0'])
     cleanup()
   })
 

@@ -38,6 +38,14 @@ export function interruptTts(): void {
   speech.stop()
 }
 
+/** Stop speech on this device now: this tab at once, and through the server
+ *  every connection under this device name (the voice node and other tabs),
+ *  each of which stops its clip and drops its queue. */
+export function stopSpeechHere(ws: WsStore): void {
+  interruptTts()
+  ws.send({ type: 'voice.tts.stop' } as any)
+}
+
 /** Convert a base64 string to an ArrayBuffer. */
 function base64ToArrayBuffer(base64: string): ArrayBuffer {
   const binary = atob(base64)
@@ -193,6 +201,8 @@ export function initTtsPlayer(ws: WsStore): () => void {
     console.log(`[tts-player] ${msg.kind ?? 'audio'}: "${msg.text?.slice(0, 60) ?? ''}"`)
     handleIncomingAudio(msg)
   })
+  // Speech stopped on this device name (the header button here or in another tab).
+  const unsubStop = ws.on('voice.tts.stop', () => interruptTts())
   const stopReporting = reportActivity(ws)
 
   // Log status messages for debugging
@@ -206,6 +216,7 @@ export function initTtsPlayer(ws: WsStore): () => void {
 
   cleanup = () => {
     unsubAudio()
+    unsubStop()
     unsubAckPending()
     unsubSummaryPending()
     stopReporting()

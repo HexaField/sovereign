@@ -634,6 +634,8 @@ Two replies can stream at once (two threads finish together), and their chunks i
 - Acks and "Play aloud" go ahead of replies still waiting, never ahead of the one playing.
 - A message without `utterance` (older server) falls back to thread + kind, renewed at chunk 0.
 
+**Stop and mute.** Turning the header speaker button off (`toggleTtsOverride`, active here → off) also calls `stopSpeechHere`: the tab runs `interruptTts()` and sends `voice.tts.stop` (registered on the `voice-stream` channel, `packages/voice/src/ws.ts`). The server sends `voice.tts.stop` to every connection under the sender's device name, so the voice node on the same machine stops too. A player that gets it stops the clip at once and drops its queue; the dropped replies count as finished, so their late chunks stay silent. On macOS the voice node shows a menu bar item (`services/voice-node/menu_bar.py`, AppKit through PyObjC, which pynput already installs): "Mute speech" (a checkbox: stop now, then drop new speech; unmuting plays no backlog, not even the rest of a reply sent while muted) and "Stop speaking" (a one-off stop). The mute is local to the node and lasts until the process ends. AppKit needs the main thread, so with the menu the node's asyncio loop runs in a worker thread and clicks reach it through `call_soon_threadsafe`. Without macOS or PyObjC, or with `--no-menu-bar`, the node runs as before.
+
 Wind-tunnel s39 checks the server half: utterance ids, one owner each, chunks in order. The queue tests (vitest, `python3 -m unittest test_tts_queue`, `./gradlew testDebugUnitTest`) pin the player half.
 
 ## Voice node push-to-talk
