@@ -230,24 +230,58 @@ export function createFileRouter(
     }
   }) as RequestHandler)
 
-  // GET /api/files/search?root=<root id or path>&q=&limit= — quick-open file search within one browsable root
+  // GET /api/files/search?root=<root id or path>&q=&limit= — quick-open file search within one browsable root.
+  // A full or ~/ path (as agents write them, maybe with :line or :line:col) searches the root it is in with the
+  // part after that root, and a readable file at that path comes first, whatever root it is in.
   const fileLists = createFileListCache({ list: options.listFiles })
   router.get('/search', (async (req, res) => {
     const want = String(req.query.root ?? '')
-    const root = (options.getRoots ? options.getRoots() : []).find((r) => r.id === want || r.path === want)
+    const roots = options.getRoots ? options.getRoots() : []
+    let root = roots.find((r) => r.id === want || r.path === want)
     if (!root) {
       res.status(400).json({ error: 'root must be one of /api/files/roots' })
       return
     }
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200)
+    let q = String(req.query.q ?? '')
     try {
-      const { files, truncated } = await fileLists.get(root.path)
-      const { matches, total } = searchFiles(files, String(req.query.q ?? ''), limit)
+      let exact: { rel: string; path: string; positions: number[] } | null = null
+      const trimmed = q.trim()
+      if (trimmed.startsWith('/') || trimmed.startsWith('~/')) {
+        const abs = nodePath.resolve(
+          (trimmed.startsWith('~/') ? nodePath.join(os.homedir(), trimmed.slice(2)) : trimmed).replace(
+            /:\d+(?::\d+)?$/,
+            ''
+          )
+        )
+        const inRoot = roots
+          .filter((r) => abs.startsWith(r.path.replace(/\/+$/, '') + '/'))
+          .sort((a, b) => b.path.length - a.path.length)[0]
+        if (inRoot) {
+          root = inRoot
+          q = abs.slice(inRoot.path.replace(/\/+$/, '').length + 1)
+        }
+        try {
+          if ((await fs.stat(await confinedAbsolute(abs))).isFile())
+            exact = { rel: inRoot ? q : abs, path: abs, positions: [] }
+        } catch {
+          /* missing, or outside home and the org roots */
+        }
+      }
+      const searchRoot = root
+      const { files, truncated } = await fileLists.get(searchRoot.path)
+      const { matches, total } = searchFiles(files, q, limit)
+      const found = matches.map((m) => ({
+        rel: m.path,
+        path: nodePath.join(searchRoot.path, m.path),
+        positions: m.positions
+      }))
+      const results = exact ? [exact, ...found.filter((r) => r.path !== exact.path)].slice(0, limit) : found
       res.json({
-        root,
-        total,
+        root: searchRoot,
+        total: exact && !found.some((r) => r.path === exact.path) ? total + 1 : total,
         truncated,
-        results: matches.map((m) => ({ rel: m.path, path: nodePath.join(root.path, m.path), positions: m.positions }))
+        results
       })
     } catch (err: any) {
       res.status(500).json({ error: err.message })
