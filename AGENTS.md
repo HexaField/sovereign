@@ -34,6 +34,8 @@ Then `pnpm install && pnpm run build`.
 
 Sovereign runs under a supervisor (a systemd user unit, `sovereign.service`, on Linux). `bin/sovereign` drives it: `build`, `status`, `start`, `stop`, `restart`, `logs`, `health`. Production serves the compiled `packages/server/dist/index.js`, so source edits change nothing until `bin/sovereign build` runs.
 
+A client-only change needs no restart: the server serves `packages/client/dist` as static files (`packages/server/src/index.ts`), so `pnpm --filter @sovereign/client build` ships it on the next page load. A full build restarts the server and ends every running agent turn and subagent run.
+
 Never signal the server pid directly. Use `bin/sovereign restart` or the supervisor's own restart command — a direct kill leaves the supervisor's view of the process stale, which is the first step of the failure below.
 
 ### Shutdown must call `process.exit()`
