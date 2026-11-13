@@ -250,6 +250,25 @@ describe('startWaker on the SDK waker', () => {
     expect(saved.seenMessages['mention-n-1']).toEqual(expect.arrayContaining(['msg://seen', 'msg://next']))
   })
 
+  it('keeps whether the text query read its history across restarts, so only then a text match found at start wakes', async () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'waker-')), 'ad4m-watched.json')
+    // Saved while only the mention query listened: seen mentions, no text history.
+    fs.writeFileSync(file, JSON.stringify({ watched: [], seenMessages: { 'mention-n-1': ['block://chip'] } }))
+    const first = fixture([{ uuid: 'n-1', sharedUrl: 'neighbourhood://a' }], file, [row('msg://old', 'hi Hex')])
+    await settle()
+    // The text query's first opening result is history, not a flood of old matches.
+    expect(mentionsOf(first.emitted)).toHaveLength(0)
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8')).textHistoryRead).toEqual(['mention-n-1'])
+
+    // The next start: a text match written while the waker was down wakes.
+    const second = fixture([{ uuid: 'n-1', sharedUrl: 'neighbourhood://a' }], file, [
+      row('msg://old', 'hi Hex'),
+      row('msg://down', 'Hex, are you there?')
+    ])
+    await settle()
+    expect(mentionsOf(second.emitted).map((m) => m.context.messageAddress)).toEqual(['msg://down'])
+  })
+
   it('a user watch subscribes a perspective that is not a neighbourhood, and unwatch drops it', async () => {
     const { watcher } = fixture([{ uuid: 'local-1' }])
     await settle()

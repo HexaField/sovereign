@@ -153,6 +153,12 @@ interface PersistedFile {
   watched: PersistedWatch[]
   /** Delivered mention addresses per subscription id (`mention-<uuid>`); older files key them by uuid. */
   seenMessages: Record<string, string[]>
+  /**
+   * Subscription ids whose text query has read its opening result (`textHistoryRead`): only
+   * these take a text match found at start as news, so a subscription that listened through
+   * its mention query alone does not wake on every old text match once its text query opens.
+   */
+  textHistoryRead?: string[]
 }
 
 function loadPersisted(file: string): PersistedFile {
@@ -163,9 +169,9 @@ function loadPersisted(file: string): PersistedFile {
       const id = key.startsWith('mention-') ? key : `mention-${key}`
       seen[id] = [...new Set([...(seen[id] ?? []), ...ids])]
     }
-    return { watched: data.watched ?? [], seenMessages: seen }
+    return { watched: data.watched ?? [], seenMessages: seen, textHistoryRead: data.textHistoryRead ?? [] }
   } catch {
-    return { watched: [], seenMessages: {} }
+    return { watched: [], seenMessages: {}, textHistoryRead: [] }
   }
 }
 
@@ -228,6 +234,7 @@ export function startWaker(
   const persisted: PersistedFile = watchedFile ? loadPersisted(watchedFile) : { watched: [], seenMessages: {} }
   for (const e of persisted.watched) userWatches.set(e.uuid, { ...e, autoDiscovered: false })
   let seen = persisted.seenMessages
+  const textHistoryRead = new Set(persisted.textHistoryRead)
 
   let manager: WakerSubscriptionManager | null = null
   let lastClient: Ad4mTypedClient | null = null
@@ -237,7 +244,8 @@ export function startWaker(
     if (!watchedFile) return
     savePersisted(watchedFile, {
       watched: [...userWatches.values()].map(({ uuid, threadKey, label }) => ({ uuid, threadKey, label })),
-      seenMessages: seen
+      seenMessages: seen,
+      textHistoryRead: [...textHistoryRead]
     })
   }
 
@@ -252,8 +260,9 @@ export function startWaker(
       logger,
       debounceMs: opts.debounceMs ?? 2000,
       previousSeenMessages: seen,
-      onPersist: (_subs, delivered) => {
+      onPersist: (subs, delivered) => {
         seen = { ...seen, ...delivered }
+        for (const s of subs) if (s.textHistoryRead) textHistoryRead.add(s.id)
         persistState()
       },
       onWake: (sub, result, mentions) => {
@@ -281,7 +290,9 @@ export function startWaker(
 
   function subscribe(uuid: string) {
     if (!manager || !identity) return
-    manager.subscribe(mentionSubscription(uuid, identity)).catch((e) => logger.warn(`waker: ${e?.message ?? e}`))
+    const sub = mentionSubscription(uuid, identity)
+    if (textHistoryRead.has(sub.id)) sub.textHistoryRead = true
+    manager.subscribe(sub).catch((e) => logger.warn(`waker: ${e?.message ?? e}`))
   }
 
   // On every connect: a new client gets a new manager; then subscribe every watch
