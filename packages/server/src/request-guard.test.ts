@@ -132,6 +132,16 @@ describe('request guard over HTTP', () => {
       (await call('POST', '/api/ping', { host: 'rebind.evil.example:5801', origin: 'http://rebind.evil.example:5801' }))
         .status
     ).toBe(403)
+    // A rebound page is same-origin, so it may add any non-forbidden header without a preflight.
+    expect(
+      (
+        await call('POST', '/api/ping', {
+          host: 'rebind.evil.example:5801',
+          'x-forwarded-host': 'localhost:5801',
+          origin: 'http://rebind.evil.example:5801'
+        })
+      ).status
+    ).toBe(403)
     // Not a browser: no Origin, no Sec-Fetch-Site. The Host is not checked.
     expect((await call('GET', '/api/ping', { host: 'sovereign.example.org' })).status).toBe(200)
   })

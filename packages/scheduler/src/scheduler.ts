@@ -101,8 +101,8 @@ export function createScheduler(bus: EventBus, dataDir: string, tickIntervalMs =
     for (const job of Array.from(jobs)) {
       if (!job.enabled) continue
       // A cron job that has never run counts from its creation, not from
-      // 1970: otherwise every new or re-created cron job (e.g. the context
-      // cleanup sweep, re-added on each boot) fires on the first tick.
+      // 1970: otherwise every new or re-created cron job (one a module
+      // re-adds on each boot) fires on the first tick.
       const lastRun = lastRunTimes.get(job.id) ?? (job.schedule.kind === 'cron' ? new Date(job.createdAt) : null)
       if (isDue(job.schedule, lastRun, now)) {
         fireJob(job)

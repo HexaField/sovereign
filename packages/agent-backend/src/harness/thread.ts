@@ -364,26 +364,35 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
         sessionKey: sess.key,
         text: `Queued: ${slots.running(sess.record.harness)} ${sess.record.harness} processes already working (cap ${cap})\n`
       })
-      await slots.waitFor(sess.record.harness, cap)
     }
-    const cwd = sessionCwd(sess, profile, adapter)
-    const shape = opts.threadShape?.(sess.key)
-    const proc = prepareHarnessProcess(spawnContext, {
-      harness: sess.record.harness,
-      cwd,
-      model: sess.record.model,
-      keepDir: stateDir,
-      tmpPrefix: 'sovereign-acp-',
-      rules: ({ adapter, mcp }) => shape?.rules ?? buildThreadRules({ adapter: adapter.id, mcp }),
-      ...(shape ? { mcpServers: shape.mcpServers, deny: shape.deny } : {})
-    })
-    if (!proc.cmd.acp) {
-      fs.rmSync(proc.runDir, { recursive: true, force: true })
-      throw new Error(
-        `acp thread ${sess.key}: harness ${sess.record.harness} cannot run a thread (the CLI gave no acp command)`
-      )
+    await slots.acquireWhenFree(sess.record.harness, cap)
+    let cwd: string
+    let proc: ReturnType<typeof prepareHarnessProcess>
+    let child: ReturnType<typeof spawnHarnessProcess>
+    try {
+      cwd = sessionCwd(sess, profile, adapter)
+      const shape = opts.threadShape?.(sess.key)
+      proc = prepareHarnessProcess(spawnContext, {
+        harness: sess.record.harness,
+        cwd,
+        model: sess.record.model,
+        keepDir: stateDir,
+        tmpPrefix: 'sovereign-acp-',
+        rules: ({ adapter, mcp }) => shape?.rules ?? buildThreadRules({ adapter: adapter.id, mcp }),
+        ...(shape ? { mcpServers: shape.mcpServers, deny: shape.deny } : {})
+      })
+      if (!proc.cmd.acp) {
+        fs.rmSync(proc.runDir, { recursive: true, force: true })
+        throw new Error(
+          `acp thread ${sess.key}: harness ${sess.record.harness} cannot run a thread (the CLI gave no acp command)`
+        )
+      }
+      child = spawnHarnessProcess(proc, 'pipe')
+    } catch (err) {
+      // No process holds the slot taken above.
+      slots.release(sess.record.harness)
+      throw err
     }
-    const child = spawnHarnessProcess(proc, 'pipe')
     child.stdin?.on('error', () => {})
     const conn = createAcpConnection({
       write: (line) => {
@@ -392,7 +401,6 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
     })
     const live: LiveProcess = { child, conn, sessionId: '', runDir: proc.runDir }
     sess.live = live
-    slots.acquire(sess.record.harness)
     let partial = ''
     child.stdout!.setEncoding('utf8').on('data', (d: string) => {
       const lines = (partial + d).split('\n')

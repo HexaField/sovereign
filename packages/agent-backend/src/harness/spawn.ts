@@ -284,42 +284,59 @@ export function installExitHook(): void {
 /**
  * The profile's maxConcurrent counts working harness processes across every
  * parent AND both owners (the runner's runs and the ACP threads' long-lived
- * processes). `release` notifies waiters so a cap-queued prompt or run can
- * start when a slot frees.
+ * processes). `release` notifies waiters and `onRelease` listeners so a
+ * cap-queued prompt or run can start when a slot frees.
  */
 export interface HarnessSlots {
   running(harness: string): number
   acquire(harness: string): void
   release(harness: string): void
-  /** Resolves once running(harness) < cap (at once when already under). */
-  waitFor(harness: string, cap: number): Promise<void>
+  /**
+   * Takes a slot once running(harness) < cap (at once when already under, or with no cap).
+   * The slot is held when the promise resolves: one release wakes one waiter, never more.
+   */
+  acquireWhenFree(harness: string, cap: number | undefined): Promise<void>
+  /** Calls `fn` after every release, once the waiters have taken their slots. Returns unsubscribe. */
+  onRelease(fn: (harness: string) => void): () => void
 }
 
 export function createHarnessSlots(): HarnessSlots {
   const counts = new Map<string, number>()
-  const listeners = new Set<() => void>()
+  const waiters = new Set<() => void>()
+  const releaseListeners = new Set<(harness: string) => void>()
   const running = (harness: string) => counts.get(harness) ?? 0
+  const acquire = (harness: string) => {
+    counts.set(harness, running(harness) + 1)
+  }
   return {
     running,
-    acquire(harness) {
-      counts.set(harness, running(harness) + 1)
-    },
+    acquire,
     release(harness) {
       const n = running(harness) - 1
       if (n <= 0) counts.delete(harness)
       else counts.set(harness, n)
-      for (const cb of [...listeners]) cb()
+      for (const cb of [...waiters]) cb()
+      for (const fn of [...releaseListeners]) fn(harness)
     },
-    waitFor(harness, cap) {
-      if (running(harness) < cap) return Promise.resolve()
+    acquireWhenFree(harness, cap) {
+      if (cap === undefined || running(harness) < cap) {
+        acquire(harness)
+        return Promise.resolve()
+      }
       return new Promise((resolve) => {
         const check = () => {
           if (running(harness) >= cap) return
-          listeners.delete(check)
+          waiters.delete(check)
+          // Taken here, before the next waiter checks: the await resumes later.
+          acquire(harness)
           resolve()
         }
-        listeners.add(check)
+        waiters.add(check)
       })
+    },
+    onRelease(fn) {
+      releaseListeners.add(fn)
+      return () => releaseListeners.delete(fn)
     }
   }
 }

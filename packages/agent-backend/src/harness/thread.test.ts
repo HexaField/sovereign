@@ -506,6 +506,21 @@ describe('AcpBackend', () => {
     await until(() => prompts().length === 1)
   })
 
+  it('a freed slot starts one queued thread, not every thread waiting for it', async () => {
+    const b = make({}, { maxConcurrent: 1 })
+    const k1 = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake', cwd: work })
+    const k2 = await b.createSession('chat', { threadKey: 'th-2', harness: 'fake', cwd: work })
+    slots.acquire('fake')
+    await b.sendMessage(k1, 'first')
+    await b.sendMessage(k2, 'second')
+    await until(() => [k1, k2].every((k) => live(k).some(([t, v]) => t === 'text' && /Queued:/.test(String(v)))))
+    slots.release('fake')
+    await until(() => prompts().length >= 1)
+    await new Promise((r) => setTimeout(r, 300))
+    expect(prompts()).toHaveLength(1)
+    expect(slots.running('fake')).toBe(1)
+  })
+
   it('refuses a cwd outside allowedRoots or private at createSession and sendMessage', async () => {
     const b = make()
     const key = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake', cwd: work })

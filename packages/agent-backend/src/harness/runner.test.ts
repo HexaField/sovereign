@@ -18,6 +18,7 @@ import {
   type HarnessRunner,
   type HarnessRunnerOptions
 } from './runner.js'
+import { createHarnessSlots } from './spawn.js'
 
 let tmp: string
 let home: string
@@ -639,6 +640,18 @@ describe('createHarnessRunner', () => {
       expect(delivered[0][1]).toMatch(/stopped by the parent/)
       expect(delivered[1][1]).toMatch(/^\[Subagent done: second\]/)
       expect(r.record(key2)?.status).toBe('completed')
+    })
+
+    it('starts a queued run when another owner of the shared slots (an ACP thread) frees one', async () => {
+      profiles.fake.maxConcurrent = 1
+      const slots = createHarnessSlots()
+      const r = make({ slots })
+      slots.acquire('fake') // a thread's live process holds the only slot
+      const key = await r.spawn('p', { harness: 'fake', task: 'Fix it.', cwd: work, label: 'waits' })
+      expect(r.record(key)?.status).toBe('queued')
+      slots.release('fake')
+      await until(() => delivered.length === 1)
+      expect(delivered[0][1]).toMatch(/^\[Subagent done: waits\]/)
     })
 
     it("starts a queued run's timeout clock only when it starts", async () => {

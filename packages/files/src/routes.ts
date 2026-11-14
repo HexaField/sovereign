@@ -432,10 +432,18 @@ export function createFileRouter(
     '.env': 'text/plain'
   }
 
+  /** A page a browser would run (HTML, SVG, XHTML in XML) runs in an opaque origin, never with Sovereign's. */
+  const setContentGuard = (res: Parameters<RequestHandler>[1], ext: string): void => {
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    if (ext === '.html' || ext === '.htm' || ext === '.svg' || ext === '.xml') {
+      res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-popups allow-forms allow-modals')
+    }
+  }
+
   // GET /api/files/view/<absolute path> — serve a file under the home dir with its own
   // content type, for chips and the file viewer to render HTML and images. The path
   // sits in the URL path (not a query), so a page's relative links (its .json, CSS,
-  // images) resolve to the files beside it. HTML and SVG carry a CSP sandbox: they run
+  // images) resolve to the files beside it. HTML, SVG and XML carry a CSP sandbox: they run
   // in an opaque origin, never with Sovereign's, even when opened in their own tab.
   router.get(/^\/view(\/.+)$/, (async (req, res) => {
     const homeDir = os.homedir()
@@ -465,10 +473,7 @@ export function createFileRouter(
       const contentType = CONTENT_TYPE_MAP[ext] || 'application/octet-stream'
       res.setHeader('Content-Type', contentType.startsWith('text/') ? `${contentType}; charset=utf-8` : contentType)
       res.setHeader('Content-Length', stat.size)
-      res.setHeader('X-Content-Type-Options', 'nosniff')
-      if (ext === '.html' || ext === '.htm' || ext === '.svg') {
-        res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-popups allow-forms allow-modals')
-      }
+      setContentGuard(res, ext)
       const { createReadStream } = await import('node:fs')
       createReadStream(resolved).pipe(res)
     } catch (err: any) {
@@ -501,6 +506,7 @@ export function createFileRouter(
       const baseName = nodePath.basename(fullPath)
       res.setHeader('Content-Type', contentType)
       res.setHeader('Content-Length', stat.size)
+      setContentGuard(res, ext)
       if (download) {
         res.setHeader('Content-Disposition', `attachment; filename="${baseName}"`)
       } else {

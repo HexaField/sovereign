@@ -129,8 +129,9 @@ export function checkRequest(req: GuardedRequest, opts: RequestGuardOptions): Gu
   const host = parseHost(header(req.headers, 'host'))
   const forwarded = parseHost(header(req.headers, 'x-forwarded-host'))
 
+  // Every host must be local: a rebound page is same-origin, so it can set X-Forwarded-Host itself.
   const hosts = [host, forwarded].filter((h): h is HostPort => h !== null)
-  if (!hosts.length || !hosts.some((h) => isLocalHostname(h.hostname, opts, allowed))) {
+  if (!hosts.length || !hosts.every((h) => isLocalHostname(h.hostname, opts, allowed))) {
     return { ok: false, reason: `host ${header(req.headers, 'host') ?? '(none)'} is not a local name` }
   }
 

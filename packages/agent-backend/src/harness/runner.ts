@@ -198,6 +198,8 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
   const runsFile = path.join(baseDir, 'runs.json')
   const runs = new Map<string, Run>()
   const slots = opts.slots ?? createHarnessSlots()
+  // A slot an ACP thread frees starts a queued run too. Deferred: a run's own finish sends its events first.
+  const stopListening = slots.onRelease(() => queueMicrotask(startQueued))
   const spawnContext = {
     home: opts.home,
     dataDir: opts.dataDir,
@@ -637,6 +639,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     },
 
     dispose() {
+      stopListening()
       for (const run of runs.values()) {
         run.disposed = true
         if (run.timer) clearTimeout(run.timer)

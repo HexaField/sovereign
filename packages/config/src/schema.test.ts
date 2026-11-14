@@ -44,6 +44,7 @@ describe('Config Schema', () => {
         prescription: 'standard',
         skipDuringSubagents: true,
         regrowPercent: 10,
+        minReclaimPercent: 5,
         coldThresholdPercent: 20
       }
       const cleanup = { enabled: true, maxSessionSizeMB: 50, schedule: '0 4 * * *' }

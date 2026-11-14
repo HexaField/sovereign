@@ -819,8 +819,7 @@ export function createThreadRoutes(
   })
 
   // ── Context Management health — the Layer 1 filter ─────────────────
-  // Sovereign's real-time tool-output filter replaced the Cozempic guard
-  // daemon. This reports its live status for the Service Health dropdown.
+  // The live status of the tool-output filter, for the Service Health dropdown.
   router.get('/api/threads/:key/context-health', async (_req, res) => {
     const threadKey = _req.params.key
     const thread = threadManager.get(threadKey)

@@ -334,6 +334,15 @@ describe('File Routes', () => {
       expect(svg.headers['content-type']).toBe('image/svg+xml')
       expect(svg.headers['content-security-policy']).toMatch(/^sandbox/)
 
+      // XML may hold XHTML, which a browser runs as a page.
+      await fs.writeFile(
+        path.join(home, 'page.xml'),
+        '<html xmlns="http://www.w3.org/1999/xhtml"><script>x()</script></html>'
+      )
+      const xml = await request(app).get('/api/files/view/~/page.xml')
+      expect(xml.headers['content-type']).toMatch(/^application\/xml/)
+      expect(xml.headers['content-security-policy']).toMatch(/^sandbox/)
+
       const png = await request(app).get(`/api/files/view${home}/pic.png`)
       expect(png.headers['content-type']).toBe('image/png')
 
@@ -453,6 +462,17 @@ describe('File Routes: confinement to org roots', () => {
     app.use('/api/files', createFileRouter(service, undefined, resolveProject, { getRoots: () => [tmpRoot()] }))
     return app
   }
+
+  it('GET /api/files/raw serves a page sandboxed, never in Sovereign’s origin', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    await fs.writeFile(path.join(tmpDir, 'page.html'), '<script>fetch("/api/config")</script>')
+    const res = await request(app).get('/api/files/raw').query({ project: tmpDir, path: 'page.html' })
+    expect(res.status).toBe(200)
+    expect(res.headers['content-type']).toMatch(/^text\/html/)
+    expect(res.headers['content-security-policy']).toMatch(/^sandbox/)
+    expect(res.headers['x-content-type-options']).toBe('nosniff')
+  })
 
   it('refuses a project outside the org roots on every route', async () => {
     const request = (await import('supertest')).default

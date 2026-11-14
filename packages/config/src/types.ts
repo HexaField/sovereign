@@ -296,6 +296,7 @@ export interface SovereignConfig {
       prescription?: string
       skipDuringSubagents?: boolean
       regrowPercent?: number
+      minReclaimPercent?: number
       coldThresholdPercent?: number
     }
     /** @deprecated The scheduled cleanup sweep is retired; read by nothing. Accepted so a config that still sets it stays valid. */
