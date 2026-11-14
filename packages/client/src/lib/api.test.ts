@@ -17,7 +17,7 @@ describe('apiFetch', () => {
 })
 
 // Files another workstream owns (git panel, git context in the header); they move to apiFetch with that work.
-const NOT_YET = new Set(['features/workspace/panels/GitPanel.tsx', 'features/workspace/WorkspaceHeaderContent.tsx'])
+const NOT_YET = new Set(['features/workspace/WorkspaceHeaderContent.tsx'])
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
