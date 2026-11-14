@@ -16,6 +16,7 @@ import {
   stateOfEpicStatus,
   trustedAuthorsOf,
   WORK_CATEGORIES,
+  type Change,
   type EpicStatus,
   type EventBus,
   type Forge,
@@ -29,7 +30,7 @@ import {
   type WorkNode,
   type WorkStream
 } from '@sovereign/core'
-import { repoKey, type ForgeRegistry, type ForgeRepo } from '@sovereign/forges'
+import { primaryRepo, repoKey, type ForgeRegistry, type ForgeRepo } from '@sovereign/forges'
 import type { StructureOf } from '@sovereign/graphcoder-core/contract'
 import type { HostForges } from '@sovereign/orgs'
 import { applyView, buildGraph, searchGraph, windowGraph, type BuiltGraph } from './build.js'
@@ -237,6 +238,13 @@ export interface ForgeService {
   acceptEdge(from: string, to: string, kind: WorkEdgeKind, membrane?: string): Promise<boolean>
   deleteEdge(from: string, to: string, kind: WorkEdgeKind, membrane?: string): Promise<boolean>
   status(membrane: string): Promise<ForgeStatus>
+  /**
+   * The PR (or MR) a local branch heads, read from the sync caches only (never a forge call): the newest
+   * open or draft one, else the newest merged or closed one. Only changes by authors a reader of the repo
+   * trusts (forge.trustedAuthors). Undefined when the checkout's origin is on no known forge or no cached
+   * change has that head branch.
+   */
+  changeForBranch(checkoutPath: string, branch: string): Change | undefined
   /** Open decisions for the user, per membrane; resolving sends one message per receiving thread (`threads.sendToThread`). */
   readonly decisions: DecisionService
 }
@@ -1179,6 +1187,17 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
 
   const api: ForgeService = {
     decisions,
+    changeForBranch(checkoutPath, branch) {
+      const r = primaryRepo(checkoutPath, deps.hosts)
+      if (!r || !branch) return undefined
+      const lists = readersOf(r).map(trustsIn)
+      const candidates = [repoSync(r), trackedSyncs.get(repoKey(r))]
+        .flatMap((s) => (s ? Object.values(s.cache().changes) : []))
+        .filter((c) => c.head.branch === branch && lists.some((ok) => ok(c.author)))
+      const live = (c: Change) => c.state === 'open' || c.state === 'draft'
+      candidates.sort((a, b) => Number(live(b)) - Number(live(a)) || b.updatedAt.localeCompare(a.updatedAt))
+      return candidates[0]
+    },
     start() {
       if (started) return
       started = true

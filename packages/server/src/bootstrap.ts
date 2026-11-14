@@ -34,6 +34,7 @@ import { createGitCli } from '@sovereign/git'
 import { createGitService } from '@sovereign/git'
 import { createGitRoutes } from '@sovereign/git'
 import { createThreadGitRoutes, createRepoTracker, GitProjectNotFoundError } from '@sovereign/git'
+import { createScmService, createScmRoutes, registerScmChannel, type ScmPr } from '@sovereign/git'
 import { createTerminalManager } from '@sovereign/terminal'
 import { createTerminalRoutes } from '@sovereign/terminal'
 import { registerTerminalChannel } from '@sovereign/terminal'
@@ -1442,6 +1443,39 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       { contextGit: backgroundGit }
     )
   )
+
+  // The repo model (/api/scm + the `scm` WS channel): a thread's repos (the
+  // view above) or an org's checkouts and worktrees, their status, changes and
+  // diffs. The PR of a branch comes from the work graph's cache, never GitHub.
+  const threadRepoView = (threadId: string): string[] | undefined => {
+    const thread = threadManager.get(threadId)
+    if (!thread) return undefined
+    return repoTracker.viewRepos(threadId, {
+      sinceMs: Date.now() - THREAD_REPO_WINDOW_MS,
+      pinned: thread.pinnedRepoPath ? [thread.pinnedRepoPath] : [],
+      untimedAt: thread.lastActivity
+    })
+  }
+  const scmService = createScmService({
+    threadRepos: threadRepoView,
+    orgProjects: (orgId) =>
+      orgManager.getOrg(orgId) ? orgManager.listProjects(orgId).map((p) => p.repoPath) : undefined,
+    roots: () => [...orgManager.listOrgs().map((o) => o.path), cfg.workspace.root].filter(Boolean),
+    prFor: (checkoutPath, branch): ScmPr | null => {
+      const c = forgeService.changeForBranch(checkoutPath, branch)
+      const number = c ? Number(c.ref.id) : NaN
+      if (!c || !Number.isInteger(number)) return null // a Radicle patch id is a hash, not a number
+      const checks = c.checks?.state
+      return {
+        number,
+        url: c.url,
+        state: c.state,
+        ci: checks === 'passing' || checks === 'failing' || checks === 'pending' ? checks : 'unknown'
+      }
+    }
+  })
+  app.use('/api/scm', createScmRoutes(scmService))
+  const scmChannel = registerScmChannel({ ws: wsHandler, scm: scmService, bus, coveredRoots: watchRoots })
   app.use(
     createThreadRoutes(threadManager, createForwardHandler(bus, threadManager), {
       chatModule,
@@ -1691,6 +1725,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       forgeRethink.stop()
       hazards.stop()
       ad4mService?.close()
+      scmChannel.stop()
       fileWatcher.stop()
       codeIndex.stop()
       scheduler.destroy()

@@ -407,6 +407,9 @@ importers:
       '@sovereign/core':
         specifier: workspace:*
         version: link:../core
+      '@sovereign/files':
+        specifier: workspace:*
+        version: link:../files
       '@sovereign/primitives':
         specifier: workspace:*
         version: link:../primitives

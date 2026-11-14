@@ -135,6 +135,25 @@ describe('forge service', () => {
     expect(service.membranes()).toEqual(['acme'])
   })
 
+  it('changeForBranch: the cached PR a local branch heads, open before merged, trusted authors only, no forge call', async () => {
+    const widgetDir = path.join(tmp, 'acme', 'widget')
+    forge.put(change(WIDGET, 60, { head: { branch: 'feat/x', sha: 'x1' }, state: 'merged', updatedAt: daysAgo(1) }))
+    forge.put(change(WIDGET, 61, { head: { branch: 'feat/x', sha: 'x2' }, state: 'draft', updatedAt: daysAgo(2) }))
+    forge.put(change(WIDGET, 62, { head: { branch: 'feat/y', sha: 'y1' }, author: 'stranger', updatedAt: daysAgo(1) }))
+    // Before any sync the cache is empty: nothing, and the lookup itself reads no forge.
+    expect(service.changeForBranch(widgetDir, 'feat/x')).toBeUndefined()
+    await service.sync('acme')
+    const calls = forge.calls.length
+    expect(service.changeForBranch(widgetDir, 'feat/x')?.ref.id).toBe('61')
+    expect(service.changeForBranch(widgetDir, 'feat/50')?.ref.id).toBe('50')
+    expect(service.changeForBranch(widgetDir, 'nope')).toBeUndefined()
+    expect(service.changeForBranch(path.join(tmp, 'no-repo'), 'feat/x')).toBeUndefined()
+    expect(service.changeForBranch(widgetDir, 'feat/y')?.ref.id).toBe('62')
+    config = { ...config, trustedAuthors: { acme: ['alex-dev'] } }
+    expect(service.changeForBranch(widgetDir, 'feat/y')).toBeUndefined()
+    expect(forge.calls.length).toBe(calls)
+  })
+
   it('syncs both repos and serves the window graph with stacks, pairing and plans; forge.updated on the bus', async () => {
     await service.sync('acme')
     const g: ForgeGraph = await service.graph('acme')
