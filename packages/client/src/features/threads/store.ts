@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { ThreadInfo } from '@sovereign/core'
 import type { WsStore } from '../../ws/ws-store.js'
 
@@ -35,7 +36,7 @@ export function fetchThreadsForOrg(orgId?: string): void {
   // Clear stale threads immediately so the UI doesn't show the previous workspace's threads
   setThreads([])
   const url = id ? `/api/threads?orgId=${encodeURIComponent(id)}` : '/api/threads'
-  fetch(url)
+  apiFetch(url)
     .then((r) => r.json())
     .then((data: any) => {
       const raw: ThreadInfo[] = (data.threads ?? data ?? []).filter((t: ThreadInfo) => t.id)
@@ -63,7 +64,7 @@ export function switchWorkspaceThreads(orgId: string): void {
   setActiveOrgIdForThreads(orgId)
   // Fetch threads and auto-switch to most recent
   const url = `/api/threads?orgId=${encodeURIComponent(orgId)}`
-  fetch(url)
+  apiFetch(url)
     .then((r) => r.json())
     .then((data: any) => {
       const raw: ThreadInfo[] = (data.threads ?? data ?? []).filter((t: ThreadInfo) => t.id)
@@ -105,7 +106,7 @@ export function switchThread(key: string): void {
 export function createThread(label?: string, opts?: { backend?: string }): Promise<void> {
   const orgId = activeOrgIdForThreads()
   const workspaceIds = orgId && orgId !== '_global' ? [orgId] : undefined
-  return fetch('/api/threads', {
+  return apiFetch('/api/threads', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ label, workspaceIds, ...(opts?.backend ? { backend: opts.backend } : {}) })
@@ -127,7 +128,7 @@ export function moveThread(key: string, orgId: string): Promise<void> {
   // entry. Membrane assignment is preserved — moving across workspaces
   // doesn't change the social context.
   const workspaceIds = orgId === '_global' ? [] : [orgId]
-  return fetch(`/api/threads/${key}`, {
+  return apiFetch(`/api/threads/${key}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ workspaceIds })
@@ -141,7 +142,7 @@ export function moveThread(key: string, orgId: string): Promise<void> {
 
 /** Rename a thread. The server trims the label and rejects an empty one. */
 export async function renameThread(key: string, label: string): Promise<void> {
-  const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
+  const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ label })
@@ -155,7 +156,7 @@ export async function renameThread(key: string, label: string): Promise<void> {
 /** Archive a thread — a soft delete: the server flags it archived and its
  *  history is kept. If it was open, the most recently active remaining thread opens instead. */
 export async function deleteThread(key: string): Promise<void> {
-  const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, { method: 'DELETE' })
+  const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}`, { method: 'DELETE' })
   if (!res.ok) {
     const data: any = await res.json().catch(() => ({}))
     throw new Error(data.error ?? `Archive failed (${res.status})`)
@@ -181,7 +182,7 @@ function dropThread(key: string): void {
 }
 
 export function addEntity(threadKeyVal: string, entity: ThreadInfo['entities'][0]): Promise<void> {
-  return fetch(`/api/threads/${threadKeyVal}/entities`, {
+  return apiFetch(`/api/threads/${threadKeyVal}/entities`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(entity)
@@ -189,7 +190,7 @@ export function addEntity(threadKeyVal: string, entity: ThreadInfo['entities'][0
 }
 
 export function removeEntity(threadKeyVal: string, entityType: string, entityRef: string): Promise<void> {
-  return fetch(`/api/threads/${threadKeyVal}/entities/${entityType}/${entityRef}`, {
+  return apiFetch(`/api/threads/${threadKeyVal}/entities/${entityType}/${entityRef}`, {
     method: 'DELETE'
   }).then(() => {})
 }

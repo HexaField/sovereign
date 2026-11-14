@@ -1,6 +1,7 @@
 // Markdown rendering with link, image customization, and workspace-aware file chips
 
 import DOMPurify from 'dompurify'
+import { apiFetch } from './api.js'
 import { marked } from 'marked'
 import { createSignal } from 'solid-js'
 import { activeWorkspace } from '../features/workspace/store.js'
@@ -88,7 +89,7 @@ async function loadWorkspaceFiles(): Promise<void> {
     // Workspace files (membranes, memory, etc.) first, in one request, and chip them at once: the
     // project trees below come one request per project (80 in a large org), many seconds on a phone.
     try {
-      const wsRes = await fetch('/api/files/workspace')
+      const wsRes = await apiFetch('/api/files/workspace')
       if (wsRes.ok) {
         const wsData = await wsRes.json()
         indexWorkspaceEntries(wsData.entries || [])
@@ -99,13 +100,13 @@ async function loadWorkspaceFiles(): Promise<void> {
     }
 
     // Load files from each project in the workspace
-    const projectsRes = await fetch(`/api/orgs/${encodeURIComponent(ws.orgId)}/projects`)
+    const projectsRes = await apiFetch(`/api/orgs/${encodeURIComponent(ws.orgId)}/projects`)
     if (!projectsRes.ok) return
     const projects: Array<{ id: string; name: string; repoPath: string }> = await projectsRes.json()
 
     for (const project of projects) {
       try {
-        const res = await fetch(`/api/files/tree?project=${encodeURIComponent(project.id)}&path=.&depth=4`)
+        const res = await apiFetch(`/api/files/tree?project=${encodeURIComponent(project.id)}&path=.&depth=4`)
         if (!res.ok) continue
         const tree = await res.json()
 
@@ -212,7 +213,7 @@ async function flushPathChecks(): Promise<void> {
   const paths = [...pendingPaths].slice(0, 200)
   let answered = false
   try {
-    const res = await fetch('/api/files/exists', {
+    const res = await apiFetch('/api/files/exists', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paths })

@@ -1,4 +1,5 @@
 import { createSignal, createEffect } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { Accessor } from 'solid-js'
 import type { ParsedTurn, WorkItem, AgentStatus, QueuedMessage } from '@sovereign/core'
 import type { WsStore } from '../../ws/ws-store.js'
@@ -72,7 +73,7 @@ let draftSaveTimer: ReturnType<typeof setTimeout> | null = null
 function debounceSaveDraftToServer(threadKey: string, text: string): void {
   if (draftSaveTimer) clearTimeout(draftSaveTimer)
   draftSaveTimer = setTimeout(() => {
-    fetch('/api/chat/draft', {
+    apiFetch('/api/chat/draft', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ threadId: threadKey, text })
@@ -108,7 +109,7 @@ function loadDraft(threadKey: string): void {
     _setInputValue('')
   }
   // Then fetch from server and override if different
-  fetch(`/api/chat/draft?thread=${encodeURIComponent(threadKey)}`)
+  apiFetch(`/api/chat/draft?thread=${encodeURIComponent(threadKey)}`)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data && typeof data.text === 'string') {
@@ -184,7 +185,7 @@ let slotsUnavailable = false
 function startSlotsPolling(): void {
   if (slotsPolltimer || slotsUnavailable) return
   slotsPolltimer = setInterval(() => {
-    fetch('/api/llm/slots')
+    apiFetch('/api/llm/slots')
       .then((r) => {
         if (r.status === 503) {
           slotsUnavailable = true
@@ -368,7 +369,7 @@ export async function sendMessage(
     // Upload files to server, then send path references.
     const formData = new FormData()
     for (const f of attachments) formData.append('files', f)
-    const uploadRes = await fetch('/api/uploads', { method: 'POST', body: formData })
+    const uploadRes = await apiFetch('/api/uploads', { method: 'POST', body: formData })
     if (!uploadRes.ok) throw new Error(`File upload failed: ${uploadRes.status}`)
     const { files: uploaded } = (await uploadRes.json()) as {
       files: { name: string; path: string; size: number; mediaType: string }[]
@@ -377,7 +378,7 @@ export async function sendMessage(
   }
 
   try {
-    const res = await fetch('/api/chat/send', {
+    const res = await apiFetch('/api/chat/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -397,14 +398,14 @@ export async function sendMessage(
 
 /** Cancel a server-queued message (queued OR failed). */
 export function cancelQueuedMessage(id: string): void {
-  fetch(`/api/chat/queue/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {
+  apiFetch(`/api/chat/queue/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {
     /* server will re-broadcast queue on retry; ignore transient errors */
   })
 }
 
 /** Re-queue a failed message for another send attempt. */
 export function retryQueuedMessage(id: string): void {
-  fetch(`/api/chat/queue/${encodeURIComponent(id)}/retry`, { method: 'POST' }).catch(() => {
+  apiFetch(`/api/chat/queue/${encodeURIComponent(id)}/retry`, { method: 'POST' }).catch(() => {
     /* ignore */
   })
 }
@@ -413,7 +414,7 @@ export function retryQueuedMessage(id: string): void {
  *  For Claude Code this injects mid-turn; for local-llm it queues as
  *  the next turn in the backend's internal pending queue. */
 export function forceSendQueuedMessage(id: string): void {
-  fetch(`/api/chat/queue/${encodeURIComponent(id)}/force-send`, { method: 'POST' }).catch(() => {
+  apiFetch(`/api/chat/queue/${encodeURIComponent(id)}/force-send`, { method: 'POST' }).catch(() => {
     /* ignore */
   })
 }
@@ -438,7 +439,7 @@ export function loadOlderPage(): void {
     ? `/api/threads/${encodeURIComponent(threadKey)}/history/archived?${params}`
     : `/api/threads/${encodeURIComponent(threadKey)}/history?${params}`
 
-  fetch(endpoint)
+  apiFetch(endpoint)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (!data) {
@@ -471,7 +472,7 @@ export function loadOlderPage(): void {
         const archiveParams = new URLSearchParams()
         if (data.oldestTimestamp) archiveParams.set('before', String(data.oldestTimestamp))
         archiveParams.set('limit', '1')
-        fetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?${archiveParams}`)
+        apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?${archiveParams}`)
           .then((r) => (r.ok ? r.json() : null))
           .then((archiveData) => {
             setHasMoreHistory(archiveData?.turns?.length > 0 || archiveData?.hasMore)
@@ -514,7 +515,7 @@ function connectSSE(threadKey: string): void {
   const fetchHistory = (attempt = 0) => {
     const headers: Record<string, string> = {}
     if (historyETag) headers['If-None-Match'] = historyETag
-    fetch(`/api/threads/${encodeURIComponent(threadKey)}/history`, { headers })
+    apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/history`, { headers })
       .then((r) => {
         if (r.status === 304) return null // §R.7 Not modified — cache is valid
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
@@ -544,7 +545,7 @@ function connectSSE(threadKey: string): void {
             // If live history has no more pages, probe archives to determine
             // whether hasMoreHistory should remain true
             if (!data.hasMore) {
-              fetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?limit=1`)
+              apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?limit=1`)
                 .then((r) => (r.ok ? r.json() : null))
                 .then((archiveData) => {
                   if (archiveData?.turns?.length > 0) {

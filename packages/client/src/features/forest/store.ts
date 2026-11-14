@@ -2,6 +2,7 @@
 // Central state for the knowledge forest visualisation.
 
 import { createSignal, createMemo } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { ForestIndex, ForestNode, ForestLink, ForestSettings, ForestFilter, Vec3 } from './types.js'
 import { getStrategy } from './projections/registry.js'
 
@@ -146,7 +147,7 @@ export async function loadForestIndex(): Promise<void> {
   setForestLoading(true)
   setForestError(null)
   try {
-    const res = await fetch('/api/forest/index')
+    const res = await apiFetch('/api/forest/index')
 
     // 202 = build in progress — poll until ready
     if (res.status === 202) {
@@ -179,7 +180,7 @@ export async function rebuildForestIndex(): Promise<void> {
   setForestLoading(true)
   setForestError(null)
   try {
-    const res = await fetch('/api/forest/rebuild', { method: 'POST' })
+    const res = await apiFetch('/api/forest/rebuild', { method: 'POST' })
     if (res.status === 202) {
       // Build kicked off — poll via loadForestIndex
       scheduleRetry()

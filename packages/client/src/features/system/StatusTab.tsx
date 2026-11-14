@@ -1,6 +1,7 @@
 // Status Tab — server health at a glance (replaces Overview + Health)
 
 import { createSignal, onMount, onCleanup, Show, For, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { wsStore } from '../../ws/index.js'
 import HealthTimeline from './HealthTimeline.js'
 import { formatBytes, formatUptime, fetchHealth, type HealthData } from './HealthTab.js'
@@ -156,13 +157,13 @@ const StatusTab: Component = () => {
     try {
       const [h, a, ag, cm] = await Promise.all([
         fetchHealth().catch(() => null),
-        fetch('/api/system/architecture')
+        apiFetch('/api/system/architecture')
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
-        fetch('/api/system/agents/active')
+        apiFetch('/api/system/agents/active')
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
-        fetch('/api/system/metrics')
+        apiFetch('/api/system/metrics')
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null)
       ])

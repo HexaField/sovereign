@@ -1,4 +1,5 @@
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { Portal } from 'solid-js/web'
 import { connectionStatus, wsStatus, backendStatus } from './store.js'
 import { threadKey } from '../threads/store.js'
@@ -90,7 +91,7 @@ export function checkMcpStatus(): void {
   const key = threadKey()
   if (!key || mcpChecking()) return
   setMcpChecking(true)
-  fetch(`/api/threads/${encodeURIComponent(key)}/mcp-status`, {
+  apiFetch(`/api/threads/${encodeURIComponent(key)}/mcp-status`, {
     signal: AbortSignal.timeout(5000)
   })
     .then((r) => (r.ok ? r.json() : null))
@@ -120,7 +121,7 @@ export function reconnectMcp(): void {
   const key = threadKey()
   if (!key || mcpReconnecting()) return
   setMcpReconnecting(true)
-  fetch(`/api/threads/${encodeURIComponent(key)}/mcp-reconnect`, {
+  apiFetch(`/api/threads/${encodeURIComponent(key)}/mcp-reconnect`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(15000)
@@ -188,7 +189,7 @@ export function initHealthPolling(): () => void {
       setContextMgmtHealth(CONTEXT_MGMT_HEALTH_UNKNOWN)
       return
     }
-    fetch(`/api/threads/${encodeURIComponent(key)}/context-health`, {
+    apiFetch(`/api/threads/${encodeURIComponent(key)}/context-health`, {
       signal: AbortSignal.timeout(3000)
     })
       .then((r) => (r.ok ? r.json() : null))
@@ -214,7 +215,7 @@ export function initHealthPolling(): () => void {
   function pollMcpStatus() {
     const key = threadKey()
     if (!key) return
-    fetch(`/api/threads/${encodeURIComponent(key)}/mcp-status`, {
+    apiFetch(`/api/threads/${encodeURIComponent(key)}/mcp-status`, {
       signal: AbortSignal.timeout(5000)
     })
       .then((r) => (r.ok ? r.json() : null))

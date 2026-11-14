@@ -3,6 +3,7 @@
 // the file panel, the same way a file chip's "open in workspace" does.
 
 import { createSignal, createEffect, For, Show, on, onCleanup } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { activeWorkspace, openFileTabs } from './store.js'
 
 export const [quickOpenOpen, setQuickOpenOpen] = createSignal(false)
@@ -56,7 +57,7 @@ let lastRoots: FileRoot[] | null = null
 /** Fetched on every open, so an org added since the last one shows up; the last good list covers a failed fetch. */
 export async function loadRoots(): Promise<FileRoot[]> {
   try {
-    const res = await fetch('/api/files/roots')
+    const res = await apiFetch('/api/files/roots')
     if (!res.ok) throw new Error(`roots: ${res.status}`)
     lastRoots = ((await res.json()) as { roots: FileRoot[] }).roots
   } catch (e) {

@@ -2,6 +2,7 @@
 // nowhere else. Polls /api/system/context every 60 s while open.
 
 import { createSignal, onMount, onCleanup, For, Show, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { formatTokens as sharedFormatTokens, formatDuration } from '../../lib/format.js'
 import { switchThread } from '../threads/store.js'
 import { setActiveView } from '../nav/store.js'
@@ -207,7 +208,7 @@ const ContextTab: Component = () => {
 
   async function load() {
     try {
-      const res = await fetch(`/api/system/context?days=${days()}`)
+      const res = await apiFetch(`/api/system/context?days=${days()}`)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       setReport(await res.json())
       setError(null)

@@ -1,4 +1,5 @@
 import { createSignal, createEffect, on, For, Show, onCleanup } from 'solid-js'
+import { apiFetch } from '../../../lib/api.js'
 import type { Component } from 'solid-js'
 import { activeWorkspace } from '../store.js'
 
@@ -41,7 +42,7 @@ const LogsPanel: Component = () => {
   async function fetchLogs(orgId: string) {
     setLoading(true)
     try {
-      const res = await fetch(`/api/orgs/${encodeURIComponent(orgId)}/logs?limit=100`)
+      const res = await apiFetch(`/api/orgs/${encodeURIComponent(orgId)}/logs?limit=100`)
       if (res.ok) {
         const data = await res.json()
         setLogs(Array.isArray(data) ? data : [])

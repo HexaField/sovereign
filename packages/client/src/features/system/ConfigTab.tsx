@@ -1,6 +1,7 @@
 // Config Tab — all configuration: architecture, membranes, modules, personality+hooks, settings
 
 import { createSignal, onMount, For, Show, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import {
   formatBytes as sharedFormatBytes,
   formatRelativeTime as sharedFormatRelativeTime,
@@ -132,25 +133,25 @@ function Section(props: { title: string; children: any; defaultOpen?: boolean })
 // ── Named exports for tests ──────────────────────────────────────────────────
 
 export async function fetchConfig(): Promise<Record<string, unknown>> {
-  const res = await fetch('/api/config')
+  const res = await apiFetch('/api/config')
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.json()
 }
 
 export async function fetchConfigSchema(): Promise<ConfigSchemaField[]> {
-  const res = await fetch('/api/config/schema')
+  const res = await apiFetch('/api/config/schema')
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.json()
 }
 
 export async function fetchConfigHistory(): Promise<ConfigHistoryEntry[]> {
-  const res = await fetch('/api/config/history')
+  const res = await apiFetch('/api/config/history')
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.json()
 }
 
 export async function patchConfig(updates: Record<string, unknown>): Promise<void> {
-  const res = await fetch('/api/config', {
+  const res = await apiFetch('/api/config', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(updates)
@@ -184,16 +185,16 @@ const ConfigTab: Component = () => {
 
   onMount(async () => {
     const results = await Promise.allSettled([
-      fetch('/api/system/architecture').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/system/health').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/system/agents/active').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/membranes').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/threads').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/system/personality').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/system/hooks').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/config').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/config/schema').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/config/history').then((r) => (r.ok ? r.json() : null))
+      apiFetch('/api/system/architecture').then((r) => (r.ok ? r.json() : null)),
+      apiFetch('/api/system/health').then((r) => (r.ok ? r.json() : null)),
+      apiFetch('/api/system/agents/active').then((r) => (r.ok ? r.json() : null)),
+      apiFetch('/api/membranes').then((r) => (r.ok ? r.json() : null)),
+      apiFetch('/api/threads').then((r) => (r.ok ? r.json() : null)),
+      apiFetch('/api/system/personality').then((r) => (r.ok ? r.json() : null)),
+      apiFetch('/api/system/hooks').then((r) => (r.ok ? r.json() : null)),
+      apiFetch('/api/config').then((r) => (r.ok ? r.json() : null)),
+      apiFetch('/api/config/schema').then((r) => (r.ok ? r.json() : null)),
+      apiFetch('/api/config/history').then((r) => (r.ok ? r.json() : null))
     ])
     const [archR, healthR, agentR, memR, thrR, persR, hooksR, cfgR, schR, histR] = results
 
@@ -220,14 +221,14 @@ const ConfigTab: Component = () => {
     setSaving(true)
     setFeedback(null)
     try {
-      const res = await fetch('/api/config', {
+      const res = await apiFetch('/api/config', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(config())
       })
       if (!res.ok) throw new Error(`Save failed: ${res.status}`)
       setFeedback({ type: 'success', message: 'Configuration saved — changes applied immediately' })
-      const hist = await fetch('/api/config/history').then((r) => (r.ok ? r.json() : []))
+      const hist = await apiFetch('/api/config/history').then((r) => (r.ok ? r.json() : []))
       setHistory(hist)
     } catch (e: unknown) {
       setFeedback({ type: 'error', message: e instanceof Error ? e.message : 'Save failed' })

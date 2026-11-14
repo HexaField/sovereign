@@ -1,5 +1,6 @@
 import { Component, createResource, Show, For } from 'solid-js'
 import { processMarkdown } from '../../../lib/markdown.js'
+import { apiFetch } from '../../../lib/api.js'
 import { closePlanningView } from '../store.js'
 
 export interface IssueDetailData {
@@ -45,8 +46,8 @@ async function fetchIssueDetail(params: {
   issueId: string
 }): Promise<{ issue: IssueDetailData; comments: IssueComment[] }> {
   const [issueRes, commentsRes] = await Promise.all([
-    fetch(buildIssueDetailUrl(params.orgId, params.projectId, params.issueId)),
-    fetch(buildCommentsUrl(params.orgId, params.projectId, params.issueId))
+    apiFetch(buildIssueDetailUrl(params.orgId, params.projectId, params.issueId)),
+    apiFetch(buildCommentsUrl(params.orgId, params.projectId, params.issueId))
   ])
 
   if (!issueRes.ok) throw new Error(`Failed to fetch issue: ${issueRes.statusText}`)

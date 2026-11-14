@@ -1,4 +1,5 @@
 import { createEffect, lazy, onCleanup, onMount, Suspense } from 'solid-js'
+import { apiFetch } from './lib/api.js'
 import type { ThreadInfo } from '@sovereign/core'
 import './app.css'
 
@@ -117,7 +118,7 @@ export default function App() {
         applyFrom(local)
         return
       }
-      fetch(`/api/threads/${encodeURIComponent(key)}`)
+      apiFetch(`/api/threads/${encodeURIComponent(key)}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data: { thread?: ThreadInfo } | null) => {
           if (data?.thread && threadKey() === key) applyFrom(data.thread)

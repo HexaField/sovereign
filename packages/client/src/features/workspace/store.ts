@@ -1,6 +1,8 @@
 import { createSignal } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { fetchThreadsForOrg, setActiveOrgIdForThreads, switchWorkspaceThreads } from '../threads/store.js'
 import { syncViewToUrl, activeView } from '../nav/store.js'
+import { tabsShownIn, type IconName, type MobileTab, type SidebarTab } from './tab-registry.js'
 
 export interface WorkspaceContext {
   orgId: string
@@ -9,29 +11,14 @@ export interface WorkspaceContext {
   activeProjectName: string | null
 }
 
-// §3.3 — Sidebar tab types
-export type SidebarTab =
-  | 'git'
-  | 'diff'
-  | 'planning'
-  | 'tasks'
-  | 'notifications'
-  | 'terminal'
-  | 'recordings'
-  | 'meetings'
-  | 'logs'
+// §3.3 — Sidebar tabs: the registry's desktop tabs
+export type { SidebarTab, MobileTab } from './tab-registry.js'
 
-export const SIDEBAR_TABS: { key: SidebarTab; label: string; iconKey: string }[] = [
-  { key: 'git', label: 'Git', iconKey: 'git' },
-  { key: 'diff', label: 'Diff', iconKey: 'diff' },
-  { key: 'planning', label: 'Planning', iconKey: 'planning' },
-  { key: 'tasks', label: 'Tasks', iconKey: 'tasks' },
-  { key: 'notifications', label: 'Notifications', iconKey: 'notifications' },
-  { key: 'terminal', label: 'Terminal', iconKey: 'terminal' },
-  { key: 'recordings', label: 'Recordings', iconKey: 'recordings' },
-  { key: 'meetings', label: 'Meetings', iconKey: 'meetings' },
-  { key: 'logs', label: 'Logs', iconKey: 'logs' }
-]
+export const SIDEBAR_TABS: { key: SidebarTab; label: string; icon: IconName }[] = tabsShownIn('desktop').map((t) => ({
+  key: t.id as SidebarTab,
+  label: t.title,
+  icon: t.icon
+}))
 
 // --- Per-thread persisted workspace state ---
 
@@ -103,30 +90,11 @@ export function setActiveSidebarTab(tab: SidebarTab): void {
   }
 }
 
-// §7.3 — Mobile workspace tab types
-export type MobileTab =
-  | 'files'
-  | 'git'
-  | 'diff'
-  | 'planning'
-  | 'planning-dag'
-  | 'notifications'
-  | 'terminal'
-  | 'recordings'
-  | 'meetings'
-  | 'logs'
-
-export const MOBILE_TAB_ORDER: { key: MobileTab; label: string }[] = [
-  { key: 'files', label: 'Files' },
-  { key: 'git', label: 'Git' },
-  { key: 'diff', label: 'Diff' },
-  { key: 'planning', label: 'Planning' },
-  { key: 'notifications', label: 'Notifications' },
-  { key: 'terminal', label: 'Terminal' },
-  { key: 'recordings', label: 'Recordings' },
-  { key: 'meetings', label: 'Meetings' },
-  { key: 'logs', label: 'Logs' }
-]
+// §7.3 — Mobile workspace tabs: the registry's phone tabs
+export const MOBILE_TAB_ORDER: { key: MobileTab; label: string }[] = tabsShownIn('phone').map((t) => ({
+  key: t.id as MobileTab,
+  label: t.title
+}))
 
 const MOBILE_TAB_KEY = 'sovereign:mobile-tab'
 
@@ -414,7 +382,7 @@ export function syncWorkspaceForThread(orgId: string, orgName?: string): void {
   fetchThreadsForOrg(orgId)
   // Resolve the org name lazily so the dropdown label matches the picker.
   if (!orgName && orgId !== '_global') {
-    void fetch(`/api/orgs/${encodeURIComponent(orgId)}`)
+    void apiFetch(`/api/orgs/${encodeURIComponent(orgId)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((org: { id: string; name: string } | null) => {
         if (!org?.name) return
@@ -490,7 +458,7 @@ export async function autoSelectProject(): Promise<void> {
   // Resolve org name if we only had an ID from URL
   if (ws.orgName === ws.orgId && ws.orgId !== '_global') {
     try {
-      const res = await fetch(`/api/orgs/${encodeURIComponent(ws.orgId)}`)
+      const res = await apiFetch(`/api/orgs/${encodeURIComponent(ws.orgId)}`)
       if (res.ok) {
         const org: { id: string; name: string } = await res.json()
         if (org.name) {

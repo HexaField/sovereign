@@ -1,4 +1,5 @@
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { wsStore } from '../../ws/index.js'
 import { threadKey, setThreadKey } from '../threads/store.js'
 import { closeDashboardModal } from '../nav/store.js'
@@ -104,7 +105,7 @@ export default function ThreadList() {
 
   async function loadThreads() {
     try {
-      const [threadsRes, membranesRes] = await Promise.all([fetch('/api/threads'), fetch('/api/membranes')])
+      const [threadsRes, membranesRes] = await Promise.all([apiFetch('/api/threads'), apiFetch('/api/membranes')])
       if (threadsRes.ok) {
         const data = await threadsRes.json()
         setThreads(Array.isArray(data) ? data : (data.threads ?? []))
@@ -124,7 +125,9 @@ export default function ThreadList() {
     const batch = threadIds.slice(0, 30)
     const results = await Promise.allSettled(
       batch.map(async (id) => {
-        const res = await fetch(`/api/threads/${encodeURIComponent(id)}/preview`, { signal: AbortSignal.timeout(3000) })
+        const res = await apiFetch(`/api/threads/${encodeURIComponent(id)}/preview`, {
+          signal: AbortSignal.timeout(3000)
+        })
         if (!res.ok) return null
         const data = await res.json()
         return { id, preview: data as PreviewData }

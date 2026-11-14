@@ -1,5 +1,6 @@
 // Meetings panel — §8.9.1
 import { createSignal, createEffect, on, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { filteredMeetings, searchQuery, setSearchQuery, fetchMeetings, loading } from './store.js'
 import { MeetingCard } from './MeetingCard.js'
 import { MeetingDetail } from './MeetingDetail.js'
@@ -56,7 +57,7 @@ export function MeetingsPanel(props: MeetingsPanelProps) {
       if (data.audioFile) form.append('audio', data.audioFile)
       if (data.transcriptFile) form.append('transcript', data.transcriptFile)
 
-      await fetch(`/api/orgs/${encodeURIComponent(orgId)}/meetings/import`, {
+      await apiFetch(`/api/orgs/${encodeURIComponent(orgId)}/meetings/import`, {
         method: 'POST',
         body: form
       })

@@ -1,5 +1,6 @@
 import { createSignal, createEffect, on, onCleanup, Show, For, type Component } from 'solid-js'
 import { activeWorkspace } from '../store.js'
+import { apiFetch } from '../../../lib/api.js'
 import { formatDuration as sharedFormatDuration, formatBytes as sharedFormatBytes } from '../../../lib/format.js'
 
 // ── Types ────────────────────────────────────────────────────────────
@@ -67,7 +68,7 @@ function apiBase(orgId: string): string {
 }
 
 async function fetchRecordings(orgId: string): Promise<RecordingMeta[]> {
-  const res = await fetch(apiBase(orgId))
+  const res = await apiFetch(apiBase(orgId))
   if (!res.ok) throw new Error(`Failed to fetch recordings: ${res.status}`)
   const data = await res.json()
   return Array.isArray(data) ? data : (data.recordings ?? [])
@@ -76,29 +77,29 @@ async function fetchRecordings(orgId: string): Promise<RecordingMeta[]> {
 async function uploadRecording(orgId: string, file: File): Promise<RecordingMeta> {
   const form = new FormData()
   form.append('audio', file)
-  const res = await fetch(apiBase(orgId), { method: 'POST', body: form })
+  const res = await apiFetch(apiBase(orgId), { method: 'POST', body: form })
   if (!res.ok) throw new Error(`Upload failed: ${res.status}`)
   return res.json()
 }
 
 async function deleteRecording(orgId: string, id: string): Promise<void> {
-  const res = await fetch(`${apiBase(orgId)}/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const res = await apiFetch(`${apiBase(orgId)}/${encodeURIComponent(id)}`, { method: 'DELETE' })
   if (!res.ok) throw new Error(`Delete failed: ${res.status}`)
 }
 
 async function startTranscription(orgId: string, id: string): Promise<void> {
-  const res = await fetch(`${apiBase(orgId)}/${encodeURIComponent(id)}/transcribe`, { method: 'POST' })
+  const res = await apiFetch(`${apiBase(orgId)}/${encodeURIComponent(id)}/transcribe`, { method: 'POST' })
   if (!res.ok) throw new Error(`Transcription request failed: ${res.status}`)
 }
 
 async function fetchTranscript(orgId: string, id: string): Promise<string> {
-  const res = await fetch(`${apiBase(orgId)}/${encodeURIComponent(id)}/transcript`)
+  const res = await apiFetch(`${apiBase(orgId)}/${encodeURIComponent(id)}/transcript`)
   if (!res.ok) throw new Error(`Transcript fetch failed: ${res.status}`)
   return res.text()
 }
 
 async function searchRecordings(orgId: string, query: string): Promise<RecordingMeta[]> {
-  const res = await fetch(`${apiBase(orgId)}/search?q=${encodeURIComponent(query)}`)
+  const res = await apiFetch(`${apiBase(orgId)}/search?q=${encodeURIComponent(query)}`)
   if (!res.ok) throw new Error(`Search failed: ${res.status}`)
   const data = await res.json()
   return Array.isArray(data) ? data : (data.recordings ?? [])

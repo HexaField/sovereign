@@ -35,6 +35,7 @@ import {
 } from './rethink-model.js'
 import type { ThreadChoice } from './NodeCard.js'
 import { createForgeApi } from './api.js'
+import { apiFetch } from '../../lib/api.js'
 import {
   addView,
   moveView,
@@ -151,7 +152,7 @@ const ForgeView: Component = () => {
 
   onMount(async () => {
     try {
-      const res = await fetch('/api/membranes')
+      const res = await apiFetch('/api/membranes')
       if (res.ok) setMembranes(((await res.json()) as { membranes?: MembraneMeta[] }).membranes ?? [])
     } catch {
       /* offline: the switcher stays empty */
@@ -159,7 +160,7 @@ const ForgeView: Component = () => {
       setMembranesLoaded(true)
     }
     try {
-      const res = await fetch('/api/threads')
+      const res = await apiFetch('/api/threads')
       if (res.ok) {
         const data = await res.json()
         setAllThreads(Array.isArray(data) ? data : (data.threads ?? []))

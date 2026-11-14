@@ -1,5 +1,6 @@
 // Cron Manager Modal — full CRUD management of Sovereign cron jobs
 import { createSignal, Show, For, onMount, onCleanup } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { Portal } from 'solid-js/web'
 import type { CronJob, CronIssue } from './types.js'
 import { ISSUE_LABELS, ISSUE_COLORS } from './types.js'
@@ -49,7 +50,7 @@ export function CronManagerModal(props: { threadKey: string; onClose: () => void
     try {
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 8000)
-      const res = await fetch('/api/crons', { signal: controller.signal })
+      const res = await apiFetch('/api/crons', { signal: controller.signal })
       clearTimeout(timeout)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
@@ -93,7 +94,7 @@ export function CronManagerModal(props: { threadKey: string; onClose: () => void
   const handleToggle = async (id: string) => {
     setActionLoading(id)
     try {
-      await fetch(`/api/crons/${encodeURIComponent(id)}/toggle`, { method: 'POST' })
+      await apiFetch(`/api/crons/${encodeURIComponent(id)}/toggle`, { method: 'POST' })
       await fetchCrons()
     } catch {
       /* ignore */
@@ -104,7 +105,7 @@ export function CronManagerModal(props: { threadKey: string; onClose: () => void
   const handleDelete = async (id: string) => {
     setActionLoading(id)
     try {
-      await fetch(`/api/crons/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      await apiFetch(`/api/crons/${encodeURIComponent(id)}`, { method: 'DELETE' })
       setConfirmDelete(null)
       await fetchCrons()
     } catch {
@@ -116,7 +117,7 @@ export function CronManagerModal(props: { threadKey: string; onClose: () => void
   const handleFixToThread = async (id: string, targetThread?: string) => {
     setActionLoading(id)
     try {
-      await fetch(`/api/crons/${encodeURIComponent(id)}/fix-thread`, {
+      await apiFetch(`/api/crons/${encodeURIComponent(id)}/fix-thread`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ threadKey: targetThread || props.threadKey })
@@ -132,7 +133,7 @@ export function CronManagerModal(props: { threadKey: string; onClose: () => void
     setCleanupLoading(true)
     setCleanupResult(null)
     try {
-      const res = await fetch('/api/crons/cleanup', { method: 'DELETE' })
+      const res = await apiFetch('/api/crons/cleanup', { method: 'DELETE' })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       setCleanupResult(`Removed ${data.removed} cron${data.removed !== 1 ? 's' : ''}`)
