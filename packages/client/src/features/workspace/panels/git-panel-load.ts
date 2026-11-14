@@ -1,49 +1,84 @@
-// What the Git panel asks the server for, kept apart from the component so it can be tested.
+// What the Git tab still asks the old routes for: the org's project list (to map a checkout to a project), repo
+// detection, and the actions and lists the `scm` routes do not serve yet (stage, unstage, commit, push, pull,
+// checkout, branches, log). They take `orgId` + `projectId`, so only a checkout that is an org project's main
+// checkout gets them; a worktree's detail is read-only until the scm routes grow actions.
 
-export interface GitStatusData {
-  branch: string
-  ahead: number
-  behind: number
-  staged: { path: string; status: string }[]
-  unstaged: { path: string; status: string }[]
-  untracked: string[]
-  /** Files with merge conflicts (`git status` `u` entries). */
-  conflicted?: string[]
+import { apiFetch } from '../../../lib/api.js'
+import type { ScmCheckout } from '../../scm/types.js'
+
+export interface Project {
+  id: string
+  name: string
+  repoPath: string
+  defaultBranch?: string
 }
 
-/** The status route answers 404 for a project whose repo is gone from disk: the panel stops polling it. */
-export const GONE_STATUS = 404
-
-export type DiffKind = 'staged' | 'unstaged' | 'untracked'
-
-/** The diff of one file: the index against HEAD when staged, the whole file when untracked. */
-export function gitDiffUrl(orgId: string, projectId: string, path: string, kind: DiffKind): string {
-  const q = new URLSearchParams({ orgId, projectId, path })
-  if (kind === 'staged') q.set('staged', '1')
-  if (kind === 'untracked') q.set('untracked', '1')
-  return `/api/git/diff?${q}`
+export interface CommitInfo {
+  hash: string
+  shortHash: string
+  message: string
+  author: string
+  date: string
+  refs?: string
 }
 
-/** The projects whose status the overview polls: every one not known to be gone. */
-export function pollTargets<P extends { id: string }>(projects: P[], gone: ReadonlySet<string>): P[] {
-  return projects.filter((p) => !gone.has(p.id))
+export type GitAction = 'stage' | 'unstage' | 'commit' | 'push' | 'pull' | 'checkout'
+
+const trimSlash = (p: string) => p.replace(/\/+$/, '')
+
+/** The org project whose repo is this checkout (a main checkout only: worktrees have no project). */
+export function projectForCheckout(projects: Project[], c: Pick<ScmCheckout, 'path' | 'isWorktree'>): Project | null {
+  if (c.isWorktree) return null
+  const path = trimSlash(c.path)
+  return projects.find((p) => trimSlash(p.repoPath) === path) ?? null
 }
 
-const toFile = (f: unknown) =>
-  typeof f === 'string'
-    ? { path: f, status: 'modified' }
-    : { path: (f as Record<string, string>).path, status: (f as Record<string, string>).status ?? 'modified' }
+/** The checkout of an org project (the workspace store names the active project by id). */
+export function checkoutForProject(checkouts: ScmCheckout[], project: Project | undefined): ScmCheckout | null {
+  if (!project) return null
+  const path = trimSlash(project.repoPath)
+  return checkouts.find((c) => !c.isWorktree && trimSlash(c.path) === path) ?? null
+}
 
-const toPath = (f: unknown) => (typeof f === 'string' ? f : (f as Record<string, string>).path)
+export async function fetchProjects(orgId: string): Promise<Project[]> {
+  const res = await apiFetch(`api/orgs/${encodeURIComponent(orgId)}/projects`)
+  if (!res.ok) throw new Error('Failed to load projects')
+  return (await res.json()) as Project[]
+}
 
-export function parseStatus(data: Record<string, unknown>): GitStatusData {
-  return {
-    branch: (data.branch as string) ?? 'unknown',
-    ahead: (data.ahead as number) ?? 0,
-    behind: (data.behind as number) ?? 0,
-    staged: ((data.staged as unknown[]) ?? []).map(toFile),
-    unstaged: (((data.modified ?? data.unstaged) as unknown[]) ?? []).map(toFile),
-    untracked: ((data.untracked as unknown[]) ?? []).map(toPath),
-    conflicted: ((data.conflicted as unknown[]) ?? []).map(toPath)
+export async function detectProjects(orgId: string): Promise<void> {
+  const res = await apiFetch(`api/orgs/${encodeURIComponent(orgId)}/detect-projects`, { method: 'POST' })
+  if (!res.ok) throw new Error('Detection failed')
+}
+
+export function gitQuery(orgId: string, projectId: string, extra: Record<string, string> = {}): string {
+  return new URLSearchParams({ orgId, projectId, ...extra }).toString()
+}
+
+export async function postGit(
+  action: GitAction,
+  orgId: string,
+  projectId: string,
+  body: Record<string, unknown> = {}
+): Promise<unknown> {
+  const res = await apiFetch(`api/git/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ orgId, projectId, ...body })
+  })
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({ error: 'Request failed' }))) as { error?: string }
+    throw new Error(err.error || 'Request failed')
   }
+  return res.json()
+}
+
+export async function fetchBranches(orgId: string, projectId: string): Promise<string[]> {
+  const res = await apiFetch(`api/git/branches?${gitQuery(orgId, projectId)}`)
+  return res.ok ? ((await res.json()) as string[]) : []
+}
+
+export async function fetchCommits(orgId: string, projectId: string, limit = 20): Promise<CommitInfo[]> {
+  const res = await apiFetch(`api/git/log?${gitQuery(orgId, projectId, { limit: String(limit) })}`)
+  return res.ok ? ((await res.json()) as CommitInfo[]) : []
 }

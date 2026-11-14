@@ -103,20 +103,6 @@ describe('loadGitContext (one copy per thread for the header and both diff panel
   })
 })
 
-describe('repoLabels', () => {
-  it('names a repo by its name, adding the parent directory when two share a name', async () => {
-    const { repoLabels } = await import('./store.js')
-    const labels = repoLabels([
-      { repoRoot: '/w/acme/.specs', repoName: '.specs' },
-      { repoRoot: '/w/labs/.specs', repoName: '.specs' },
-      { repoRoot: '/w/labs/widget', repoName: 'widget' }
-    ])
-    expect(labels.get('/w/acme/.specs')).toBe('acme/.specs')
-    expect(labels.get('/w/labs/.specs')).toBe('labs/.specs')
-    expect(labels.get('/w/labs/widget')).toBe('widget')
-  })
-})
-
 describe('contextsFor', () => {
   it('shows a copy only for the thread it was fetched for', async () => {
     const { contextsFor } = await import('./store.js')
@@ -125,41 +111,5 @@ describe('contextsFor', () => {
     expect(contextsFor({ tid: 'a', ctxs }, 'b')).toBe(null)
     expect(contextsFor(undefined, 'a')).toBe(null)
     expect(contextsFor({ tid: '', ctxs: null }, '')).toBe(null)
-  })
-})
-
-describe('loadFileDiff', () => {
-  beforeEach(async () => {
-    vi.restoreAllMocks()
-    const { clearGitCaches } = await import('./store.js')
-    clearGitCaches()
-  })
-
-  it('fetches a commit diff once for the sidebar and the content panel', async () => {
-    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(ok({ diff: 'D' })))
-    vi.stubGlobal('fetch', fetchMock)
-    const { loadFileDiff } = await import('./store.js')
-    const [a, b] = await Promise.all([
-      loadFileDiff('t1', '/r', undefined, 'abc'),
-      loadFileDiff('t1', '/r', undefined, 'abc')
-    ])
-    expect(a).toBe('D')
-    expect(b).toBe('D')
-    expect(await loadFileDiff('t1', '/r', undefined, 'abc')).toBe('D')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    const url = String(fetchMock.mock.calls[0][0])
-    expect(url).toContain('api/threads/t1/diff?')
-    expect(url).toContain('repo=%2Fr')
-    expect(url).toContain('commit=abc')
-  })
-
-  it('shares a working-tree diff only while it is in flight (it changes as the agent works)', async () => {
-    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(ok({ diff: 'W' })))
-    vi.stubGlobal('fetch', fetchMock)
-    const { loadFileDiff } = await import('./store.js')
-    await Promise.all([loadFileDiff('t1', '/r', 'a.ts'), loadFileDiff('t1', '/r', 'a.ts')])
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    await loadFileDiff('t1', '/r', 'a.ts')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

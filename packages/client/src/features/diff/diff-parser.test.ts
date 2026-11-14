@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { parseDiff, countAdditions, countDeletions } from './diff-parser.js'
-import { pairLinesForSplit } from './DiffContentPanel.js'
+import { pairLinesForSplit } from './split-pairs.js'
 
 describe('parseDiff', () => {
   it('keeps removed "-- " and added "++ " lines inside a hunk as content, not headers', () => {
