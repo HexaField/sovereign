@@ -1,4 +1,5 @@
 import { createSignal, createEffect, Show, For, onCleanup } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { AgentStatus } from '@sovereign/core'
 import { AttachIcon, CloseIcon, LoaderIcon } from '../../ui/icons.js'
 import { inputValue, setInputValue, sendMessage, compacting, retryCountdownSeconds } from './store.js'
@@ -300,7 +301,7 @@ export function InputArea(props: InputAreaProps) {
       for (const f of fileArray) formData.append('files', f)
       let serverFiles: UploadedFile[] | null = null
       try {
-        const res = await fetch('/api/uploads', { method: 'POST', body: formData })
+        const res = await apiFetch('/api/uploads', { method: 'POST', body: formData })
         if (res.ok) {
           const data = (await res.json()) as { files: UploadedFile[] }
           serverFiles = data.files
@@ -392,7 +393,7 @@ export function InputArea(props: InputAreaProps) {
     }
 
     try {
-      const res = await fetch('/api/ad4m/command', {
+      const res = await apiFetch('/api/ad4m/command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, url, threadKey: threadKey() })

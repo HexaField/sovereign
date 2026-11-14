@@ -1,4 +1,5 @@
 import { Show, For, createSignal, createEffect, on } from 'solid-js'
+import { apiFetch } from '../../../lib/api.js'
 import type { Component } from 'solid-js'
 import { activeWorkspace, openPlanningDAG, openIssueDetail } from '../store.js'
 import { draftsStore } from '../../drafts/index.js'
@@ -118,11 +119,11 @@ const PlanningPanel: Component = () => {
     setError(null)
     try {
       const [compRes, issuesRes, blockedRes, readyRes, projectsRes] = await Promise.all([
-        fetch(buildPlanningUrl(orgId)),
-        fetch(buildIssuesUrl(orgId)),
-        fetch(buildBlockedUrl(orgId)),
-        fetch(buildReadyUrl(orgId)),
-        fetch(`/api/orgs/${encodeURIComponent(orgId)}/projects`)
+        apiFetch(buildPlanningUrl(orgId)),
+        apiFetch(buildIssuesUrl(orgId)),
+        apiFetch(buildBlockedUrl(orgId)),
+        apiFetch(buildReadyUrl(orgId)),
+        apiFetch(`/api/orgs/${encodeURIComponent(orgId)}/projects`)
       ])
 
       if (compRes.ok) {
@@ -195,7 +196,7 @@ const PlanningPanel: Component = () => {
     setSyncing(true)
     setSyncResult(null)
     try {
-      const res = await fetch(`/api/orgs/${encodeURIComponent(orgId)}/planning/sync`, { method: 'POST' })
+      const res = await apiFetch(`/api/orgs/${encodeURIComponent(orgId)}/planning/sync`, { method: 'POST' })
       if (res.ok) {
         const data = await res.json()
         await fetchAll(orgId)

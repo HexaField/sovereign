@@ -4,6 +4,7 @@
 // (tar.gz) to this device.
 
 import { createSignal, createMemo, onCleanup, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 
 interface FsEntry {
   name: string
@@ -53,7 +54,7 @@ export function FileBrowser(props: { device: string }) {
 
   const pollSizes = async (dir: string, gen: number) => {
     try {
-      const res = await fetch(`${base()}/sizes?path=${encodeURIComponent(dir)}`)
+      const res = await apiFetch(`${base()}/sizes?path=${encodeURIComponent(dir)}`)
       if (gen !== generation || !res.ok) return
       const s = (await res.json()) as DirSizes
       setSizes(s)
@@ -70,7 +71,7 @@ export function FileBrowser(props: { device: string }) {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch(`${base()}?path=${encodeURIComponent(dir)}`)
+      const res = await apiFetch(`${base()}?path=${encodeURIComponent(dir)}`)
       const body = await res.json()
       if (gen !== generation) return
       if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`)

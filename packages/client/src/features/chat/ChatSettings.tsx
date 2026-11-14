@@ -1,5 +1,6 @@
 // Chat Settings — floating popover for thread info (model, context, cron jobs)
 import { createSignal, createEffect, onMount, onCleanup, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { Portal } from 'solid-js/web'
 import { threadKey } from '../threads/store.js'
 import { agentStatus, abortChat } from './store.js'
@@ -140,9 +141,9 @@ export function ChatSettingsButton() {
       // Models + efforts depend on the thread's backendKind (from session-info),
       // so we fetch those after we know the backend.
       const [infoRes, threadRes, harnessesRes] = await Promise.all([
-        fetch(`/api/threads/${encodeURIComponent(key)}/session-info`),
-        fetch(`/api/threads/${encodeURIComponent(key)}`),
-        fetch('/api/harnesses')
+        apiFetch(`/api/threads/${encodeURIComponent(key)}/session-info`),
+        apiFetch(`/api/threads/${encodeURIComponent(key)}`),
+        apiFetch('/api/harnesses')
       ])
       let resolvedBackend: string | null = null
       if (infoRes.ok) {
@@ -173,8 +174,8 @@ export function ChatSettingsButton() {
       const harnessParam = currentHarness() ? `?harness=${encodeURIComponent(currentHarness()!)}` : ''
       const backendParam = resolvedBackend ? `?backend=${encodeURIComponent(resolvedBackend)}` : ''
       const [modelsRes, effortsRes] = await Promise.all([
-        fetch(`/api/models${harnessParam || backendParam}`),
-        fetch(`/api/efforts${backendParam}`)
+        apiFetch(`/api/models${harnessParam || backendParam}`),
+        apiFetch(`/api/efforts${backendParam}`)
       ])
       if (modelsRes.ok) {
         const data = await modelsRes.json()
@@ -191,7 +192,7 @@ export function ChatSettingsButton() {
       // The subagent model row only applies to claude-adapter profiles.
       if (effectiveSubagentAdapter() === 'claude') {
         try {
-          const subModelsRes = await fetch(`/api/models?harness=${encodeURIComponent(effectiveSubagentHarness())}`)
+          const subModelsRes = await apiFetch(`/api/models?harness=${encodeURIComponent(effectiveSubagentHarness())}`)
           if (subModelsRes.ok) {
             const subData = await subModelsRes.json()
             setSubagentModels(subData.models ?? [])
@@ -213,7 +214,7 @@ export function ChatSettingsButton() {
     try {
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 5000)
-      const cronsRes = await fetch(`/api/threads/${encodeURIComponent(key2)}/crons`, { signal: controller.signal })
+      const cronsRes = await apiFetch(`/api/threads/${encodeURIComponent(key2)}/crons`, { signal: controller.signal })
       clearTimeout(timeout)
       if (cronsRes.ok) {
         const data = await cronsRes.json()
@@ -226,8 +227,8 @@ export function ChatSettingsButton() {
     // AD4M neighbourhood watches — best-effort, won't block if AD4M is down
     try {
       const [watchRes, perspRes] = await Promise.all([
-        fetch('/api/ad4m/watch/perspectives'),
-        fetch('/api/ad4m/perspectives')
+        apiFetch('/api/ad4m/watch/perspectives'),
+        apiFetch('/api/ad4m/perspectives')
       ])
       const currentKey = threadKey()
       if (watchRes.ok) {
@@ -290,7 +291,7 @@ export function ChatSettingsButton() {
     if (!key || !model) return
     setModelSaving(true)
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}/model`, {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}/model`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model })
@@ -313,7 +314,7 @@ export function ChatSettingsButton() {
     if (!key || !harness) return
     setHarnessSaving(true)
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ harness })
@@ -325,8 +326,8 @@ export function ChatSettingsButton() {
         const adapter = harnesses().find((h) => h.name === harness)?.adapter
         const kind = adapter === 'local-llm' ? 'local-llm' : 'claude-code'
         const [modelsRes, effortsRes] = await Promise.all([
-          fetch(`/api/models?harness=${encodeURIComponent(harness)}`),
-          fetch(`/api/efforts?backend=${encodeURIComponent(kind)}`)
+          apiFetch(`/api/models?harness=${encodeURIComponent(harness)}`),
+          apiFetch(`/api/efforts?backend=${encodeURIComponent(kind)}`)
         ])
         if (modelsRes.ok) {
           const data = await modelsRes.json()
@@ -354,7 +355,7 @@ export function ChatSettingsButton() {
     if (!key) return
     setSubagentSaving(true)
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ subagentHarness: harness || '' })
@@ -365,7 +366,7 @@ export function ChatSettingsButton() {
         // Refresh the model list only when the effective profile is claude-adapter.
         if (effectiveSubagentAdapter() === 'claude') {
           try {
-            const modelsRes = await fetch(`/api/models?harness=${encodeURIComponent(effectiveSubagentHarness())}`)
+            const modelsRes = await apiFetch(`/api/models?harness=${encodeURIComponent(effectiveSubagentHarness())}`)
             if (modelsRes.ok) {
               const data = await modelsRes.json()
               setSubagentModels(data.models ?? [])
@@ -393,7 +394,7 @@ export function ChatSettingsButton() {
     setSubagentSaving(true)
     const value = model || null
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ subagentModel: value })
@@ -417,7 +418,7 @@ export function ChatSettingsButton() {
     setContextWindowSaving(true)
     const contextWindow = value === '1000000' ? 1000000 : null
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}/context-window`, {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}/context-window`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ contextWindow })
@@ -440,7 +441,7 @@ export function ChatSettingsButton() {
     if (!key || !effort) return
     setEffortSaving(true)
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}/effort`, {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}/effort`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ effort })
@@ -466,7 +467,7 @@ export function ChatSettingsButton() {
 
   const handleUnwatch = async (uuid: string) => {
     try {
-      await fetch(`/api/ad4m/watch/perspectives/${encodeURIComponent(uuid)}`, { method: 'DELETE' })
+      await apiFetch(`/api/ad4m/watch/perspectives/${encodeURIComponent(uuid)}`, { method: 'DELETE' })
       setWatchedNeighbourhoods((prev) => prev.filter((e) => e.uuid !== uuid))
     } catch {
       /* ignore */
@@ -480,7 +481,7 @@ export function ChatSettingsButton() {
     const label = persp?.name || `AD4M: ${uuid.slice(0, 8)}`
     setWatchSaving(true)
     try {
-      const res = await fetch('/api/ad4m/watch/perspectives', {
+      const res = await apiFetch('/api/ad4m/watch/perspectives', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uuid, threadKey: key, label })

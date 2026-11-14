@@ -1,5 +1,6 @@
 // Cron Results Banner — shows recent cron run outcomes for the current thread
 import { createSignal, createEffect, onMount, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { WsStore } from '../../ws/ws-store.js'
 import { threadKey } from '../threads/store.js'
 import {
@@ -64,7 +65,7 @@ async function fetchRunsForThread(tk: string): Promise<void> {
   try {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5000)
-    const res = await fetch(`/api/crons/runs?threadKey=${encodeURIComponent(tk)}&limit=10`, {
+    const res = await apiFetch(`/api/crons/runs?threadKey=${encodeURIComponent(tk)}&limit=10`, {
       signal: controller.signal
     })
     clearTimeout(timeout)
@@ -96,7 +97,7 @@ async function fetchChannelStatus(): Promise<void> {
   try {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5000)
-    const res = await fetch('/api/crons/channel-status', { signal: controller.signal })
+    const res = await apiFetch('/api/crons/channel-status', { signal: controller.signal })
     clearTimeout(timeout)
     if (!res.ok) return
     const data = await res.json()

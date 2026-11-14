@@ -3,6 +3,7 @@
 // Tailscale card (device-selection.ts).
 
 import { createSignal, createEffect, onCleanup, Show, For, on } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { selectedDeviceIp } from './device-selection.js'
 import { formatBytes as sharedFormatBytes } from '../../lib/format.js'
 
@@ -56,7 +57,7 @@ export default function DeviceCard() {
 
   async function load() {
     try {
-      const res = await fetch('/api/system/devices/metrics')
+      const res = await apiFetch('/api/system/devices/metrics')
       if (res.ok) setDevices(((await res.json()) as { devices?: DeviceMetrics[] }).devices ?? [])
     } catch {
       /* keep the last value */

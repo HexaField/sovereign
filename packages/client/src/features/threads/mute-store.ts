@@ -4,6 +4,7 @@
 // success so we never drift from the server.
 
 import { createSignal } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 
 const [mutedThreadIds, setMutedThreadIds] = createSignal<string[]>([])
 
@@ -13,7 +14,7 @@ export function isThreadMuted(id: string): boolean {
 
 export async function loadMutes(): Promise<void> {
   try {
-    const res = await fetch('/api/thread-presence/mutes')
+    const res = await apiFetch('/api/thread-presence/mutes')
     if (!res.ok) return
     const data = (await res.json()) as { mutedThreadIds?: string[] }
     if (Array.isArray(data.mutedThreadIds)) {
@@ -26,7 +27,7 @@ export async function loadMutes(): Promise<void> {
 
 export async function setThreadMute(threadId: string, muted: boolean): Promise<void> {
   try {
-    const res = await fetch(`/api/thread-presence/mute/${encodeURIComponent(threadId)}`, {
+    const res = await apiFetch(`/api/thread-presence/mute/${encodeURIComponent(threadId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ muted })

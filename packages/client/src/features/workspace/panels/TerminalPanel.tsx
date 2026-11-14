@@ -1,4 +1,5 @@
 import { type Component, createSignal, onMount, onCleanup, For, Show, createEffect } from 'solid-js'
+import { apiFetch } from '../../../lib/api.js'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -34,7 +35,7 @@ const TerminalPanel: Component = () => {
       : (workspace?.orgId ?? undefined)
 
     try {
-      const res = await fetch('/api/terminal/sessions', {
+      const res = await apiFetch('/api/terminal/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cwd, cols: 80, rows: 24 })
@@ -121,7 +122,7 @@ const TerminalPanel: Component = () => {
     if (!tab) return
 
     // Close session on server
-    fetch(`/api/terminal/sessions/${id}`, { method: 'DELETE' }).catch(() => {})
+    apiFetch(`/api/terminal/sessions/${id}`, { method: 'DELETE' }).catch(() => {})
 
     tab.terminal.dispose()
     setTabs((prev) => prev.filter((t) => t.id !== id))

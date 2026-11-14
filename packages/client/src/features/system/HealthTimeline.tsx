@@ -2,6 +2,7 @@
 // Ported from voice-ui HealthTimeline.tsx, adapted for Sovereign architecture
 
 import { type Component, createSignal, onMount, onCleanup, For, Show } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { formatDuration as sharedFormatDuration } from '../../lib/format.js'
 
 export interface HealthEvent {
@@ -71,7 +72,7 @@ const METRIC_COLORS = {
 
 async function fetchHealthHistory(windowMs: number): Promise<HealthSnapshot[]> {
   try {
-    const res = await fetch(`/api/system/health/history?window=${windowMs}`)
+    const res = await apiFetch(`/api/system/health/history?window=${windowMs}`)
     if (!res.ok) return []
     const data = await res.json()
     return data.snapshots || []
@@ -82,7 +83,7 @@ async function fetchHealthHistory(windowMs: number): Promise<HealthSnapshot[]> {
 
 async function fetchHealthTimeline(): Promise<HealthTimelineData | null> {
   try {
-    const res = await fetch('/api/system/health')
+    const res = await apiFetch('/api/system/health')
     if (!res.ok) return null
     const health = await res.json()
     // Transform the health endpoint data into timeline format

@@ -3,6 +3,7 @@
 // Used by the "Play aloud" context menu item on assistant messages.
 
 import { playBase64Audio } from './tts-player.js'
+import { apiFetch } from '../../lib/api.js'
 
 export interface SpeakResult {
   spokenText: string
@@ -12,7 +13,7 @@ export interface SpeakResult {
 /** Summarise and speak the given text via the server TTS pipeline.
  *  Throws on network/server errors. */
 export async function speakText(text: string): Promise<SpeakResult> {
-  const res = await fetch('/api/voice/speak', {
+  const res = await apiFetch('/api/voice/speak', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text })

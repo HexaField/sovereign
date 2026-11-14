@@ -2,6 +2,7 @@
 // Connection, Resources, Jobs, Cache, Errors cards. Data from WS system channel with REST fallback.
 
 import { createSignal, onMount, onCleanup, Show, For, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { wsStore } from '../../ws/index.js'
 import HealthTimeline from './HealthTimeline.js'
 
@@ -38,7 +39,7 @@ export function formatPercent(ratio: number | null | undefined): string {
 }
 
 export async function fetchHealth(): Promise<HealthData> {
-  const res = await fetch('/api/system/health')
+  const res = await apiFetch('/api/system/health')
   if (!res.ok) throw new Error(`Failed to fetch health: ${res.status}`)
   return res.json()
 }

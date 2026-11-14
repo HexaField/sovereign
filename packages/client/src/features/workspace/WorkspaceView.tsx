@@ -12,17 +12,7 @@ import {
   createMemo
 } from 'solid-js'
 import type { Component } from 'solid-js'
-import {
-  GitIcon,
-  DiffIcon,
-  PlanningIcon,
-  TasksIcon,
-  NotificationsIcon,
-  TerminalIcon,
-  RecordingIcon,
-  MeetingsIcon,
-  LogsIcon
-} from '../../ui/icons.js'
+import { TabIcon, TabPanel } from './TabPanel.js'
 import {
   activeSidebarTab,
   setActiveSidebarTab,
@@ -114,19 +104,8 @@ function isViewingSubagent(): boolean {
   return subagentNavStack().length > 0
 }
 
-// Lazy-loaded sidebar panels
-const GitPanel = lazy(() => import('./panels/GitPanel.js'))
-const PlanningPanel = lazy(() => import('./panels/PlanningPanel.js'))
-const NotificationsPanel = lazy(() => import('./panels/NotificationsPanel.js'))
-const TerminalPanel = lazy(() => import('./panels/TerminalPanel.js'))
-const RecordingsPanel = lazy(() => import('./panels/RecordingsPanel.js'))
-const MeetingsPanel = lazy(() =>
-  import('../../features/meetings/MeetingsPanel.js').then((m) => ({ default: m.MeetingsPanel }))
-)
-const TasksPanel = lazy(() => import('./panels/TasksPanel.js'))
-const LogsPanel = lazy(() => import('./panels/LogsPanel.js'))
+// Lazy-loaded main content panels (the sidebar and phone tab panels come from the tab registry)
 const FilePanel = lazy(() => import('./panels/FilePanel.js'))
-const DiffSidebar = lazy(() => import('../../features/diff/DiffSidebar.js').then((m) => ({ default: m.DiffSidebar })))
 const DiffContentPanel = lazy(() =>
   import('../../features/diff/DiffContentPanel.js').then((m) => ({ default: m.DiffContentPanel }))
 )
@@ -134,40 +113,24 @@ const PlanningDAGView = lazy(() => import('./panels/PlanningDAGView.js'))
 const IssueDetailView = lazy(() => import('./panels/IssueDetailView.js'))
 const DraftEditPanel = lazy(() => import('../../features/drafts/DraftEditPanel.js'))
 
-// Icon component lookup
-const SIDEBAR_ICON_MAP: Record<string, Component<{ class?: string }>> = {
-  git: GitIcon,
-  diff: DiffIcon,
-  planning: PlanningIcon,
-  tasks: TasksIcon,
-  notifications: NotificationsIcon,
-  terminal: TerminalIcon,
-  recordings: RecordingIcon,
-  meetings: MeetingsIcon,
-  logs: LogsIcon
-}
-
 // §3.3 — Sidebar Tab Bar
 const SidebarTabBar: Component = () => {
   return (
     <div class="flex flex-wrap gap-1 border-b px-2 py-1.5" style={{ 'border-color': 'var(--c-border)' }}>
-      {SIDEBAR_TABS.map((tab) => {
-        const Icon = SIDEBAR_ICON_MAP[tab.iconKey]
-        return (
-          <button
-            class="flex items-center gap-1 rounded px-2 py-1.5 text-xs transition-colors"
-            style={{
-              background: activeSidebarTab() === tab.key ? 'var(--c-accent)' : 'transparent',
-              color: activeSidebarTab() === tab.key ? 'var(--c-text)' : 'var(--c-text-muted)'
-            }}
-            onClick={() => setActiveSidebarTab(tab.key)}
-            title={tab.label}
-          >
-            {Icon && <Icon class="h-3.5 w-3.5" />}
-            <span>{tab.label}</span>
-          </button>
-        )
-      })}
+      {SIDEBAR_TABS.map((tab) => (
+        <button
+          class="flex items-center gap-1 rounded px-2 py-1.5 text-xs transition-colors"
+          style={{
+            background: activeSidebarTab() === tab.key ? 'var(--c-accent)' : 'transparent',
+            color: activeSidebarTab() === tab.key ? 'var(--c-text)' : 'var(--c-text-muted)'
+          }}
+          onClick={() => setActiveSidebarTab(tab.key)}
+          title={tab.label}
+        >
+          <TabIcon icon={tab.icon} class="h-3.5 w-3.5" />
+          <span>{tab.label}</span>
+        </button>
+      ))}
     </div>
   )
 }
@@ -183,35 +146,7 @@ const SidebarContent: Component = () => {
           </p>
         }
       >
-        <Switch>
-          <Match when={activeSidebarTab() === 'git'}>
-            <GitPanel />
-          </Match>
-          <Match when={activeSidebarTab() === 'diff'}>
-            <DiffSidebar />
-          </Match>
-          <Match when={activeSidebarTab() === 'planning'}>
-            <PlanningPanel />
-          </Match>
-          <Match when={activeSidebarTab() === 'tasks'}>
-            <TasksPanel />
-          </Match>
-          <Match when={activeSidebarTab() === 'notifications'}>
-            <NotificationsPanel />
-          </Match>
-          <Match when={activeSidebarTab() === 'terminal'}>
-            <TerminalPanel />
-          </Match>
-          <Match when={activeSidebarTab() === 'recordings'}>
-            <RecordingsPanel />
-          </Match>
-          <Match when={activeSidebarTab() === 'meetings'}>
-            <MeetingsPanel />
-          </Match>
-          <Match when={activeSidebarTab() === 'logs'}>
-            <LogsPanel />
-          </Match>
-        </Switch>
+        <TabPanel id={activeSidebarTab()} layout="desktop" />
       </Suspense>
     </div>
   )
@@ -710,118 +645,15 @@ const MobileWorkspace: Component = () => {
         </Show>
       </div>
       <div class="flex-1 overflow-auto">
-        <Switch>
-          <Match when={activeMobileTab() === 'files'}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <FilePanel />
-            </Suspense>
-          </Match>
-          <Match when={activeMobileTab() === 'git'}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <GitPanel />
-            </Suspense>
-          </Match>
-          <Match when={activeMobileTab() === 'diff'}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <DiffContentPanel />
-            </Suspense>
-          </Match>
-          <Match when={activeMobileTab() === 'planning'}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <PlanningPanel />
-            </Suspense>
-          </Match>
-          <Match when={activeMobileTab() === 'planning-dag' && activeWorkspace()}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <PlanningDAGView orgId={activeWorkspace()!.orgId} />
-            </Suspense>
-          </Match>
-          <Match when={activeMobileTab() === 'notifications'}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <NotificationsPanel />
-            </Suspense>
-          </Match>
-          <Match when={activeMobileTab() === 'terminal'}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <TerminalPanel />
-            </Suspense>
-          </Match>
-          <Match when={activeMobileTab() === 'recordings'}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <RecordingsPanel />
-            </Suspense>
-          </Match>
-          <Match when={activeMobileTab() === 'meetings'}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <MeetingsPanel />
-            </Suspense>
-          </Match>
-          <Match when={activeMobileTab() === 'logs'}>
-            <Suspense
-              fallback={
-                <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                  Loading...
-                </p>
-              }
-            >
-              <LogsPanel />
-            </Suspense>
-          </Match>
-        </Switch>
+        <Suspense
+          fallback={
+            <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
+              Loading...
+            </p>
+          }
+        >
+          <TabPanel id={activeMobileTab()} layout="phone" />
+        </Suspense>
       </div>
     </div>
   )

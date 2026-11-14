@@ -15,6 +15,7 @@
 // whose name matches the active override shows the unmuted icon.
 
 import { createSignal, createMemo } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { Accessor } from 'solid-js'
 import type { WsStore } from '../../ws/ws-store.js'
 import { deviceName } from '../settings/device-name.js'
@@ -39,7 +40,7 @@ let threadIdRef: string | null = null
 /** Fetch current TTS override state from the server for a thread. */
 async function fetchState(threadId: string): Promise<void> {
   try {
-    const res = await fetch(`/api/voice/tts-override?threadId=${encodeURIComponent(threadId)}`)
+    const res = await apiFetch(`/api/voice/tts-override?threadId=${encodeURIComponent(threadId)}`)
     if (!res.ok) return
     const data = await res.json()
     // Only apply if still on the same thread (race guard)

@@ -1,6 +1,7 @@
 // Agents Tab — all threads with active session context health
 
 import { createSignal, onMount, onCleanup, For, Show, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { ClockIcon } from '../../ui/icons.js'
 import { formatRelativeTime as sharedFormatRelativeTime, formatTokens as sharedFormatTokens } from '../../lib/format.js'
 import { createThreadActions } from '../threads/thread-actions.js'
@@ -89,7 +90,7 @@ const AgentsTab: Component = () => {
 
   const loadMembranes = async () => {
     try {
-      const res = await fetch('/api/membranes')
+      const res = await apiFetch('/api/membranes')
       if (res.ok) {
         const data = await res.json()
         setMembranes(data.membranes ?? [])
@@ -101,7 +102,7 @@ const AgentsTab: Component = () => {
 
   const assignMembrane = async (threadId: string, membraneId: string | null) => {
     try {
-      await fetch(`/api/threads/${threadId}`, {
+      await apiFetch(`/api/threads/${threadId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         // Empty string clears the membrane (falsy in UI checks)
@@ -127,8 +128,8 @@ const AgentsTab: Component = () => {
   const loadThreadsAndSessions = async () => {
     try {
       const [thrRes, activeRes] = await Promise.all([
-        fetch('/api/threads').then((r) => (r.ok ? r.json() : { threads: [] })),
-        fetch('/api/system/agents/active').then((r) => (r.ok ? r.json() : { sessions: [] }))
+        apiFetch('/api/threads').then((r) => (r.ok ? r.json() : { threads: [] })),
+        apiFetch('/api/system/agents/active').then((r) => (r.ok ? r.json() : { sessions: [] }))
       ])
       const thr: Thread[] = thrRes.threads ?? thrRes ?? []
       const sessions: ActiveSession[] = activeRes.sessions ?? []
@@ -139,7 +140,7 @@ const AgentsTab: Component = () => {
       if (sessions.length > 0) {
         const metas = await Promise.allSettled(
           sessions.map((s) =>
-            fetch(`/api/threads/${s.threadKey}/session-info`)
+            apiFetch(`/api/threads/${s.threadKey}/session-info`)
               .then((r) => (r.ok ? r.json() : null))
               .then((d) => ({ key: s.threadKey, meta: d as SessionMeta | null }))
           )

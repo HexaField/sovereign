@@ -1,4 +1,5 @@
 import { createSignal, onMount, onCleanup, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { selectedDeviceIp, setSelectedDeviceIp } from './device-selection.js'
 
 interface TailscaleNode {
@@ -81,7 +82,7 @@ export default function TailscaleCard() {
 
   async function load() {
     try {
-      const res = await fetch('/api/system/tailscale')
+      const res = await apiFetch('/api/system/tailscale')
       if (res.ok) setData(await res.json())
     } catch {
       /* ignore */

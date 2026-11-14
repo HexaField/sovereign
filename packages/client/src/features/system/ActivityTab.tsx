@@ -1,6 +1,7 @@
 // Activity Tab — unified Logs + Events stream (replaces LogsTab + EventStreamTab)
 
 import { createSignal, createMemo, onMount, onCleanup, For, Show, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { wsStore } from '../../ws/index.js'
 
 // ── Shared types ────────────────────────────────────────────────────────────
@@ -74,7 +75,7 @@ function eventColor(type: string): string {
 }
 
 async function retryEvent(id: number): Promise<void> {
-  await fetch(`/api/events/${id}/retry`, { method: 'POST' })
+  await apiFetch(`/api/events/${id}/retry`, { method: 'POST' })
 }
 
 // ── Logs panel ───────────────────────────────────────────────────────────────

@@ -14,6 +14,7 @@
 // refresh keeps the chosen mode.
 
 import { createSignal } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { Accessor } from 'solid-js'
 import type { WsStore } from '../../ws/ws-store.js'
 
@@ -97,7 +98,7 @@ export function initSimpleConversationStore(ws: WsStore, threadKey: Accessor<str
 async function fetchEntries(threadKey: Accessor<string>, key: string): Promise<void> {
   if (!key) return
   try {
-    const res = await fetch(`/api/threads/${encodeURIComponent(key)}/simple-conversation`)
+    const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}/simple-conversation`)
     if (!res.ok) return
     const data = (await res.json()) as { entries?: SimpleConversationEntry[] }
     // Ignore a response for a thread the user has already left. Keep live

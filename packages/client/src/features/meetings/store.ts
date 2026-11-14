@@ -1,5 +1,6 @@
 // Meetings store — §8.9
 import { createSignal } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { formatDuration as sharedFormatDuration } from '../../lib/format.js'
 
 export interface TranscriptSegment {
@@ -71,7 +72,7 @@ export async function fetchMeetings(orgId?: string): Promise<void> {
   setLoading(true)
   try {
     const url = orgId ? `/api/orgs/${encodeURIComponent(orgId)}/meetings` : '/api/meetings'
-    const res = await fetch(url)
+    const res = await apiFetch(url)
     const data = await res.json()
     setMeetings(data.meetings ?? data ?? [])
   } catch {
