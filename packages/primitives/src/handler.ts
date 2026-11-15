@@ -42,6 +42,12 @@ export interface WsHandler {
    *  Used by the push fallback to detect when TTS audio has nowhere to
    *  route via WebSocket and should fall back to a push notification. */
   isDeviceNameConnected(name: string): boolean
+  /** The device name the user was last active on: the name of the
+   *  connection that sent the newest `ws.active`. A name keeps its time
+   *  after its connections close (a locked phone), so a reply sent there
+   *  takes the offline path rather than a device the user left. Undefined
+   *  until a named connection reports activity. */
+  getLastActiveDeviceName(): string | undefined
 }
 
 export interface ConnectionInfo {
@@ -70,6 +76,17 @@ export function createWsHandler(bus: EventBus): WsHandler {
   // node, Android app) beat browser tabs; among tabs, the last one the user
   // touched (ws.active) wins.
   const speakers = new Map<string, { voiceClient: boolean; connectedAt: number; activeAt: number }>()
+  // When each device name last saw user activity (ws.active), across all
+  // its connections, kept after they close: the device the user is on.
+  // Re-inserted on each report, so two reports within one millisecond
+  // still rank by arrival.
+  const nameActiveAt = new Map<string, number>()
+  const markNameActive = (name: string, at: number): void => {
+    const prev = nameActiveAt.get(name)
+    if (prev !== undefined && at < prev) return
+    nameActiveAt.delete(name)
+    nameActiveAt.set(name, at)
+  }
   let connectionCount = 0 // connection order; timestamps tie within a millisecond
   const tracker = createSubscriptionTracker()
   const binaryRegistry = createBinaryChannelRegistry()
@@ -121,6 +138,16 @@ export function createWsHandler(bus: EventBus): WsHandler {
   }
 
   const getDeviceName = (deviceId: string): string | undefined => deviceNames.get(deviceId)
+
+  const getLastActiveDeviceName = (): string | undefined => {
+    // The newest time wins; on a tie, the later report (later in the map).
+    let latest: string | undefined
+    let latestAt = -Infinity
+    for (const [name, at] of nameActiveAt) {
+      if (at >= latestAt) [latest, latestAt] = [name, at]
+    }
+    return latest
+  }
 
   const isDeviceNameConnected = (name: string): boolean => {
     for (const [deviceId, storedName] of deviceNames) {
@@ -256,11 +283,13 @@ export function createWsHandler(bus: EventBus): WsHandler {
       // deviceId change across page refresh.
       if (type === 'ws.device-name') {
         const { deviceName, client } = msg as { deviceName?: string; client?: string }
+        const s = speakers.get(deviceId)
         if (typeof deviceName === 'string' && deviceName.trim()) {
           deviceNames.set(deviceId, deviceName.trim())
+          // A reconnecting tab may report activity before it names itself.
+          if (s?.activeAt) markNameActive(deviceName.trim(), s.activeAt)
         }
         // A voice client may name itself; the User-Agent covers older ones.
-        const s = speakers.get(deviceId)
         if (s && client === 'voice-node') s.voiceClient = true
         return
       }
@@ -270,6 +299,8 @@ export function createWsHandler(bus: EventBus): WsHandler {
       if (type === 'ws.active') {
         const s = speakers.get(deviceId)
         if (s) s.activeAt = Date.now()
+        const name = deviceNames.get(deviceId)
+        if (s && name) markNameActive(name, s.activeAt)
         return
       }
 
@@ -317,6 +348,7 @@ export function createWsHandler(bus: EventBus): WsHandler {
     getConnectedDevices,
     getChannels,
     getDeviceName,
-    isDeviceNameConnected
+    isDeviceNameConnected,
+    getLastActiveDeviceName
   }
 }

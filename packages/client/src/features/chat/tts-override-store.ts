@@ -1,7 +1,9 @@
 // TTS override store — decouples TTS output from input modality.
 //
 // When the override activates, every assistant turn on the current thread
-// triggers TTS routed to the device that toggled it on. Toggling off
+// triggers TTS routed to the device the user was last active on (the
+// server's newest ws.active; the device that toggled it on when none is
+// known). The state's deviceName stays the toggling device. Toggling off
 // restores the default behaviour (TTS only for voice-originated messages).
 //
 // State flows:

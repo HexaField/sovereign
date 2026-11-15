@@ -132,6 +132,7 @@ function createMockWsHandler(): WsHandler {
     getChannels: vi.fn(() => []),
     getDeviceName: vi.fn(() => undefined),
     isDeviceNameConnected: vi.fn(() => false),
+    getLastActiveDeviceName: vi.fn(() => undefined),
     sendSpeechToDeviceName: vi.fn(() => undefined)
   }
 }

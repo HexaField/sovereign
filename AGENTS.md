@@ -626,6 +626,8 @@ TTS routes by device **name** (announced with `ws.device-name`), because a page 
 3. the browser tab the user touched last (`ws.active`: the client sends it on focus, on input, throttled to 5 s, and on reconnect — only once the page has had a user gesture, since autoplay keeps audio suspended before that, and never while disconnected);
 4. the newest connection.
 
+**TTS-override summaries follow the user.** With the header speaker button on, a thread's assistant turns are summarized and spoken on the device name the user was last active on (`wsHandler.getLastActiveDeviceName`: the name whose connection sent the newest `ws.active`, kept after its connections close, so a locked phone takes the push fallback), not the device that switched TTS on. The stored name (`voice/tts-override.json`) is used only when no activity is known (after a restart), and still names the toggling device in `voice.tts-override.state`.
+
 `voice-response.ts` pins a reply's later chunks to the connection that spoke the chunk before, and forgets the pin when the reply ends, so a reply never splits across tabs and an old reply never claims a new one. With nothing connected under the name, the push fallback sends the text once per reply. The server decides this because a client-side race cannot: Chrome throttles background-tab timers to the same one-second tick, so hidden tabs that raced over a BroadcastChannel all woke together and all played. Wind-tunnel s37 covers it.
 
 ## Voice replies: the speech queue

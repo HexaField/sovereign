@@ -511,6 +511,58 @@ describe('WsHandler', () => {
     })
   })
 
+  describe('getLastActiveDeviceName', () => {
+    function connect(handler: ReturnType<typeof createWsHandler>, id: string, name?: string) {
+      const ws = mockWs()
+      handler.handleConnection(ws, id, { userAgent: 'Mozilla/5.0' })
+      if (name) ws.emit('message', JSON.stringify({ type: 'ws.device-name', deviceName: name }))
+      return ws
+    }
+    const active = (ws: ReturnType<typeof mockWs>) => ws.emit('message', JSON.stringify({ type: 'ws.active' }))
+
+    it('is undefined until a named connection reports activity', () => {
+      const handler = createWsHandler(mockBus())
+      handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
+      connect(handler, 'a', 'Alex Phone')
+      active(connect(handler, 'anon'))
+      expect(handler.getLastActiveDeviceName()).toBeUndefined()
+    })
+
+    it('follows the user to the device that reported activity last', () => {
+      const handler = createWsHandler(mockBus())
+      handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
+      const phone = connect(handler, 'a', 'Alex Phone')
+      const desktop = connect(handler, 'b', 'Alex Desktop')
+      active(phone)
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Phone')
+      active(desktop)
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Desktop')
+      active(phone)
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Phone')
+    })
+
+    it('keeps a device after its connection closes', () => {
+      const handler = createWsHandler(mockBus())
+      handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
+      const desktop = connect(handler, 'b', 'Alex Desktop')
+      const phone = connect(handler, 'a', 'Alex Phone')
+      active(desktop)
+      active(phone)
+      phone.emit('close')
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Phone')
+    })
+
+    it('counts activity a tab reported before it named itself', () => {
+      const handler = createWsHandler(mockBus())
+      handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
+      active(connect(handler, 'a', 'Alex Phone'))
+      const tab = connect(handler, 'b')
+      active(tab)
+      tab.emit('message', JSON.stringify({ type: 'ws.device-name', deviceName: 'Alex Desktop' }))
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Desktop')
+    })
+  })
+
   describe('isDeviceNameConnected', () => {
     it('returns true when a named device has an active connection', () => {
       const handler = createWsHandler(mockBus())

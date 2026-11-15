@@ -86,6 +86,7 @@ function makeWsHandler(): WsHandler & { broadcasts: Array<{ channel: string; dat
     getChannels: vi.fn(() => []),
     getDeviceName: vi.fn(() => undefined),
     isDeviceNameConnected: vi.fn(() => false),
+    getLastActiveDeviceName: vi.fn(() => undefined),
     sendSpeechToDeviceName: vi.fn(() => undefined)
   }
 }

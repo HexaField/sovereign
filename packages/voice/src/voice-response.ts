@@ -77,6 +77,10 @@ export interface VoiceResponseDeps {
   sendToDeviceName: (deviceName: string, msg: Record<string, unknown>, speakers?: string[]) => string | void
   /** Resolve a live connection's announced device name from its deviceId. */
   getDeviceName: (deviceId: string) => string | undefined
+  /** The device name the user was last active on (the newest `ws.active`
+   *  under any name), or undefined when no activity is known. TTS-override
+   *  summaries go there, so they follow the user between devices. */
+  getLastActiveDeviceName: () => string | undefined
   /** Current config (called per-event so hot-reload works). */
   config: () => VoiceResponseConfig
   /** Data directory for persisting state across restarts. */
@@ -133,8 +137,18 @@ interface VoiceOrigin {
 }
 
 export function createVoiceResponse(deps: VoiceResponseDeps) {
-  const { bus, synthesize, synthesizeStream, llm, getRecentTurns, sendToDeviceName, getDeviceName, config, dataDir } =
-    deps
+  const {
+    bus,
+    synthesize,
+    synthesizeStream,
+    llm,
+    getRecentTurns,
+    sendToDeviceName,
+    getDeviceName,
+    getLastActiveDeviceName,
+    config,
+    dataDir
+  } = deps
 
   type TtsOverrideRecord = Record<string, { deviceName: string }>
   type PendingVoiceRecord = Record<string, VoiceOrigin>
@@ -607,7 +621,10 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     if (override) {
       const cfg = config()
       if (!cfg.ttsUrl) return
-      void generateSummary(payload.threadId, responseText, override.deviceName)
+      // The user's current device, not the one that switched TTS on; the
+      // stored name only when no activity is known (e.g. after a restart).
+      const target = getLastActiveDeviceName() || override.deviceName
+      void generateSummary(payload.threadId, responseText, target)
     }
   })
 

@@ -1176,6 +1176,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
         return spoke
       },
       getDeviceName: (deviceId: string) => wsHandler.getDeviceName(deviceId),
+      getLastActiveDeviceName: () => wsHandler.getLastActiveDeviceName(),
       config: () => {
         const v = configStore.get<SovereignConfig['voice']>('voice')
         return {

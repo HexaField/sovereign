@@ -68,11 +68,14 @@ function createDeps(): {
   bus: EventBus
   sendToDeviceName: ReturnType<typeof vi.fn>
   getDeviceName: ReturnType<typeof vi.fn>
+  getLastActiveDeviceName: ReturnType<typeof vi.fn>
   dataDir: string
 } {
   const bus = createMockBus()
   const sendToDeviceName = vi.fn()
   const getDeviceName = vi.fn((_deviceId: string): string | undefined => undefined)
+  // No activity known by default: override summaries fall back to the stored name.
+  const getLastActiveDeviceName = vi.fn((): string | undefined => undefined)
   const synthesize = vi.fn(async (_text: string) => ({ audio: Buffer.from('fake-audio'), durationMs: 10 }))
   const llm: LlmCompleter = {
     complete: vi.fn(async () => ({ choices: [{ message: { content: 'Spoken text.' } }] }))
@@ -97,10 +100,11 @@ function createDeps(): {
     getRecentTurns,
     sendToDeviceName,
     getDeviceName,
+    getLastActiveDeviceName,
     config,
     dataDir
   }
-  return { deps, bus, sendToDeviceName, getDeviceName, dataDir }
+  return { deps, bus, sendToDeviceName, getDeviceName, getLastActiveDeviceName, dataDir }
 }
 
 function emitMessageSent(bus: EventBus, payload: Record<string, unknown>): void {
@@ -372,6 +376,31 @@ describe('voice response — TTS override toggle', () => {
 
     const audioCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
     expect(audioCall?.[0]).toBe('Alex Desktop')
+
+    vr.shutdown()
+  })
+
+  it('routes override summaries to the device the user was last active on, not the one that switched TTS on', async () => {
+    const { deps, bus, sendToDeviceName, getLastActiveDeviceName } = createDeps()
+    const vr = createVoiceResponse(deps)
+
+    // Switched on from the phone…
+    emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
+    await flush()
+
+    // …then the user moved to the desktop.
+    getLastActiveDeviceName.mockReturnValue('Alex Desktop')
+
+    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'Build succeeded.' } })
+    await flush()
+
+    const pendingCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.summary.pending')
+    const audioCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
+    expect(pendingCall?.[0]).toBe('Alex Desktop')
+    expect(audioCall?.[0]).toBe('Alex Desktop')
+    expect(sendToDeviceName.mock.calls.some(([name]: any[]) => name === 'Alex Phone')).toBe(false)
+    // The override still names the device that switched it on (the client's speaker icon reads it).
+    expect(vr.getTtsOverride('t1')).toEqual({ enabled: true, deviceName: 'Alex Phone' })
 
     vr.shutdown()
   })
