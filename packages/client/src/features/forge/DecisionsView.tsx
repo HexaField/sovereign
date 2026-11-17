@@ -146,6 +146,20 @@ const ChipMenu: Component<{
   )
 }
 
+/**
+ * `<For>` keyed by `by` instead of object identity. Each reload (every forge.updated) hands the view new decision
+ * objects, so the sections are new too: a plain `<For>` would re-create every row, and the answer box being typed in
+ * would lose focus. Here an item keeps its nodes while its key stays; `item()` follows the newest object.
+ */
+function Keyed<T>(p: { each: T[]; by: (t: T) => string; children: (item: () => T) => JSX.Element }): JSX.Element {
+  const byKey = createMemo(() => new Map(p.each.map((t) => [p.by(t), t])))
+  return (
+    <For each={[...byKey().keys()]}>
+      {(k) => p.children(createMemo<T>((prev) => byKey().get(k) ?? prev, byKey().get(k)!))}
+    </For>
+  )
+}
+
 const sheetChip = 'inline-flex min-h-10 items-center gap-1.5 rounded-full border px-3 text-sm transition-colors'
 
 const SheetSection: Component<{ title: string; children: JSX.Element }> = (p) => (
@@ -813,9 +827,9 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
             </div>
           }
         >
-          <For each={sections()}>
+          <Keyed each={sections()} by={(m) => m.key}>
             {(m) => (
-              <section data-testid="decisions-membrane" data-membrane={m.key}>
+              <section data-testid="decisions-membrane" data-membrane={m().key}>
                 <Show when={props.all}>
                   <div
                     class="sticky top-0 z-[2] flex h-8 items-center gap-2 border-b px-3 text-xs font-semibold tracking-wide uppercase"
@@ -824,44 +838,53 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
                   >
                     <span
                       class="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ background: m.color ?? 'var(--c-accent)' }}
+                      style={{ background: m().color ?? 'var(--c-accent)' }}
                       aria-hidden="true"
                     />
-                    <span class="min-w-0 flex-1 truncate">{m.label}</span>
+                    <span class="min-w-0 flex-1 truncate">{m().label}</span>
                     <span class="font-normal tracking-normal normal-case" style={muted}>
-                      {m.count}
+                      {m().count}
                     </span>
                   </div>
                 </Show>
                 <div class="flex flex-col gap-3 pb-3">
-                  <For each={m.threads}>
+                  <Keyed each={m().threads} by={(t) => t.key}>
                     {(t) => (
-                      <div data-testid="decisions-thread" data-thread={t.key}>
+                      <div data-testid="decisions-thread" data-thread={t().key}>
                         <SectionHeader
-                          section={t}
+                          section={t()}
                           top={props.all ? '2rem' : '0'}
                           thread
                           testid="decisions-thread-header"
                         />
-                        <Show when={t.groups} fallback={<For each={t.items}>{(d) => <Row d={d} />}</For>}>
+                        <Show
+                          when={t().groups}
+                          fallback={
+                            <Keyed each={t().items} by={(d) => d.id}>
+                              {(d) => <Row d={d()} />}
+                            </Keyed>
+                          }
+                        >
                           {(gs) => (
-                            <For each={gs()}>
+                            <Keyed each={gs()} by={(g) => g.key}>
                               {(g) => (
                                 <>
-                                  <SectionHeader section={g} testid="decisions-group-header" />
-                                  <For each={g.items}>{(d) => <Row d={d} />}</For>
+                                  <SectionHeader section={g()} testid="decisions-group-header" />
+                                  <Keyed each={g().items} by={(d) => d.id}>
+                                    {(d) => <Row d={d()} />}
+                                  </Keyed>
                                 </>
                               )}
-                            </For>
+                            </Keyed>
                           )}
                         </Show>
                       </div>
                     )}
-                  </For>
+                  </Keyed>
                 </div>
               </section>
             )}
-          </For>
+          </Keyed>
         </Show>
       </div>
     </div>

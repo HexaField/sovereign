@@ -15,7 +15,10 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 export const SOLID_RENDER_TEST_FILES = [
   here('./src/features/workspace/panels/git/') + '**/*.tsx',
   here('./src/features/chat/VoiceDraftBubble.tsx'),
-  here('./src/features/chat/VoiceDraftBubble.test.tsx')
+  here('./src/features/chat/VoiceDraftBubble.test.tsx'),
+  here('./src/features/forge/DecisionsView.tsx'),
+  here('./src/features/forge/MobileSheet.tsx'),
+  here('./src/features/forge/decisions-focus.test.tsx')
 ]
 
 /** solid-js's browser builds, by import specifier: the jsdom environment runs components on these. */
