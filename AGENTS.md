@@ -248,6 +248,8 @@ Workspace packages resolve each other through the `exports` map (`types`/`develo
 
 This artifact belongs to test resolution only — the client's real Vite/browser build always resolves the proper reactive build, so production behavior stays unaffected.
 
+**Exception: jsdom render tests.** In a test file marked `// @vitest-environment jsdom`, `packages/client/vitest.solid.ts` resolves `solid-js`, `solid-js/web` and `solid-js/store` to their browser builds (it inlines solid-js so its own imports follow), so effects run and `render` mounts into the jsdom document. A component such a test mounts, and the test file itself if it holds JSX, must be listed in `SOLID_RENDER_TEST_FILES`. jsdom does no layout (`offsetParent` is always null); stub what the component reads. See `features/chat/VoiceDraftBubble.test.tsx`.
+
 ## Wind tunnel (`wind-tunnel/`)
 
 End-to-end regression tests against a Dockerised Sovereign instance with a mock Anthropic API. Scenarios (`wind-tunnel/src/scenarios/`) cover thread CRUD, chat roundtrip (full SDK → mock LLM → WS response), presence threads, thread-to-thread forwarding, scheduler jobs, WebSocket event propagation, config/membranes, context management, backend mixing, and LLM benchmarking.

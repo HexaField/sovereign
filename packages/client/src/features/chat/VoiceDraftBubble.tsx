@@ -2,7 +2,7 @@
 // recording dot. It grows with the text, so the chat area — up to the whole
 // screen — holds the transcript. Tap it to pause the mic and edit in place.
 
-import { Show, createEffect } from 'solid-js'
+import { Show, createEffect, createMemo } from 'solid-js'
 import { voiceDraftActions, type VoiceDraft } from './voice-draft-store.js'
 
 export function VoiceDraftBubble(props: { draft: VoiceDraft }) {
@@ -17,8 +17,12 @@ export function VoiceDraftBubble(props: { draft: VoiceDraft }) {
   // Focus the editor when edit mode opens, cursor at the end. Several chat
   // views can be mounted at once (a hidden desktop panel behind the phone's
   // full-screen chat): only the visible one takes focus.
+  // Only when `editing` turns on: every keystroke republishes the draft (a new
+  // object), so an effect reading `props.draft` directly re-ran on each one and
+  // put the caret back at the end. The memo changes only when `editing` does.
+  const editing = createMemo(() => props.draft.editing)
   createEffect(() => {
-    if (!props.draft.editing) return
+    if (!editing()) return
     queueMicrotask(() => {
       if (!editor || editor.offsetParent === null) return
       editor.focus()
