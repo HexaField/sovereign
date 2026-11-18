@@ -623,7 +623,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     createSubagentMcpInstance,
     createForgeMcpInstance,
     askUserQuestionStore,
-    metrics
+    metrics,
+    agentRoutes
   } = wireAgentBackend({
     bus,
     dataDir,
@@ -1534,6 +1535,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       askUserQuestionStore,
       getContextManagementConfig: () =>
         configStore.get<SovereignConfig['contextManagement']>('contextManagement') ?? cfg.contextManagement,
+      agentRoutes,
       harnesses: {
         profiles: () => configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses') ?? {},
         endpoints: () => configStore.get<SovereignConfig['agentBackend']['endpoints']>('agentBackend.endpoints') ?? {},

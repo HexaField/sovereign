@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { defaults } from '@sovereign/config'
 import { buildSovereignMcpDeps, type SubagentDefaults } from './mcp-deps.js'
+import { createAgentRoutes } from './harness/route.js'
 
 function setup(defaults: () => SubagentDefaults) {
   const spawnSubagent = vi.fn(async () => 'child-1')
@@ -253,6 +255,47 @@ describe('harnesses', () => {
   it('an unknown thread subagentHarness is rejected like an unknown arg', async () => {
     const { deps } = harnessSetup({}, { subagentHarness: 'nope' })
     await expect(deps.agents!.spawn('parent', { task: 't' })).rejects.toThrow(/unknown harness nope/)
+  })
+
+  it("a thread's subagent route runs its version on its provider's endpoint, over the call's model", async () => {
+    const runner = {
+      spawn: vi.fn(async () => 'harness-1'),
+      list: vi.fn(() => []),
+      has: vi.fn(() => false),
+      stop: vi.fn(async () => {}),
+      describe: vi.fn(() => [])
+    }
+    const profiles = {
+      claude: { adapter: 'claude' as const },
+      pi: { adapter: 'pi' as const, endpoint: 'lab', allowedRoots: ['~/w'] },
+      'pi-ds': { adapter: 'pi' as const, endpoint: 'deepseek', allowedRoots: ['~/w'] }
+    }
+    const subagentRoute = { harness: 'pi', provider: 'deepseek', model: 'deepseek-flash', version: 'deepseek-flash' }
+    const routes = createAgentRoutes({
+      config: () => ({
+        providers: defaults.agentBackend.providers,
+        harnesses: profiles,
+        endpoints: defaults.agentBackend.endpoints
+      }),
+      home: '/nonexistent',
+      dataDir: '/nonexistent/data',
+      hasSecret: () => true
+    })
+    const thread = { id: 'parent', subagentRoute, subagentHarness: 'pi-ds', subagentModel: 'deepseek-flash' }
+    const deps = buildSovereignMcpDeps({
+      routing: { forSession: () => ({}), forKind: () => ({}), all: () => [] },
+      subagentDefaults: () => ({ harness: 'devin' }),
+      threadManager: { get: (id: string) => (id === 'parent' ? thread : undefined) },
+      harnesses: { runner, profiles: () => profiles, routeRun: (r: typeof subagentRoute) => routes.run(r) }
+    } as any)
+    await deps.agents!.spawn('parent', { task: 't', cwd: '~/w', model: 'other' })
+    expect(runner.spawn).toHaveBeenCalledWith('parent', {
+      harness: 'pi-ds',
+      task: 't',
+      cwd: '~/w',
+      model: 'deepseek-flash',
+      endpoint: 'deepseek'
+    })
   })
 })
 

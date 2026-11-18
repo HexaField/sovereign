@@ -50,6 +50,16 @@ export const opencodeAdapter: HarnessAdapter = {
   remote: false,
   mcp: true,
   ownSandbox: false,
+  route: {
+    label: 'OpenCode',
+    protocols: ['openai', 'anthropic'],
+    vendors: [],
+    credentials: ['apiKey', 'local'],
+    logins: [],
+    roles: ['subagent'],
+    remote: false,
+    needsEndpoint: true
+  },
 
   prepare(run) {
     const endpoint = requireEndpoint(run, 'opencode')

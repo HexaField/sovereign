@@ -370,6 +370,8 @@ export interface HarnessSpawnRequest {
   cwd: string
   /** Overrides the profile's model. */
   model?: string
+  /** Overrides the profile's endpoint (an `agentBackend.endpoints` name): a route's provider. */
+  endpoint?: string
   /** The always-on rules text (subagent rules or thread rules), built once the
    *  adapter, the real cwd and the MCP set are resolved. */
   rules: (info: { adapter: HarnessAdapter; cwd: string; mcp: string[] }) => string
@@ -421,7 +423,8 @@ export function prepareHarnessProcess(ctx: HarnessSpawnContext, req: HarnessSpaw
   const adapters = ctx.adapters ?? HARNESS_ADAPTERS
   const pathEnv = () => ctx.pathEnv ?? process.env.PATH
   const profiles = ctx.profiles()
-  const profile = profiles[req.harness]
+  const named = profiles[req.harness]
+  const profile = named && req.endpoint ? { ...named, endpoint: req.endpoint } : named
   if (!profile) {
     throw new Error(
       `agents_spawn: unknown harness ${req.harness} (configured: ${Object.keys(profiles).join(', ') || 'none'})`

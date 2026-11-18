@@ -2,6 +2,18 @@
 
 import Ajv from 'ajv'
 
+/** A route catalogue price (`agentBackend.providers`): US dollars per million tokens, or a monthly plan. */
+const ROUTE_PRICE_SCHEMA = {
+  type: 'object',
+  properties: {
+    inPerM: { type: 'number', minimum: 0 },
+    outPerM: { type: 'number', minimum: 0 },
+    monthly: { type: 'number', minimum: 0 },
+    note: { type: 'string' }
+  },
+  additionalProperties: false
+} as const
+
 export const schema = {
   type: 'object',
   properties: {
@@ -165,6 +177,74 @@ export const schema = {
               local: { type: 'boolean' }
             },
             required: ['api', 'baseUrl', 'local'],
+            additionalProperties: false
+          }
+        },
+        providers: {
+          type: 'object',
+          additionalProperties: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              protocol: { type: 'string', enum: ['anthropic', 'openai', 'openai-responses', 'vendor'] },
+              protocols: {
+                type: 'array',
+                items: { type: 'string', enum: ['anthropic', 'openai', 'openai-responses'] }
+              },
+              vendor: { type: 'string' },
+              credential: {
+                oneOf: [
+                  {
+                    type: 'object',
+                    properties: { kind: { const: 'login' }, login: { type: 'string', minLength: 1 } },
+                    required: ['kind', 'login'],
+                    additionalProperties: false
+                  },
+                  {
+                    type: 'object',
+                    properties: { kind: { const: 'apiKey' }, secret: { type: 'string', minLength: 1 } },
+                    required: ['kind', 'secret'],
+                    additionalProperties: false
+                  },
+                  {
+                    type: 'object',
+                    properties: { kind: { const: 'local' } },
+                    required: ['kind'],
+                    additionalProperties: false
+                  }
+                ]
+              },
+              endpoint: { type: 'string' },
+              localLlmEndpoint: { type: 'string' },
+              local: { type: 'boolean' },
+              price: ROUTE_PRICE_SCHEMA,
+              models: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string', minLength: 1 },
+                    label: { type: 'string' },
+                    versions: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          id: { type: 'string', minLength: 1 },
+                          label: { type: 'string' },
+                          price: ROUTE_PRICE_SCHEMA
+                        },
+                        required: ['id'],
+                        additionalProperties: false
+                      }
+                    }
+                  },
+                  required: ['id', 'versions'],
+                  additionalProperties: false
+                }
+              }
+            },
+            required: ['protocol', 'credential', 'models'],
             additionalProperties: false
           }
         },

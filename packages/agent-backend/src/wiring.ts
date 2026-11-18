@@ -26,6 +26,7 @@ import { createEmbeddingsService } from './embeddings-service.js'
 import { createHarnessBackend } from './harness/backend.js'
 import { createHarnessRunner } from './harness/runner.js'
 import { createHarnessSlots } from './harness/spawn.js'
+import { createAgentRoutes, type AgentRoutes, type AgentRoutesConfig } from './harness/route.js'
 import { createAcpThreadBackend } from './harness/thread.js'
 import { harnessMcpServers } from './harness/mcp.js'
 import { forgeRethinkShape } from './harness/forge-rethink.js'
@@ -107,6 +108,8 @@ export interface AgentBackendWiringResult {
   createForgeMcpInstance: (callerSessionKey: string) => import('@modelcontextprotocol/sdk/server/mcp.js').McpServer
   /** Registry of pending Claude Code `AskUserQuestion` calls awaiting user submission. */
   askUserQuestionStore: AskUserQuestionStore
+  /** Agent routes for the thread settings: catalogue, availability, route to profile. */
+  agentRoutes: AgentRoutes
   /** Shared metrics accumulator — tool calls, compactions, context snapshots. */
   metrics: MetricsAccumulator
 }
@@ -355,6 +358,15 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     slots: harnessSlots
   })
 
+  // Agent routes (thread settings): the catalogue and what each route can run on, read live.
+  const agentRoutes = createAgentRoutes({
+    config: () => configStore.get<AgentRoutesConfig>('agentBackend') ?? {},
+    home: process.env.HOME ?? '',
+    dataDir,
+    ...(input.configDir ? { configDir: input.configDir } : {}),
+    hasSecret: (name) => !!configStore.getSecret(name)
+  })
+
   const sharedMcpDeps = buildSovereignMcpDeps({
     bus,
     routing: new Proxy({} as any, { get: (_t, p) => (routingBackend as any)[p as any] }),
@@ -368,7 +380,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     browserService,
     embeddings: embeddingsService,
     subagentDefaults,
-    harnesses: { runner: harnessRunner, profiles: harnessProfiles },
+    harnesses: { runner: harnessRunner, profiles: harnessProfiles, routeRun: (route) => agentRoutes.run(route) },
     ...(input.presence ? { presence: input.presence } : {}),
     ...(input.tasks ? { tasks: input.tasks } : {}),
     ...(input.prWatch ? { prWatch: input.prWatch } : {}),
@@ -647,6 +659,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
       createSovereignMcpServer(sharedMcpDeps, { include: SUBAGENT_SOVEREIGN_TOOLS }).instance,
     createForgeMcpInstance: (callerSessionKey: string) =>
       createForgeMcpServer({ ...sharedMcpDeps, currentSessionKey: () => callerSessionKey }).instance,
-    askUserQuestionStore
+    askUserQuestionStore,
+    agentRoutes
   }
 }

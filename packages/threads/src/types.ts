@@ -5,7 +5,7 @@
 // definition — a stale `thread.key` access then fails to compile everywhere.
 // Re-exported here for back-compat with the many `@sovereign/threads` importers.
 
-import type { EntityType, EntityBinding, ThreadInfo } from '@sovereign/core'
+import type { AgentRoute, EntityType, EntityBinding, ThreadInfo } from '@sovereign/core'
 
 export type { EntityType, EntityBinding, ThreadInfo } from '@sovereign/core'
 
@@ -93,6 +93,10 @@ export interface ThreadManager {
       subagentModel?: string | null
       /** Set the thread's preferred model; `null` to clear. */
       model?: string | null
+      /** Set the thread's agent route; `null` to clear. */
+      route?: AgentRoute | null
+      /** Set the subagent route; `null` to clear. */
+      subagentRoute?: AgentRoute | null
     }
   ): ThreadInfo | undefined
   /** Returns the single thread carrying the given presence role, or null when

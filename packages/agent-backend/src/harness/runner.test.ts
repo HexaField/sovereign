@@ -6,6 +6,7 @@ import type { HarnessProfile, ModelEndpoint } from '@sovereign/config'
 import { acpMcpServers } from './acp.js'
 import { ENDPOINT_KEY_ENV, type HarnessAdapter } from './adapter.js'
 import { devinAdapter } from './adapters/devin.js'
+import { piAdapter } from './adapters/pi.js'
 import {
   buildHarnessBrief,
   buildHarnessRules,
@@ -237,6 +238,7 @@ const fakeAdapter: HarnessAdapter = {
   remote: false,
   mcp: true,
   ownSandbox: false,
+  route: piAdapter.route,
   prepare(run) {
     fs.writeFileSync(path.join(run.dir, 'config.json'), JSON.stringify({ mcp: run.mcp, model: run.model }))
     return { command: run.bin, args: [run.briefFile, run.exportFile], env: run.env }
@@ -312,6 +314,7 @@ const acpAdapter: HarnessAdapter = {
   remote: false,
   mcp: true,
   ownSandbox: false,
+  route: piAdapter.route,
   prepare(run) {
     return {
       command: run.bin,

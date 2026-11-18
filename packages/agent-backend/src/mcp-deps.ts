@@ -20,7 +20,7 @@ import type { IssueTracker } from '@sovereign/issues'
 import type { MeetingsService } from '@sovereign/meetings'
 import type { Notifications } from '@sovereign/notifications'
 import type { BrowserService } from '@sovereign/browser'
-import type { EventBus } from '@sovereign/core'
+import type { AgentRoute, EventBus } from '@sovereign/core'
 import { harnessNameForBackendKind, threadBackendKindFor, unwrapThreadId } from '@sovereign/core'
 import type { ThreadManager } from '@sovereign/threads'
 import { sessionKeyToThreadKey } from './wiring.js'
@@ -75,6 +75,8 @@ export interface SovereignMcpDepsInput {
   harnesses?: {
     runner: Pick<HarnessRunner, 'spawn' | 'list' | 'has' | 'stop' | 'describe'>
     profiles: () => Record<string, HarnessProfile>
+    /** The profile, model and endpoint a thread's subagent route runs on (harness/route.ts). */
+    routeRun?: (route: AgentRoute) => { profile: string; model: string; endpoint?: string } | undefined
   }
 }
 
@@ -226,6 +228,13 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
           )
         }
         const kind = threadBackendKindFor(profile) ?? (harness === 'claude' ? 'claude-code' : null)
+        // The thread's subagent route (thread settings) names the version and,
+        // for a harness that talks to an endpoint, the provider's endpoint.
+        const routed =
+          thread?.subagentRoute && thread.subagentHarness === harness
+            ? input.harnesses?.routeRun?.(thread.subagentRoute)
+            : undefined
+        const route = routed?.profile === harness ? routed : undefined
         // An ACP-capable adapter (devin) still spawns one-shot subagent runs
         // through the harness runner — 'acp' is the *thread* kind it maps to.
         if (!kind || kind === 'acp') {
@@ -236,7 +245,8 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
             task: opts.task,
             cwd: opts.cwd,
             label: opts.label,
-            ...(opts.model ? { model: opts.model } : {}),
+            ...(route ? { model: route.model } : opts.model ? { model: opts.model } : {}),
+            ...(route?.endpoint ? { endpoint: route.endpoint } : {}),
             ...(defaults?.timeoutMinutes ? { timeoutMs: defaults.timeoutMinutes * 60_000 } : {})
           })
           return { sessionKey }

@@ -11,6 +11,7 @@ import type { HarnessProfile, ModelEndpoint } from '@sovereign/config'
 import type { AgentBackend } from '@sovereign/core'
 import { acpMcpServers } from './acp.js'
 import type { HarnessAdapter } from './adapter.js'
+import { piAdapter } from './adapters/pi.js'
 import { createHarnessSlots, type HarnessSlots } from './spawn.js'
 import { createAcpThreadBackend, type AcpThreadBackendOptions } from './thread.js'
 import { readHistoryLog } from '../history-log.js'
@@ -108,6 +109,7 @@ const acpAdapter: HarnessAdapter = {
   mcp: true,
   ownSandbox: false,
   threadCapable: true,
+  route: piAdapter.route,
   prepare(run) {
     return {
       command: run.bin,

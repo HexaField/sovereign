@@ -13,6 +13,16 @@ export const piAdapter: HarnessAdapter = {
   remote: false,
   mcp: false,
   ownSandbox: false,
+  route: {
+    label: 'Pi',
+    protocols: ['openai', 'anthropic'],
+    vendors: [],
+    credentials: ['apiKey', 'local'],
+    logins: [],
+    roles: ['subagent'],
+    remote: false,
+    needsEndpoint: true
+  },
 
   prepare(run) {
     const endpoint = requireEndpoint(run, 'pi')

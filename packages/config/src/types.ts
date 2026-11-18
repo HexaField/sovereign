@@ -1,5 +1,7 @@
 // Config Management — Types
 
+import type { RouteCatalogue } from '@sovereign/core/agent-route'
+
 /** A model endpoint a harness profile can talk to. */
 export interface ModelEndpoint {
   /** Wire protocol the endpoint speaks. */
@@ -162,6 +164,12 @@ export interface SovereignConfig {
     defaultHarness?: string
     /** Model endpoints harness profiles point at, by name. */
     endpoints: Record<string, ModelEndpoint>
+    /**
+     * The agent-route catalogue: provider id → protocol, credential, price and
+     * models → versions. A new provider needs only an entry here. The server adds
+     * one provider per `localLlm.endpoints` entry and per unlisted endpoint.
+     */
+    providers: RouteCatalogue
     /** Global defaults for spawned subagents; per-call and per-profile values win. */
     subagentDefaults?: {
       harness?: string

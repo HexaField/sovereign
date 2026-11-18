@@ -85,6 +85,8 @@ export interface HarnessSpawnOptions {
   label?: string
   /** Overrides the profile's model. */
   model?: string
+  /** Overrides the profile's endpoint (an `agentBackend.endpoints` name): a route's provider. */
+  endpoint?: string
   /** Used when the profile sets no timeoutMinutes. */
   timeoutMs?: number
 }
@@ -477,6 +479,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
           harness: o.harness,
           cwd: o.cwd ?? '',
           model: o.model,
+          ...(o.endpoint ? { endpoint: o.endpoint } : {}),
           task: o.task,
           keepDir,
           // A CLI with a rules file loads the repo AGENTS.md itself and keeps both as always-on rules.

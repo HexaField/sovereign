@@ -1,7 +1,7 @@
 // One CLI agent harness, adapted to Sovereign's runner (runner.ts).
 
 import type { HarnessProfile, ModelEndpoint } from '@sovereign/config'
-import type { ParsedTurn } from '@sovereign/core'
+import type { HarnessRouteCapability, ParsedTurn } from '@sovereign/core'
 import type { AcpMcpServer } from './acp.js'
 import type { McpServerSpec } from './mcp.js'
 
@@ -57,6 +57,8 @@ export interface HarnessAdapter {
   /** Speaks ACP and can carry a long-lived thread session (thread.ts); Devin
    *  today. `threadBackendKindFor` maps these adapters to the 'acp' kind. */
   threadCapable?: boolean
+  /** What it can drive in an agent route (providers by protocol, vendor, credential) and in which roles. */
+  route: HarnessRouteCapability
   /** Model ids the adapter can run, beyond the profile's `model`. */
   models?: string[]
   /** Home-relative paths the CLI must write under `sandbox: 'bwrap'` (its own state). */

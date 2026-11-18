@@ -69,6 +69,18 @@ export { createAcpThreadBackend } from './harness/thread.js'
 export type { AcpThreadBackendOptions } from './harness/thread.js'
 export { createHarnessSlots, harnessCwdError, HARNESS_ADAPTERS } from './harness/spawn.js'
 export type { HarnessSlots } from './harness/spawn.js'
+// Agent routes: the catalogue, the availability context and route → profile.
+export {
+  createAgentRoutes,
+  buildRouteContext,
+  harnessRouteCapabilities,
+  loginsPresent,
+  parseAgentRoute,
+  routeCatalogue,
+  routeFromProfile,
+  routeRun
+} from './harness/route.js'
+export type { AgentRoutes, AgentRoutesDeps, RouteContextInput, RouteRun, RouteThread } from './harness/route.js'
 
 // Local LLM adapter
 export {

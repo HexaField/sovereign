@@ -14,7 +14,11 @@ import {
   type SessionSummary,
   type SubagentSummary,
   type ThreadInfo,
-  type ThreadSessionBinding
+  type ThreadSessionBinding,
+  routeAvailability,
+  type AgentRoute,
+  type RouteContext,
+  type RouteRole
 } from '@sovereign/core'
 import type { CronService } from '@sovereign/scheduler'
 
@@ -52,6 +56,33 @@ export interface HarnessRoutesConfig {
    *  undefined when the cwd may run on `harness`. Server wires it (private
    *  dirs, allowedRoots); ACP thread PATCH/POST calls it. */
   checkHarnessCwd?: (harness: string, cwd: string) => string | undefined
+}
+
+/**
+ * Agent routes for the thread settings (`GET/PUT /api/threads/:key/routes`).
+ * The server builds it over config, the secret store and the harness runner;
+ * these routes only check a route with `routeAvailability` and store it.
+ */
+export interface AgentRoutesService {
+  /** What a route is checked against: the catalogue, harnesses, logins and keys present, for a role in a folder. */
+  context(role: RouteRole, cwd: string | undefined): RouteContext
+  /**
+   * The route a thread runs on for a role: the stored one, else the one its
+   * harness profile and model give. `inherited` when the subagent route comes
+   * from the global subagent defaults.
+   */
+  current(thread: ThreadInfo, role: RouteRole): { route: AgentRoute; inherited?: boolean }
+  /** The harness profile, model and endpoint that run a route; undefined when no profile has its harness. */
+  run(route: AgentRoute): { profile: string; model: string; endpoint?: string } | undefined
+}
+
+/** A request body's route, or undefined when it is not four non-empty strings. */
+function bodyRoute(raw: unknown): AgentRoute | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const r = raw as Record<string, unknown>
+  const { harness, provider, model, version } = r
+  for (const v of [harness, provider, model, version]) if (typeof v !== 'string' || !v) return undefined
+  return { harness, provider, model, version } as AgentRoute
 }
 
 /** Aggregate `getActivityMap()` across every enabled backend in a routing
@@ -114,6 +145,8 @@ export function createThreadRoutes(
     getContextManagementConfig?: () => { filter?: { enabled?: boolean } }
     /** Harness profiles + endpoints (`agentBackend.harnesses` / `agentBackend.endpoints`), read live. */
     harnesses?: HarnessRoutesConfig
+    /** Agent routes: the catalogue, availability and route → profile. Unset: the routes API answers 501. */
+    agentRoutes?: AgentRoutesService
   }
 ): Router {
   const router = Router()
@@ -586,7 +619,12 @@ export function createThreadRoutes(
         ...(bodySubagentBackend !== undefined ? { subagentBackend: bodySubagentBackend ?? null } : {}),
         ...(bodySubagentModel !== undefined ? { subagentModel: bodySubagentModel ?? null } : {}),
         ...(bodyModel !== undefined ? { model: bodyModel ?? null } : {}),
-        ...(bodyPinnedRepoPath !== undefined ? { pinnedRepoPath: bodyPinnedRepoPath ?? null } : {})
+        ...(bodyPinnedRepoPath !== undefined ? { pinnedRepoPath: bodyPinnedRepoPath ?? null } : {}),
+        // A harness or model set on its own replaces a saved route: the route reads from them again.
+        ...(bodyHarness !== undefined || bodyModel !== undefined ? { route: null } : {}),
+        ...(bodySubagentHarness !== undefined || bodySubagentBackend !== undefined || bodySubagentModel !== undefined
+          ? { subagentRoute: null }
+          : {})
       })
     } catch (err) {
       return res.status(400).json({ error: (err as Error).message })
@@ -1114,11 +1152,102 @@ export function createThreadRoutes(
       const provider = slashIdx > 0 ? model.slice(0, slashIdx) : ''
       const modelName = slashIdx > 0 ? model.slice(slashIdx + 1) : model
       await backend.setSessionModel(sessionKey, provider, modelName)
-      threadManager.update(threadKey, { model: modelName })
+      threadManager.update(threadKey, { model: modelName, route: null })
       res.json({ success: true, model, thread })
     } catch (err) {
       res.status(500).json({ error: 'Failed to update model', detail: (err as Error).message })
     }
+  })
+
+  // ── Agent routes: harness → provider → model → version, per role ────
+  router.get('/api/threads/:key/routes', (req, res) => {
+    const routes = opts?.agentRoutes
+    if (!routes) return res.status(501).json({ error: 'Agent routes are not available' })
+    const thread = threadManager.resolve(req.params.key)
+    if (!thread) return res.status(404).json({ error: 'Thread not found' })
+    const decorated = decorateThread(thread)
+    const cwd = routingBackend()?.lookup?.(thread.id)?.cwd
+    const main = routes.current(decorated, 'thread')
+    const sub = routes.current(decorated, 'subagent')
+    res.json({
+      main: { route: main.route, context: routes.context('thread', cwd) },
+      subagent: { route: sub.route, inherited: !!sub.inherited, context: routes.context('subagent', cwd) }
+    })
+  })
+
+  /**
+   * Save a thread's routes. `route` moves the thread: its harness profile
+   * (rebinding the session when the backend changes) and its model.
+   * `subagentRoute` sets the subagent harness and model; `null` returns to the
+   * global subagent defaults. A route `routeAvailability` refuses gets 400 with
+   * the reason, the level it failed at and the role; nothing is saved.
+   */
+  router.put('/api/threads/:key/routes', async (req, res) => {
+    const routes = opts?.agentRoutes
+    if (!routes) return res.status(501).json({ error: 'Agent routes are not available' })
+    const thread = threadManager.resolve(req.params.key)
+    if (!thread) return res.status(404).json({ error: 'Thread not found' })
+    const body = (req.body ?? {}) as { route?: unknown; subagentRoute?: unknown }
+    const cwd = routingBackend()?.lookup?.(thread.id)?.cwd
+
+    const checked: Array<{ role: RouteRole; route: AgentRoute }> = []
+    for (const [role, raw] of [
+      ['thread', body.route],
+      ['subagent', body.subagentRoute]
+    ] as const) {
+      if (raw === undefined || (role === 'subagent' && raw === null)) continue
+      const route = bodyRoute(raw)
+      if (!route) return res.status(400).json({ error: 'A route needs harness, provider, model and version', role })
+      const verdict = routeAvailability(route, routes.context(role, cwd))
+      if (!verdict.ok) return res.status(400).json({ error: verdict.reason, level: verdict.level, role })
+      if (!routes.run(route)) {
+        return res.status(400).json({ error: `No harness profile runs ${route.harness}`, level: 'harness', role })
+      }
+      checked.push({ role, route })
+    }
+
+    for (const { role, route } of checked) {
+      const run = routes.run(route)!
+      if (role === 'subagent') {
+        threadManager.update(thread.id, {
+          subagentRoute: route,
+          subagentHarness: run.profile,
+          subagentModel: run.model
+        })
+        continue
+      }
+      const profiles = opts?.harnesses?.profiles() ?? {}
+      const kind = threadBackendKindFor(profiles[run.profile] ?? { adapter: route.harness })
+      if (!kind) {
+        return res.status(400).json({ error: `${route.harness} cannot run a thread`, level: 'harness', role })
+      }
+      const before = decorateThread(thread).harness
+      const boundKind = routingBackend()?.lookup?.(thread.id)?.backendKind
+      threadManager.update(thread.id, { harness: run.profile, model: run.model, route })
+      // A new profile, or a session bound to another backend, rebinds (history
+      // seeded); a thread with no session yet starts on the saved profile.
+      if (before !== run.profile || (boundKind !== undefined && boundKind !== kind)) {
+        const rebound = await rebindThreadBackend(thread, kind)
+        if (rebound !== true) return res.status(rebound.status).json(rebound.body)
+      } else {
+        const sessionKey = opts?.chatModule?.getSessionKeyForThread(thread.id) ?? deriveSessionKey(thread.id)
+        try {
+          await backendForSession(sessionKey)?.setSessionModel(sessionKey, '', run.model)
+        } catch {
+          /* the session may not exist yet; it starts on the thread's model */
+        }
+      }
+    }
+    if (body.subagentRoute === null) {
+      threadManager.update(thread.id, { subagentRoute: null, subagentHarness: null, subagentModel: null })
+    }
+
+    const saved = decorateThread(threadManager.get(thread.id)!)
+    res.json({
+      thread: saved,
+      main: routes.current(saved, 'thread'),
+      subagent: routes.current(saved, 'subagent')
+    })
   })
 
   // ── Backend switch — rebind a thread to a different backend ─────────

@@ -91,7 +91,15 @@ describe('Config Schema', () => {
     })
 
     it('accepts harness profiles and model endpoints, and rejects bad ones', () => {
-      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual(['claude', 'local', 'devin'])
+      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual(['claude', 'local', 'devin', 'opencode', 'pi'])
+      // OpenCode and Pi start on DeepSeek's endpoint: a run needs only the key.
+      for (const name of ['opencode', 'pi'] as const) {
+        expect(defaults.agentBackend.harnesses[name]).toEqual({
+          adapter: name,
+          endpoint: 'deepseek',
+          allowedRoots: ['~/workspaces']
+        })
+      }
       expect(defaults.agentBackend.harnesses.local).toEqual({ adapter: 'local-llm' })
       expect(defaults.agentBackend.defaultHarness).toBe('claude')
       expect(defaults.agentBackend.harnesses.devin).toEqual({
@@ -103,7 +111,9 @@ describe('Config Schema', () => {
         mcp: true,
         maxConcurrent: 4
       })
-      expect(defaults.agentBackend.endpoints).toEqual({})
+      expect(defaults.agentBackend.endpoints).toEqual({
+        deepseek: { api: 'openai', baseUrl: 'https://api.deepseek.com', apiKeySecret: 'deepseek-api-key', local: false }
+      })
       const ab = defaults.agentBackend
       const endpoints = {
         studio: { api: 'openai', baseUrl: 'http://studio.example:8080/v1', local: true },
@@ -149,6 +159,40 @@ describe('Config Schema', () => {
       expect(invalidConfigPaths({ agentBackend: { ...ab, devin: { defaultModel: 'swe-2-high' } } })).toContain(
         '/agentBackend/devin'
       )
+    })
+
+    it('accepts the route catalogue (agentBackend.providers), seeded by default, and rejects bad entries', () => {
+      const ab = defaults.agentBackend
+      expect(Object.keys(ab.providers)).toEqual([
+        'anthropic',
+        'cognition',
+        'openai',
+        'google',
+        'deepseek',
+        'openrouter'
+      ])
+      expect(invalidConfigPaths({ agentBackend: ab })).toEqual([])
+      const custom = {
+        label: 'Studio',
+        protocol: 'openai',
+        credential: { kind: 'local' },
+        endpoint: 'studio',
+        local: true,
+        price: { inPerM: 0, outPerM: 0 },
+        models: [{ id: 'qwen', label: 'Qwen', versions: [{ id: 'qwen3', label: '3', price: { note: 'free' } }] }]
+      }
+      expect(invalidConfigPaths({ agentBackend: { ...ab, providers: { ...ab.providers, studio: custom } } })).toEqual(
+        []
+      )
+      const bad = (provider: unknown) => invalidConfigPaths({ agentBackend: { ...ab, providers: { x: provider } } })
+      // A protocol that does not exist, a credential of no known kind, a key given in place of its secret name.
+      expect(bad({ ...custom, protocol: 'grpc' })).toContain('/agentBackend/providers/x/protocol')
+      expect(bad({ ...custom, credential: { kind: 'oauth' } }).length).toBeGreaterThan(0)
+      expect(bad({ ...custom, credential: { kind: 'apiKey', key: 'sk-1' } }).length).toBeGreaterThan(0)
+      expect(bad({ ...custom, credential: { kind: 'apiKey', secret: 'k' } })).toEqual([])
+      expect(bad({ ...custom, models: [{ id: 'm' }] }).length).toBeGreaterThan(0)
+      expect(bad({ ...custom, price: { inPerM: -1 } }).length).toBeGreaterThan(0)
+      expect(bad({ label: 'x', models: [] }).length).toBeGreaterThan(0)
     })
 
     it('accepts the graphcoder flag, off by default, and rejects bad values', () => {

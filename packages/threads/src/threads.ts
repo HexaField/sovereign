@@ -15,7 +15,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { EventBus } from '@sovereign/core'
+import type { AgentRoute, EventBus } from '@sovereign/core'
 import type { ThreadInfo, EntityBinding, ThreadEvent, ThreadFilter, ThreadManager, EntityType } from './types.js'
 
 const SCHEMA_VERSION = 2
@@ -55,6 +55,17 @@ function buildOrgToMembraneMap(dataDir: string): Map<string, string> {
   return map
 }
 
+/** A stored route, or undefined when any of its four fields is missing. */
+function storedRoute(raw: unknown): AgentRoute | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const r = raw as Record<string, unknown>
+  const { harness, provider, model, version } = r
+  if (typeof harness !== 'string' || typeof provider !== 'string') return undefined
+  if (typeof model !== 'string' || typeof version !== 'string') return undefined
+  if (!harness || !provider || !model || !version) return undefined
+  return { harness, provider, model, version }
+}
+
 /**
  * Take any legacy thread record (v1 with `key`, or pre-membrane with
  * `orgId`) and project it onto the v2 shape (id + label, no key).
@@ -89,6 +100,8 @@ function projectToV2(raw: any, orgToMembrane: Map<string, string>): ThreadInfo {
     subagentHarness: typeof raw.subagentHarness === 'string' ? raw.subagentHarness : undefined,
     subagentModel: typeof raw.subagentModel === 'string' ? raw.subagentModel : undefined,
     model: typeof raw.model === 'string' ? raw.model : undefined,
+    route: storedRoute(raw.route),
+    subagentRoute: storedRoute(raw.subagentRoute),
     pinnedRepoPath: typeof raw.pinnedRepoPath === 'string' ? raw.pinnedRepoPath : undefined,
     // Migrate legacy `presence: true` (boolean) → `presence: 'internal'`.
     // String roles pass through untouched; anything else is dropped.
@@ -299,6 +312,8 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       subagentHarness?: string | null
       subagentModel?: string | null
       model?: string | null
+      route?: AgentRoute | null
+      subagentRoute?: AgentRoute | null
       pinnedRepoPath?: string | null
     }
   ): ThreadInfo | undefined {
@@ -334,6 +349,14 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     if (patch.model !== undefined) {
       if (patch.model === null) delete thread.model
       else thread.model = patch.model
+    }
+    if (patch.route !== undefined) {
+      if (patch.route === null) delete thread.route
+      else thread.route = { ...patch.route }
+    }
+    if (patch.subagentRoute !== undefined) {
+      if (patch.subagentRoute === null) delete thread.subagentRoute
+      else thread.subagentRoute = { ...patch.subagentRoute }
     }
     if (patch.presence !== undefined) {
       if (patch.presence === null) {

@@ -104,6 +104,16 @@ export const devinAdapter: HarnessAdapter = {
   mcp: true,
   ownSandbox: true,
   threadCapable: true,
+  // Cognition's models, on the Devin login only (no endpoint).
+  route: {
+    label: 'Devin',
+    protocols: [],
+    vendors: ['cognition'],
+    credentials: ['login'],
+    logins: ['devin'],
+    roles: ['thread', 'subagent'],
+    remote: true
+  },
   writable: ['.local/share/devin', '.cache/devin'],
   // $XDG_CONFIG_HOME/devin/AGENTS.md: Devin's user-level rule, beside the repo's AGENTS.md (each cut to 16 KB).
   rulesFile: 'config/devin/AGENTS.md',

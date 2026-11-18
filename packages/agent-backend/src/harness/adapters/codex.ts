@@ -39,6 +39,17 @@ export const codexAdapter: HarnessAdapter = {
   remote: false,
   mcp: true,
   ownSandbox: true,
+  // An OpenAI-compatible endpoint only: the per-run CODEX_HOME hides the user's own Codex login.
+  route: {
+    label: 'Codex',
+    protocols: ['openai-responses'],
+    vendors: [],
+    credentials: ['apiKey', 'local'],
+    logins: [],
+    roles: ['subagent'],
+    remote: false,
+    needsEndpoint: true
+  },
 
   prepare(run) {
     const endpoint = requireEndpoint(run, 'codex')

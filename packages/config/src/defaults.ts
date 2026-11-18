@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { DEFAULT_ROUTE_PROVIDERS } from '@sovereign/core/agent-route'
 import type { SovereignConfig } from './types.js'
 
 const home = process.env.HOME ?? ''
@@ -45,7 +46,10 @@ export const defaults: SovereignConfig = {
       },
       endpoints: []
     },
-    // Codex, OpenCode and Pi need a model endpoint, so they get profiles once one is configured.
+    // Codex, OpenCode and Pi need a model endpoint. OpenCode and Pi start on
+    // DeepSeek's (below): a run needs only the `deepseek-api-key` secret. Codex
+    // speaks only the Responses API, which DeepSeek lacks, so it gets a profile
+    // once such an endpoint is configured.
     harnesses: {
       claude: { adapter: 'claude' },
       local: { adapter: 'local-llm' },
@@ -58,10 +62,19 @@ export const defaults: SovereignConfig = {
         mcp: true,
         // The provider's rate limit counts use over a window: about an hour at 4-6 runs tripped it (2026-11-08).
         maxConcurrent: 4
-      }
+      },
+      opencode: { adapter: 'opencode', endpoint: 'deepseek', allowedRoots: ['~/workspaces'] },
+      pi: { adapter: 'pi', endpoint: 'deepseek', allowedRoots: ['~/workspaces'] }
     },
     defaultHarness: 'claude',
-    endpoints: {}
+    // DeepSeek's OpenAI-compatible API (https://api-docs.deepseek.com). The
+    // routes catalogue's `deepseek` provider reaches it; the key is the
+    // `deepseek-api-key` secret (data/secrets.json), unset until the user adds it.
+    endpoints: {
+      deepseek: { api: 'openai', baseUrl: 'https://api.deepseek.com', apiKeySecret: 'deepseek-api-key', local: false }
+    },
+    // The route catalogue: providers → models → versions. Local providers come from the endpoints, not from here.
+    providers: structuredClone(DEFAULT_ROUTE_PROVIDERS)
   },
   ad4m: {
     host: '',

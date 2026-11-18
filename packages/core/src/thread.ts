@@ -7,6 +7,7 @@
 // means a stale `thread.key` access anywhere is a compile error.
 
 import type { AgentStatus } from './agent-backend.js'
+import type { AgentRoute } from './agent-route.js'
 
 export type EntityType = 'branch' | 'issue' | 'pr' | 'file'
 
@@ -95,6 +96,17 @@ export interface ThreadInfo {
    * Format: bare model id (e.g. `'qwen3.8-27b-rocmfp4'`).
    */
   model?: string
+  /**
+   * The thread's agent route (harness, provider, model, version), set in the
+   * thread settings. `harness` and `model` above follow it; unset = the route
+   * those two give (see agent-route.ts).
+   */
+  route?: AgentRoute
+  /**
+   * The route subagents spawned from this thread run on; `subagentHarness` and
+   * `subagentModel` follow it. Unset = the global subagent defaults.
+   */
+  subagentRoute?: AgentRoute
   /** Absolute repo path pinned to this thread. The diff panel shows only
    *  this repo and auto-selects it. Unset = show all repos. */
   pinnedRepoPath?: string
