@@ -16,6 +16,8 @@ export const SOLID_RENDER_TEST_FILES = [
   here('./src/features/workspace/panels/git/') + '**/*.tsx',
   here('./src/features/chat/VoiceDraftBubble.tsx'),
   here('./src/features/chat/VoiceDraftBubble.test.tsx'),
+  here('./src/features/chat/GitHubItemsSection.tsx'),
+  here('./src/features/chat/GitHubItemsSection.test.tsx'),
   here('./src/features/forge/DecisionsView.tsx'),
   here('./src/features/forge/MobileSheet.tsx'),
   here('./src/features/forge/decisions-focus.test.tsx')

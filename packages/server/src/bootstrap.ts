@@ -94,6 +94,7 @@ import {
 } from '@sovereign/thread-presence'
 import { createBrowserService, BrowserUnavailableError } from '@sovereign/browser'
 import { createExportRoutes } from './routes/export-pdf.js'
+import { createThreadItemRoutes, registerTasksChannel } from './routes/thread-items.js'
 import { createPrWatchService, ciOnly } from './pr-watch/service.js'
 import { createHazardService } from './hazards/service.js'
 import { createForgeRegistry } from '@sovereign/forges'
@@ -122,7 +123,8 @@ import {
   createForgePersistence,
   createForgeTaskPort,
   createTaskImporter,
-  createTaskRoutes
+  createTaskRoutes,
+  createItemOwnership
 } from '@sovereign/tasks'
 import { createForestRoutes } from './forest/routes.js'
 import { createDashboardRoutes } from './dashboard/routes.js'
@@ -862,7 +864,54 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
         membraneOfThread(threadKey) ?? null
       )
   })
-  prWatchMcpDeps.watch = (opts) => prWatch.watch(opts)
+  // One owner thread per GitHub item (@sovereign/tasks ownership.ts): a thread
+  // that watches a PR owns its task, and every watch on the item delivers to
+  // the task's thread, whoever sets it.
+  const itemOwnership = createItemOwnership({
+    tasks: taskService,
+    watches: prWatch,
+    bus,
+    // The importer's path, trusted-author check first; no threadId, so no prompt.
+    // A ref is a PR; typed input is a URL or owner/repo#n, PR or issue (the importer asks GitHub).
+    ensureTask: async (item, owner) => {
+      const target =
+        typeof item !== 'string'
+          ? { url: `https://github.com/${item.repo}/pull/${item.number}` }
+          : /^https?:\/\//.test(item.trim())
+            ? { url: item.trim() }
+            : { ref: item.trim() }
+      return (
+        await taskImporter.import({ ...target, membrane: membraneOfThread(owner) ?? null, sourceThreadId: owner })
+      ).task
+    },
+    isThread: (id) => Boolean(threadManager.get(id)),
+    parentOf: async (key) => {
+      for (const inst of routingBackend.all()) {
+        const sessions = await inst.backend.listSessions({ kind: 'subagent' }).catch(() => [])
+        const s = sessions.find((x) => x.key === key || x.backendSessionId === key)
+        if (s?.parentKey) return s.parentKey
+      }
+      return undefined
+    },
+    // The PR watch's own delivery path: queued, never interrupting a turn.
+    notify: async (threadId, text) => {
+      if (!threadManager.get(threadId)) return
+      await chatModule.handleSend(threadId, text, undefined, { synthRole: 'system' })
+    },
+    label: (id) => threadManager.get(id)?.label
+  })
+  const stopItemOwnership = itemOwnership.start()
+  // Thread settings' "GitHub items": list, take, move, release; 'tasks' WS refreshes it.
+  app.use(createThreadItemRoutes({ ownership: itemOwnership }))
+  const stopTasksChannel = registerTasksChannel(wsHandler, bus)
+  prWatchMcpDeps.watch = async (opts) => {
+    const result = await prWatch.watch(opts)
+    if (opts.target.kind !== 'pr') return result
+    const owner = await itemOwnership.claim({ repo: opts.repo, number: opts.target.number }, opts.threadKey)
+    if (!owner) return result
+    const watch = prWatch.list().find((w) => w.id === result.watch.id) ?? result.watch
+    return { ...result, watch, owner }
+  }
   prWatchMcpDeps.list = (threadKey) => prWatch.list(threadKey)
   prWatchMcpDeps.unwatch = (id) => prWatch.unwatch(id)
   prWatch.start()
@@ -1722,6 +1771,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       forgeService.stop()
       forgePersistence.dispose()
       prWatch.dispose()
+      stopItemOwnership()
+      stopTasksChannel()
       stopRethinkSchedule()
       forgeRethink.stop()
       hazards.stop()

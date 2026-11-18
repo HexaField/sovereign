@@ -78,5 +78,17 @@ export { createForgeTaskPort, statusOf, withStatus, toPortTask } from './forge-p
 export type { ImportTarget, ImportInput, ImportOpts, ImportResult, TaskImporter, TaskImporterDeps } from './import.js'
 export { parseImportTarget, parseForgeUrl, createTaskImporter } from './import.js'
 
+export type {
+  ItemRef,
+  ItemInput,
+  OwnedItem,
+  ItemWatch,
+  ItemWatches,
+  ItemOwnership,
+  ItemOwnershipDeps,
+  ClaimResult
+} from './ownership.js'
+export { createItemOwnership, itemOfTask } from './ownership.js'
+
 export type { TaskRouteDeps } from './routes.js'
 export { createTaskRoutes } from './routes.js'

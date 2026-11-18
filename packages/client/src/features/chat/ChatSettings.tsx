@@ -2,7 +2,8 @@
 import { createSignal, createEffect, onMount, onCleanup, Show, For } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
 import { Portal } from 'solid-js/web'
-import { threadKey } from '../threads/store.js'
+import { threadKey, threads } from '../threads/store.js'
+import { GitHubItemsSection } from './GitHubItemsSection.js'
 import { agentStatus, abortChat } from './store.js'
 import { CronManagerModal } from '../crons/CronManagerModal.js'
 import { isThreadMuted, setThreadMute } from '../threads/mute-store.js'
@@ -1045,6 +1046,11 @@ export function ChatSettingsButton() {
                   </div>
                 )}
               </Show>
+
+              <GitHubItemsSection
+                threadId={threadKey()}
+                threads={threads().filter((t) => t.presence !== 'internal' && !t.archived)}
+              />
 
               {/* Cron Jobs */}
               <Show when={crons().length > 0}>

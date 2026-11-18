@@ -173,6 +173,8 @@ export interface PrWatchService {
   watch(opts: PrWatchOpts): Promise<{ watch: PrWatch; snapshot?: CiSnapshot }>
   list(threadKey?: string): PrWatch[]
   unwatch(id: string): boolean
+  /** Deliver a watch to another thread from now on (the item's owner, `@sovereign/tasks` ownership); persisted. */
+  move(id: string, threadKey: string): boolean
   /** Poll every watch not in error backoff (the 10 s timer calls this). */
   pollDue(): Promise<void>
   start(): void
@@ -972,6 +974,16 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
       runtime.delete(id)
       if (had) save()
       return had
+    },
+
+    move(id, threadKey) {
+      const w = watches.get(id)
+      if (!w) return false
+      if (w.threadKey !== threadKey) {
+        w.threadKey = threadKey
+        save()
+      }
+      return true
     },
 
     async pollDue() {

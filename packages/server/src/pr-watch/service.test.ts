@@ -10,6 +10,26 @@ import {
   type GithubGet,
   type PrWatchEvent
 } from './service.js'
+import { EventEmitter } from 'node:events'
+import { createInMemoryTaskStore, createItemOwnership, createTaskService } from '@sovereign/tasks'
+
+/** A synchronous in-process bus, enough for the task service and the ownership hooks. */
+function createTestBus() {
+  const emitter = new EventEmitter()
+  return {
+    emit: (e: { type: string }) => void emitter.emit(e.type, e),
+    on: (type: string, fn: (e: any) => void) => {
+      emitter.on(type, fn)
+      return () => void emitter.off(type, fn)
+    },
+    once: (type: string, fn: (e: any) => void) => {
+      emitter.once(type, fn)
+      return () => void emitter.off(type, fn)
+    },
+    async *replay() {},
+    history: () => []
+  } as any
+}
 
 type Status = { context: string; state: string; target_url?: string; description?: string }
 type Run = { name: string; status: string; conclusion?: string | null; html_url?: string; output?: { title?: string } }
@@ -1156,6 +1176,98 @@ describe('pr-watch: comments, reviews and state', () => {
     expect(sent).toHaveLength(1)
     expect(sent[0].text).toContain('human comment')
     expect(sent[0].text).not.toContain('bot comment')
+  })
+
+  it('a moved watch delivers to its new thread, also after a restart', async () => {
+    const first = make()
+    const { watch } = await first.watch({
+      threadKey: 't1',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      events: ['comments']
+    })
+    expect(first.move(watch.id, 't2')).toBe(true)
+    expect(first.move('no-such-watch', 't2')).toBe(false)
+    first.dispose()
+
+    const second = make()
+    expect(second.list().map((w) => w.threadKey)).toEqual(['t2'])
+    expect(second.list('t1')).toEqual([])
+    clock += 5_000
+    addComment('bob', 'after the move')
+    await advance(second, 90_000)
+    expect(sent.map((s) => s.threadKey)).toEqual(['t2'])
+    expect(sent[0].text).toContain('after the move')
+  })
+
+  it("a watch thread B makes on thread A's PR: B owns it, gets the deliveries, and A's watches move", async () => {
+    const bus = createTestBus()
+    const tasks = createTaskService({ store: createInMemoryTaskStore(), bus })
+    const svc = make()
+    const ownership = createItemOwnership({
+      tasks,
+      watches: svc,
+      bus,
+      ensureTask: async (item, owner) => {
+        if (typeof item === 'string') throw new Error('this test takes refs only')
+        return (
+          await tasks.ensureTask(`github:github.com/${item.repo}#${item.number}`, {
+            name: `PR #${item.number}`,
+            autoAssign: false,
+            sourceThreadId: owner,
+            provider: {
+              kind: 'change',
+              refs: [{ forge: 'github', host: 'github.com', repo: item.repo, kind: 'change', id: String(item.number) }],
+              url: `https://github.com/${item.repo}/pull/${item.number}`,
+              status: 'open',
+              checksStatus: 'unknown',
+              reviewDecision: 'unknown',
+              unresolvedComments: 0,
+              lastPolledAt: new Date(clock).toISOString()
+            }
+          })
+        ).task
+      },
+      isThread: (id) => id === 'thread-a' || id === 'thread-b',
+      parentOf: async () => undefined,
+      // The takeover notice takes the PR watch's own delivery path.
+      notify: async (threadKey, text) => void sent.push({ threadKey, text }),
+      log: () => {}
+    })
+    const stop = ownership.start()
+    // What the server's pr_watch does: the watch, then the claim.
+    const watchAs = async (threadKey: string) => {
+      const { watch } = await svc.watch({
+        threadKey,
+        repo: 'o/r',
+        target: { kind: 'pr', number: 7 },
+        events: ['comments']
+      })
+      return { watch, claim: await ownership.claim({ repo: 'o/r', number: 7 }, threadKey) }
+    }
+
+    const a = await watchAs('thread-a')
+    expect(a.claim).toMatchObject({ owner: 'thread-a', previous: null })
+    const b = await watchAs('thread-b')
+    expect(b.claim).toMatchObject({ owner: 'thread-b', previous: 'thread-a' })
+    expect((await tasks.get(b.claim!.taskId))?.threadId).toBe('thread-b')
+    expect(svc.list().map((w) => w.threadKey)).toEqual(['thread-b', 'thread-b'])
+    expect(svc.list('thread-a')).toEqual([])
+    expect(sent).toEqual([{ threadKey: 'thread-a', text: '[Forge] o/r#7 moved to thread thread-b: stop work on it.' }])
+
+    clock += 5_000
+    addComment('bob', 'for the owner')
+    await advance(svc, 90_000)
+    const deliveries = sent.slice(1)
+    expect(deliveries.map((s) => s.threadKey)).toEqual(['thread-b', 'thread-b'])
+    expect(deliveries.every((s) => s.text.includes('for the owner'))).toBe(true)
+
+    // The task finishes: the item's watches end, with nothing more said.
+    await tasks.update(b.claim!.taskId, { state: 'completed', sourceThreadId: 'thread-b' })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(svc.list()).toEqual([])
+    expect(sent).toHaveLength(3)
+    stop()
   })
 })
 
