@@ -380,7 +380,12 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     browserService,
     embeddings: embeddingsService,
     subagentDefaults,
-    harnesses: { runner: harnessRunner, profiles: harnessProfiles, routeRun: (route) => agentRoutes.run(route) },
+    harnesses: {
+      runner: harnessRunner,
+      profiles: harnessProfiles,
+      routeRun: (route) => agentRoutes.run(route),
+      running: harnessSlots.running
+    },
     ...(input.presence ? { presence: input.presence } : {}),
     ...(input.tasks ? { tasks: input.tasks } : {}),
     ...(input.prWatch ? { prWatch: input.prWatch } : {}),

@@ -339,7 +339,14 @@ export const DEFAULT_ROUTE_PROVIDERS: RouteCatalogue = {
     price: { note: 'subscription' },
     models: [
       { id: 'opus', label: 'Opus', versions: [{ id: 'claude-opus-5-5', label: '5.5' }] },
-      { id: 'sonnet', label: 'Sonnet', versions: [{ id: 'claude-sonnet-5', label: '5' }] },
+      {
+        id: 'sonnet',
+        label: 'Sonnet',
+        versions: [
+          { id: 'claude-sonnet-5-5', label: '5.5' },
+          { id: 'claude-sonnet-5', label: '5' }
+        ]
+      },
       { id: 'fable', label: 'Fable', versions: [{ id: 'claude-fable-5-1', label: '5.1' }] },
       { id: 'haiku', label: 'Haiku', versions: [{ id: 'claude-haiku-4-5-20251001', label: '4.5' }] }
     ]

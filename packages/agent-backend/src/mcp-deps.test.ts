@@ -148,6 +148,44 @@ describe('harnesses', () => {
     )
   })
 
+  it('runs on the overflow profile instead of queueing when the chosen profile is at its cap', async () => {
+    const running = { devin: 2 }
+    const runner = {
+      spawn: vi.fn(async () => 'harness-1'),
+      list: vi.fn(() => []),
+      has: vi.fn(),
+      stop: vi.fn(),
+      describe: vi.fn()
+    }
+    const spawnSubagent = vi.fn(async () => 'child-1')
+    const backend = { spawnSubagent, listSubagents: vi.fn(async () => []) }
+    const profiles = {
+      claude: { adapter: 'claude' as const, model: 'claude-sonnet-x' },
+      devin: { adapter: 'devin' as const, maxConcurrent: 2, overflow: 'claude' as string | undefined }
+    }
+    const deps = buildSovereignMcpDeps({
+      routing: { forSession: () => backend, forKind: () => backend, all: () => [{ backend }] },
+      subagentDefaults: () => ({ harness: 'devin' }),
+      harnesses: { runner, profiles: () => profiles, running: (h: string) => running[h as 'devin'] ?? 0 }
+    } as any)
+    // At the cap: the spawn runs on claude with that profile's model.
+    await deps.agents!.spawn('parent', { task: 't', cwd: '/w' })
+    expect(runner.spawn).not.toHaveBeenCalled()
+    expect(spawnSubagent).toHaveBeenLastCalledWith(
+      'parent',
+      expect.objectContaining({ harness: 'claude', model: { provider: '', model: 'claude-sonnet-x' } })
+    )
+    // Under the cap: devin first.
+    running.devin = 1
+    await deps.agents!.spawn('parent', { task: 't', cwd: '/w' })
+    expect(runner.spawn).toHaveBeenCalledWith('parent', expect.objectContaining({ harness: 'devin' }))
+    // No overflow profile: the spawn goes to the runner, which queues it.
+    running.devin = 2
+    profiles.devin.overflow = undefined
+    await deps.agents!.spawn('parent', { task: 't', cwd: '/w' })
+    expect(runner.spawn).toHaveBeenCalledTimes(2)
+  })
+
   it('refuses an unknown profile, and a non-claude one when no runner is wired', async () => {
     const { deps } = harnessSetup()
     await expect(deps.agents!.spawn('parent', { task: 't', harness: 'nope' })).rejects.toThrow(/unknown harness nope/)

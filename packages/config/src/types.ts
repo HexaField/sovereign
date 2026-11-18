@@ -43,6 +43,8 @@ export interface HarnessProfile {
    * Unset: no cap. Providers whose limit counts use over a window (Devin) want one.
    */
   maxConcurrent?: number
+  /** A profile agents_spawn uses instead when this one is at maxConcurrent. Unset: the spawn queues. */
+  overflow?: string
 }
 
 export interface SovereignConfig {

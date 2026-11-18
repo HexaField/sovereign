@@ -77,6 +77,8 @@ export interface SovereignMcpDepsInput {
     profiles: () => Record<string, HarnessProfile>
     /** The profile, model and endpoint a thread's subagent route runs on (harness/route.ts). */
     routeRun?: (route: AgentRoute) => { profile: string; model: string; endpoint?: string } | undefined
+    /** Working runs of a profile: the counter its maxConcurrent applies to. */
+    running?: (harness: string) => number
   }
 }
 
@@ -206,13 +208,18 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
         //   3. `subagentDefaults.harness` (the legacy `subagentDefaults.backend`
         //      maps the same way)
         //   4. 'claude'
-        const harness =
+        const chosen =
           thread?.subagentHarness ??
           harnessNameForBackendKind(thread?.subagentBackend, profiles) ??
           opts.harness ??
           defaults?.harness ??
           harnessNameForBackendKind(defaults?.backend, profiles) ??
           'claude'
+        // A profile at its cap with an overflow profile runs the spawn there instead of queueing it.
+        const cap = profiles[chosen]?.maxConcurrent
+        const overflow = profiles[chosen]?.overflow
+        const harness =
+          overflow && cap !== undefined && (input.harnesses?.running?.(chosen) ?? 0) >= cap ? overflow : chosen
         const profile = profiles[harness]
         // 'claude' always resolves, profile configured or not — it is the
         // built-in subagent (a profile may still tune its model).

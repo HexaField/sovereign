@@ -62,6 +62,7 @@ export const MODEL_CATALOG: CatalogFamily[] = [
     familyLabel: 'Sonnet',
     versions: [
       { id: 'sonnet', version: null, versionLabel: 'Latest' },
+      { id: 'claude-sonnet-5-5', version: '5.5', versionLabel: '5.5' },
       { id: 'claude-sonnet-5', version: '5', versionLabel: '5' },
       { id: 'claude-sonnet-4-6', version: '4.6', versionLabel: '4.6' },
       { id: 'claude-sonnet-4-5', version: '4.5', versionLabel: '4.5' }

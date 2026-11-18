@@ -159,7 +159,8 @@ export const schema = {
               extraArgs: { type: 'array', items: { type: 'string' } },
               extraEnv: { type: 'object', additionalProperties: { type: 'string' } },
               timeoutMinutes: { type: 'number', minimum: 1 },
-              maxConcurrent: { type: 'integer', minimum: 1 }
+              maxConcurrent: { type: 'integer', minimum: 1 },
+              overflow: { type: 'string' }
             },
             required: ['adapter'],
             additionalProperties: false
