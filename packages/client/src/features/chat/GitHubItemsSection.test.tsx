@@ -80,25 +80,36 @@ function mount(api: ItemsApi, threadId = 'thread-a') {
 }
 
 const rows = (root: HTMLElement) => [...root.querySelectorAll('[data-testid="github-item"]')] as HTMLElement[]
+/** Open an item's details: the row's toggle button. */
+const expand = (row: HTMLElement) => (row.querySelector('button[aria-expanded]') as HTMLButtonElement).click()
 
 describe('GitHubItemsSection', () => {
-  it("lists the thread's PRs and issues with state, CI, review, watched events and a GitHub link", async () => {
+  it("lists the thread's items as number, repository and state; details only once expanded", async () => {
     const api = fakeApi([pr, issue])
     const { root } = mount(api)
     await flush()
     expect(api.list).toHaveBeenCalledWith('thread-a')
     expect(root.textContent).toContain('GitHub items (2)')
     const [r1, r2] = rows(root)
-    expect(r1.textContent).toContain('PR #7')
-    expect(r1.textContent).toContain('Fix the login loop')
+    expect(r1.textContent).toBe('▸#7acme/appdraft')
     expect(r1.querySelector('[data-testid="item-state"]')?.textContent).toBe('draft')
+    expect(r1.querySelector('a, select')).toBeNull()
+
+    expand(r1)
+    expect(r1.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')).toBe('true')
+    expect(r1.textContent).toContain('PR: Fix the login loop')
     expect(r1.textContent).toContain('CI failing · Changes requested · Watching: ci, reviews')
     expect(r1.querySelector('a')?.getAttribute('href')).toBe('https://github.com/acme/app/pull/7')
-    expect(r2.textContent).toContain('Issue #12')
-    expect(r2.textContent).toContain('Not watched')
     // The move picker offers the other threads only.
     const options = [...r1.querySelectorAll('option')].map((o) => o.textContent)
     expect(options).toEqual(['Move to thread…', 'Release'])
+    expect(r2.querySelector('a')).toBeNull()
+
+    expand(r2)
+    expect(r2.textContent).toContain('Issue: Crash on start')
+    expect(r2.textContent).toContain('Not watched')
+    expand(r1)
+    expect(r1.querySelector('a')).toBeNull()
   })
 
   it('says so when the thread owns nothing', async () => {
@@ -137,6 +148,7 @@ describe('GitHubItemsSection', () => {
     const api = fakeApi([pr, issue])
     const { root } = mount(api)
     await flush()
+    expand(rows(root)[0])
     const select = rows(root)[0].querySelector('select') as HTMLSelectElement
     select.value = 'thread-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
@@ -144,6 +156,7 @@ describe('GitHubItemsSection', () => {
     expect(api.move).toHaveBeenCalledWith('thread-a', 'task://p7', 'thread-b')
     expect(rows(root)).toHaveLength(1)
 
+    expand(rows(root)[0])
     const release = [...rows(root)[0].querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Release')!
     release.click()
     await flush()
@@ -156,10 +169,13 @@ describe('GitHubItemsSection', () => {
     const { root, fire, setId, events } = mount(api)
     await flush()
     expect(events).toHaveBeenCalledTimes(1)
-    api.set([pr, issue])
+    expand(rows(root)[0])
+    api.set([{ ...pr }, issue])
     fire()
     await flush()
     expect(rows(root)).toHaveLength(2)
+    // An open row stays open across the reload.
+    expect(rows(root)[0].querySelector('a')).not.toBeNull()
     setId('thread-b')
     await flush()
     expect(api.list).toHaveBeenLastCalledWith('thread-b')

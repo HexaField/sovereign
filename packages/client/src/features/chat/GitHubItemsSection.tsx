@@ -145,6 +145,15 @@ export function GitHubItemsSection(props: {
 
   const others = () => props.threads.filter((t) => t.id !== props.threadId)
 
+  // A row shows number, repository and state; its details open under it. Kept by task id,
+  // so a reload (a task event) does not close an open row.
+  const [expanded, setExpanded] = createSignal(new Set<string>())
+  function toggle(taskId: string): void {
+    const next = new Set(expanded())
+    if (!next.delete(taskId)) next.add(taskId)
+    setExpanded(next)
+  }
+
   return (
     <div
       data-testid="github-items"
@@ -160,73 +169,98 @@ export function GitHubItemsSection(props: {
       </Show>
       <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
         <For each={list()}>
-          {(item) => (
-            <div
-              data-testid="github-item"
-              class="text-xs"
-              style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}
-            >
-              <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'min-width': '0' }}>
-                <span style={{ color: 'var(--c-text-muted)', 'flex-shrink': '0' }}>
-                  {item.kind === 'pr' ? 'PR' : 'Issue'} #{item.number}
-                </span>
-                <span
-                  title={`${item.repo}#${item.number} ${item.title}`}
-                  style={{
-                    color: 'var(--c-text)',
-                    overflow: 'hidden',
-                    'text-overflow': 'ellipsis',
-                    'white-space': 'nowrap',
-                    flex: '1',
-                    'min-width': '0'
-                  }}
-                >
-                  {item.title}
-                </span>
-                <span data-testid="item-state" style={{ color: STATE_COLOR[item.state], 'flex-shrink': '0' }}>
-                  {item.state}
-                </span>
-              </div>
-              <div style={{ color: 'var(--c-text-muted)' }}>
-                {item.repo} · {itemStatus(item)}
-              </div>
-              <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
-                <a href={item.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--c-accent)' }}>
-                  Open
-                </a>
-                <select
-                  aria-label={`Move ${item.repo}#${item.number} to thread`}
-                  disabled={busy() || others().length === 0}
-                  value=""
-                  onChange={(e) => {
-                    const to = e.currentTarget.value
-                    e.currentTarget.value = ''
-                    if (to) void run(() => api().move(props.threadId, item.taskId, to))
-                  }}
-                  style={{
-                    background: 'var(--c-bg)',
-                    color: 'var(--c-text)',
-                    border: '1px solid var(--c-border)',
-                    'border-radius': '4px',
-                    'font-size': '11px',
-                    'max-width': '140px'
-                  }}
-                >
-                  <option value="">Move to thread…</option>
-                  <For each={others()}>{(t) => <option value={t.id}>{t.label || t.id}</option>}</For>
-                </select>
+          {(item) => {
+            const open = () => expanded().has(item.taskId)
+            return (
+              <div
+                data-testid="github-item"
+                class="text-xs"
+                style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}
+              >
                 <button
                   type="button"
-                  disabled={busy()}
-                  onClick={() => void run(() => api().release(props.threadId, item.taskId))}
-                  title="Stop owning this item and end its watches"
-                  style={{ color: 'var(--c-text-muted)', cursor: 'pointer', background: 'none', border: 'none' }}
+                  aria-expanded={open()}
+                  title={`${item.repo}#${item.number} ${item.title}`}
+                  onClick={() => toggle(item.taskId)}
+                  style={{
+                    display: 'flex',
+                    'align-items': 'center',
+                    gap: '6px',
+                    'min-width': '0',
+                    background: 'none',
+                    border: 'none',
+                    padding: '0',
+                    cursor: 'pointer',
+                    'text-align': 'left',
+                    font: 'inherit'
+                  }}
                 >
-                  Release
+                  <span style={{ color: 'var(--c-text-muted)', width: '10px', 'flex-shrink': '0' }}>
+                    {open() ? '▾' : '▸'}
+                  </span>
+                  <span style={{ color: 'var(--c-text)', 'flex-shrink': '0' }}>#{item.number}</span>
+                  <span
+                    style={{
+                      color: 'var(--c-text-muted)',
+                      overflow: 'hidden',
+                      'text-overflow': 'ellipsis',
+                      'white-space': 'nowrap',
+                      flex: '1',
+                      'min-width': '0'
+                    }}
+                  >
+                    {item.repo}
+                  </span>
+                  <span data-testid="item-state" style={{ color: STATE_COLOR[item.state], 'flex-shrink': '0' }}>
+                    {item.state}
+                  </span>
                 </button>
+                <Show when={open()}>
+                  <div style={{ 'padding-left': '16px', display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+                    <div style={{ color: 'var(--c-text)' }}>
+                      {item.kind === 'pr' ? 'PR' : 'Issue'}: {item.title}
+                    </div>
+                    <div style={{ color: 'var(--c-text-muted)' }}>{itemStatus(item)}</div>
+                    <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
+                      <a href={item.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--c-accent)' }}>
+                        Open
+                      </a>
+                      <select
+                        aria-label={`Move ${item.repo}#${item.number} to thread`}
+                        disabled={busy() || others().length === 0}
+                        value=""
+                        onChange={(e) => {
+                          const to = e.currentTarget.value
+                          e.currentTarget.value = ''
+                          if (to) void run(() => api().move(props.threadId, item.taskId, to))
+                        }}
+                        style={{
+                          background: 'var(--c-bg)',
+                          color: 'var(--c-text)',
+                          border: '1px solid var(--c-border)',
+                          'border-radius': '4px',
+                          'font-size': '11px',
+                          'max-width': '140px'
+                        }}
+                      >
+                        <option value="">Move to thread…</option>
+                        <For each={others()}>{(t) => <option value={t.id}>{t.label || t.id}</option>}</For>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy()}
+                        onClick={() => void run(() => api().release(props.threadId, item.taskId))}
+                        title="Stop owning this item and end its watches"
+                        style={{ color: 'var(--c-text-muted)', cursor: 'pointer', background: 'none', border: 'none' }}
+                      >
+                        Release
+                      </button>
+                    </div>
+                  </div>
+                </Show>
               </div>
-            </div>
-          )}
+            )
+          }}
         </For>
       </div>
       <form onSubmit={(e) => void add(e)} style={{ display: 'flex', gap: '6px', 'margin-top': '6px' }}>
