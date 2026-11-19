@@ -1302,6 +1302,21 @@ describe('local-llm backend: subagent lifecycle events', () => {
     expect(completed[0]?.result ?? 'first turn').toBe('first turn')
   })
 
+  it('refuses a message to a subagent whose run has ended', async () => {
+    const { client } = makeFakeClient(textResponse('the result'), textResponse('should not run'))
+    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: client })
+    const parentKey = await backend.createSession('parent')
+    const completed: any[] = []
+    backend.on('subagent.completed', (data) => completed.push(data))
+    const childKey = await backend.spawnSubagent!(parentKey, { task: 'produce output' })
+    await vi.waitFor(() => expect(completed.length).toBe(1))
+
+    await expect(backend.sendMessage(childKey, 'one more thing')).rejects.toThrow(
+      `${childKey} is a subagent whose run has ended: it takes no more messages (agents_spawn a new one instead)`
+    )
+    expect(client.complete).toHaveBeenCalledTimes(1)
+  })
+
   it('subagent.failed fires when the subagent sendMessage throws', async () => {
     // Client that throws on complete()
     const client: any = {

@@ -85,7 +85,7 @@ import {
   THREAD_AUTO_COMPACT_WINDOW,
   SUBAGENT_TIMEOUT_MS
 } from './subagent-runner.js'
-import { formatSubagentResult } from '@sovereign/core'
+import { formatSubagentResult, subagentEndedError } from '@sovereign/core'
 import { ensureAd4mSkill, ensureLayeredContextFile, findUnreachableAgentModels } from './personality.js'
 import type { ClaudeAdapterInternal, ClaudeCodeConfig, ClaudeSessionState, SubagentRun, ToolPolicy } from './types.js'
 import { createContextFilter } from './context-filter.js'
@@ -1681,6 +1681,8 @@ export function createClaudeCodeBackend(
 
   async function sendMessage(sessionKey: string, text: string, attachments?: import('@sovereign/core').Attachment[]) {
     const state = sessionStateFor(sessionKey)
+    // Starting the session again would run the child with no parent waiting on it.
+    if (state.run?.done) throw subagentEndedError(sessionKey)
     getOrStartSession(state)
     state.streamLastLength = 0
     state.thinkingAccum = ''

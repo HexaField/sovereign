@@ -2043,6 +2043,18 @@ describe('claude-code/spawnSubagent — agents_spawn runner', () => {
     expect(events.some((e) => e.type === 'subagent.failed')).toBe(false)
   })
 
+  it('refuses a message to a child whose run has ended', async () => {
+    const { backend, stub } = await setup([{ type: 'result', subtype: 'success', result: 'Done.' }])
+    const childKey = await backend.spawnSubagent!('parent', { task: 'fix it', cwd: repo, label: 'fix' })
+    await tick()
+    const starts = stub.calls.length
+    await expect(backend.sendMessage(childKey, 'one more thing')).rejects.toThrow(
+      `${childKey} is a subagent whose run has ended: it takes no more messages (agents_spawn a new one instead)`
+    )
+    await tick()
+    expect(stub.calls.length).toBe(starts)
+  })
+
   it('reports a failure when the child ends with an error and no text', async () => {
     const { backend, events } = await setup([
       { type: 'result', subtype: 'error', is_error: true, result: '', message: 'API error 529' }

@@ -24,6 +24,7 @@ import type {
   SpawnSubagentOptions,
   SubagentSummary
 } from '@sovereign/core'
+import { subagentEndedError } from '@sovereign/core'
 import { createBackendEmitter, createWriteThroughStore, parseTurns } from '@sovereign/primitives'
 import type { WriteThroughStore } from '@sovereign/primitives'
 import type { LocalLlmConfig } from './config.js'
@@ -1649,6 +1650,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     if (deps.isThread && !sessions.get(sessionKey)?.parentSessionKey && !deps.isThread(sessionKey))
       throw new Error(`local-llm: ${sessionKey} is not a thread; refusing to start a session no one can see`)
     const state = ensureSession(sessionKey)
+    // A subagent's run ends when its queue drains (subagentParents drops it): a later turn has no parent waiting on it.
+    if (state.parentSessionKey && !subagentParents.has(sessionKey)) throw subagentEndedError(sessionKey)
     state.pendingQueue.push({ text, attachments })
     if (state.processing) return // already draining — the new message will be picked up in order
     // Fire-and-forget — matches Claude Code's async semantics. The tool
