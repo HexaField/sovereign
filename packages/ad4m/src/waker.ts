@@ -88,25 +88,31 @@ async function resolveAgentIdentity(client: Ad4mTypedClient, configuredName?: st
 
 const TEXT_CONTENT = 'ad4m://TextContent'
 const MENTIONING = 'ad4m://Mentioning'
-/** Newest mentions the query returns (the executor's MENTION_WINDOW). */
+/** Newest records each query returns (the executor's MENTION_WINDOW). */
 const MENTION_WINDOW = 50
 
 /**
- * The mention subscription for one perspective: the executor's
+ * The mention subscription for one perspective, after the executor's
  * `get_mention_waker_config` (rust-executor/src/mcp/tools/subscriptions.rs,
  * `build_mention_query`, `build_mentioning_query` and `mention_terms`), built
  * here because Sovereign talks to the executor over RPC, not MCP. Two model
  * queries over built-in abstract classes, which the SDK manager opens under one
  * id (one wake per record, the first query to report it wins):
- * - `query` over TextContent `{ text }`: a record whose `text` contains a name
- *   or the DID, through a text link another agent wrote (`links: ["text"]`);
+ * - `query` over TextContent `{ text }`: the newest records with a text link
+ *   another agent wrote (`links: ["text"]`). Unlike `build_mention_query` it has
+ *   no `text contains <term>` filter: the executor answers that with a scan of
+ *   every text literal, which stops at its 30 s SPARQL deadline on a large
+ *   neighbourhood (ad4m #1735: a 7,284-record space timed out with one term or
+ *   two, with or without the author filter, while this query answered in about
+ *   6 s). The text query then never opened, and no plain-text mention woke the
+ *   agent. The manager matches `terms` itself, as whole words, in the row's text
+ *   and in a verified text link another agent wrote (`mentionOf`), so the
+ *   executor's `contains` only narrowed the rows.
  * - `mentionQuery` over Mentioning `{ mentions }`: a record whose `mentions`
  *   relation links the DID (WE's `we://mention` chip, or any predicate a class
  *   aliases to `mentions`, text or not), through a link another agent wrote
  *   (`links: ["mentions"]`).
- * Both newest first, at most `MENTION_WINDOW`. The rows carry their links
- * (`__links`), so the manager can keep only whole-word text matches of `terms`
- * and hand back the mentioning link's author. The SDK refuses a mention
+ * Both newest first, at most `MENTION_WINDOW`. The SDK refuses a mention
  * subscription without `className`, `terms`, `did`, `mentionClass` and
  * `mentionQuery`.
  */
@@ -115,7 +121,7 @@ export function mentionSubscription(perspective: string, identity: AgentIdentity
   const terms = [...new Set([...identity.names, did].filter(Boolean))]
   const notMe = { not: did }
   const query = {
-    where: { OR: terms.map((term) => ({ text: { contains: term, author: notMe } })) },
+    where: { text: { author: notMe } },
     order: { timestamp: 'DESC' },
     limit: MENTION_WINDOW,
     properties: ['text'],
@@ -237,6 +243,14 @@ export function startWaker(
   const textHistoryRead = new Set(persisted.textHistoryRead)
 
   let manager: WakerSubscriptionManager | null = null
+  /**
+   * Perspectives the current manager was asked to subscribe. It re-attempts a
+   * subscription that failed and re-opens a live query lost to a reconnect on
+   * its own, so a connect asks only for the rest. Asking again cancelled the
+   * attempt in flight and started the text scan over: the start's subscribe and
+   * the first connect's both ran, for every perspective.
+   */
+  let requested = new Set<string>()
   let lastClient: Ad4mTypedClient | null = null
   let identity: AgentIdentity | null = null
 
@@ -292,6 +306,7 @@ export function startWaker(
     if (!manager || !identity) return
     const sub = mentionSubscription(uuid, identity)
     if (textHistoryRead.has(sub.id)) sub.textHistoryRead = true
+    requested.add(uuid)
     manager.subscribe(sub).catch((e) => logger.warn(`waker: ${e?.message ?? e}`))
   }
 
@@ -305,6 +320,7 @@ export function startWaker(
       lastClient = client
       identity = null
       manager = managerFor(client)
+      requested = new Set()
     }
     if (!identity) {
       identity = await resolveAgentIdentity(client, configuredAgentName)
@@ -314,8 +330,7 @@ export function startWaker(
       }
       logger.info(`waker: agent ...${identity.did.slice(-12)}, names [${identity.names.join(', ') || 'none'}]`)
     }
-    const active = new Set(manager.getActive().map((s) => s.perspective))
-    for (const uuid of userWatches.keys()) if (!active.has(uuid)) subscribe(uuid)
+    for (const uuid of userWatches.keys()) if (!requested.has(uuid)) subscribe(uuid)
     try {
       for (const p of await client.perspective.all()) {
         if (!p.sharedUrl || userWatches.has(p.uuid)) continue
@@ -327,7 +342,7 @@ export function startWaker(
             autoDiscovered: true
           })
         }
-        if (!active.has(p.uuid)) subscribe(p.uuid)
+        if (!requested.has(p.uuid)) subscribe(p.uuid)
       }
     } catch (e) {
       logger.warn(`waker: auto-discover failed: ${(e as Error)?.message}`)
@@ -370,6 +385,7 @@ export function startWaker(
       userWatches.delete(uuid)
       autoWatches.delete(uuid)
       manager?.dispose(`mention-${uuid}`)
+      requested.delete(uuid)
       delete seen[`mention-${uuid}`]
       persistState()
       logger.info(`waker: unwatched perspective ${uuid}`)

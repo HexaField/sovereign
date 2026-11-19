@@ -34,7 +34,7 @@ const mentionRow = (id: string, mentions: string[], opts: { author?: string; val
 })
 
 describe('mentionSubscription', () => {
-  it('mirrors the executor’s get_mention_waker_config: a TextContent text query and a Mentioning mention query, never the agent’s own links', () => {
+  it('a TextContent text query without the executor’s `contains` scan and a Mentioning mention query, never the agent’s own links', () => {
     const sub = mentionSubscription('p-1', { did: DID, names: ['Hex', '', 'Hex'] })
     expect(sub).toMatchObject({
       id: 'mention-p-1',
@@ -46,11 +46,10 @@ describe('mentionSubscription', () => {
       mentionClass: 'ad4m://Mentioning'
     })
     const notMe = { not: DID }
-    // build_mention_query
+    // build_mention_query without its `text contains <term>` (ad4m #1735): the
+    // newest text records by others; the manager matches the terms as whole words.
     expect(JSON.parse(sub.query)).toEqual({
-      where: {
-        OR: [{ text: { contains: 'Hex', author: notMe } }, { text: { contains: DID, author: notMe } }]
-      },
+      where: { text: { author: notMe } },
       order: { timestamp: 'DESC' },
       limit: 50,
       properties: ['text'],
@@ -69,7 +68,7 @@ describe('mentionSubscription', () => {
   it('with no name still carries the DID as a term and the mention query', () => {
     const sub = mentionSubscription('p-2', { did: DID, names: [] })
     expect(sub.terms).toEqual([DID])
-    expect(JSON.parse(sub.query).where.OR).toEqual([{ text: { contains: DID, author: { not: DID } } }])
+    expect(JSON.parse(sub.query).where).toEqual({ text: { author: { not: DID } } })
     expect(JSON.parse(sub.mentionQuery!).where).toEqual({ mentions: { eq: DID, author: { not: DID } } })
   })
 })
@@ -79,6 +78,16 @@ describe('mentionSubscription', () => {
 const proxies: FakeProxy[] = []
 /** What the text query holds when it opens: the mentions already in the perspective. */
 let opening: unknown = { instances: [] }
+/**
+ * The executor of a large neighbourhood: a `contains` filter over TextContent's
+ * text scans every text literal and stops at the executor's SPARQL deadline
+ * (ad4m #1735; measured on a 7,284-record space: every `contains` query stopped
+ * after 30 s, with or without the author filter, while the newest 50 records
+ * came back in about 6 s).
+ */
+let containsTimesOut = false
+const isContainsScan = (className: string | undefined, query: string) =>
+  className === 'ad4m://TextContent' && JSON.stringify(JSON.parse(query).where ?? {}).includes('"contains"')
 class FakeProxy {
   callbacks: Array<(r: unknown) => void> = []
   result: unknown
@@ -91,7 +100,10 @@ class FakeProxy {
     this.result = className === MENTIONING ? { instances: [] } : opening
     proxies.push(this)
   }
-  subscribe = async () => {}
+  subscribe = async () => {
+    if (containsTimesOut && isContainsScan(this.className, this.query))
+      throw new Error('RPC error 504: query stopped: SPARQL deadline of 30s passed')
+  }
   get initialized() {
     return Promise.resolve(true)
   }
@@ -109,9 +121,11 @@ class FakeProxy {
 function fixture(
   perspectives: Array<{ uuid: string; sharedUrl?: string }>,
   watchedFile?: string,
-  existing: unknown[] = []
+  existing: unknown[] = [],
+  opts: { containsTimesOut?: boolean; connected?: boolean } = {}
 ) {
   opening = { instances: existing }
+  containsTimesOut = opts.containsTimesOut ?? false
   const emitted: Array<{ type: string; payload: any }> = []
   const bus = { emit: (e: any) => emitted.push(e), on: vi.fn(() => () => {}) } as unknown as EventBus
   const modelQuery = vi.fn(async (_uuid: string, cls: string, q: string) => {
@@ -126,19 +140,31 @@ function fixture(
     perspective: { all: vi.fn().mockResolvedValue(perspectives), modelQuery },
     on: vi.fn(() => () => {})
   }
+  // As createAd4mClientManager: the client exists before its first health check
+  // connects it; `onConnected` fires at once when connected, else on connect.
+  let connected = opts.connected ?? true
+  const connectedCbs: Array<() => void> = []
   const manager = {
     getClient: () => client,
-    isConnected: () => true,
-    onConnected: vi.fn(),
+    isConnected: () => connected,
+    onConnected: vi.fn((cb: () => void) => {
+      connectedCbs.push(cb)
+      if (connected) cb()
+      return () => {}
+    }),
     setToken: vi.fn(),
     close: vi.fn()
+  }
+  const connect = () => {
+    connected = true
+    for (const cb of connectedCbs) cb()
   }
   proxies.length = 0
   const watcher = startWaker(manager as any, bus, watchedFile, 'Hex', {
     QuerySubscriptionProxy: FakeProxy,
     debounceMs: 0
   })
-  return { emitted, watcher, modelQuery }
+  return { emitted, watcher, modelQuery, connect }
 }
 
 const MENTIONING = 'ad4m://Mentioning'
@@ -267,6 +293,52 @@ describe('startWaker on the SDK waker', () => {
     ])
     await settle()
     expect(mentionsOf(second.emitted).map((m) => m.context.messageAddress)).toEqual(['msg://down'])
+  })
+
+  it('wakes on a plain-text mention where the executor cannot finish a text `contains` scan (ad4m #1735)', async () => {
+    const DATA = 'did:key:z6MkData'
+    const { emitted } = fixture([{ uuid: 'n-1', sharedUrl: 'neighbourhood://a' }], undefined, [], {
+      containsTimesOut: true
+    })
+    await settle()
+    // Nothing of the subscription is pending: the text query listens.
+    expect(mentionsOf(emitted)).toHaveLength(0)
+    const live = proxies.filter((p) => p.className === 'ad4m://TextContent' && p.callbacks.length > 0)
+    expect(live).toHaveLength(1)
+
+    // The newest records as the executor reports them: whole-word matching, the
+    // author and the signature are the manager's to check.
+    live[0].push({
+      instances: [
+        row('msg://transcript', 'look at the hexagon'),
+        row('msg://mine', 'Hex, note to self', { author: DID }),
+        row('msg://data-2', 'Hex, one more thing about the feed', { author: DATA }),
+        row('msg://data-1', 'Hex, could you check the waker?', { author: DATA }),
+        row('msg://did', `ping ${DID}`)
+      ]
+    })
+    await settle()
+    const woken = mentionsOf(emitted)
+    expect(woken.map((m) => m.context.messageAddress)).toEqual(['msg://data-2', 'msg://data-1', 'msg://did'])
+    expect(woken[1].text).toContain(`By: ${DATA} (signature verified)`)
+    expect(woken[1].context.body).toBe('Hex, could you check the waker?')
+  })
+
+  it('opens one subscription per perspective when the client connects after the waker starts', async () => {
+    const { connect } = fixture([{ uuid: 'n-1', sharedUrl: 'neighbourhood://a' }], undefined, [], {
+      connected: false
+    })
+    // The first health check connects the client while the start's subscribe is in flight.
+    connect()
+    await settle()
+    expect(proxies.map((p) => [p.uuid, p.className])).toEqual([
+      ['n-1', 'ad4m://TextContent'],
+      ['n-1', MENTIONING]
+    ])
+    // A later reconnect of the same client subscribes nothing again.
+    connect()
+    await settle()
+    expect(proxies).toHaveLength(2)
   })
 
   it('a user watch subscribes a perspective that is not a neighbourhood, and unwatch drops it', async () => {
