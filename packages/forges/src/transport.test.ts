@@ -261,4 +261,17 @@ describe('ETag cache', () => {
     await t.rest('GET', 'c')
     expect(calls[5].init.headers['If-None-Match']).toBe('"x"')
   })
+
+  it('follows the next page of a list whose first page answers 304 without a Link header', async () => {
+    const next = `${API}/repos/acme-labs/widget/pulls/1/comments?page=2`
+    const { fetchFn } = scripted([
+      { body: [{ id: 1 }], headers: { etag: '"p1"', link: `<${next}>; rel="next"` } },
+      { body: [{ id: 2 }], headers: { etag: '"p2"' } },
+      { status: 304 },
+      { status: 304 }
+    ])
+    const t = createGithubTransport({ apiUrl: API, token: 'x', fetch: fetchFn })
+    expect(await t.restPages('repos/acme-labs/widget/pulls/1/comments')).toEqual([{ id: 1 }, { id: 2 }])
+    expect(await t.restPages('repos/acme-labs/widget/pulls/1/comments')).toEqual([{ id: 1 }, { id: 2 }])
+  })
 })
