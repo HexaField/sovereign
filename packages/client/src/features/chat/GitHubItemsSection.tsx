@@ -1,4 +1,4 @@
-// Thread settings: "GitHub items", the PRs and issues this thread owns
+// Thread settings: "GitHub items", the open PRs and issues this thread owns
 // (one owner thread per item, @sovereign/tasks ownership.ts). Add takes an
 // item (an owned one moves here, its old thread is told), Move hands it to
 // another thread, Release leaves it unowned and ends its watches.
@@ -155,7 +155,7 @@ export function GitHubItemsSection(props: {
       </div>
       <Show when={list().length === 0}>
         <div class="text-xs" style={{ color: 'var(--c-text-muted)', 'margin-bottom': '6px' }}>
-          This thread owns no PRs or issues.
+          This thread owns no open PRs or issues.
         </div>
       </Show>
       <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>

@@ -105,7 +105,7 @@ describe('GitHubItemsSection', () => {
     const { root } = mount(fakeApi([]))
     await flush()
     expect(root.textContent).toContain('GitHub items (0)')
-    expect(root.textContent).toContain('This thread owns no PRs or issues.')
+    expect(root.textContent).toContain('This thread owns no open PRs or issues.')
   })
 
   it('Add takes the typed item and shows the refusal reason inline', async () => {

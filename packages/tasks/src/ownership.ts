@@ -109,7 +109,7 @@ export interface ItemOwnership {
   claim(item: ItemRef, callerKey: string): Promise<ClaimResult | undefined>
   /** `claim` that throws why no owner was set. */
   take(item: ItemInput, callerKey: string): Promise<ClaimResult>
-  /** The PRs and issues a thread owns. */
+  /** The pending PRs and issues a thread owns (open or draft; merged and closed ones are left out). */
   listOwned(threadId: string): Promise<OwnedItem[]>
   /** Hand the item to another thread; the old owner is told. */
   move(taskId: string, toThread: string): Promise<ClaimResult>
@@ -279,7 +279,7 @@ export function createItemOwnership(deps: ItemOwnershipDeps): ItemOwnership {
           task,
           watches.filter((w) => sameItem(w, item))
         )
-      if (o) owned.push(o)
+      if (o && (o.state === 'open' || o.state === 'draft')) owned.push(o)
     }
     return owned.sort((a, b) => a.repo.localeCompare(b.repo) || b.number - a.number)
   }

@@ -1,7 +1,7 @@
 // A thread's GitHub items: the PRs and issues it owns (@sovereign/tasks
 // ownership.ts), for the "GitHub items" section of thread settings.
 //
-//   GET  /api/threads/:id/items                     the items the thread owns
+//   GET  /api/threads/:id/items                     the pending items the thread owns (not merged or closed)
 //   POST /api/threads/:id/items { item }            take one: a URL or owner/repo#n
 //   POST /api/threads/:id/items/:taskId/move { threadId }
 //   POST /api/threads/:id/items/:taskId/release
