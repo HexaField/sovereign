@@ -96,9 +96,11 @@ describe('harnesses', () => {
       harness: 'devin',
       model: 'swe-2-medium'
     })
-    expect(result).toEqual({ sessionKey: 'harness-1' })
+    // The result names the harness the run uses (the runner's list has no model for it here).
+    expect(result).toEqual({ sessionKey: 'harness-1', harness: 'devin' })
     expect(runner.spawn).toHaveBeenCalledWith('parent', {
       harness: 'devin',
+      requestedHarness: 'devin',
       task: 't',
       cwd: '~/workspaces/coasys/ad4m',
       label: 'l',
@@ -128,9 +130,13 @@ describe('harnesses', () => {
     expect(spawnSubagent).toHaveBeenLastCalledWith('parent', expect.objectContaining({ harness: 'claude' }))
   })
 
-  it('keeps claude profiles on the backend: thread and global model first, then the call, then the profile', async () => {
+  it("keeps claude profiles on the backend: the call's model first, then the thread's and global, then the profile", async () => {
     const { deps, spawnSubagent } = harnessSetup({})
-    await deps.agents!.spawn('parent', { task: 't', harness: 'opus' })
+    expect(await deps.agents!.spawn('parent', { task: 't', harness: 'opus' })).toEqual({
+      sessionKey: 'child-1',
+      harness: 'opus',
+      model: 'claude-opus-x'
+    })
     expect(spawnSubagent).toHaveBeenLastCalledWith(
       'parent',
       expect.objectContaining({ model: { provider: '', model: 'claude-opus-x' } })
@@ -144,7 +150,28 @@ describe('harnesses', () => {
     await global.deps.agents!.spawn('parent', { task: 't', harness: 'opus', model: 'claude-sonnet-y' })
     expect(global.spawnSubagent).toHaveBeenLastCalledWith(
       'parent',
+      expect.objectContaining({ model: { provider: '', model: 'claude-sonnet-y' } })
+    )
+    await global.deps.agents!.spawn('parent', { task: 't', harness: 'opus' })
+    expect(global.spawnSubagent).toHaveBeenLastCalledWith(
+      'parent',
       expect.objectContaining({ model: { provider: '', model: 'claude-global' } })
+    )
+  })
+
+  it("a configured model goes with its configured harness: a thread's devin model does not reach a claude spawn", async () => {
+    const { deps, spawnSubagent } = harnessSetup({}, { subagentHarness: 'devin', subagentModel: 'swe-2-medium' })
+    await deps.agents!.spawn('parent', { task: 't', harness: 'opus' })
+    expect(spawnSubagent).toHaveBeenLastCalledWith(
+      'parent',
+      expect.objectContaining({ model: { provider: '', model: 'claude-opus-x' } })
+    )
+    // A thread model with no thread harness still applies to whatever harness runs.
+    const modelOnly = harnessSetup({}, { subagentModel: 'claude-thread' })
+    await modelOnly.deps.agents!.spawn('parent', { task: 't' })
+    expect(modelOnly.spawnSubagent).toHaveBeenLastCalledWith(
+      'parent',
+      expect.objectContaining({ model: { provider: '', model: 'claude-thread' } })
     )
   })
 
@@ -234,15 +261,15 @@ describe('harnesses', () => {
     expect(deps.agents!.harnesses!()).toEqual(['claude: Claude Code', 'devin: devin'])
   })
 
-  // Thread config is authoritative: thread subagentHarness > mapped legacy
-  // subagentBackend > the call's arg > global default > claude.
-  it('a thread subagentHarness picks the run harness, even over the call arg', async () => {
+  // The call's arg > thread subagentHarness > mapped legacy subagentBackend > global default > claude.
+  it('a thread subagentHarness picks the run harness when the call names none; the call arg overrides it', async () => {
     const { deps, runner, spawnSubagent } = harnessSetup({}, { subagentHarness: 'devin' })
     await deps.agents!.spawn('parent', { task: 't', cwd: '/w' })
     expect(runner.spawn).toHaveBeenCalledWith('parent', expect.objectContaining({ harness: 'devin' }))
+    expect((runner.spawn.mock.calls[0] as any[])[1]).not.toHaveProperty('requestedHarness')
     await deps.agents!.spawn('parent', { task: 't', cwd: '/w', harness: 'opus' })
-    expect(runner.spawn).toHaveBeenCalledTimes(2)
-    expect(spawnSubagent).not.toHaveBeenCalled()
+    expect(runner.spawn).toHaveBeenCalledTimes(1)
+    expect(spawnSubagent).toHaveBeenLastCalledWith('parent', expect.objectContaining({ harness: 'opus' }))
   })
 
   it('the call arg beats the global default', async () => {
@@ -295,7 +322,7 @@ describe('harnesses', () => {
     await expect(deps.agents!.spawn('parent', { task: 't' })).rejects.toThrow(/unknown harness nope/)
   })
 
-  it("a thread's subagent route runs its version on its provider's endpoint, over the call's model", async () => {
+  it("a thread's subagent route runs its version on its provider's endpoint; the call's model overrides the version", async () => {
     const runner = {
       spawn: vi.fn(async () => 'harness-1'),
       list: vi.fn(() => []),
@@ -326,12 +353,20 @@ describe('harnesses', () => {
       threadManager: { get: (id: string) => (id === 'parent' ? thread : undefined) },
       harnesses: { runner, profiles: () => profiles, routeRun: (r: typeof subagentRoute) => routes.run(r) }
     } as any)
-    await deps.agents!.spawn('parent', { task: 't', cwd: '~/w', model: 'other' })
+    await deps.agents!.spawn('parent', { task: 't', cwd: '~/w' })
     expect(runner.spawn).toHaveBeenCalledWith('parent', {
       harness: 'pi-ds',
       task: 't',
       cwd: '~/w',
       model: 'deepseek-flash',
+      endpoint: 'deepseek'
+    })
+    await deps.agents!.spawn('parent', { task: 't', cwd: '~/w', model: 'other' })
+    expect(runner.spawn).toHaveBeenLastCalledWith('parent', {
+      harness: 'pi-ds',
+      task: 't',
+      cwd: '~/w',
+      model: 'other',
       endpoint: 'deepseek'
     })
   })

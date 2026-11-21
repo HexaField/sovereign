@@ -412,6 +412,13 @@ export function acpPrompt(
           })
           return
         }
+        // Past the bounds: say that the waits ran, so the error does not read as a first refusal.
+        if (waits) {
+          finish({
+            error: `${message} (still refused after ${waits} waits over ${Math.round(waitedSeconds / 60)} min)`
+          })
+          return
+        }
       }
       finish({ error: message })
     })

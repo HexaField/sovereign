@@ -111,6 +111,12 @@ describe('makePresenceAwareAppendResolver — subagent routing injection', () =>
     // The routing governs agents_spawn, the delegation path.
     expect(result).toContain('`agents_spawn`, the way to delegate work to a subagent')
     expect(result).not.toContain('stays disabled')
+    // The block states the real priority: the call's choice first, and where the effective one shows.
+    expect(result).toContain(
+      "Priority: the call's `harness` and `model` > the thread's subagent setting > the global default > claude."
+    )
+    expect(result).toContain('the `agents_spawn` result names the harness and model each run uses')
+    expect(result).not.toContain('cannot override')
   })
 
   it('maps a legacy subagentBackend kind to the profile whose adapter matches', () => {

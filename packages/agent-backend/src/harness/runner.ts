@@ -80,6 +80,8 @@ const ACP_TURNS_FILE = 'acp-turns.json'
 export interface HarnessSpawnOptions {
   /** A profile name in agentBackend.harnesses (not a claude one). */
   harness: string
+  /** The harness the agents_spawn call asked for, when it named one (an overflow can run it on another). */
+  requestedHarness?: string
   task: string
   cwd?: string
   label?: string
@@ -98,6 +100,7 @@ export interface HarnessRunSummary {
   /** `queued`: over the profile's `maxConcurrent`; starts (FIFO) when a slot frees. */
   status: 'working' | 'queued'
   harness: string
+  requestedHarness?: string
   task: string
   cwd: string
   model?: string
@@ -263,12 +266,13 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     fs.renameSync(tmp, file)
   }
   function liveRecord(run: Run): HarnessRunRecord {
-    const { sessionKey, parentKey, label, harness, task, cwd, model, startedAt } = run
+    const { sessionKey, parentKey, label, harness, requestedHarness, task, cwd, model, startedAt } = run
     return {
       sessionKey,
       parentKey,
       label,
       harness,
+      ...(requestedHarness ? { requestedHarness } : {}),
       task,
       cwd,
       model,
@@ -327,7 +331,8 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
     else if (!run.acp && code !== 0) error = exited
     else if (!answer) error = 'ended without a result'
     // A failure the CLI explains only on stderr (an HTTP error, a full context window).
-    if (error && !run.ended && stderrTail) {
+    // An ACP prompt error explains itself: its stderr is the CLI's own logging.
+    if (error && !run.ended && !acpEnd?.error && stderrTail) {
       body = [answer, `stderr (tail):\n\n\`\`\`\n${stderrTail}\n\`\`\``].filter(Boolean).join('\n\n')
     }
     body = [body, `Transcript: ${run.keepDir}`].filter(Boolean).join('\n\n')
@@ -508,6 +513,7 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
         label,
         status: overCap ? 'queued' : 'working',
         harness: o.harness,
+        ...(o.requestedHarness ? { requestedHarness: o.requestedHarness } : {}),
         task: o.task,
         cwd: proc.cwd,
         model: proc.model,

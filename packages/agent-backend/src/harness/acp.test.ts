@@ -88,7 +88,7 @@ describe('startAcpSession', () => {
     expect(a.waits).toEqual([{ seconds: 60, attempt: 1, message: 'rate limit exceeded, try again later' }])
   })
 
-  it('gives up after 10 waits in a row, ending with the error', () => {
+  it('gives up after 10 waits in a row, ending with the error and the waits it ran', () => {
     const a = fakeAgent()
     a.answer(3, { error: RATE_LIMIT })
     for (let i = 0; i < 9; i++) {
@@ -100,7 +100,7 @@ describe('startAcpSession', () => {
     vi.advanceTimersByTime(20_000)
     expect(a.prompts()).toHaveLength(11)
     a.answer(13, { error: RATE_LIMIT })
-    expect(a.end()).toEqual({ error: RATE_LIMIT.message })
+    expect(a.end()).toEqual({ error: `${RATE_LIMIT.message} (still refused after 10 waits over 3 min)` })
     vi.advanceTimersByTime(120_000)
     expect(a.prompts()).toHaveLength(11)
   })

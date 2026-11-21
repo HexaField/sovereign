@@ -255,7 +255,7 @@ const fakeAdapter: HarnessAdapter = {
  * message, an exec call (asking permission; its output on the in_progress
  * update), two more messages around a thought, then ends the turn. The brief
  * picks a variant: GATE waits for .acp-go after the call, HANG waits for
- * session/cancel, REFUSE ends on `refusal`.
+ * session/cancel, REFUSE ends on `refusal`, ERROR logs to stderr and fails the prompt.
  */
 const FAKE_ACP = `#!${process.execPath}
 const fs = require('fs')
@@ -283,6 +283,12 @@ async function prompt() {
   up({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'in_progress',
     content: [{ type: 'content', content: { type: 'text', text: '1 passed' } }] })
   up({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' })
+  if (brief.includes('ERROR')) {
+    say('agent_message_chunk', 'Now the repro test.')
+    process.stderr.write('INFO chatty CLI log line\\n')
+    send({ id: promptId, error: { code: -32010, message: 'quota exhausted' } })
+    return
+  }
   if (brief.includes('HANG')) return
   if (brief.includes('GATE')) while (!fs.existsSync('.acp-go')) await sleep(20)
   say('agent_message_chunk', 'Test ')
@@ -815,6 +821,17 @@ describe('createHarnessRunner', () => {
     expect(calls).toEqual([`add parent-1 ${key} l`, `remove parent-1 ${key}`])
   })
 
+  it('records the harness the call asked for beside the one it ran on', async () => {
+    const r = make()
+    const key = await r.spawn('parent-1', { harness: 'fake', requestedHarness: 'devin', task: 't', cwd: work })
+    await until(() => delivered.length === 1)
+    const record = JSON.parse(fs.readFileSync(path.join(dataDir, 'agent-backend', 'harness', key, 'run.json'), 'utf8'))
+    expect(record).toMatchObject({ harness: 'fake', requestedHarness: 'devin' })
+    const plain = await r.spawn('parent-1', { harness: 'fake', task: 't', cwd: work })
+    await until(() => delivered.length === 2)
+    expect(r.record(plain)).not.toHaveProperty('requestedHarness')
+  })
+
   it('serves a finished run as turns: the task, then stdout as the report', async () => {
     const r = make()
     const key = await r.spawn('parent-1', { harness: 'fake', task: 'Fix the bug.', cwd: work, label: 'fix bug' })
@@ -1020,6 +1037,17 @@ describe('createHarnessRunner', () => {
       const key = await r.spawn('parent-1', { harness: 'fake', task: 'REFUSE', cwd: work })
       await until(() => delivered.length === 1)
       expect(r.record(key)).toMatchObject({ status: 'failed', error: 'pi stopped: refusal' })
+    })
+
+    it("fails a prompt error with the agent's last message, not the CLI's stderr logging", async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'ERROR', cwd: work, label: 'job' })
+      await until(() => delivered.length === 1)
+      expect(delivered[0][1]).toMatch(/^\[Subagent failed: job\] .*pi: quota exhausted\n\nNow the repro test\./)
+      expect(delivered[0][1]).not.toContain('chatty CLI log line')
+      // The record keeps the tail for debugging.
+      expect(r.record(key)).toMatchObject({ status: 'failed', error: 'pi: quota exhausted' })
+      expect(r.record(key)?.stderrTail).toContain('chatty CLI log line')
     })
   })
 

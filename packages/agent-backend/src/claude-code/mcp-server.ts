@@ -45,7 +45,7 @@ export interface SovereignToolDeps {
     spawn(
       parentSessionKey: string,
       opts: { task: string; cwd?: string; label?: string; harness?: string; model?: string }
-    ): Promise<{ sessionKey: string }>
+    ): Promise<{ sessionKey: string; harness?: string; model?: string }>
     stop(sessionKey: string): Promise<void>
     /** One line per configured harness profile, for agents_spawn's description. */
     harnesses?(): string[]
@@ -511,7 +511,7 @@ export function createSovereignMcpServer(
     tool(
       'agents_spawn',
       'Delegate a task to a subagent. The subagent runs as its own session in `cwd` (a repo or worktree), with SUBAGENT.md and the repo AGENTS.md as its context, and codegraph, semble, code-edit, browser and the built-in file tools. It never commits, spawns subagents or does destructive actions. The call returns at once with the subagent session key. When the subagent ends, its final report arrives in this thread as one message ([Subagent done: …] or [Subagent failed: …]); end your turn and wait for it. Put every fact the subagent needs in `task`: it does not see this conversation. Max 4 running per thread; time limit 4 h unless config `agentBackend.subagentDefaults.timeoutMinutes` sets another.\n\n' +
-        "`harness` picks a profile from config `agentBackend.harnesses`. A thread's own subagent harness setting overrides it; without one, `harness` applies, else `agentBackend.subagentDefaults.harness`, else claude: a claude-adapter profile runs a Claude Code session, a local-llm one the local backend, and any other a CLI agent (Devin, Codex, OpenCode, Pi) run by Sovereign. A non-claude run needs a `cwd` under its profile's allowedRoots; ~/.sovereign (private notes and data) is refused unless the profile's endpoint is local. It gets the MCP tools only where its line says MCP yes: otherwise put every fact in `task`." +
+        "`harness` picks a profile from config `agentBackend.harnesses`. It wins over the thread's own subagent harness setting; without it the thread's setting applies, else `agentBackend.subagentDefaults.harness`, else claude. The result names the harness and model the run uses: a claude-adapter profile runs a Claude Code session, a local-llm one the local backend, and any other a CLI agent (Devin, Codex, OpenCode, Pi) run by Sovereign. A non-claude run needs a `cwd` under its profile's allowedRoots; ~/.sovereign (private notes and data) is refused unless the profile's endpoint is local. It gets the MCP tools only where its line says MCP yes: otherwise put every fact in `task`." +
         ((deps.agents.harnesses?.() ?? []).length
           ? `\n\nHarness profiles (\`harness\`):\n${deps.agents.harnesses!()
               .map((l) => `- ${l}`)
@@ -530,13 +530,13 @@ export function createSovereignMcpServer(
           .string()
           .optional()
           .describe(
-            'A harness profile name (listed above). A thread subagent harness setting overrides it; default the global default.'
+            'A harness profile name (listed above). Wins over the thread subagent harness setting and the global default.'
           ),
         model: z
           .string()
           .optional()
           .describe(
-            "Model id for the harness (for example swe-2-high for devin). Default the profile's model; thread and global subagent model settings take priority for claude."
+            "Model id for the harness (for example swe-2-high for devin). Wins over the thread and global subagent model settings; default the profile's model."
           )
       },
       async (args) => {
@@ -549,7 +549,7 @@ export function createSovereignMcpServer(
           ...(args.harness ? { harness: args.harness } : {}),
           ...(args.model ? { model: args.model } : {})
         })
-        return okJson({ sessionKey: result.sessionKey, note: 'Result arrives as a message in this thread.' })
+        return okJson({ ...result, note: 'Result arrives as a message in this thread.' })
       }
     ),
     tool(

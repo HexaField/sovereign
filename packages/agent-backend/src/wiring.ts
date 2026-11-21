@@ -281,7 +281,7 @@ export function makePresenceAwareAppendResolver(
         const source =
           thread?.subagentHarness || thread?.subagentBackend || thread?.subagentModel ? 'per-thread' : 'global default'
         lines.push(
-          `This thread has ${source} subagent routing configured. It governs Sovereign's \`agents_spawn\`, the way to delegate work to a subagent.`
+          `This thread has ${source} subagent routing configured, as it stood when this session started. It governs Sovereign's \`agents_spawn\`, the way to delegate work to a subagent, when the call names no harness or model.`
         )
         if (effHarness) {
           lines.push(`- \`agents_spawn\` harness: \`${effHarness}\``)
@@ -290,7 +290,7 @@ export function makePresenceAwareAppendResolver(
           lines.push(`- \`agents_spawn\` model: \`${effModel}\``)
         }
         lines.push(
-          'Once `agents_spawn` returns, the harness enforces this routing — explicit harness/model parameters cannot override it. Thread config > global config > model request.'
+          "Priority: the call's `harness` and `model` > the thread's subagent setting > the global default > claude. A setting changed after this session started applies, but this text does not show it: the `agents_spawn` result names the harness and model each run uses."
         )
         parts.push(lines.join('\n'))
       }
