@@ -78,9 +78,12 @@ export interface AgentBackendWiringInput {
   forge?: import('./claude-code/forge-tools.js').ForgeMcpDeps
   /** Forge decisions. Bound later; decision_open / decision_close appear in every thread from then on. */
   decisions?: import('./claude-code/decision-tools.js').DecisionMcpDeps
-  /** Path to PRESENCE.md — appended to the session prompt for the presence
-   *  thread only. */
-  presencePersonalityFile?: string
+  /** Path to PRESENCE_INTERNAL.md — appended to the session prompt for the
+   *  internal presence thread only. */
+  presenceInternalFile?: string
+  /** Path to PRESENCE_GATEWAY.md — appended to the session prompt for the
+   *  gateway presence thread only. */
+  presenceGatewayFile?: string
   /** Path to PRESENCE_MEMORY.md — appended to the session prompt for the
    *  presence thread only. */
   presenceMemoryFile?: string
@@ -181,8 +184,8 @@ export function makeMembraneAppendResolver(
  * Wraps the membrane append resolver so that presence sessions get extra
  * prompt layers on top of the membrane context:
  *
- *  - **Internal thread** — PRESENCE.md + PRESENCE_MEMORY.md + PRESENCE_KNOWLEDGE.md + health summary
- *  - **Gateway thread**  — PRESENCE_KNOWLEDGE.md only
+ *  - **Internal thread** — PRESENCE_INTERNAL.md + PRESENCE_MEMORY.md + PRESENCE_KNOWLEDGE.md + health summary
+ *  - **Gateway thread**  — PRESENCE_GATEWAY.md + PRESENCE_KNOWLEDGE.md
  *
  * The knowledge file carries the AD4M knowledge-graph schema and usage
  * patterns; both threads need it so either can read/write the graph.
@@ -197,7 +200,8 @@ export function makePresenceAwareAppendResolver(
   presence: {
     internalThreadId(): string | null
     gatewayThreadId(): string | null
-    personalityFile?: string
+    internalFile?: string
+    gatewayFile?: string
     memoryFile?: string
     knowledgeFile?: string
   },
@@ -217,11 +221,11 @@ export function makePresenceAwareAppendResolver(
     const internalId = presence.internalThreadId()
     const gatewayId = presence.gatewayThreadId()
 
-    // Internal thread gets personality + memory.
+    // Internal thread gets its own file + memory.
     if (threadKey && internalId && threadKey === internalId) {
-      if (presence.personalityFile) {
+      if (presence.internalFile) {
         try {
-          const txt = fs.readFileSync(presence.personalityFile, 'utf-8').trim()
+          const txt = fs.readFileSync(presence.internalFile, 'utf-8').trim()
           if (txt) parts.push(txt)
         } catch {
           /* missing — skip silently */
@@ -234,6 +238,16 @@ export function makePresenceAwareAppendResolver(
         } catch {
           /* missing — skip silently */
         }
+      }
+    }
+
+    // Gateway thread gets its own file.
+    if (threadKey && gatewayId && threadKey === gatewayId && presence.gatewayFile) {
+      try {
+        const txt = fs.readFileSync(presence.gatewayFile, 'utf-8').trim()
+        if (txt) parts.push(txt)
+      } catch {
+        /* missing — skip silently */
       }
     }
 
@@ -469,7 +483,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
             {
               internalThreadId: () => input.presence?.internalThreadId() ?? null,
               gatewayThreadId: () => input.presence?.gatewayThreadId() ?? null,
-              personalityFile: input.presencePersonalityFile,
+              internalFile: input.presenceInternalFile,
+              gatewayFile: input.presenceGatewayFile,
               memoryFile: input.presenceMemoryFile,
               knowledgeFile: input.presenceKnowledgeFile
             },
@@ -502,7 +517,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
             {
               internalThreadId: () => input.presence?.internalThreadId() ?? null,
               gatewayThreadId: () => input.presence?.gatewayThreadId() ?? null,
-              personalityFile: input.presencePersonalityFile,
+              internalFile: input.presenceInternalFile,
+              gatewayFile: input.presenceGatewayFile,
               memoryFile: input.presenceMemoryFile,
               knowledgeFile: input.presenceKnowledgeFile
             },

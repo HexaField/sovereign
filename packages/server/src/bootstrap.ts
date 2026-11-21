@@ -573,7 +573,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   }
   // Presence files live alongside the personality sources in configDir
   // (not hardcoded to HOME — tests must never touch production paths).
-  const presencePersonalityFile = path.join(configDir, 'PRESENCE.md')
+  const presenceInternalFile = path.join(configDir, 'PRESENCE_INTERNAL.md')
+  const presenceGatewayFile = path.join(configDir, 'PRESENCE_GATEWAY.md')
   const presenceMemoryFile = path.join(configDir, 'PRESENCE_MEMORY.md')
   const presenceKnowledgeFile = path.join(configDir, 'PRESENCE_KNOWLEDGE.md')
 
@@ -644,7 +645,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     prWatch: prWatchMcpDeps,
     forge: forgeMcpDeps,
     decisions: decisionMcpDeps,
-    presencePersonalityFile,
+    presenceInternalFile,
+    presenceGatewayFile,
     presenceMemoryFile,
     presenceKnowledgeFile
   })

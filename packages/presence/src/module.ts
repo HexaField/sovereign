@@ -5,9 +5,9 @@
 //
 // Two threads play roles in the presence system (see plans/presence-thread-spec.md):
 //   - 'gateway'  — the user's primary interface. Voice, text, and direct work
-//                  happen here. Normal Claude Code thread.
+//                  happen here. Normal Claude Code thread. Carries PRESENCE_GATEWAY.md.
 //   - 'internal' — peripheral awareness. External integrations (AD4M, webhooks)
-//                  and task digests land here. Carries PRESENCE.md + memory.
+//                  and task digests land here. Carries PRESENCE_INTERNAL.md + memory.
 // Both are auto-created on first boot when missing.
 
 import fs from 'node:fs'

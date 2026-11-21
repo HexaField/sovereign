@@ -207,14 +207,14 @@ Two long-lived threads form the presence system (`packages/presence/`). They pai
 
 ### Thread roles
 
-- **`presence`** (`ThreadInfo.presence = 'gateway'`) — the user's primary interface. Voice input, text conversations, and direct work happen here (or in subagents spawned from here). A normal Claude Code thread. Carries only PRESENCE_KNOWLEDGE.md in its session prompt.
-- **`presence-internal`** (`ThreadInfo.presence = 'internal'`) — the agent's peripheral awareness. Processes **external and ambient signals only**: AD4M mentions, webhook events, task digests, and context forwarded from the gateway. The agent speaks externally only via `presence_reply_*` tool calls; silence counts as valid. Carries PRESENCE.md + PRESENCE_MEMORY.md + PRESENCE_KNOWLEDGE.md in its session prompt.
+- **`presence`** (`ThreadInfo.presence = 'gateway'`) — the user's primary interface. Voice input, text conversations, and direct work happen here (or in subagents spawned from here). A normal Claude Code thread. Carries PRESENCE_GATEWAY.md + PRESENCE_KNOWLEDGE.md in its session prompt.
+- **`presence-internal`** (`ThreadInfo.presence = 'internal'`) — the agent's peripheral awareness. Processes **external and ambient signals only**: AD4M mentions, webhook events, task digests, and context forwarded from the gateway. The agent speaks externally only via `presence_reply_*` tool calls; silence counts as valid. Carries PRESENCE_INTERNAL.md + PRESENCE_MEMORY.md + PRESENCE_KNOWLEDGE.md in its session prompt.
 
 The internal thread does NOT handle direct work. It observes the periphery — things that happen outside Sovereign (external integrations) and task activity across other threads (task digest). It surfaces noteworthy items to the gateway via `presence_reply_text`.
 
 ### Prompt layers
 
-`makePresenceAwareAppendResolver` in `packages/agent-backend/src/wiring.ts` controls injection. The internal thread receives personality + memory + knowledge; the gateway thread receives knowledge only; all other threads receive nothing from the presence layer.
+`makePresenceAwareAppendResolver` in `packages/agent-backend/src/wiring.ts` controls injection. The internal thread receives PRESENCE_INTERNAL.md + memory + knowledge; the gateway thread receives PRESENCE_GATEWAY.md + knowledge; all other threads receive nothing from the presence layer. All four files live in the config directory and are read at each session start; a missing file is skipped. Each thread's file holds only what is true of that thread's role, so the two never contradict each other.
 
 ### Knowledge graph (AD4M perspective)
 
