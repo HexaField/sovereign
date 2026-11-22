@@ -80,17 +80,31 @@ export function membraneOptions(membranes: MembraneMeta[], scope: MembraneScope)
 }
 
 /**
- * Latest-wins for async loads: `next()` starts a request and returns a check
- * that stays true only while no later request has started.
+ * A load that finishes under a stream of calls. One run at a time; every call made during
+ * a run shares one more run after it, and resolves when that run ends, so a caller always
+ * gets data read after its call. `forge.updated` can come every few tens of milliseconds
+ * while agents edit plans; a "latest call wins" guard dropped every load that a newer
+ * one overtook, so a list stayed stale until the events paused.
  */
-export function createGate(): { next: () => () => boolean } {
-  let seq = 0
-  return {
-    next: () => {
-      const mine = ++seq
-      return () => mine === seq
+export function coalesce(fn: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | null = null
+  let queued: Promise<void> | null = null
+  const load = (): Promise<void> => {
+    if (!running) {
+      running = fn().finally(() => {
+        running = null
+      })
+      return running
     }
+    // A failed run still lets the queued one go.
+    const next = (): Promise<void> => {
+      queued = null
+      return load()
+    }
+    queued ??= running.then(next, next)
+    return queued
   }
+  return load
 }
 
 /** Threads for the assign picker: the membrane's own first, then by recent activity. */

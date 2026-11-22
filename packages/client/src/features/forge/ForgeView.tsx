@@ -47,7 +47,7 @@ import {
   updateView,
   type Arrangement
 } from './graphs.js'
-import { createGate, pickScope, scopeKey, scopeMembranes, type MembraneMeta, type MembraneScope } from './membrane.js'
+import { coalesce, pickScope, scopeKey, scopeMembranes, type MembraneMeta, type MembraneScope } from './membrane.js'
 import { parseForgeMode, type ForgeMode } from './kanban-model.js'
 import { useDismiss } from './dismiss.js'
 import { wsStore } from '../../ws/index.js'
@@ -196,25 +196,25 @@ const ForgeView: Component = () => {
     })
   )
 
-  // Latest wins: an answer for an earlier scope (or an earlier refresh) never lands.
-  const decisionsGate = createGate()
-  const loadDecisions = async (): Promise<void> => {
+  // One load at a time, one more for the calls made during it (forge.updated comes in bursts).
+  // An answer for a scope the user has since left never lands: the run for the new scope follows.
+  const loadDecisions = coalesce(async (): Promise<void> => {
+    const key = scopeKey(scope())
     const ids = scopeMembranes(scope())
-    const current = decisionsGate.next()
     if (!ids.length) {
       setDecisionsLoading(false)
       return
     }
     setDecisionsLoading(true)
     const res = await loadDecisionsAcross(ids, (m) => api.decisions(m), membraneName)
-    if (!current()) return
+    if (scopeKey(scope()) !== key) return
     batch(() => {
       // Nothing loaded: keep this scope's last list (a scope change has already cleared it).
       if (res.decisions.length || !res.error) setDecisions(res.decisions)
       setDecisionsError(res.error)
       setDecisionsLoading(false)
     })
-  }
+  })
   // On a scope change (the old scope's list goes at once) and on every forge.updated.
   createEffect(
     on([() => scopeKey(scope()), refresh], ([key], prev) => {

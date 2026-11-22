@@ -236,6 +236,23 @@ describe('decisions model', () => {
     )
   })
 
+  it('sends every membrane at once: a slow delivery in one does not hold the next back', async () => {
+    const team = d(7, { id: 'forge-decision://team/7', membrane: 'team', threadId: 'thread-b' })
+    const drafts = { [LIST[0].id]: { note: 'a' }, [team.id]: { note: 'b' } }
+    const started: string[] = []
+    let release!: () => void
+    const held = new Promise<void>((r) => (release = r))
+    const pending = resolveAcross([LIST[0], team], drafts, async (body) => {
+      started.push(body.membrane)
+      if (body.membrane === 'demo') await held
+      return { resolved: [body.membrane === 'demo' ? LIST[0] : team], deliveries: [] }
+    })
+    await Promise.resolve()
+    expect(started).toEqual(['demo', 'team'])
+    release()
+    expect((await pending).resolved.map((x) => x.id)).toEqual([LIST[0].id, team.id])
+  })
+
   it('loads every membrane of the scope and merges them; a failing membrane keeps the rest', async () => {
     const team = d(7, { id: 'forge-decision://team/7', membrane: 'team' })
     const res = await loadDecisionsAcross(

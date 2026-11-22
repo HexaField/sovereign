@@ -317,7 +317,11 @@ export interface ResolveResult {
   errors?: string[]
 }
 
-/** Resolve the answered decisions: one call per membrane, results merged; a failed call is named, the rest stand. */
+/**
+ * Resolve the answered decisions: one call per membrane, all at once, results merged in membrane order; a failed
+ * call is named, the rest stand. A resolve call returns only after its thread has taken the message (a busy agent
+ * can hold it for minutes), so one after another would keep the next membrane's answered decisions open behind it.
+ */
 export async function resolveAcross(
   list: Decision[],
   drafts: Record<string, Draft>,
@@ -325,15 +329,18 @@ export async function resolveAcross(
   membraneName: (id: string) => string | undefined = () => undefined
 ): Promise<ResolveResult> {
   const out: ResolveResult = { resolved: [], deliveries: [], errors: [] }
-  for (const body of resolveBodies(list, drafts)) {
-    try {
-      const r = await send(body)
-      out.resolved.push(...r.resolved)
-      out.deliveries.push(...r.deliveries)
-    } catch (e) {
-      out.errors!.push(`${membraneName(body.membrane) ?? body.membrane}: ${e instanceof Error ? e.message : String(e)}`)
+  const bodies = resolveBodies(list, drafts)
+  const results = await Promise.allSettled(bodies.map((body) => send(body)))
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled') {
+      out.resolved.push(...r.value.resolved)
+      out.deliveries.push(...r.value.deliveries)
+    } else {
+      const m = bodies[i]!.membrane
+      const e = r.reason
+      out.errors!.push(`${membraneName(m) ?? m}: ${e instanceof Error ? e.message : String(e)}`)
     }
-  }
+  })
   return out
 }
 

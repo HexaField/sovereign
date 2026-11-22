@@ -17,7 +17,7 @@
 //
 // SAFETY: like the runner, it refuses the production port.
 
-import { chromium, type Page } from 'playwright-core'
+import { chromium, type Locator, type Page } from 'playwright-core'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -150,6 +150,61 @@ async function openThread(page: Page, label: string): Promise<void> {
   await page.getByText(label, { exact: true }).first().waitFor({ timeout: 20000 })
 }
 
+/**
+ * forge.updated in a burst, as while agents edit plans (77 events in a minute, ~34 ms apart,
+ * seen on a live server): a change to another thread's decision every 30 ms until `stop`.
+ */
+async function storm(stop: () => boolean): Promise<void> {
+  const { decisions } = await api<{ decisions: Array<{ id: string; question: string }> }>(
+    'GET',
+    `/api/forge/decisions?membrane=${M1}&status=all`
+  )
+  const side = decisions.find((d) => d.question === 'Rename the side quest?')!
+  for (let i = 0; !stop(); i++) {
+    await api('PATCH', `/api/forge/decisions/${encodeURIComponent(side.id)}`, { membrane: M1, context: `burst ${i}` })
+    await new Promise((r) => setTimeout(r, 30))
+  }
+}
+
+/**
+ * Answer two of the thread's three open decisions (they sit in two membranes) and send. The server answers a
+ * resolve only after the thread has taken the message (a real agent can be mid-turn for minutes), so every
+ * response is held back: the list must not wait for it. Both rows leave the Open list, the third stays, the
+ * badge falls to 1. Runs last: it changes what the other steps see.
+ */
+async function resolveStep(page: Page, badge: Locator): Promise<void> {
+  await badge.click()
+  const panel = page.getByTestId('thread-decisions-panel')
+  await panel.waitFor({ timeout: 10000 })
+  await page.getByText('Ship the release on Friday?').waitFor({ timeout: 10000 })
+  const rowOf = (q: string) => panel.getByTestId('decision-row').filter({ hasText: q })
+  await rowOf('Ship the release on Friday?').getByRole('button', { name: 'Ship Friday' }).click()
+  await rowOf('Drop support for Node 18?').getByTestId('decision-answer').fill('Yes, drop it')
+  const send = panel.getByTestId('decisions-resolve-send')
+  check((await send.innerText()).includes('Resolve 2'), 'resolve: two answered')
+  await page.route('**/api/forge/decisions/resolve*', async (route) => {
+    const res = await route.fetch()
+    await new Promise((r) => setTimeout(r, 8000))
+    await route.fulfill({ response: res })
+  })
+  // A list read takes 300 ms, as on a store with many decisions, so the burst overtakes every read.
+  await page.route('**/api/forge/decisions?*', async (route) => {
+    await new Promise((r) => setTimeout(r, 300))
+    await route.continue()
+  })
+  let stopped = false
+  const burst = storm(() => stopped)
+  await send.click()
+  await page.waitForTimeout(3000)
+  const after = await panel.innerText()
+  check(!after.includes('Ship the release on Friday?'), 'resolve: "Ship the release" left the panel')
+  check(!after.includes('Drop support for Node 18?'), 'resolve: "Drop support" left the panel')
+  check(after.includes('Which name for the new endpoint?'), 'resolve: the unanswered one remains')
+  check((await badge.innerText()).trim().replace(/\s+/g, '') === '1', 'resolve: badge shows 1 open')
+  stopped = true
+  await burst
+}
+
 async function run(): Promise<void> {
   fs.mkdirSync(outDir, { recursive: true })
   await waitUntilSteady()
@@ -166,7 +221,8 @@ async function run(): Promise<void> {
     const now = new Date(new Date(newest).getTime() + 3.5 * 3600_000)
     for (const [kind, viewport] of [
       ['desktop', { width: 1440, height: 900 }],
-      ['mobile', { width: 390, height: 844 }]
+      ['mobile', { width: 390, height: 844 }],
+      ['resolve', { width: 1440, height: 900 }]
     ] as const) {
       const ctx = await browser.newContext({
         viewport,
@@ -198,6 +254,11 @@ async function run(): Promise<void> {
         continue
       }
       await badge.waitFor({ timeout: 15000 })
+      if (kind === 'resolve') {
+        await resolveStep(page, badge)
+        await ctx.close()
+        continue
+      }
       check((await badge.innerText()).trim().replace(/\s+/g, '') === '3', `${kind}: badge shows 3 open`)
       await shoot(page, `${kind}-header-badge`)
 

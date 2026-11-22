@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   ALL_MEMBRANES,
-  createGate,
+  coalesce,
   membraneOptions,
   pickScope,
   scopeKey,
@@ -71,18 +71,62 @@ describe('membraneOptions', () => {
   })
 })
 
-describe('createGate', () => {
-  // personal → team → personal: an answer for an earlier pick must not land
-  // over a later one, even when both asked for the same membrane.
-  it('lets only the newest request apply', () => {
-    const gate = createGate()
-    const first = gate.next()
-    const second = gate.next()
-    expect(first()).toBe(false)
-    expect(second()).toBe(true)
-    const third = gate.next()
-    expect(second()).toBe(false)
-    expect(third()).toBe(true)
+describe('coalesce', () => {
+  /** A load whose runs finish only when the test says so. */
+  const loads = () => {
+    const runs: Array<() => void> = []
+    const fn = () => new Promise<void>((r) => runs.push(r))
+    return { runs, load: coalesce(fn) }
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0))
+
+  it('finishes under a stream of calls: one run at a time, and one more for all the calls made during it', async () => {
+    const { runs, load } = loads()
+    const first = load()
+    const during = [load(), load(), load()]
+    expect(runs).toHaveLength(1)
+    runs[0]()
+    await first
+    await tick()
+    expect(runs).toHaveLength(2)
+    runs[1]()
+    await Promise.all(during)
+    expect(runs).toHaveLength(2)
+  })
+
+  it('resolves a call only after a run that started after it', async () => {
+    const { runs, load } = loads()
+    void load()
+    let done = false
+    void load().then(() => (done = true))
+    runs[0]()
+    await tick()
+    expect(done).toBe(false)
+    runs[1]()
+    await tick()
+    expect(done).toBe(true)
+  })
+
+  it('runs the queued load after a run that failed', async () => {
+    let calls = 0
+    const load = coalesce(async () => {
+      calls++
+      if (calls === 1) throw new Error('down')
+    })
+    const first = load()
+    const after = load()
+    await expect(first).rejects.toThrow('down')
+    await after
+    expect(calls).toBe(2)
+  })
+
+  it('starts at once when nothing runs', async () => {
+    const { runs, load } = loads()
+    const a = load()
+    runs[0]()
+    await a
+    void load()
+    expect(runs).toHaveLength(2)
   })
 })
 

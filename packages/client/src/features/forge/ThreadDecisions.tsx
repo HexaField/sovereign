@@ -10,7 +10,7 @@ import { apiFetch } from '../../lib/api.js'
 import { createForgeApi } from './api.js'
 import { loadDecisionsAcross } from './decisions-model.js'
 import DecisionsView from './DecisionsView.js'
-import type { MembraneMeta } from './membrane.js'
+import { coalesce, type MembraneMeta } from './membrane.js'
 import MobileSheet from './MobileSheet.js'
 import { createNarrow, type DecisionControls } from './mobile.js'
 import { decisionsOfThread, openCountForThread } from './thread-decisions-model.js'
@@ -39,9 +39,7 @@ const ThreadDecisions: Component = () => {
   const count = createMemo(() => openCountForThread(all(), thread()))
   const mine = createMemo(() => decisionsOfThread(all(), thread()))
 
-  let seq = 0
-  const load = async (): Promise<void> => {
-    const run = ++seq
+  const load = coalesce(async (): Promise<void> => {
     setLoading(true)
     try {
       const ms = await loadMembranes()
@@ -50,17 +48,16 @@ const ThreadDecisions: Component = () => {
         (m) => api.decisions(m),
         (id) => ms.find((m) => m.id === id)?.name
       )
-      if (run !== seq) return
       setMembranes(ms)
       setAll(res.decisions)
       setError(res.error)
     } catch (e) {
-      if (run === seq) setError(e instanceof Error ? e.message : String(e))
+      setError(e instanceof Error ? e.message : String(e))
     } finally {
-      if (run === seq) setLoading(false)
+      setLoading(false)
     }
-  }
-  // Decisions emit forge.updated; each one reloads (a late answer to an older load is dropped).
+  })
+  // Decisions emit forge.updated, often in bursts: each asks for a load, and coalesce runs them one at a time.
   onMount(() => {
     void load()
     wsStore.subscribe(['forge'])
