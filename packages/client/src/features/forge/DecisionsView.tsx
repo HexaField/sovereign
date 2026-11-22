@@ -66,6 +66,12 @@ export interface DecisionsViewProps {
   narrow?: boolean
   /** Phone layout: hands the top bar the filter count and the sheet. */
   onMobileControls?: (c: DecisionControls | null) => void
+  /**
+   * A thread's panel: `decisions` is already one thread's list, so the filters start from
+   * the defaults without grouping by thread, stay in this view (never the saved Forge
+   * filters), and the Thread chip, the grouping menu and the thread headers are left out.
+   */
+  local?: boolean
 }
 
 const btn = 'rounded border px-2 py-0.5 text-xs transition-colors disabled:opacity-40 hover:bg-[var(--c-hover-bg)]'
@@ -209,7 +215,9 @@ const SheetPicks: Component<{
 )
 
 const DecisionsView: Component<DecisionsViewProps> = (props) => {
-  const [filters, setFiltersSignal] = createSignal<DecisionFilters>(readFilters())
+  const [filters, setFiltersSignal] = createSignal<DecisionFilters>(
+    props.local ? { ...parseDecisionFilters(null), groupBy: 'none' } : readFilters()
+  )
   const [filtersOpen, setFiltersOpen] = createSignal(false)
   if (props.onMobileControls) {
     props.onMobileControls({
@@ -221,6 +229,7 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
   const setFilters = (patch: Partial<DecisionFilters>): void => {
     const next = { ...filters(), ...patch }
     setFiltersSignal(next)
+    if (props.local) return
     try {
       localStorage.setItem(LS_FILTERS, JSON.stringify(next))
     } catch {
@@ -577,13 +586,15 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
               onToggle={(v) => setFilters({ groups: toggleIn(filters().groups, v) })}
               testid="decisions-filter-group"
             />
-            <SheetPicks
-              title="Thread"
-              options={options().threads}
-              picked={filters().threads}
-              onToggle={(v) => setFilters({ threads: toggleIn(filters().threads, v) })}
-              testid="decisions-filter-thread"
-            />
+            <Show when={!props.local}>
+              <SheetPicks
+                title="Thread"
+                options={options().threads}
+                picked={filters().threads}
+                onToggle={(v) => setFilters({ threads: toggleIn(filters().threads, v) })}
+                testid="decisions-filter-thread"
+              />
+            </Show>
             <SheetPicks
               title="Source"
               options={options().sourceKinds}
@@ -601,16 +612,18 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
                 <For each={DECISION_SORTS}>{(s) => <option value={s.value}>{s.label}</option>}</For>
               </select>
             </SheetSection>
-            <SheetSection title="Group by">
-              <select
-                class="h-10 w-full rounded border px-2 text-sm"
-                style={inputStyle}
-                value={filters().groupBy}
-                onChange={(e) => setFilters({ groupBy: e.currentTarget.value as DecisionFilters['groupBy'] })}
-              >
-                <For each={DECISION_GROUP_BYS}>{(g) => <option value={g.value}>{g.label}</option>}</For>
-              </select>
-            </SheetSection>
+            <Show when={!props.local}>
+              <SheetSection title="Group by">
+                <select
+                  class="h-10 w-full rounded border px-2 text-sm"
+                  style={inputStyle}
+                  value={filters().groupBy}
+                  onChange={(e) => setFilters({ groupBy: e.currentTarget.value as DecisionFilters['groupBy'] })}
+                >
+                  <For each={DECISION_GROUP_BYS}>{(g) => <option value={g.value}>{g.label}</option>}</For>
+                </select>
+              </SheetSection>
+            </Show>
             <Show
               when={filters().groups.length || filters().threads.length || filters().sourceKinds.length || filters().q}
             >
@@ -653,13 +666,15 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
             onToggle={(v) => setFilters({ groups: toggleIn(filters().groups, v) })}
             testid="decisions-filter-group"
           />
-          <ChipMenu
-            label="Thread"
-            options={options().threads}
-            picked={filters().threads}
-            onToggle={(v) => setFilters({ threads: toggleIn(filters().threads, v) })}
-            testid="decisions-filter-thread"
-          />
+          <Show when={!props.local}>
+            <ChipMenu
+              label="Thread"
+              options={options().threads}
+              picked={filters().threads}
+              onToggle={(v) => setFilters({ threads: toggleIn(filters().threads, v) })}
+              testid="decisions-filter-thread"
+            />
+          </Show>
           <ChipMenu
             label="Source"
             options={options().sourceKinds}
@@ -684,15 +699,17 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
           >
             <For each={DECISION_SORTS}>{(s) => <option value={s.value}>Sort: {s.label}</option>}</For>
           </select>
-          <select
-            class="rounded border px-1.5 py-0.5 text-xs"
-            style={inputStyle}
-            value={filters().groupBy}
-            onChange={(e) => setFilters({ groupBy: e.currentTarget.value as DecisionFilters['groupBy'] })}
-            title="Group by"
-          >
-            <For each={DECISION_GROUP_BYS}>{(g) => <option value={g.value}>{g.label}</option>}</For>
-          </select>
+          <Show when={!props.local}>
+            <select
+              class="rounded border px-1.5 py-0.5 text-xs"
+              style={inputStyle}
+              value={filters().groupBy}
+              onChange={(e) => setFilters({ groupBy: e.currentTarget.value as DecisionFilters['groupBy'] })}
+              title="Group by"
+            >
+              <For each={DECISION_GROUP_BYS}>{(g) => <option value={g.value}>{g.label}</option>}</For>
+            </select>
+          </Show>
           <Show
             when={filters().groups.length || filters().threads.length || filters().sourceKinds.length || filters().q}
           >
@@ -851,12 +868,14 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
                   <Keyed each={m().threads} by={(t) => t.key}>
                     {(t) => (
                       <div data-testid="decisions-thread" data-thread={t().key}>
-                        <SectionHeader
-                          section={t()}
-                          top={props.all ? '2rem' : '0'}
-                          thread
-                          testid="decisions-thread-header"
-                        />
+                        <Show when={!props.local}>
+                          <SectionHeader
+                            section={t()}
+                            top={props.all ? '2rem' : '0'}
+                            thread
+                            testid="decisions-thread-header"
+                          />
+                        </Show>
                         <Show
                           when={t().groups}
                           fallback={

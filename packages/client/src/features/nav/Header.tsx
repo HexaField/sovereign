@@ -14,6 +14,7 @@ const WorkspaceHeaderContent = lazy(() =>
 )
 import { SummaryBubble } from '../chat/SummaryBubble.js'
 import { TtsToggle } from '../chat/TtsToggle.js'
+const ThreadDecisions = lazy(() => import('../forge/ThreadDecisions.js'))
 
 // ── Agent-context tab bar ───────────────────────────────────────────
 
@@ -107,6 +108,9 @@ export function Header() {
 
         {/* TTS + simple-conversation toggles for the open thread. */}
         <Show when={threadOpen()}>
+          <Suspense>
+            <ThreadDecisions />
+          </Suspense>
           <TtsToggle />
           <SummaryBubble />
         </Show>
