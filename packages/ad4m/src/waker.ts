@@ -249,7 +249,14 @@ export function startWaker(
   /** The AI agent's name (e.g. "Hex"): people address it by this, not by the human's profile names. */
   configuredAgentName?: string,
   /** Tests: a stand-in for the SDK's live query, and the debounce. */
-  opts: { QuerySubscriptionProxy?: unknown; debounceMs?: number } = {}
+  opts: {
+    QuerySubscriptionProxy?: unknown
+    debounceMs?: number
+    /** Longest wait for the identity or the perspective list of one connect. Default 30 s. */
+    discoveryTimeoutMs?: number
+    /** Wait before discovery runs again after it failed or timed out. Default 30 s. */
+    discoveryRetryMs?: number
+  } = {}
 ): WatcherController {
   const userWatches = new Map<string, WatchEntry>()
   const autoWatches = new Map<string, WatchEntry>()
@@ -328,11 +335,40 @@ export function startWaker(
     manager.subscribe(sub).catch((e) => logger.warn(`waker: ${e?.message ?? e}`))
   }
 
+  const discoveryTimeoutMs = opts.discoveryTimeoutMs ?? 30_000
+  const discoveryRetryMs = opts.discoveryRetryMs ?? 30_000
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** An executor that is slow or wedged leaves a call pending for ever: bound it. */
+  function bounded<T>(work: Promise<T>, what: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const limit = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${what} did not answer within ${discoveryTimeoutMs} ms`)),
+        discoveryTimeoutMs
+      )
+    })
+    return Promise.race([work, limit]).finally(() => clearTimeout(timer))
+  }
+
+  /** Run the connect again later. A failed or timed out discovery would otherwise wait for the next reconnect. */
+  function retryLater() {
+    if (retryTimer) clearTimeout(retryTimer)
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      onConnected().catch((e) => logger.warn(`waker: onConnected error: ${e}`))
+    }, discoveryRetryMs)
+    retryTimer.unref?.()
+  }
+
   // On every connect: a new client gets a new manager; then subscribe every watch
-  // and every joined neighbourhood.
+  // and every joined neighbourhood. A step that fails or times out logs a warning
+  // and runs again after `discoveryRetryMs`.
   async function onConnected() {
     const client = clientManager.getClient()
     if (!client) return
+    if (retryTimer) clearTimeout(retryTimer)
+    retryTimer = null
     if (client !== lastClient || !manager) {
       manager?.disposeAll()
       lastClient = client
@@ -341,16 +377,28 @@ export function startWaker(
       requested = new Set()
     }
     if (!identity) {
-      identity = await resolveAgentIdentity(client, configuredAgentName)
+      try {
+        identity = await bounded(resolveAgentIdentity(client, configuredAgentName), 'agent identity')
+      } catch (e) {
+        if (client === lastClient) {
+          logger.warn(`waker: could not resolve the agent: ${(e as Error)?.message}`)
+          retryLater()
+        }
+        return
+      }
+      if (client !== lastClient) return
       if (!identity) {
         logger.warn('waker: could not resolve the agent — no subscriptions')
+        retryLater()
         return
       }
       logger.info(`waker: agent ...${identity.did.slice(-12)}, names [${identity.names.join(', ') || 'none'}]`)
     }
     for (const uuid of userWatches.keys()) if (!requested.has(uuid)) subscribe(uuid)
     try {
-      for (const p of await client.perspective.all()) {
+      const all = await bounded(client.perspective.all(), 'perspective list')
+      if (client !== lastClient) return
+      for (const p of all) {
         if (!p.sharedUrl || userWatches.has(p.uuid)) continue
         if (!autoWatches.has(p.uuid)) {
           autoWatches.set(p.uuid, {
@@ -363,7 +411,9 @@ export function startWaker(
         if (!requested.has(p.uuid)) subscribe(p.uuid)
       }
     } catch (e) {
+      if (client !== lastClient) return
       logger.warn(`waker: auto-discover failed: ${(e as Error)?.message}`)
+      retryLater()
     }
   }
 

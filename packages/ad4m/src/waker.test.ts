@@ -154,3 +154,52 @@ describe('startWaker — WatcherController', () => {
     expect(entry.autoDiscovered).toBe(false)
   })
 })
+
+describe('startWaker — discovery on a slow executor', () => {
+  const shared = { uuid: 'aaaaaaaa-0000-0000-0000-000000000001', sharedUrl: 'neighbourhood://Qm1' }
+  const fast = { debounceMs: 0, discoveryTimeoutMs: 30, discoveryRetryMs: 30 }
+
+  it('retries discovery when perspective.all() never settles', async () => {
+    const manager = makeMockClientManager('did:key:z6MkTest')
+    manager._mockClient.perspective.all.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue([shared])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const controller = startWaker(manager as any, makeMockBus(), undefined, 'Hex', fast)
+
+    await vi.waitFor(() => expect(controller.getWatched().map((w) => w.uuid)).toEqual([shared.uuid]), { timeout: 2000 })
+    expect(warn.mock.calls.some((c) => String(c[0]).includes('auto-discover failed'))).toBe(true)
+    warn.mockRestore()
+  })
+
+  it('discovers on a reconnect with a new client after the first discovery hung', async () => {
+    const manager = makeMockClientManager('did:key:z6MkTest')
+    manager._mockClient.perspective.all.mockImplementation(() => new Promise(() => {}))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // A long retry: only the reconnect can recover.
+    const controller = startWaker(manager as any, makeMockBus(), undefined, 'Hex', {
+      ...fast,
+      discoveryRetryMs: 60_000
+    })
+    await new Promise((r) => setTimeout(r, 80))
+    expect(controller.getWatched()).toEqual([])
+
+    const second = makeMockClientManager('did:key:z6MkTest')._mockClient
+    second.perspective.all.mockResolvedValue([shared])
+    manager.getClient.mockReturnValue(second)
+    const cb = manager.onConnected.mock.calls[0][0] as () => void
+    cb()
+
+    await vi.waitFor(() => expect(controller.getWatched().map((w) => w.uuid)).toEqual([shared.uuid]), { timeout: 2000 })
+    warn.mockRestore()
+  })
+
+  it('retries when the agent identity never resolves', async () => {
+    const manager = makeMockClientManager('did:key:z6MkTest')
+    manager._mockClient.agent.me.mockImplementationOnce(() => new Promise(() => {}))
+    manager._mockClient.perspective.all.mockResolvedValue([shared])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const controller = startWaker(manager as any, makeMockBus(), undefined, 'Hex', fast)
+
+    await vi.waitFor(() => expect(controller.getWatched().map((w) => w.uuid)).toEqual([shared.uuid]), { timeout: 2000 })
+    warn.mockRestore()
+  })
+})
