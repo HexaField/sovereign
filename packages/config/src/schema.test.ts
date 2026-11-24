@@ -14,6 +14,16 @@ describe('Config Schema', () => {
       expect(result.errors).toHaveLength(0)
     })
 
+    it("accepts ad4m.wake: defaults are today's text, a custom template and count validate, junk does not", () => {
+      expect(defaults.ad4m.wake.contextMessages).toBe(5)
+      expect(defaults.ad4m.wake.template).toContain('[AD4M] You were mentioned')
+      const ad4m = (wake: unknown) => ({ ad4m: { ...defaults.ad4m, wake } })
+      expect(invalidConfigPaths(ad4m({ ...defaults.ad4m.wake, template: '{body}', contextMessages: 0 }))).toEqual([])
+      expect(validate(ad4m({ ...defaults.ad4m.wake, contextMessages: -1 })).valid).toBe(false)
+      expect(validate(ad4m({ ...defaults.ad4m.wake, extra: 1 })).valid).toBe(false)
+      expect(validate(ad4m({ ...defaults.ad4m.wake, labels: { verified: 3 } })).valid).toBe(false)
+    })
+
     it('accepts server.allowedOrigins as a list of origins, default empty', () => {
       expect(defaults.server.allowedOrigins).toEqual([])
       const server = { ...defaults.server, allowedOrigins: ['https://app.example.org', 'http://192.0.2.10:3000/'] }
