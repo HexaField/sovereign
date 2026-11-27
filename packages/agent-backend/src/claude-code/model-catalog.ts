@@ -40,6 +40,7 @@ export const MODEL_CATALOG: CatalogFamily[] = [
     family: 'fable',
     familyLabel: 'Fable',
     versions: [
+      { id: 'claude-fable-5-2', version: '5.2', versionLabel: '5.2' },
       { id: 'claude-fable-5-1', version: '5.1', versionLabel: '5.1' },
       { id: 'claude-fable-5', version: '5', versionLabel: '5' }
     ]
@@ -73,6 +74,7 @@ export const MODEL_CATALOG: CatalogFamily[] = [
     familyLabel: 'Haiku',
     versions: [
       { id: 'haiku', version: null, versionLabel: 'Latest' },
+      { id: 'claude-haiku-5-5', version: '5.5', versionLabel: '5.5' },
       { id: 'claude-haiku-4-5', version: '4.5', versionLabel: '4.5' }
     ]
   },

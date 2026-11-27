@@ -191,7 +191,7 @@ const WAKEUP_REDIRECT: Record<string, string> = {
 // that tells the model to edit files with sed, heredocs or short scripts
 // instead of Edit/Write. Those edits fail silently and skip the diff review,
 // so turn the steer off. The variable is an internal CLI flag (read from the
-// bundled CLI of @anthropic-ai/claude-agent-sdk 0.3.281);
+// bundled CLI of @anthropic-ai/claude-agent-sdk 0.3.332);
 // bash-first-steer.test.ts runs the real CLI and fails if an upgrade renames it.
 export const BASH_FIRST_OFF_ENV = { CLAUDE_CODE_THRIFTY_SONIC: '0' }
 
@@ -1358,7 +1358,12 @@ export function createClaudeCodeBackend(
       ...(useLiteLlm
         ? {
             ANTHROPIC_BASE_URL: cfgAtStart.litellm!.url,
-            ANTHROPIC_API_KEY: cfgAtStart.litellm!.apiKey ?? 'litellm'
+            ANTHROPIC_API_KEY: cfgAtStart.litellm!.apiKey ?? 'litellm',
+            // Since CLI 2.1.304 a custom base URL turns tool search on, and since
+            // 2.1.323 an unknown model id gets a 1M window (was 200K). A local
+            // model through LiteLLM understands neither: keep the old behaviour.
+            ENABLE_TOOL_SEARCH: 'false',
+            CLAUDE_CODE_DISABLE_1M_CONTEXT: '1'
           }
         : {})
     } as Record<string, string>
