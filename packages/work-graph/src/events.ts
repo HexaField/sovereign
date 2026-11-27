@@ -74,11 +74,6 @@ function mentioned(text: string, ctx: TriageContext): boolean {
 /** A bot account (shared with PR watch's `bot_comments`): `isBotLogin` in @sovereign/core. */
 const isBot = isBotLogin
 
-const approved = (n?: WorkNode) =>
-  Boolean(
-    n?.reviewers.some((r) => r.state === 'approved') && !n?.reviewers.some((r) => r.state === 'changes_requested')
-  )
-
 /** The fixed rules: a verdict, or undefined when they cannot place the event. */
 export function ruleTriage(e: ForgeEvent, ctx: TriageContext): TriageVerdict | undefined {
   const d = e.detail as Record<string, any>
@@ -90,13 +85,11 @@ export function ruleTriage(e: ForgeEvent, ctx: TriageContext): TriageVerdict | u
       if (d.state === 'changes_requested') return 'needs-agent'
       if (d.state === 'commented' && ctx.owned) return isBot(d.login) ? 'info' : undefined
       return 'info'
-    // Stacks take the base in once a day (the daily merge-up), not per conflict
+    // The user chooses which changes take the base: behind, in conflict or on a merged base wakes nobody
     case 'conflict':
-      return 'info'
     case 'behind_base':
-      return approved(ctx.node) ? 'needs-agent' : 'info'
     case 'base_merged':
-      return ctx.owned ? 'needs-agent' : 'info'
+      return 'info'
     case 'commented': {
       const text = Array.isArray(d.text) ? d.text.join('\n') : String(d.text ?? '')
       if (mentioned(text, ctx)) return 'needs-agent'
