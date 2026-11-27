@@ -452,6 +452,17 @@ export const schema = {
           additionalProperties: { type: 'array', items: { type: 'string', minLength: 1 } }
         },
         mentions: { type: 'array', items: { type: 'string', minLength: 1 } },
+        triage: {
+          type: 'object',
+          additionalProperties: { type: 'string', enum: ['info', 'needs-agent', 'owned', 'model'] }
+        },
+        membraneTriage: {
+          type: 'object',
+          additionalProperties: {
+            type: 'object',
+            additionalProperties: { type: 'string', enum: ['info', 'needs-agent', 'owned', 'model'] }
+          }
+        },
         pollOpenMs: { type: 'number', minimum: 10000 },
         pollAllMs: { type: 'number', minimum: 30000 },
         windowDays: { type: 'number', minimum: 1, maximum: 365 },
@@ -475,7 +486,8 @@ export const schema = {
             tokenBudget: { type: 'number', minimum: 0 },
             harness: { type: 'string', minLength: 1 },
             // Retired (nothing reads it); accepted so a config that still sets it deploys.
-            threads: { type: 'object', additionalProperties: { type: 'string', minLength: 1 } }
+            threads: { type: 'object', additionalProperties: { type: 'string', minLength: 1 } },
+            jobsFile: { type: 'object', additionalProperties: { type: 'string', minLength: 1 } }
           },
           additionalProperties: false
         }
