@@ -16,11 +16,18 @@ threads at once (the node's push-to-talk thread and AppKit's main thread). In
 two processes they never meet.
 
 The helper tells the node what to do with POSIX signals (see STOP_SIGNAL,
-MUTE_SIGNAL, UNMUTE_SIGNAL); the node handles them on its asyncio loop. The
-helper holds the checkbox, and it sends the state it shows (mute on, mute
-off), never a toggle: two equal signals that arrive together merge into one,
-which would lose a toggle but not a "mute on". The node and the helper both
-start unmuted, and the helper is new with each node.
+MUTE_SIGNAL, UNMUTE_SIGNAL); the node handles them on its asyncio loop and
+passes them on to the Sovereign server. The helper sends the state its
+checkbox shows (mute on, mute off), never a toggle: two equal signals that
+arrive together merge into one, which would lose a toggle but not a "mute
+on". The node and the helper both start unmuted, and the helper is new with
+each node.
+
+The mute can also change without the menu (the server's voice.tts.mute, a
+signal sent by hand). The node writes every change to the helper's standard
+input (state_line), and the helper sets its checkbox from it (read_mute_state)
+on its next tick. A pipe, not a signal: a signal sent to a helper that has not
+yet set up its handler would end it.
 
 The helper ends when the node ends: it checks the node four times a second
 and quits once the node's pid is gone (or it lost the node as its parent), so
@@ -37,6 +44,7 @@ import argparse
 import importlib.util
 import logging
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -55,7 +63,7 @@ MUTE_SIGNAL = signal.SIGUSR2  # mute speech
 # while the menu shows "muted".) macOS has no real-time signals.
 UNMUTE_SIGNAL = signal.SIGURG
 
-# How often the helper checks that the node still runs.
+# How often the helper checks that the node still runs, and reads its mute state.
 WATCH_INTERVAL_S = 0.25
 
 # The icon states: the Sovereign hex (as in the web client's favicon.svg), with a slash when muted.
@@ -76,12 +84,20 @@ def helper_command(node_pid: int) -> list[str]:
 
 
 def start_helper(node_pid: int) -> subprocess.Popen:
-    """Start the helper as a child process. Its log goes to the node's stdout and stderr."""
-    return subprocess.Popen(helper_command(node_pid), stdin=subprocess.DEVNULL)
+    """Start the helper as a child process. Its log goes to the node's stdout and stderr.
+
+    The node writes its mute changes to the child's stdin (state_line).
+    """
+    return subprocess.Popen(helper_command(node_pid), stdin=subprocess.PIPE)
 
 
 def stop_helper(proc: subprocess.Popen, timeout: float = 2.0) -> None:
     """End the helper: SIGTERM, then SIGKILL if it is still there after `timeout`."""
+    if proc.stdin is not None:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass  # it ended with data still unsent
     if proc.poll() is not None:
         return
     proc.terminate()
@@ -90,6 +106,23 @@ def stop_helper(proc: subprocess.Popen, timeout: float = 2.0) -> None:
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
+
+
+def state_line(muted: bool) -> bytes:
+    """What the node writes to the helper's stdin when its mute changes."""
+    return b"muted\n" if muted else b"speaking\n"
+
+
+def read_mute_state(fd: int) -> bool | None:
+    """The latest mute state waiting on `fd`, or None when there is none. Never blocks."""
+    data = b""
+    while select.select([fd], [], [], 0)[0]:
+        more = os.read(fd, 4096)
+        if not more:
+            break  # the node closed its end
+        data += more
+    lines = data.split(b"\n")[:-1]
+    return lines[-1] == b"muted" if lines else None
 
 
 def node_gone(node_pid: int, parented: bool) -> bool:
@@ -119,6 +152,10 @@ class SpeechMenu:
     def toggle_mute(self) -> None:
         self.muted = not self.muted
         self._send(MUTE_SIGNAL if self.muted else UNMUTE_SIGNAL)
+
+    def show(self, muted: bool) -> None:
+        """Take the node's mute state. Sends nothing back."""
+        self.muted = muted
 
     def stop(self) -> None:
         self._send(STOP_SIGNAL)
@@ -214,6 +251,21 @@ def run(node_pid: int) -> None:
             log.info("Voice node %d ended — menu bar helper exits", node_pid)
             NSApp().terminate_(None)
 
+    # The node's pipe (start_helper). Started by hand in a terminal, there is none.
+    state_fd = None if sys.stdin is None or sys.stdin.isatty() else sys.stdin.fileno()
+
+    def tick() -> None:
+        quit_if_node_gone()
+        if state_fd is None:
+            return
+        try:
+            muted = read_mute_state(state_fd)
+            if muted is not None:
+                menu.show(muted)
+                refresh()
+        except Exception:
+            log.exception("Menu bar: reading the node's mute state failed")
+
     class VoiceNodeMenuTarget(NSObject):
         def mute_(self, _sender):
             try:
@@ -241,7 +293,7 @@ def run(node_pid: int) -> None:
     refresh()
     log.info("Menu bar: Mute speech / Stop speaking (voice node %d)", node_pid)
 
-    NSTimer.scheduledTimerWithTimeInterval_repeats_block_(WATCH_INTERVAL_S, True, lambda _timer: quit_if_node_gone())
+    NSTimer.scheduledTimerWithTimeInterval_repeats_block_(WATCH_INTERVAL_S, True, lambda _timer: tick())
     # The locals (status item, target, timer) stay alive while the loop runs, so the item stays shown.
     app.run()
 

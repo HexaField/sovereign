@@ -110,6 +110,18 @@ class PushToTalkStreamTest(unittest.TestCase):
         self.assertFalse(node._silence.is_set())
         self.assertFalse(node._speech.held())
 
+    def test_the_key_press_cuts_the_player_before_the_loop_runs(self):
+        node = VoiceNode("http://server", "node", "model", push_to_talk=True, hotkey="right_cmd")
+        cuts: list[bool] = []
+        node._player.cut = lambda: cuts.append(node._silence.is_set())
+        node._running = True
+        # A loop too busy to run anything: only the keyboard thread acts.
+        loop = types.SimpleNamespace(call_soon_threadsafe=lambda fn, *args: None)
+        node._send_frames = lambda frames, _loop: None
+        with mock.patch.dict(sys.modules, fake_modules(node, 1, lambda n: None)):
+            node._ptt_loop(loop)
+        self.assertEqual(cuts, [True])
+
     def test_speech_holds_while_another_connection_on_the_device_captures(self):
         node = VoiceNode("http://server", "node", "model", push_to_talk=True, hotkey="right_cmd")
         node._remote_capture = True  # the browser's in-thread mic, told by voice-stream.capture

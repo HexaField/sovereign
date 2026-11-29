@@ -176,6 +176,9 @@ class VoiceNodeService : Service() {
         audioRecord?.stop()
         audioRecord?.release()
         detector?.close()
+        // Nothing more plays. What is cut or dropped reports while the connection is still open.
+        speech.setMuted(true)
+        player.close()
         wsClient?.close(1000, "Service stopped")
         wakeLock?.release()
         super.onDestroy()
@@ -405,28 +408,20 @@ class VoiceNodeService : Service() {
                 // subscription. "client" makes this app the speaker over
                 // browser tabs that share the name.
                 webSocket.send("""{"type":"ws.device-name","deviceName":"$DEVICE_NAME","deviceId":"$deviceId","client":"voice-node"}""")
+                // After the name: play reports that waited for a connection.
+                reports.connected { webSocket.send(it) }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 try {
-                    // voice.tts.audio — base64-encoded WAV pushed by the voice-response pipeline
-                    if (!text.contains("\"voice.tts.audio\"")) return
+                    if (!text.contains("\"voice.tts.")) return
                     val msg = org.json.JSONObject(text)
-                    if (msg.optString("type") != "voice.tts.audio") return
-                    // The copy sent to the other connections of this device name carries no audio.
-                    val audioB64 = msg.optString("audio").takeIf { it.isNotEmpty() } ?: return
-                    msg.optString("text").takeIf { it.isNotEmpty() }?.let { broadcastTranscription("[Hex] $it") }
-
-                    val chunk = msg.optJSONObject("chunk")
-                    val kind = msg.optString("kind")
-                    Log.i(TAG, "TTS audio received ($kind, chunk ${chunk?.optInt("index")}, ${audioB64.length / 1024}KB base64)")
-                    broadcastState("tts_playing")
-                    speech.enqueue(
-                        utteranceOf(msg, chunk),
-                        Base64.decode(audioB64, Base64.DEFAULT),
-                        last = chunk == null || chunk.optBoolean("done"),
-                        priority = kind == "ack",
-                    )
+                    when (msg.optString("type")) {
+                        // base64-encoded WAV pushed by the voice-response pipeline
+                        "voice.tts.audio" -> onSpeechAudio(msg)
+                        "voice.tts.stop" -> speech.stop()
+                        "voice.tts.mute" -> speech.setMuted(msg.optBoolean("muted"))
+                    }
                 } catch (e: Exception) {
                     Log.e(TAG, "WS message parse failed", e)
                 }
@@ -434,6 +429,7 @@ class VoiceNodeService : Service() {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w(TAG, "WebSocket failed: ${t.message} — reconnecting in 5s")
+                reports.disconnected()
                 if (running) {
                     Thread.sleep(5000)
                     connectWebSocket()
@@ -442,6 +438,7 @@ class VoiceNodeService : Service() {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Log.i(TAG, "WebSocket closed: $code $reason")
+                reports.disconnected()
                 if (running) {
                     Thread.sleep(5000)
                     connectWebSocket()
@@ -450,13 +447,52 @@ class VoiceNodeService : Service() {
         })
     }
 
-    // --- TTS playback: whole replies in arrival order, a cue between them ---
+    // --- TTS playback: whole replies in arrival order, chunks back to back, one report per clip ---
+
+    private val reports = ReportOutbox()
+
+    private val player = GaplessPlayer(::openAudioTrack, log = { message, e -> Log.e(TAG, message, e) })
 
     private val speech = SpeechQueue(
-        play = ::playOneClip,
-        cue = { playOneClip(CUE_WAV) },
+        player = player,
+        cue = CUE_WAV,
+        report = { utterance, index, outcome -> reports.post(playedMessage(utterance, index, outcome)) },
+        onPlaying = { broadcastState("tts_playing") },
         onIdle = { broadcastState("listening") },
     )
+
+    private fun onSpeechAudio(msg: org.json.JSONObject) {
+        // The copy sent to the other connections of this device name carries no audio.
+        val audioB64 = msg.optString("audio").takeIf { it.isNotEmpty() } ?: return
+        msg.optString("text").takeIf { it.isNotEmpty() }?.let { broadcastTranscription("[Hex] $it") }
+
+        val chunk = msg.optJSONObject("chunk")
+        val kind = msg.optString("kind")
+        Log.i(TAG, "TTS audio received ($kind, chunk ${chunk?.optInt("index")}, ${audioB64.length / 1024}KB base64)")
+        val clip = try {
+            Base64.decode(audioB64, Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "TTS audio is not base64", e)
+            null // cannot play: reported as stopped
+        }
+        // Only a clip that names its reply and its place in it can be reported.
+        val reportable = msg.optString("utterance").isNotEmpty() && chunk != null && chunk.has("index")
+        speech.enqueue(
+            utteranceOf(msg, chunk),
+            clip,
+            last = chunk == null || chunk.optBoolean("done"),
+            priority = kind == "ack",
+            index = if (reportable) chunk?.optInt("index") else null,
+        )
+    }
+
+    private fun playedMessage(utterance: String, index: Int, outcome: String): String =
+        org.json.JSONObject()
+            .put("type", "voice.tts.played")
+            .put("utterance", utterance)
+            .put("index", index)
+            .put("outcome", outcome)
+            .toString()
 
     // Fallback reply ids (thread + kind) for a server that sends no utterance id.
     private val fallbackIds = HashMap<String, String>()
@@ -470,40 +506,53 @@ class VoiceNodeService : Service() {
         return fallbackIds.getValue(key)
     }
 
-    private fun playOneClip(wavData: ByteArray) {
+    /** The speaker as the player's output: an AudioTrack in streaming mode. */
+    private fun openAudioTrack(format: PcmFormat): PcmOutput {
+        val encoding = if (format.bits == 16) AudioFormat.ENCODING_PCM_16BIT
+        else AudioFormat.ENCODING_PCM_8BIT
+        val channelMask = if (format.channels == 2) AudioFormat.CHANNEL_OUT_STEREO
+        else AudioFormat.CHANNEL_OUT_MONO
+        val minBytes = AudioTrack.getMinBufferSize(format.sampleRate, channelMask, encoding)
+        check(minBytes > 0) { "No audio output for $format" }
+
+        val track = AudioTrack.Builder()
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(format.sampleRate)
+                    .setChannelMask(channelMask)
+                    .setEncoding(encoding)
+                    .build()
+            )
+            // At least 200 ms, so a busy moment does not leave a gap in the sound.
+            .setBufferSizeInBytes(maxOf(minBytes, format.sampleRate / 5 * format.frameBytes))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
         try {
-            if (wavData.size < 44) return
-            val sampleRate = wavData.getIntLE(24)
-            val bitsPerSample = wavData.getShortLE(34).toInt()
-            val dataSize = wavData.getIntLE(40)
-            if (dataSize <= 0 || 44 + dataSize > wavData.size) return
-
-            val encoding = if (bitsPerSample == 16) AudioFormat.ENCODING_PCM_16BIT
-            else AudioFormat.ENCODING_PCM_8BIT
-
-            val track = AudioTrack.Builder()
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .setEncoding(encoding)
-                        .build()
-                )
-                .setBufferSizeInBytes(dataSize)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
-
-            track.write(wavData, 44, dataSize)
             track.play()
-
-            // Wait for playback to complete
-            val durationMs = (dataSize.toLong() * 1000) / (sampleRate * bitsPerSample / 8)
-            Thread.sleep(durationMs + 100)
-
-            track.stop()
+        } catch (e: IllegalStateException) {
             track.release()
-        } catch (e: Exception) {
-            Log.e(TAG, "Playback failed", e)
+            throw e
+        }
+
+        return object : PcmOutput {
+            override fun write(data: ByteArray, offset: Int, length: Int): Int =
+                track.write(data, offset, length, AudioTrack.WRITE_NON_BLOCKING)
+
+            // The head position is an unsigned 32-bit frame count in a signed Int.
+            override fun playedFrames(): Long = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+
+            override fun release(drain: Boolean) {
+                try {
+                    if (drain) {
+                        track.stop() // plays out what was written
+                    } else {
+                        track.pause()
+                        track.flush()
+                    }
+                } finally {
+                    track.release()
+                }
+            }
         }
     }
 
@@ -606,7 +655,7 @@ private val CUE_WAV: ByteArray = run {
     out.toByteArray()
 }
 
-// Little-endian helpers for WAV parsing and writing
+// Little-endian helpers for WAV writing
 private fun DataOutputStream.writeIntLE(v: Int) {
     write(v and 0xFF)
     write((v shr 8) and 0xFF)
@@ -617,16 +666,4 @@ private fun DataOutputStream.writeIntLE(v: Int) {
 private fun DataOutputStream.writeShortLE(v: Int) {
     write(v and 0xFF)
     write((v shr 8) and 0xFF)
-}
-
-private fun ByteArray.getIntLE(offset: Int): Int {
-    return (this[offset].toInt() and 0xFF) or
-            ((this[offset + 1].toInt() and 0xFF) shl 8) or
-            ((this[offset + 2].toInt() and 0xFF) shl 16) or
-            ((this[offset + 3].toInt() and 0xFF) shl 24)
-}
-
-private fun ByteArray.getShortLE(offset: Int): Short {
-    return ((this[offset].toInt() and 0xFF) or
-            ((this[offset + 1].toInt() and 0xFF) shl 8)).toShort()
 }
