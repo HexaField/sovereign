@@ -17,7 +17,7 @@ import {
   activeWorkspace,
   autoSelectProject,
   openFileTab,
-  setChatExpanded,
+  showWorkspace,
   setMainContentView,
   syncWorkspaceForThread,
   restoreWorkspaceForThread
@@ -154,7 +154,7 @@ export default function App() {
     // Listen for sovereign:open-file events from file chips
     const handleOpenFile = (e: Event) => {
       const { path } = (e as CustomEvent).detail
-      setChatExpanded(false)
+      showWorkspace()
       setMainContentView('files')
       openFileTab(path, '_workspace')
       setActiveView('workspace')

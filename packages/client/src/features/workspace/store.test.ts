@@ -35,14 +35,14 @@ import {
   _setActiveMobileTab,
   setSidebarWidth,
   setChatPanelWidth,
-  setChatExpanded,
+  setChatPanelRatio,
+  setSplitState,
   setSidebarCollapsed,
-  setChatCollapsed,
   chatPanelWidth,
+  chatPanelRatio,
   sidebarWidth,
-  chatExpanded,
-  sidebarCollapsed,
-  chatCollapsed
+  splitState,
+  sidebarCollapsed
 } from './store.js'
 import { switchWorkspaceThreads, fetchThreadsForOrg, setActiveOrgIdForThreads } from '../threads/store.js'
 
@@ -184,23 +184,37 @@ describe('Workspace Store', () => {
       restoreWorkspaceForThread('thread-a')
       setSidebarWidth(300)
       setChatPanelWidth(500)
-      setChatExpanded(true)
+      setChatPanelRatio(0.3)
+      setSplitState('ide')
       setSidebarCollapsed(true)
-      setChatCollapsed(true)
 
       restoreWorkspaceForThread('thread-b')
       expect(sidebarWidth()).not.toBe(300)
       expect(chatPanelWidth()).not.toBe(500)
-      expect(chatExpanded()).toBe(false)
+      expect(chatPanelRatio()).not.toBe(0.3)
+      expect(splitState()).toBe('split')
       expect(sidebarCollapsed()).toBe(false)
-      expect(chatCollapsed()).toBe(false)
 
       restoreWorkspaceForThread('thread-a')
       expect(sidebarWidth()).toBe(300)
       expect(chatPanelWidth()).toBe(500)
-      expect(chatExpanded()).toBe(true)
+      expect(chatPanelRatio()).toBe(0.3)
+      expect(splitState()).toBe('ide')
       expect(sidebarCollapsed()).toBe(true)
-      expect(chatCollapsed()).toBe(true)
+    })
+
+    it('restores the split from the flags an older build stored, until a state is saved', () => {
+      localStorage.setItem('sovereign:ws:thread:old-a:chatExpanded', 'true')
+      localStorage.setItem('sovereign:ws:thread:old-b:chatCollapsed', 'true')
+      restoreWorkspaceForThread('old-a')
+      expect(splitState()).toBe('chat')
+      restoreWorkspaceForThread('old-b')
+      expect(splitState()).toBe('ide')
+
+      setSplitState('split')
+      restoreWorkspaceForThread('old-a')
+      restoreWorkspaceForThread('old-b')
+      expect(splitState()).toBe('split')
     })
   })
 

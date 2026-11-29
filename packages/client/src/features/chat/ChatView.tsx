@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show, onCleanup } from 'solid-js'
+import { createEffect, createSignal, For, Show, onCleanup, onMount } from 'solid-js'
 import type { WorkItem, AgentStatus, AskUserQuestionResult } from '@sovereign/core'
 import { parseAskUserQuestionResult, isAskUserQuestionToolName } from '@sovereign/core/ask-user-question'
 import type { ChatMessage } from './types.js'
@@ -297,6 +297,16 @@ export function ChatView(props: ChatViewProps) {
     if (!scrollRef) return
     setFollowBottom(isNearBottom(scrollRef.scrollTop, scrollRef.scrollHeight, scrollRef.clientHeight))
   }
+
+  // The pane changes height when the split moves or the on-screen keyboard opens: stay at the latest message.
+  onMount(() => {
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (shouldAutoScrollOnNewContent(followBottom())) scrollToBottom()
+    })
+    observer.observe(scrollRef)
+    onCleanup(() => observer.disconnect())
+  })
 
   // Reset to follow-bottom when the active thread changes — opening a thread
   // should land at the latest message regardless of where the previous thread's

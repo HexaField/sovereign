@@ -3,6 +3,7 @@ import { apiFetch } from '../../lib/api.js'
 import { fetchThreadsForOrg, setActiveOrgIdForThreads, switchWorkspaceThreads } from '../threads/store.js'
 import { syncViewToUrl, activeView } from '../nav/store.js'
 import { tabsShownIn, type IconName, type MobileTab, type SidebarTab } from './tab-registry.js'
+import { storedSplit, toggledSplit, type SplitState } from './split.js'
 
 export interface WorkspaceContext {
   orgId: string
@@ -158,27 +159,37 @@ export function setPersistedExpandedDirs(dirs: string[]): void {
   writeSession('sovereign:file:expandedDirs', dirs)
 }
 
-// §3.2 — Expand chat mode
-export const [chatExpanded, _setChatExpanded] = createSignal(false)
+// §3.2 — The workspace/chat split (see split.ts): which panes show, shared by both layouts.
+export const [splitState, _setSplitState] = createSignal<SplitState>('split')
 
-export function setChatExpanded(v: boolean): void {
-  _setChatExpanded(v)
-  writeStorage(wsKey(currentPersistKey(), 'chatExpanded'), v)
+export function setSplitState(v: SplitState): void {
+  _setSplitState(v)
+  writeStorage(wsKey(currentPersistKey(), 'split'), v)
 }
 
-export function toggleChatExpanded(): void {
-  setChatExpanded(!chatExpanded())
+export function toggleSplit(): void {
+  setSplitState(toggledSplit(splitState()))
 }
 
-// §3.5 — Chat panel width
+/** Reopen the workspace if the chat covers it, e.g. to show a file. */
+export function showWorkspace(): void {
+  if (splitState() === 'chat') setSplitState('split')
+}
+
+// §3.5 — The chat's size in the split: a width on the desktop, a share of the height on the phone.
 export const CHAT_PANEL_DEFAULT_WIDTH = 360
-export const CHAT_PANEL_MIN_WIDTH = 280
-export const CHAT_PANEL_MAX_WIDTH = 600
+export const CHAT_PANEL_DEFAULT_RATIO = 0.5
 export const [chatPanelWidth, _setChatPanelWidth] = createSignal(CHAT_PANEL_DEFAULT_WIDTH)
+export const [chatPanelRatio, _setChatPanelRatio] = createSignal(CHAT_PANEL_DEFAULT_RATIO)
 
 export function setChatPanelWidth(v: number): void {
   _setChatPanelWidth(v)
   writeStorage(wsKey(currentPersistKey(), 'chatPanelWidth'), v)
+}
+
+export function setChatPanelRatio(v: number): void {
+  _setChatPanelRatio(v)
+  writeStorage(wsKey(currentPersistKey(), 'chatPanelRatio'), v)
 }
 
 // §3.5 — Active thread key for right panel. Empty = no thread selected; the
@@ -280,10 +291,7 @@ export const SIDEBAR_MIN_WIDTH = 180
 export const SIDEBAR_MAX_WIDTH = 400
 export const SIDEBAR_SNAP_THRESHOLD = 100
 
-export const CHAT_SNAP_THRESHOLD = 140
-
 export const [sidebarCollapsed, _setSidebarCollapsed] = createSignal(false)
-export const [chatCollapsed, _setChatCollapsed] = createSignal(false)
 export const [sidebarWidth, _setSidebarWidth] = createSignal(SIDEBAR_DEFAULT_WIDTH)
 
 export function setSidebarWidth(v: number): void {
@@ -294,11 +302,6 @@ export function setSidebarWidth(v: number): void {
 export function setSidebarCollapsed(v: boolean): void {
   _setSidebarCollapsed(v)
   writeStorage(wsKey(currentPersistKey(), 'sidebarCollapsed'), v)
-}
-
-export function setChatCollapsed(v: boolean): void {
-  _setChatCollapsed(v)
-  writeStorage(wsKey(currentPersistKey(), 'chatCollapsed'), v)
 }
 
 export function toggleSidebar(): void {
@@ -398,9 +401,15 @@ export function syncWorkspaceForThread(orgId: string, orgName?: string): void {
 function restoreWorkspacePanelState(threadId: string): void {
   _setSidebarWidth(readStorage(wsKey(threadId, 'sidebarWidth'), SIDEBAR_DEFAULT_WIDTH))
   _setChatPanelWidth(readStorage(wsKey(threadId, 'chatPanelWidth'), CHAT_PANEL_DEFAULT_WIDTH))
+  _setChatPanelRatio(readStorage(wsKey(threadId, 'chatPanelRatio'), CHAT_PANEL_DEFAULT_RATIO))
   _setSidebarCollapsed(readStorage(wsKey(threadId, 'sidebarCollapsed'), false))
-  _setChatCollapsed(readStorage(wsKey(threadId, 'chatCollapsed'), false))
-  _setChatExpanded(readStorage(wsKey(threadId, 'chatExpanded'), false))
+  _setSplitState(
+    storedSplit(
+      readStorage<string | null>(wsKey(threadId, 'split'), null, (v) => v),
+      readStorage(wsKey(threadId, 'chatExpanded'), false),
+      readStorage(wsKey(threadId, 'chatCollapsed'), false)
+    )
+  )
   const tab = readStorage<string>(wsKey(threadId, 'activeSidebarTab'), 'git', (v) => v)
   if (SIDEBAR_TABS.some((t) => t.key === tab)) {
     _setActiveSidebarTab(tab as SidebarTab)

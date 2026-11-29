@@ -1,7 +1,8 @@
 import { createMemo, createSignal, Show, For, onCleanup, onMount } from 'solid-js'
 import { wsStore } from '../../ws/index.js'
 import { formatRelativeTime } from '../../lib/format.js'
-import { activeWorkspace, chatExpanded, toggleChatExpanded, setActiveWorkspace } from './store.js'
+import { activeWorkspace, splitState, toggleSplit, setActiveWorkspace } from './store.js'
+import { TOGGLE_LABEL } from './split.js'
 import { threadKey, switchThread, threads, createThread, moveThread, renameThread } from '../threads/store.js'
 import { createThreadActions } from '../threads/thread-actions.js'
 import { ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
@@ -629,7 +630,7 @@ export function WorkspaceHeaderContent() {
         <button
           class="relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent transition-all"
           style={{ color: 'var(--c-text-muted)' }}
-          onClick={() => toggleChatExpanded()}
+          onClick={() => toggleSplit()}
           onMouseEnter={(e) => {
             e.currentTarget.style.background = 'var(--c-hover-bg)'
             e.currentTarget.style.color = 'var(--c-accent)'
@@ -638,10 +639,11 @@ export function WorkspaceHeaderContent() {
             e.currentTarget.style.background = 'transparent'
             e.currentTarget.style.color = 'var(--c-text-muted)'
           }}
-          title={chatExpanded() ? 'Minimize chat' : 'Maximize chat'}
+          title={TOGGLE_LABEL[splitState()]}
+          aria-label={TOGGLE_LABEL[splitState()]}
         >
-          <Show when={chatExpanded()} fallback={<ExpandIcon class="h-3.5 w-3.5" />}>
-            <CollapseIcon class="h-3.5 w-3.5" />
+          <Show when={splitState() === 'split'} fallback={<CollapseIcon class="h-3.5 w-3.5" />}>
+            <ExpandIcon class="h-3.5 w-3.5" />
           </Show>
           <Show when={totalChangedFiles() > 0}>
             <span

@@ -151,9 +151,8 @@ export interface InputAreaProps {
   disabled?: boolean
 }
 
-// Dictation state is shared, not per instance: a phone mounts two input
-// areas (a hidden desktop panel and the full-screen chat), and the one that
-// owns the mic must see an edit started through the other.
+// Dictation state is module-level, not per instance, so every input area
+// mounted (one per chat pane) sees an edit started through the draft bubble.
 const [editingTranscript, setEditingTranscript] = createSignal(false)
 /** Whether STT was used at any point while composing the current message.
  *  Set when streaming starts, cleared on send/cancel. */

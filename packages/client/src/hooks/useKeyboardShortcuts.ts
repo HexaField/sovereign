@@ -1,6 +1,6 @@
 import { createEffect, onCleanup } from 'solid-js'
 import { toggleMode } from '../features/nav/store.js'
-import { toggleChatExpanded, toggleSidebar } from '../features/workspace/store.js'
+import { toggleSidebar, toggleSplit } from '../features/workspace/store.js'
 import { setQuickSwitchOpen, quickSwitchOpen } from '../features/threads/QuickSwitchModal.js'
 import { setQuickOpenOpen, quickOpenOpen } from '../features/workspace/FileQuickOpen.js'
 
@@ -32,19 +32,19 @@ export function handleShortcut(e: KeyboardEvent): boolean {
     return true
   }
 
+  // Cmd+Shift+E, or Ctrl+Shift+E — the header's workspace/chat toggle
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'E' || e.key === 'e')) {
+    e.preventDefault()
+    toggleSplit()
+    return true
+  }
+
   if (!e.metaKey) return false
 
   // Cmd+1 — toggle between workspace and agent modes
   if (!e.shiftKey && e.key === '1') {
     e.preventDefault()
     toggleMode()
-    return true
-  }
-
-  // Cmd+Shift+E — toggle expand chat
-  if (e.shiftKey && (e.key === 'E' || e.key === 'e')) {
-    e.preventDefault()
-    toggleChatExpanded()
     return true
   }
 
