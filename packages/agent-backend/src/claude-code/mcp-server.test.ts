@@ -622,7 +622,8 @@ describe('claude-code/mcp-server', () => {
         title: 'Build done',
         body: undefined,
         severity: 'info',
-        entityId: undefined
+        entityId: undefined,
+        sessionKey: 'agent:main:thread:t1'
       })
       const parsed = parseResult(result) as any
       expect(parsed.id).toBe('n-1')
@@ -641,7 +642,8 @@ describe('claude-code/mcp-server', () => {
         title: 'Deploy failed',
         body: 'Check logs',
         severity: 'error',
-        entityId: 'deploy-123'
+        entityId: 'deploy-123',
+        sessionKey: 'agent:main:thread:t1'
       })
     })
   })

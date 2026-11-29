@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createVoiceResponse, DEFAULT_SUMMARY_SYSTEM } from './voice-response.js'
+import { createVoiceResponse, DEFAULT_SUMMARY_SYSTEM, NOTIFY_MAX_CHARS, notificationSpeech } from './voice-response.js'
 import type { VoiceResponseDeps, LlmCompleter, VoiceResponseConfig, TtsStreamChunk } from './voice-response.js'
 import type { EventBus, BusEvent } from '@sovereign/core'
 import type { SpeakerHints } from '@sovereign/primitives'
@@ -158,8 +158,9 @@ function emitTurnCompleted(
   bus.emit({ type: 'chat.turn.completed', timestamp, source: 'chat', payload })
 }
 
-function assistantTurn(bus: EventBus, threadId: string, content: string): void {
-  emitTurnCompleted(bus, { threadId, turn: { role: 'assistant', content } })
+/** The reply to a message the user sent, unless told otherwise. */
+function assistantTurn(bus: EventBus, threadId: string, content: string, userCaused: boolean | undefined = true): void {
+  emitTurnCompleted(bus, { threadId, turn: { role: 'assistant', content }, userCaused })
 }
 
 function emitTtsOverride(
@@ -167,6 +168,15 @@ function emitTtsOverride(
   payload: { threadId: string; enabled: boolean; deviceName?: string | null }
 ): void {
   bus.emit({ type: 'voice.tts-override', timestamp: new Date().toISOString(), source: 'ws', payload })
+}
+
+function emitNotificationSent(bus: EventBus, payload: Record<string, unknown> = {}): void {
+  bus.emit({
+    type: 'notification.sent',
+    timestamp: new Date().toISOString(),
+    source: 'notifications',
+    payload: { id: 'n1', title: 'Build finished', body: 'All checks pass.', ...payload }
+  })
 }
 
 function speakOn(bus: EventBus, threadId: string, deviceName = 'Alex Phone'): void {
@@ -640,6 +650,40 @@ describe('voice response — TTS override toggle', () => {
     expect(vr.getTtsOverride('t1')).toEqual({ enabled: true, deviceName: 'Alex Phone' })
   })
 
+  // A background run (a cron, a subagent report, a restart) says
+  // `userCaused: false`; a turn an agent delivered itself says nothing.
+  it.each([
+    ['a background run', false],
+    ['a turn no run produced', undefined]
+  ])('does not speak %s under the override', async (_name, userCaused) => {
+    const { deps, bus, sendToDeviceName, complete } = createDeps()
+    listen(deps)
+
+    speakOn(bus, 't1')
+    emitTurnCompleted(bus, {
+      threadId: 't1',
+      turn: { role: 'assistant', content: 'Nightly check passed.' },
+      userCaused
+    })
+    await flush()
+
+    expect(sendToDeviceName).not.toHaveBeenCalled()
+    expect(complete).not.toHaveBeenCalled()
+  })
+
+  it('speaks the reply to a spoken message without asking what caused the run', async () => {
+    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
+    getDeviceName.mockReturnValue('Alex Phone')
+    listen(deps)
+
+    emitMessageSent(bus, { threadId: 't1', text: 'status please', origin: { modality: 'voice', deviceId: 'dev-1' } })
+    await flush()
+    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'All builds pass.' } })
+    await flush()
+
+    expect(messagesOf(sendToDeviceName).map((m) => m.kind)).toEqual(['ack', 'summary'])
+  })
+
   it('fires TTS via override even when autoTts is false', async () => {
     const { deps, bus, sendToDeviceName, config } = createDeps()
     config.mockReturnValue({ ...baseConfig, autoTts: false })
@@ -721,7 +765,7 @@ describe('voice response — simple conversation events', () => {
     speakOn(bus, 't1')
     emitTurnCompleted(
       bus,
-      { threadId: 't1', turn: { role: 'assistant', content: 'All services healthy.' } },
+      { threadId: 't1', turn: { role: 'assistant', content: 'All services healthy.' }, userCaused: true },
       '2026-01-01T00:00:00.000Z'
     )
 
@@ -1102,6 +1146,124 @@ describe('voice response — error emission', () => {
 
     expect(voiceError(bus)).toEqual([{ stage: 'summary-generation', message: 'LLM down', threadId: 't1' }])
     expect(eventsOf(bus, 'presence.reply.dropped')).toHaveLength(1)
+  })
+})
+
+// ── Spoken notifications ───────────────────────────────────────────
+
+describe('voice response — spoken notifications', () => {
+  function active(name: string | undefined = 'Alex Desktop') {
+    const d = createDeps()
+    d.getLastActiveDeviceName.mockReturnValue(name)
+    // autoTts governs voice replies only.
+    d.config.mockReturnValue({ ...baseConfig, autoTts: false })
+    return d
+  }
+
+  it('reads title and body, as written, on the device the user was last active on', async () => {
+    const { deps, bus, sendToDeviceName, synthesize, complete } = active()
+    listen(deps)
+
+    emitNotificationSent(bus, { entityType: 'thread', entityId: 't1' })
+    await flush()
+
+    expect(synthesize.mock.calls.map(([text]) => text)).toEqual(['Build finished.', 'All checks pass.'])
+    expect(complete).not.toHaveBeenCalled()
+    expect(audioOf(sendToDeviceName).map(([name, msg]) => [name, msg.kind, msg.threadId])).toEqual([
+      ['Alex Desktop', 'notify', 't1'],
+      ['Alex Desktop', 'notify', 't1']
+    ])
+    // A notification is no reply: the simple view gets no entry.
+    expect(eventsOf(bus, 'presence.reply')).toEqual([])
+    expect(sentOf(sendToDeviceName, 'voice.summary.pending')).toEqual([])
+  })
+
+  it('names no thread for a notification about something else', async () => {
+    const { deps, bus, sendToDeviceName } = active()
+    listen(deps)
+
+    emitNotificationSent(bus, { entityType: 'issue', entityId: 'issue-7' })
+    await flush()
+
+    expect(messagesOf(sendToDeviceName)[0]).toMatchObject({ kind: 'notify', threadId: '' })
+  })
+
+  it('says nothing for a notification an automatic rule created', async () => {
+    const { deps, bus, sendToDeviceName } = active()
+    listen(deps)
+
+    bus.emit({
+      type: 'notification.created',
+      timestamp: new Date().toISOString(),
+      source: 'notifications',
+      payload: { id: 'n2', title: 'Pipeline failed', body: 'See the log.' }
+    })
+    await flush()
+
+    expect(sendToDeviceName).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      'no device is known to be active',
+      (d: ReturnType<typeof createDeps>) => d.getLastActiveDeviceName.mockReturnValue(undefined)
+    ],
+    ['the device has no connection', (d: ReturnType<typeof createDeps>) => d.isDeviceConnected.mockReturnValue(false)],
+    [
+      'no TTS service is configured',
+      (d: ReturnType<typeof createDeps>) => d.config.mockReturnValue({ ...baseConfig, ttsUrl: '' })
+    ]
+  ])('says nothing when %s, and pushes no second copy', async (_name, arrange) => {
+    const d = active()
+    arrange(d)
+    listen(d.deps)
+
+    emitNotificationSent(d.bus)
+    await flush()
+
+    expect(d.sendToDeviceName).not.toHaveBeenCalled()
+    expect(d.synthesize).not.toHaveBeenCalled()
+    expect(d.pushFallback).not.toHaveBeenCalled()
+  })
+
+  it('says nothing on a muted device, then or after the unmute', async () => {
+    const { deps, bus, sendToDeviceName } = active()
+    const vr = listen(deps)
+
+    vr.mute('Alex Desktop', true)
+    emitNotificationSent(bus)
+    await flush()
+    vr.mute('Alex Desktop', false)
+    await flush()
+
+    expect(audioOf(sendToDeviceName)).toEqual([])
+  })
+
+  // A voice error starts a self-heal run, which may send a notification to say
+  // so: speaking that one would fail and report again, with no end.
+  it('reports no voice error when a notification cannot be synthesised', async () => {
+    const { deps, bus, synthesize } = active()
+    synthesize.mockRejectedValue(new Error('TTS service down'))
+    listen(deps)
+
+    emitNotificationSent(bus)
+    await flush()
+
+    expect(synthesize).toHaveBeenCalled()
+    expect(eventsOf(bus, 'voice.error')).toEqual([])
+  })
+
+  it('reads at most 400 characters, ending on a whole word', () => {
+    const spoken = notificationSpeech('Report', 'word '.repeat(200))
+
+    expect(spoken.length).toBeLessThanOrEqual(NOTIFY_MAX_CHARS)
+    expect(spoken.length).toBeGreaterThan(NOTIFY_MAX_CHARS - 5)
+    expect(spoken).toMatch(/^Report\.\n(word )*word$/)
+  })
+
+  it('ends a title as a sentence, and keeps its own punctuation', () => {
+    expect(notificationSpeech('Deploy done', '')).toBe('Deploy done.')
+    expect(notificationSpeech('Ship it?', 'Waiting for you.')).toBe('Ship it?\nWaiting for you.')
   })
 })
 

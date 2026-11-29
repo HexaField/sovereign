@@ -64,6 +64,8 @@ The mock also stands in for the voice models: the OpenAI endpoint (`/v1/chat/com
 
 **s51** (`s51-device-voice.ts`) joins one device name as a voice node and browser tabs (told apart by the upgrade's User-Agent and `client`) and checks who gets the audio and who hears each `voice.tts.mute`. A mute outlives a scenario (the server stores it), so a scenario that mutes uses its own device name or unmutes before it ends.
 
+**s52** (`s52-spoken-notifications.ts`) turns "Speak every reply" on for a thread and plays its voice node. A typed message's reply is spoken; the replies to a cron fired with `POST /api/crons/:id/run` and to another thread's `sessions_send` are not. Scripted `mcp__sovereign__notifications_send` calls from cron runs check `notification.new`, the spoken `notify` clip, the read round trip, and silence while muted. The node sends `ws.active`: a notification is spoken on the device name last active.
+
 ## Mock GitHub (`wind-tunnel/mock-github/`)
 
 Answers what the forge adapter (`packages/forges`) sends, from an in-memory model (`model.ts`) that scenarios seed and mutate. The runner resets it before every scenario, like the mock LLM.

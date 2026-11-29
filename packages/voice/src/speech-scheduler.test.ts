@@ -867,6 +867,47 @@ describe('speech scheduler: priority, stale acks, thread drop', () => {
     expect(h.feeds.map((f) => f.job.threadId)).toEqual(['a', 'c', 'd', 'b'])
   })
 
+  it('queues a notification like a summary: behind acks and "Play aloud", in turn with replies', async () => {
+    const h = harness()
+    h.scheduler.enqueue(h.job({ threadId: 'a' }))
+    await settle()
+    h.scheduler.enqueue(h.job({ threadId: 'note', kind: 'notify' }))
+    h.scheduler.enqueue(h.job({ threadId: 'b' }))
+    h.scheduler.enqueue(h.job({ threadId: 'c', kind: 'ack' }))
+    h.scheduler.enqueue(h.job({ threadId: 'd', kind: 'speak' }))
+    await settle()
+    expect(h.feeds[0].signal.aborted).toBe(false)
+    for (let i = 0; i < 5; i++) {
+      h.feeds[i].push('Words.')
+      h.feeds[i].end()
+      await settle()
+      await h.speakCall(i)
+      await h.played('laptop', h.feeds[i].job.id, 0)
+    }
+    expect(h.feeds.map((f) => f.job.threadId)).toEqual(['a', 'c', 'd', 'note', 'b'])
+  })
+
+  it('reads a notification that opens with the word an LLM uses to say nothing', async () => {
+    const h = harness()
+    h.scheduler.enqueue(h.job({ kind: 'notify' }))
+    await settle()
+    h.feeds[0].push('Skip.\nThe flaky test is off.')
+    h.feeds[0].end()
+    await settle()
+    await h.speakCall(0)
+    expect(h.tts.map((call) => call.sentence)).toEqual(['Skip.', 'The flaky test is off.'])
+  })
+
+  it('keeps a thread’s waiting notification when the thread’s jobs drop', async () => {
+    const h = harness()
+    h.scheduler.enqueue(h.job({ threadId: 'a' }))
+    await settle()
+    h.scheduler.enqueue(h.job({ threadId: 'a', kind: 'notify' }))
+    h.scheduler.enqueue(h.job({ threadId: 'a' }))
+    h.scheduler.dropThread('a')
+    expect(h.ends()).toEqual(['u3:dropped'])
+  })
+
   it('drops an ack whose summary is already waiting', async () => {
     const h = harness()
     h.scheduler.enqueue(h.job({ threadId: 'a' }))

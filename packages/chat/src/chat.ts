@@ -18,6 +18,7 @@ import { createWriteThroughStore, type WriteThroughStore } from '@sovereign/prim
 import type { ThreadManager } from '@sovereign/threads'
 import { deriveSessionKey } from './derive-session-key.js'
 import { createMessageQueue, type MessageQueue } from './message-queue.js'
+import { createRunCauseTracker, isClientOrigin } from './run-cause.js'
 import type { WorkItem } from '@sovereign/core'
 
 /** Minimal subset of @sovereign/agent-backend ActiveSessions used by chat,
@@ -214,6 +215,9 @@ export function createChatModule(
   /** A queued message being handed to the backend: its turn, should the backend go busy first. */
   const dispatching = new Map<string, { via: TurnOrigin; modality?: string; preview?: string; opened?: boolean }>()
 
+  /** Whether the user caused each thread's run: `chat.turn.completed` carries it. */
+  const runCause = createRunCauseTracker()
+
   /** The backend went busy: open the turn, with whatever set it going. */
   function noteBusy(threadId: string): void {
     if (openTurns.has(threadId)) return
@@ -276,6 +280,30 @@ export function createChatModule(
     emitQueueSnapshot(change.threadId)
   })
 
+  /** What the backend receives: the message, tagged with how it arrived. A
+   *  message typed in a client goes as written: it is the plain case, and a tag
+   *  would hide a leading slash command. */
+  function taggedText(threadId: string, text: string, origin: MessageOrigin | undefined): string {
+    if (!origin || (origin.modality === 'text' && isClientOrigin(origin))) return text
+    // The INTERNAL presence thread gets a `[presence:inbound …]` envelope so the
+    // agent sees the origin. The gateway thread is a normal chat surface and gets
+    // no envelope. See plans/presence-thread-spec.md (R2). (A task-event digest
+    // was once prepended here too; it cost tokens on every message and drove
+    // nothing.)
+    if (threadManager.get(threadId)?.presence === 'internal') {
+      return `[presence:inbound ${renderOriginTag(origin)}]\n${text}`
+    }
+    // Non-internal threads skip the full presence envelope — a one-word modality
+    // tag gives the agent the same origin hint without spending context on
+    // deviceId or routing fields a normal chat reply never needs. A device name
+    // turns a raw connection id into something the agent can reference directly
+    // ("your phone" beats "device k7xqf3m9b2"). The wsHandler map holds the name
+    // announced on this exact live connection; origin.deviceName (sent alongside
+    // the HTTP send) covers the rare race where that announcement hasn't landed.
+    const deviceName = (origin.deviceId && wsHandler?.getDeviceName(origin.deviceId)) || origin.deviceName
+    return `[${deviceName ? `${origin.modality}:${deviceName}` : origin.modality}]\n${text}`
+  }
+
   /** Attempt to send the head of the queue for a thread if no send is
    * already in flight and the head is in 'queued' status. */
   async function pumpQueue(threadId: string): Promise<void> {
@@ -295,29 +323,7 @@ export function createChatModule(
     // can correlate the queue head with the active session after a restart.
     activeSessionsHook?.setInFlight(sessionKey, { queueId: head.id, promptText: head.text })
 
-    // For the INTERNAL presence thread, wrap the user message in a
-    // `[presence:inbound …]` envelope so the agent sees the origin. The
-    // gateway thread is a normal chat surface and gets no envelope. See
-    // plans/presence-thread-spec.md (R2). (A task-event digest was once
-    // prepended here too; it cost tokens on every message and drove nothing.)
-    let textToSend = head.text
-    const isInternal = threadManager.get(threadId)?.presence === 'internal'
-    if (isInternal) {
-      if (head.origin) textToSend = `[presence:inbound ${renderOriginTag(head.origin)}]\n${head.text}`
-    } else if (head.origin) {
-      // Non-internal threads skip the full presence envelope — a one-word
-      // modality tag gives the agent the same origin hint without spending
-      // context on deviceId or routing fields a normal chat reply never needs.
-      // A device name turns a raw connection id into something the agent
-      // can reference directly ("your phone" beats "device k7xqf3m9b2").
-      // The wsHandler map holds the name announced on this exact live
-      // connection; origin.deviceName (sent alongside the HTTP send) covers
-      // the rare race where that announcement hasn't landed yet.
-      const deviceName =
-        (head.origin.deviceId && wsHandler?.getDeviceName(head.origin.deviceId)) || head.origin.deviceName
-      const modalityTag = deviceName ? `${head.origin.modality}:${deviceName}` : head.origin.modality
-      textToSend = `[${modalityTag}]\n${head.text}`
-    }
+    const textToSend = taggedText(threadId, head.text, head.origin)
 
     // Retrieve and consume any file attachments stored for this queue item.
     // Only splice the third argument in when there are actual buffers — the
@@ -335,6 +341,7 @@ export function createChatModule(
       preview: previewOf(head.text)
     }
     dispatching.set(threadId, turnStart)
+    const unsent = runCause.sent(threadId, isClientOrigin(head.origin))
 
     try {
       await backend.sendMessage(
@@ -346,6 +353,7 @@ export function createChatModule(
       const errMsg = err instanceof Error ? err.message : String(err)
       console.error(`[chat] queue send failed for ${threadId} (${head.id}): ${errMsg}`)
       dispatching.delete(threadId)
+      unsent()
       inFlightByThread.delete(threadId)
       messageQueue.markFailed(head.id, errMsg)
       // Surface the error to clients via chat.error too — keeps existing UI behaviour.
@@ -482,6 +490,7 @@ export function createChatModule(
         persistLiveState(threadId)
         stopJsonlPoll(threadId)
         closeTurn(threadId, 'stuck')
+        runCause.reset(threadId)
         // Broadcast the status change to clients
         if (wsHandler) {
           wsHandler.broadcastToChannel('chat', { type: 'chat.status', threadId, status: 'idle' })
@@ -606,6 +615,8 @@ export function createChatModule(
       const isAssistantTurn =
         eventName === 'chat.turn' && (data.turn as { role?: string } | undefined)?.role === 'assistant'
       if (threadId && eventName !== 'chat.status' && !isAssistantTurn) idleAnnounced.delete(threadId)
+      // Read before completeInFlight sends the next message.
+      const userCaused = !!threadId && isAssistantTurn && runCause.turn(threadId)
 
       // Cache live state per thread for replay on reconnect
       if (threadId) {
@@ -615,6 +626,8 @@ export function createChatModule(
           statusChangedAt.set(threadId, Date.now())
           persistLiveState(threadId)
           if (data.status === 'idle') {
+            // Before completeInFlight, which sends the next message.
+            runCause.idle(threadId)
             closeTurn(threadId)
             stopJsonlPoll(threadId)
             // Agent finished a turn — clear any in-flight queue entry for this
@@ -622,6 +635,7 @@ export function createChatModule(
             // the next queued message.
             completeInFlight(threadId)
           } else {
+            runCause.busy(threadId)
             noteBusy(threadId)
           }
           if (data.status === 'working' || data.status === 'thinking') {
@@ -630,6 +644,7 @@ export function createChatModule(
             startJsonlPoll(threadId, sessionKey2)
           }
         } else if (eventName === 'chat.work') {
+          runCause.output(threadId)
           const items = currentWork.get(threadId) ?? []
           items.push(data.work)
           // Cap accumulated work items to prevent unbounded growth during long agent runs
@@ -649,6 +664,7 @@ export function createChatModule(
             payload: { sessionKey, work: data.work }
           })
         } else if (eventName === 'chat.stream') {
+          runCause.output(threadId)
           const prev = currentStreamText.get(threadId) ?? ''
           currentStreamText.set(threadId, prev + (data.text as string))
           persistLiveState(threadId)
@@ -735,7 +751,7 @@ export function createChatModule(
           type: 'chat.turn.completed',
           timestamp: new Date().toISOString(),
           source: 'chat',
-          payload: { threadId, turn: data.turn }
+          payload: { threadId, turn: data.turn, userCaused }
         })
       }
 
@@ -1096,6 +1112,7 @@ export function createChatModule(
     if (sessionKey) {
       await backend.abort(sessionKey)
     }
+    runCause.reset(threadId)
     // After abort, the in-flight queue entry (if any) is moot — the agent
     // won't produce a turn for it. Drop it so the user can re-send.
     const id = inFlightByThread.get(threadId)
@@ -1242,26 +1259,15 @@ export function createChatModule(
     }
     chatEvents.emit('chat.turn', { threadId, turn: turnPayload })
 
-    // Wrap text with an origin tag (same as pumpQueue).
-    let textToSend = text
-    if (origin) {
-      const isInternal = threadManager.get(threadId)?.presence === 'internal'
-      if (isInternal) {
-        textToSend = `[presence:inbound ${renderOriginTag(origin)}]\n${text}`
-      } else {
-        const deviceName = (origin.deviceId && wsHandler?.getDeviceName(origin.deviceId)) || origin.deviceName
-        const modalityTag = deviceName ? `${origin.modality}:${deviceName}` : origin.modality
-        textToSend = `[${modalityTag}]\n${text}`
-      }
-    }
-
     // Send directly to the backend — bypasses the inFlightByThread gate.
     // For Claude Code: pushes into the live InputPump (genuine mid-turn
     // injection). For local-llm: appends to the backend's internal
     // pendingQueue (processed as the next turn after the current one).
+    const unsent = runCause.sent(threadId, isClientOrigin(origin))
     try {
-      await backend.sendMessage(sessionKey, textToSend)
+      await backend.sendMessage(sessionKey, taggedText(threadId, text, origin))
     } catch (err) {
+      unsent()
       const errMsg = err instanceof Error ? err.message : String(err)
       console.error(`[chat] force-send failed for ${threadId} (${id}): ${errMsg}`)
       return false
@@ -1372,6 +1378,8 @@ export function createChatModule(
         type: 'chat.turn.completed',
         timestamp: new Date().toISOString(),
         source: 'chat',
+        // No `userCaused`: no run on this thread, but a message an agent sent
+        // here on purpose, so it is pushed, and not spoken under the override.
         payload: { threadId, turn }
       })
 

@@ -37,6 +37,7 @@ import {
   setInputValue,
   mergeLiveWorkItems,
   ttsDeliveredTurns,
+  clientOrigin,
   _resetState
 } from './store.js'
 import type { ParsedTurn, WorkItem } from '@sovereign/core'
@@ -61,6 +62,12 @@ function createMockWs() {
     }
   }
 }
+
+describe('clientOrigin', () => {
+  it('carries a device ID before the socket has assigned one', () => {
+    expect(clientOrigin('voice')).toEqual({ modality: 'voice', deviceId: expect.stringMatching(/.+/) })
+  })
+})
 
 describe('mergeLiveWorkItems', () => {
   it('replaces the last thinking item when the new text extends the same live block', () => {
@@ -159,12 +166,20 @@ describe('§3.2 Chat Store', () => {
 
   it('sendMessage POSTs to /api/chat/send with threadId + message', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as Response)
+    vi.stubGlobal('__sovereignDeviceId', 'tab-1')
     await sendMessage('hello')
+    vi.unstubAllGlobals()
     expect(fetchSpy).toHaveBeenCalledWith(
       '/api/chat/send',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ threadId: 'main', message: 'hello' })
+        // A typed message names the connection it came from: the server speaks
+        // a reply under "Speak every reply" only for such a message.
+        body: JSON.stringify({
+          threadId: 'main',
+          message: 'hello',
+          origin: { modality: 'text', deviceId: 'tab-1' }
+        })
       })
     )
     // No optimistic turn in `turns()` — the server queue is the source of

@@ -37,7 +37,9 @@ export interface SovereignToolsDeps {
     ): Promise<{ sessionKey: string }>
   }
   notifications: {
-    send(opts: { title: string; body?: string; severity?: string; entityId?: string }): { id: string }
+    send(opts: { title: string; body?: string; severity?: string; entityId?: string; sessionKey?: string }): {
+      id: string
+    }
   }
   planning: {
     createIssue(opts: {
@@ -259,7 +261,10 @@ const notificationsSendSchema: ToolSchema = {
   type: 'function',
   function: {
     name: 'sovereign_notifications_send',
-    description: 'Push a notification to the user surface.',
+    description:
+      'Notify the user: it appears on their phone and desktop, and is read aloud (title, then body) on the device ' +
+      'they last used unless that device is muted. This is the only way a background run (cron, restart) reaches ' +
+      'them. Write title and body as short plain sentences. entityId is ignored when you run in a thread.',
     parameters: {
       type: 'object',
       required: ['title'],
@@ -642,7 +647,8 @@ export function createSovereignToolExecutor(
             title: String(input.title),
             body: input.body as string | undefined,
             severity: input.severity as string | undefined,
-            entityId: input.entityId as string | undefined
+            entityId: input.entityId as string | undefined,
+            sessionKey: deps.currentSessionKey?.()
           })
           return ok({ id: result.id })
         }

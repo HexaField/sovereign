@@ -10,7 +10,18 @@ export interface NotificationsConfig {
   onNotification?: (n: Notification) => void
 }
 
+/** How long the push service holds an agent's notification for a phone that is offline. */
+const AGENT_PUSH_TTL_SECONDS = 24 * 60 * 60
+
 export interface Notifications {
+  /** Store a notification made outside the rule engine and announce it
+   *  (`notification.created`). */
+  create(notification: Notification): void
+  /** A notification an agent sent on purpose (`notifications_send`). Unlike
+   *  one from the automatic rules or a bridge, it also goes to every web push
+   *  subscription and is announced as `notification.sent`, which voice replies
+   *  speak. */
+  send(notification: Notification): void
   list(filter?: {
     severity?: string
     read?: boolean
@@ -85,17 +96,35 @@ export const createNotifications = (bus: EventBus, dataDir: string, config?: Not
       }
     }
 
+    create(notification)
+  }
+
+  const announce = (type: string, payload: unknown): void => {
+    bus.emit({ type, timestamp: new Date().toISOString(), source: 'notifications', payload })
+  }
+
+  const create = (notification: Notification): void => {
     notifications.push(notification)
     store.append(notification)
     config?.onNotification?.(notification)
+    // For the WS broadcast
+    announce('notification.created', notification)
+  }
 
-    // Emit bus event for WS broadcast
-    bus.emit({
-      type: 'notification.created',
-      timestamp: new Date().toISOString(),
-      source: 'notifications',
-      payload: notification
-    })
+  const send = (notification: Notification): void => {
+    create(notification)
+    const { id, title, body, entityId, entityType } = notification
+    void pushManager.sendAll(
+      {
+        type: 'notification',
+        title,
+        body,
+        tag: `notification-${id}`,
+        ...(entityType === 'thread' ? { threadId: entityId } : {})
+      },
+      { ttlSeconds: AGENT_PUSH_TTL_SECONDS }
+    )
+    announce('notification.sent', notification)
   }
 
   const unsub = bus.on('*', (event) => {
@@ -154,10 +183,10 @@ export const createNotifications = (bus: EventBus, dataDir: string, config?: Not
 
   const markRead = (ids: string[]): void => {
     const idSet = new Set(ids)
-    for (const n of notifications) {
-      if (idSet.has(n.id)) n.read = true
-    }
+    const newlyRead = notifications.filter((n) => !n.read && idSet.has(n.id))
+    for (const n of newlyRead) n.read = true
     persist()
+    if (newlyRead.length) announce('notification.read', { ids: newlyRead.map((n) => n.id) })
   }
 
   const dismiss = (ids: string[]): void => {
@@ -183,6 +212,8 @@ export const createNotifications = (bus: EventBus, dataDir: string, config?: Not
   }
 
   return {
+    create,
+    send,
     list,
     listGrouped,
     unreadCount,

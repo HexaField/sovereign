@@ -138,6 +138,14 @@ describe('injectExternalTurn', () => {
     expect((busEvent!.payload as any).turn.content).toBe('bus test')
   })
 
+  it('names no run cause: an agent delivered the turn on purpose', () => {
+    const chat = createChatModule(bus, backend, threadManager, { wsHandler })
+    chat.injectExternalTurn('thread-1', 'cause test')
+
+    const busEvent = bus.emitted.find((e) => e.type === 'chat.turn.completed')
+    expect(busEvent!.payload).not.toHaveProperty('userCaused')
+  })
+
   it('touches the thread via threadManager', () => {
     const chat = createChatModule(bus, backend, threadManager, { wsHandler })
     chat.injectExternalTurn('thread-1', 'touch test')

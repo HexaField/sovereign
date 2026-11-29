@@ -60,6 +60,7 @@ wind-tunnel/
 | s10 | AD4M Waker | A second agent's WE-shaped mentions wake presence once each; substrings, other DIDs and own writes never do; no re-delivery after a restart; reply lands (ad4m lane) |
 | s50 | Speech Queue | Voice replies at measured model and TTS speeds: first audio soon after the turn, no gaps, stop, mute, stale acks, a silent device |
 | s51 | Device Voice | A voice node and two tabs under one device name: the node speaks, else the tab that asked; one mute reaches every connection, new ones included |
+| s52 | Spoken Notifications | With "Speak every reply" on, only a typed message's reply is spoken, not a cron's or a `sessions_send`'s; `notifications_send` reaches a voice node and is spoken unless muted |
 
 ## Mock LLM
 

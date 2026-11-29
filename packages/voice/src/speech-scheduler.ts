@@ -1,9 +1,10 @@
 // Speech scheduler — one queue of speech jobs per device name, in front of
 // the LLM.
 //
-// A job is one reply to be spoken (an acknowledgment, a turn summary, or
-// "Play aloud"). One job runs at a time per device, and its LLM call starts
-// only when it reaches the front. The active job streams LLM text, cuts it
+// A job is one thing to be spoken (an acknowledgment, a turn summary, "Play
+// aloud", or a notification). One job runs at a time per device, and its text
+// is asked for only when it reaches the front. The active job streams that
+// text (an LLM's reply, or a notification as written), cuts it
 // into sentences, synthesises one sentence after another and sends every TTS
 // chunk at once. How far synthesis runs ahead follows the seconds of audio the
 // player holds, learned from its `voice.tts.played` reports. The job ends when
@@ -14,7 +15,10 @@
 import { randomUUID } from 'node:crypto'
 import type { SpeakerHints } from '@sovereign/primitives'
 
-export type SpeechKind = 'ack' | 'summary' | 'speak'
+export type SpeechKind = 'ack' | 'summary' | 'speak' | 'notify'
+
+/** Replies and notifications wait behind acknowledgments and "Play aloud". */
+const waitsItsTurn = (kind: SpeechKind): boolean => kind === 'summary' || kind === 'notify'
 
 /** Every timing and limit of the scheduler. */
 export const SPEECH_TIMING = {
@@ -39,7 +43,7 @@ export interface SpeechJobRequest {
   kind: SpeechKind
   threadId: string
   /** What the job speaks about: the user's message (ack), the assistant's
-   *  reply (summary) or the text to read (speak). */
+   *  reply (summary), the text to read (speak) or the exact words (notify). */
   sourceText: string
   deviceName: string
   /** The connection the job was asked from, when known. */
@@ -109,7 +113,8 @@ export interface SpeechClock {
 }
 
 export interface SpeechSchedulerDeps {
-  /** The LLM's reply for a job, as text deltas. */
+  /** What a job says, as text deltas: the LLM's reply, or for `notify` the
+   *  source text. */
   text(job: SpeechJob, signal: AbortSignal): AsyncIterable<string>
   /** Synthesise one sentence, handing over each chunk as it arrives. */
   synthesize(sentence: string, onChunk: (clip: SpeechClip) => void, signal: AbortSignal): Promise<void>
@@ -137,7 +142,7 @@ export interface SpeechScheduler {
   /** While muted a device holds no job and accepts none. */
   mute(deviceName: string, muted: boolean): void
   isMuted(deviceName: string): boolean
-  /** Remove a thread's waiting jobs on every device. */
+  /** Remove a thread's waiting jobs on every device. Its notifications stay. */
   dropThread(threadId: string): void
   /** The device is capturing speech: its player holds, so no report is due. */
   capture(deviceName: string, active: boolean): void
@@ -398,10 +403,12 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
     const llm = childOf(run)
     let whole = ''
     let skipped = false
+    // Only an LLM answers with the sentinel: a notification may say "skip".
+    const skips = (opening: string): boolean => job.kind !== 'notify' && saysSkip(opening)
 
     const accept = (sentence: string): void => {
       if (skipped || !hasWord(sentence)) return
-      if (run.accepted === 0 && saysSkip(sentence)) {
+      if (run.accepted === 0 && skips(sentence)) {
         skipped = true
         return
       }
@@ -420,7 +427,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
         run.partial += next.value
         // A first line that says SKIP needs no terminator.
         const opening = run.partial.trimStart()
-        if (run.accepted === 0 && opening.includes('\n') && saysSkip(opening.slice(0, opening.indexOf('\n')))) {
+        if (run.accepted === 0 && opening.includes('\n') && skips(opening.slice(0, opening.indexOf('\n')))) {
           skipped = true
           break
         }
@@ -603,10 +610,10 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
       }
       const device = deviceFor(job.deviceName)
       if (device.muted) return undefined
-      // Acks and "Play aloud" go ahead of the summaries still waiting.
-      const summary = job.kind === 'summary' ? -1 : device.queue.findIndex((w) => w.job.kind === 'summary')
-      if (summary < 0) device.queue.push(waiting)
-      else device.queue.splice(summary, 0, waiting)
+      // Acks and "Play aloud" go ahead of what waits its turn.
+      const behind = waitsItsTurn(job.kind) ? -1 : device.queue.findIndex((w) => waitsItsTurn(w.job.kind))
+      if (behind < 0) device.queue.push(waiting)
+      else device.queue.splice(behind, 0, waiting)
       pump(device)
       return job.id
     },
@@ -640,9 +647,10 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
     isMuted: (deviceName) => devices.get(deviceName)?.muted ?? false,
 
     dropThread(threadId) {
+      const ofThread = ({ job }: Waiting): boolean => job.threadId === threadId && job.kind !== 'notify'
       for (const device of devices.values()) {
-        const dropped = device.queue.filter((w) => w.job.threadId === threadId)
-        device.queue = device.queue.filter((w) => w.job.threadId !== threadId)
+        const dropped = device.queue.filter(ofThread)
+        device.queue = device.queue.filter((w) => !ofThread(w))
         for (const { job } of dropped) settled(job, 'dropped')
       }
     },

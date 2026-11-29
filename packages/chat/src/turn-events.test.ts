@@ -76,6 +76,7 @@ describe('chat → timeline bus events', () => {
   let dataDir: string
   let bus: ReturnType<typeof createBus>
   let fire: (event: string, data: unknown) => void
+  let backend: AgentBackend
   let chat: ChatModule
   const T = 'thread-a'
   const key = deriveSessionKey(T)
@@ -88,7 +89,8 @@ describe('chat → timeline bus events', () => {
     fs.writeFileSync(path.join(dataDir, 'chat', 'session-map.json'), JSON.stringify({ [T]: key }))
     const b = createBackend()
     fire = b.fire
-    chat = createChatModule(bus, b.backend, createThreads([T, 'thread-b']), { dataDir })
+    backend = b.backend
+    chat = createChatModule(bus, backend, createThreads([T, 'thread-b']), { dataDir })
   }
 
   beforeEach(() => {
@@ -152,6 +154,129 @@ describe('chat → timeline bus events', () => {
     })
     fire('chat.status', { sessionKey: key, status: 'working' })
     expect(of('chat.turn.started')).toEqual([{ threadId: T, via: 'agent', preview: 'Please review' }])
+  })
+
+  // `userCaused` on chat.turn.completed decides whether a reply may be spoken.
+  describe('whether the user caused the run', () => {
+    const typed = { origin: { modality: 'text' as const, deviceId: 'dev-1' } }
+    const send = async (opts?: Parameters<ChatModule['handleSend']>[3], text = 'hello') => {
+      await chat.handleSend(T, text, undefined, opts)
+      await flush()
+    }
+    const status = (value: string) => fire('chat.status', { sessionKey: key, status: value })
+    const reply = (content: string) =>
+      fire('chat.turn', {
+        sessionKey: key,
+        turn: { role: 'assistant', content, timestamp: Date.now(), workItems: [], thinkingBlocks: [] }
+      })
+    const stream = () => fire('chat.stream', { sessionKey: key, text: 'o' })
+    const causes = () => of('chat.turn.completed').map((p) => p.userCaused)
+    // Claude Code: the Stop hook's idle, then the turn.
+    const claudeRun = () => {
+      status('working')
+      stream()
+      status('idle')
+      reply('done')
+    }
+    // local-llm and the harnesses: the turn, then idle.
+    const localRun = () => {
+      status('working')
+      stream()
+      reply('done')
+      status('idle')
+    }
+
+    it.each([
+      ['a message typed in a client', typed, true],
+      ['a message spoken in a client', { origin: { modality: 'voice' as const, deviceId: 'dev-1' } }, true],
+      ['a cron', { synthRole: 'system' as const, via: 'cron' as const }, false],
+      ['a subagent report', { synthRole: 'system' as const, via: 'subagent' as const }, false],
+      ['a restart continuation', { synthRole: 'system' as const }, false],
+      ['resolved decisions', { origin: { modality: 'text' as const } }, false],
+      ['an AD4M mention', { origin: { modality: 'ad4m' as const, deviceId: 'dev-1' } }, false],
+      ['a send with no origin', undefined, false]
+    ])('%s → %j, in either backend order', async (_name, opts, userCaused) => {
+      start()
+      await send(opts, 'first')
+      claudeRun()
+      await send(opts, 'second')
+      localRun()
+      expect(causes()).toEqual([userCaused, userCaused])
+    })
+
+    it('a sessions_send, which skips the queue, starts a background run, also after a user run', async () => {
+      start()
+      await send(typed)
+      claudeRun()
+      bus.emit({
+        type: 'chat.message.injected',
+        timestamp: new Date().toISOString(),
+        source: 'test',
+        payload: { sessionKey: key, via: 'agent', preview: 'Please review' }
+      })
+      claudeRun()
+      localRun()
+      expect(causes()).toEqual([true, false, false])
+    })
+
+    it.each([
+      ['a background run, then a queued user message', undefined, typed, [false, true]],
+      ['a user run, then a queued background message', typed, undefined, [true, false]]
+    ])('%s: each turn keeps its own cause (Claude Code order)', async (_name, first, second, expected) => {
+      start()
+      await send(first, 'first')
+      status('working')
+      await send(second, 'second')
+      // The idle sends the queued message before the first run's turn arrives.
+      status('idle')
+      await flush()
+      reply('first reply')
+      status('idle')
+      claudeRun()
+      expect(causes()).toEqual(expected)
+    })
+
+    it.each([
+      ['a background run, then a queued user message', undefined, typed, [false, true]],
+      ['a user run, then a queued background message', typed, undefined, [true, false]]
+    ])('%s: each turn keeps its own cause (turn before idle)', async (_name, first, second, expected) => {
+      start()
+      await send(first, 'first')
+      status('working')
+      await send(second, 'second')
+      reply('first reply')
+      await flush()
+      status('idle')
+      localRun()
+      expect(causes()).toEqual(expected)
+    })
+
+    it('a user message sent into a running background run makes that run the user’s', async () => {
+      start()
+      await send({ synthRole: 'system' }, 'cron work')
+      status('working')
+      await send({ ...typed, immediate: true }, 'and tell me the result')
+      status('idle')
+      reply('both done')
+      expect(causes()).toEqual([true])
+    })
+
+    it('a user message the backend refused leaves the next run a background one', async () => {
+      start()
+      vi.mocked(backend.sendMessage).mockRejectedValueOnce(new Error('backend down'))
+      await send(typed)
+      claudeRun()
+      expect(causes()).toEqual([false])
+    })
+
+    it('a stop forgets the user’s run', async () => {
+      start()
+      await send(typed)
+      status('working')
+      await chat.handleAbort(T)
+      claudeRun()
+      expect(causes()).toEqual([false])
+    })
   })
 
   it('the local-llm order (assistant turn, then the synthesized idle) ends the turn once', async () => {

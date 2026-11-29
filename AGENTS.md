@@ -103,6 +103,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `packages/files/AGENTS.md` — file watcher (inotify limits, ignored names, inode rule).
 - `packages/forges/AGENTS.md` — the `Forge` interface, GitHub adapter, transport, discovery.
 - `packages/graphcoder-core/AGENTS.md` — all of Graphcoder (core, server, CLI, ports, structure, concept map). Spans three packages and the server's composition root; the other two packages point here.
+- `packages/notifications/AGENTS.md` — rule and agent notifications, web push, the thread link, the client contract.
 - `packages/presence/AGENTS.md` — presence threads, prompt layers, knowledge graph, simple conversation.
 - `packages/scheduler/AGENTS.md` — crons and their routes.
 - `packages/server/AGENTS.md` — shutdown rule, supervisor directives, single-instance lock, one managing unit, PDF export, request guard, data stores.
@@ -113,7 +114,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `packages/tasks/AGENTS.md` — holonic task system, stores, outbox, providers, MCP tools.
 - `packages/threads/AGENTS.md` — `POST /api/threads` model field.
 - `packages/timeline/AGENTS.md` — timeline events, storage, API.
-- `packages/voice/AGENTS.md` — voice replies (one speaker per device, speech queue).
+- `packages/voice/AGENTS.md` — voice replies (what gets spoken, one speaker per device, speech queue).
 - `packages/work-graph/AGENTS.md` — Forge work graph server side: scope, trusted authors, sync, builder, plans, epics, categories, events, tracked items, overlay, routes, Decisions (in `packages/work-graph/src/AGENTS.md`, with the classifier), rethink. The Forge client text is in `packages/client/src/features/forge/AGENTS.md`; this file points to it.
 - `services/AGENTS.md` — TTS services.
 - `services/litellm/AGENTS.md` — LiteLLM proxy (local inference routing).

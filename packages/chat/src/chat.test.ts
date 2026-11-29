@@ -700,6 +700,20 @@ describe('§2.4 Chat Module (Server)', () => {
     expect(backend.sendMessage).toHaveBeenCalledWith(sessionKey, 'plain text message')
   })
 
+  // The web client marks every typed message with its connection, which is how
+  // a run is known to be the user's. The agent reads the text as written: a
+  // `[text]` tag would hide a slash command.
+  it('a message typed in a client MUST reach the backend as written, queued or immediate', async () => {
+    const { threadId, sessionKey } = await chatModule.handleSessionCreate()
+    const origin = { modality: 'text' as const, deviceId: 'dev-1', deviceName: 'Alex Laptop' }
+    await chatModule.handleSend(threadId, '/compact', undefined, { origin })
+    await chatModule.handleSend(threadId, 'and now this', undefined, { origin, immediate: true })
+    expect(vi.mocked(backend.sendMessage).mock.calls).toEqual([
+      [sessionKey, '/compact'],
+      [sessionKey, 'and now this']
+    ])
+  })
+
   // The live synthetic user chat.turn (broadcast by completeInFlight) reads
   // its content straight from the queue entry, which never held the
   // `[modality]` tag — that tag only ever reaches the agent, not the UI.

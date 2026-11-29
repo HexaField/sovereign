@@ -286,25 +286,23 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
       }
     },
     notifications: {
-      send(input) {
+      send(opts) {
         const id = randomUUID()
-        const notification = {
+        // A calling thread names itself, so a reader of the notification can
+        // open it. The agent's own `entityId` stands only for another caller.
+        const record = opts.sessionKey ? routing.registry.getBySession(opts.sessionKey) : undefined
+        const caller = unwrapThreadId(record?.threadKey ?? opts.sessionKey ?? '')
+        const thread = caller ? input.threadManager?.get(caller) : undefined
+        notificationsModule.send({
           id,
           timestamp: new Date().toISOString(),
-          severity: (input.severity as 'info' | 'warning' | 'error' | 'critical') ?? 'info',
-          title: input.title,
-          body: input.body ?? '',
+          severity: (opts.severity as 'info' | 'warning' | 'error' | 'critical') ?? 'info',
+          title: opts.title,
+          body: opts.body ?? '',
           source: 'sovereign-agent',
           read: false,
           dismissed: false,
-          entityId: input.entityId
-        }
-        notificationsModule._store.append(notification)
-        bus.emit({
-          type: 'notification.created',
-          timestamp: notification.timestamp,
-          source: 'notifications',
-          payload: notification
+          ...(thread ? { entityType: 'thread' as const, entityId: thread.id } : { entityId: opts.entityId })
         })
         return { id }
       }

@@ -1,15 +1,22 @@
 // Voice Response Module — spoken replies.
 //
-// Three kinds of speech job, queued per device name (speech-scheduler.ts):
+// Four kinds of speech job, queued per device name (speech-scheduler.ts):
 //   1. ack — on a voice message: a brief contextual acknowledgment, spoken
 //      on the originating device.
 //   2. summary — when the assistant response arrives: a spoken summary of it.
 //   3. speak — "Play aloud" from a client.
+//   4. notify — a notification an agent sent (`notification.sent`): its title
+//      and body as written, on the device the user was last active on.
 //
-// The scheduler calls the LLM when a job reaches the front, synthesises it
-// sentence by sentence and sends each audio chunk at once. The automatic jobs
-// run only when `config.voice.autoTts` (or a thread's TTS override) and a TTS
-// URL allow it.  Dependency-injected — no cross-package imports.
+// Speech answers the user. A reply is spoken when it answers a voice message,
+// or, under a thread's TTS override, when the user caused the run (`userCaused`
+// on `chat.turn.completed`, decided in @sovereign/chat). A background run
+// reaches the user only through a notification.
+//
+// The scheduler asks for a job's text when it reaches the front, synthesises it
+// sentence by sentence and sends each audio chunk at once. Every job needs a
+// TTS URL; an acknowledgment and a voice message's reply also need
+// `config.voice.autoTts`.  Dependency-injected — no cross-package imports.
 
 import path from 'node:path'
 import type { EventBus } from '@sovereign/core'
@@ -91,7 +98,8 @@ export interface VoiceResponseDeps {
   getDeviceName: (deviceId: string) => string | undefined
   /** The device name the user was last active on (the newest `ws.active`
    *  under any name), or undefined when no activity is known. TTS-override
-   *  summaries go there, so they follow the user between devices. */
+   *  summaries and notifications go there, so they follow the user between
+   *  devices. */
   getLastActiveDeviceName: () => string | undefined
   /** Whether any live connection announces this device name. */
   isDeviceConnected: (deviceName: string) => boolean
@@ -149,6 +157,20 @@ export function spokenSummaryMessages(text: string, systemPrompt?: string): LlmM
 
 /** "Play aloud" reads this much of the source text when the LLM yields no summary. */
 export const SPEAK_FALLBACK_CHARS = 500
+
+/** A spoken notification reads at most this much. */
+export const NOTIFY_MAX_CHARS = 400
+
+/** The words of a spoken notification: its title, then its body, as written.
+ *  A title without end punctuation gets a full stop, so the two do not run
+ *  together; a long one is cut after a whole word. */
+export function notificationSpeech(title: string, body: string): string {
+  const head = title.trim()
+  const text = [!head || /[.!?]$/.test(head) ? head : `${head}.`, body.trim()].filter(Boolean).join('\n')
+  if (text.length <= NOTIFY_MAX_CHARS) return text
+  const cut = text.slice(0, NOTIFY_MAX_CHARS + 1).search(/\s\S*$/)
+  return text.slice(0, cut > 0 ? cut : NOTIFY_MAX_CHARS).trimEnd()
+}
 
 // ── Module ─────────────────────────────────────────────────────────────
 
@@ -239,8 +261,12 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     ]
   }
 
-  /** The reply for a job, asked for when the job reaches the front. */
+  /** What a job says, asked for when the job reaches the front. */
   async function* jobText(job: SpeechJob, signal: AbortSignal): AsyncGenerator<string> {
+    if (job.kind === 'notify') {
+      yield job.sourceText
+      return
+    }
     const messages =
       job.kind === 'ack'
         ? await ackMessages(job.threadId, job.sourceText)
@@ -354,7 +380,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     },
     isConnected: isDeviceConnected,
     onTextReady(job, text) {
-      if (job.kind === 'speak') return
+      if (job.kind !== 'ack' && job.kind !== 'summary') return
       sendToDeviceName(job.deviceName, { type: `voice.${job.kind}.pending`, threadId: job.threadId, text })
       if (job.kind !== 'summary') return
       readyText.set(job.id, text)
@@ -364,6 +390,9 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     onError(job, stage, err) {
       const label = stage === 'tts' ? 'tts-synthesis' : `${job.kind}-generation`
       console.error(`[voice-response] ${label} failed for ${job.threadId || job.deviceName}: ${errorText(err)}`)
+      // A voice error starts a self-heal run, which may send a notification to
+      // say so: that one would fail and report again, with no end.
+      if (job.kind === 'notify') return
       emitVoiceError(label, errorText(err), job.threadId || undefined)
     },
     clock: deps.clock
@@ -463,6 +492,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     const payload = event.payload as {
       threadId?: string
       turn?: { role?: string; content?: string }
+      userCaused?: boolean
     }
     if (!payload?.threadId) return
     if (payload.turn?.role !== 'assistant') return
@@ -474,7 +504,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     const origin = pending[payload.threadId]
     const override = overrideFile.read()[payload.threadId]
     console.log(
-      `[voice-response] chat.turn.completed: thread=${payload.threadId} pending=${!!origin} override=${!!override} contentLen=${responseText.length}`
+      `[voice-response] chat.turn.completed: thread=${payload.threadId} pending=${!!origin} override=${!!override} userCaused=${!!payload.userCaused} contentLen=${responseText.length}`
     )
 
     if (origin) {
@@ -487,12 +517,32 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
       return
     }
 
-    if (override) {
+    if (override && payload.userCaused) {
       // The user's current device, not the one that switched TTS on; the
       // stored name only when no activity is known (e.g. after a restart).
       const target = getLastActiveDeviceName() || override.deviceName
       queueSummary(payload.threadId, responseText, event.timestamp, target)
     }
+  })
+
+  // Only a notification an agent sent: the automatic rules and bridges, which
+  // announce `notification.created` alone, are too noisy to speak.
+  bus.on('notification.sent', (event) => {
+    const { title, body, entityType, entityId } = event.payload as {
+      title: string
+      body: string
+      entityType?: string
+      entityId?: string
+    }
+    const deviceName = getLastActiveDeviceName()
+    if (!config().ttsUrl || !deviceName || !isDeviceConnected(deviceName)) return
+    // A muted device accepts no job.
+    scheduler.enqueue({
+      kind: 'notify',
+      threadId: entityType === 'thread' ? (entityId ?? '') : '',
+      sourceText: notificationSpeech(title, body),
+      deviceName
+    })
   })
 
   // Expire stale voice origins (safety valve — 5 minutes)

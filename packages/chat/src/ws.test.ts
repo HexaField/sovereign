@@ -92,7 +92,9 @@ describe('Chat WS Channel', () => {
   it('MUST handle chat.send messages from clients', () => {
     const opts = wsHandler._channels.get('chat')!
     opts.onMessage!('chat.send', { type: 'chat.send', threadKey: 'tk1', text: 'hello' }, 'device-1')
-    expect(chatModule.handleSend).toHaveBeenCalledWith('tk1', 'hello', undefined)
+    expect(chatModule.handleSend).toHaveBeenCalledWith('tk1', 'hello', undefined, {
+      origin: { modality: 'text', deviceId: 'device-1' }
+    })
   })
 
   it('MUST handle chat.abort messages from clients', () => {

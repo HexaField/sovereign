@@ -51,7 +51,11 @@ export interface SovereignToolDeps {
     harnesses?(): string[]
   }
   notifications: {
-    send(opts: { title: string; body?: string; severity?: string; entityId?: string }): { id: string }
+    /** `sessionKey` is the calling session: a thread's notification carries
+     *  that thread as its entity, in place of `entityId`. */
+    send(opts: { title: string; body?: string; severity?: string; entityId?: string; sessionKey?: string }): {
+      id: string
+    }
   }
   planning: {
     createIssue(opts: {
@@ -568,19 +572,22 @@ export function createSovereignMcpServer(
     // ── notifications ─────────────────────────────────────────────────────
     tool(
       'notifications_send',
-      'Push a notification to the user surface.',
+      'Notify the user: it appears on their phone and desktop, and is read aloud (title, then body) on the device ' +
+        'they last used unless that device is muted. This is the only way a background run (cron, subagent report, ' +
+        'restart) reaches them. Write title and body as short plain sentences.',
       {
         title: z.string(),
         body: z.string().optional(),
         severity: z.enum(['info', 'warning', 'error']).optional().default('info'),
-        entityId: z.string().optional()
+        entityId: z.string().optional().describe('Ignored when you run in a thread: the notification links to it.')
       },
       async (args) => {
         const result = deps.notifications.send({
           title: args.title,
           body: args.body,
           severity: args.severity,
-          entityId: args.entityId
+          entityId: args.entityId,
+          sessionKey: deps.currentSessionKey?.()
         })
         return okJson({ id: result.id })
       }

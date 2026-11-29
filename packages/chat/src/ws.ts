@@ -1,6 +1,6 @@
 // Chat Module — WS channel registration + message handlers
 
-import type { EventBus } from '@sovereign/core'
+import type { Attachment, EventBus } from '@sovereign/core'
 import type { WsHandler } from '@sovereign/primitives'
 import type { ChatModule } from './chat.js'
 
@@ -48,11 +48,10 @@ export function registerChatWs(wsHandler: WsHandler, chatModule: ChatModule, bus
       switch (type) {
         case 'chat.send':
           chatModule
-            .handleSend(
-              threadKey,
-              msg.text as string,
-              msg.attachments as import('@sovereign/core').Attachment[] | undefined
-            )
+            .handleSend(threadKey, msg.text as string, msg.attachments as Attachment[] | undefined, {
+              // Typed in this connection: the run it starts is the user's.
+              origin: { modality: 'text', deviceId }
+            })
             .then(() => {
               if (ackId && wsHandler.sendTo) {
                 wsHandler.sendTo(deviceId, { type: 'ack', ackId, status: 'accepted' } as any)

@@ -30,8 +30,9 @@
 //
 // Speech playback (one queue of speech jobs per device name, speech-scheduler.ts):
 //   Server → Client:
-//     voice.tts.audio  { threadId, text, audio, kind: 'ack' | 'summary' | 'speak', utterance,
-//                        chunk: { index, done }, durationMs }
+//     voice.tts.audio  { threadId, text, audio, kind: 'ack' | 'summary' | 'speak' | 'notify',
+//                        utterance, chunk: { index, done }, durationMs }
+//         threadId is empty for a notification with no thread.
 //         audio: base64 WAV, on ONE connection under the device name (the others get the
 //         message without it). index counts the utterance's clips from 0; done marks its last.
 //     voice.tts.stop   {}                  (to every connection under the device name,

@@ -1,7 +1,7 @@
 import { createSignal, createEffect } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
 import type { Accessor } from 'solid-js'
-import type { ParsedTurn, WorkItem, AgentStatus, QueuedMessage } from '@sovereign/core'
+import type { ParsedTurn, WorkItem, AgentStatus, QueuedMessage, MessageOrigin } from '@sovereign/core'
 import type { WsStore } from '../../ws/ws-store.js'
 import { renderMarkdown, stripThinkingBlocks } from '../../lib/markdown.js'
 import { setBackendStatus, type ConnectionStatus } from '../connection/store.js'
@@ -18,6 +18,8 @@ import {
   showFaviconSpinner,
   clearFaviconSpinner
 } from '../../lib/favicon-badge.js'
+import { getDeviceId } from '../../lib/device-id.js'
+import { deviceName } from '../settings/device-name.js'
 
 export const [turns, setTurns] = createSignal<ParsedTurn[]>([])
 export const [agentStatus, setAgentStatus] = createSignal<AgentStatus>('idle')
@@ -333,6 +335,15 @@ function resetState(): void {
 let lastSentText = ''
 let lastSentTime = 0
 
+/** The origin of a message this client sends. The server speaks a reply under
+ *  "Speak every reply" only when the run's message carries a device ID, so one
+ *  sent before the socket has its ID falls back to this browser's own. */
+export function clientOrigin(modality: 'text' | 'voice'): MessageOrigin {
+  const connection = (globalThis as { __sovereignDeviceId?: string }).__sovereignDeviceId
+  const name = deviceName()
+  return { modality, deviceId: connection ?? getDeviceId(), ...(name ? { deviceName: name } : {}) }
+}
+
 /**
  * Send a chat message. POST to /api/chat/send → server enqueues into the
  * Sovereign queue → SSE broadcasts queue snapshots → the queue bubble
@@ -347,7 +358,8 @@ export async function sendMessage(
   attachments?: File[],
   opts?: {
     threadId?: string
-    origin?: import('@sovereign/core').MessageOrigin
+    /** Default: typed in this client. */
+    origin?: MessageOrigin
     /** Bypass the queue gate — send directly to the backend. */
     immediate?: boolean
   }
@@ -362,8 +374,11 @@ export async function sendMessage(
   lastSentText = text
   lastSentTime = now
 
-  let body: Record<string, unknown> = { threadId: threadKey, message: text }
-  if (opts?.origin) body.origin = opts.origin
+  let body: Record<string, unknown> = {
+    threadId: threadKey,
+    message: text,
+    origin: opts?.origin ?? clientOrigin('text')
+  }
   if (opts?.immediate) body.immediate = true
   if (attachments?.length) {
     // Upload files to server, then send path references.

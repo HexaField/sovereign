@@ -39,6 +39,54 @@ describe('agents.spawn', () => {
   })
 })
 
+describe('notifications.send', () => {
+  function notificationSetup() {
+    const send = vi.fn()
+    const threads = new Map([['t1', { id: 't1' }]])
+    const deps = buildSovereignMcpDeps({
+      routing: {
+        registry: {
+          getBySession: (key: string) => (key === 'local-session' ? { sessionKey: key, threadKey: 't1' } : undefined)
+        }
+      },
+      threadManager: { get: (id: string) => threads.get(id) },
+      notificationsModule: { send }
+    } as any)
+    return { deps, sent: () => send.mock.calls.map(([n]) => n) }
+  }
+
+  it.each([
+    ['a thread under its own id', 't1'],
+    ['a thread under the legacy key', 'agent:main:thread:t1'],
+    ['a session the registry binds to a thread', 'local-session']
+  ])('links the notification to the calling thread: %s', (_name, sessionKey) => {
+    const { deps, sent } = notificationSetup()
+    const { id } = deps.notifications!.send({ title: 'Build done', entityId: 'issue-42', sessionKey })
+    expect(sent()).toEqual([
+      expect.objectContaining({
+        id,
+        title: 'Build done',
+        body: '',
+        severity: 'info',
+        source: 'sovereign-agent',
+        read: false,
+        entityType: 'thread',
+        entityId: 't1'
+      })
+    ])
+  })
+
+  it.each([
+    ['a caller that is no thread', 'subagent-1'],
+    ['an unknown caller', undefined]
+  ])('keeps the entity the agent named for %s', (_name, sessionKey) => {
+    const { deps, sent } = notificationSetup()
+    deps.notifications!.send({ title: 'Build done', entityId: 'issue-42', sessionKey })
+    expect(sent()[0]).toMatchObject({ entityId: 'issue-42' })
+    expect(sent()[0]).not.toHaveProperty('entityType')
+  })
+})
+
 describe('agents.list', () => {
   it('lists only live subagents, not the finished ones left idle', async () => {
     const listSubagents = vi.fn(async () => [

@@ -2,7 +2,7 @@ import { createSignal, createEffect, Show, For, onCleanup } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
 import type { AgentStatus } from '@sovereign/core'
 import { AttachIcon, CloseIcon, LoaderIcon } from '../../ui/icons.js'
-import { inputValue, setInputValue, sendMessage, compacting, retryCountdownSeconds } from './store.js'
+import { inputValue, setInputValue, sendMessage, clientOrigin, compacting, retryCountdownSeconds } from './store.js'
 import { threadKey } from '../threads/store.js'
 import type { SlashCommand } from './slash-commands.js'
 import { isSlashQuery, filterCommands, buildCommandText, moveIndex } from './slash-commands.js'
@@ -16,7 +16,6 @@ import {
   initStreaming,
   hasActiveSession
 } from '../voice/streaming.js'
-import { deviceName } from '../settings/device-name.js'
 import { publishVoiceDraft, clearVoiceDraft, type VoiceDraftActions } from './voice-draft-store.js'
 
 // ── Constants (exported for tests) ───────────────────────────────────
@@ -459,15 +458,7 @@ export function InputArea(props: InputAreaProps) {
 
     // When voice was used during composition, attach voice origin metadata
     if (usedVoice) {
-      const deviceId = (window as unknown as { __sovereignDeviceId?: string }).__sovereignDeviceId
-      const name = deviceName()
-      sendMessage(msg, rawFiles.length ? rawFiles : undefined, {
-        origin: {
-          modality: 'voice' as const,
-          ...(deviceId ? { deviceId } : {}),
-          ...(name ? { deviceName: name } : {})
-        }
-      })
+      sendMessage(msg, rawFiles.length ? rawFiles : undefined, { origin: clientOrigin('voice') })
     } else if (props.onSend) {
       props.onSend(msg, rawFiles.length ? rawFiles : undefined)
     } else {
