@@ -312,8 +312,9 @@ export function createWsHandler(bus: EventBus): WsHandler {
         return
       }
 
-      // Built-in: ws.active — a browser tab gained focus or user input, which
-      // ranks it above the other tabs of its device name as speaker.
+      // Built-in: ws.active — a browser tab gained focus or user input, or the
+      // user spoke at a voice node. It ranks a tab above the other tabs of its
+      // device name as speaker, and makes the name the last active one.
       if (type === 'ws.active') {
         const s = speakers.get(deviceId)
         if (s) s.activeAt = Date.now()
