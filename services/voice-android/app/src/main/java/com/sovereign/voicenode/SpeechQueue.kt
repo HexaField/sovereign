@@ -111,9 +111,13 @@ class SpeechQueue(
         }
     }
 
-    /** Mute: stop now and drop new speech until unmuted. Unmute plays no backlog. */
+    /**
+     * Mute: stop now and drop new speech until unmuted. Unmute plays no backlog. The same
+     * state again changes nothing: the server sends it on every connection.
+     */
     fun setMuted(muted: Boolean) {
         synchronized(lock) {
+            if (muted == this.muted) return
             this.muted = muted
             if (muted) stop()
         }

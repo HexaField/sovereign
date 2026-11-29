@@ -420,6 +420,7 @@ class VoiceNodeService : Service() {
                         // base64-encoded WAV pushed by the voice-response pipeline
                         "voice.tts.audio" -> onSpeechAudio(msg)
                         "voice.tts.stop" -> speech.stop()
+                        // The server owns the mute: this app only takes its state.
                         "voice.tts.mute" -> speech.setMuted(msg.optBoolean("muted"))
                     }
                 } catch (e: Exception) {

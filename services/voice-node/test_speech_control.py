@@ -1,6 +1,6 @@
 """Tests for the voice node's speech messages and controls: the server's
 voice.tts.audio / stop / mute, the played reports it sends back, the menu bar
-helper's signals, and the helper's lifecycle.
+helper's signals and volume lines, the saved volume, and the helper's lifecycle.
 Run: python3 -m unittest test_speech_control"""
 
 import asyncio
@@ -19,7 +19,7 @@ import websockets
 
 import menu_bar
 from fake_output import FakeCard, wav
-from voice_node import VoiceNode
+from voice_node import VoiceNode, load_volume, save_volume
 
 
 def audio(utterance: str, marker: str, index: int = 0, done: bool = True, seconds: float = 0.05) -> dict:
@@ -57,6 +57,7 @@ class NodeSpeechTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
         self.node = VoiceNode("http://server", "node", "model")
         self.addCleanup(self.node._player.close)
+        self.node._ws_ready = True  # connected, so the menu may change the mute
         self.sent: list[dict] = []
 
     async def asyncSetUp(self):
@@ -166,6 +167,85 @@ class NodeSpeechTest(unittest.IsolatedAsyncioTestCase):
             played("A", 0, "stopped"), played("B", 0, "stopped"), played("C", 0, "ended"),
         ])
 
+    async def test_the_same_mute_state_again_changes_nothing(self):
+        node = self.node
+        node._on_message({"type": "voice.tts.mute", "muted": False})  # as sent on every connection
+        node._on_message(audio("A", "a", 0, seconds=0.2))
+        await asyncio.sleep(0.05)
+        with mock.patch.object(node._speech, "set_muted", wraps=node._speech.set_muted) as applied, \
+                mock.patch.object(node, "_tell_menu_bar") as menu:
+            with self.assertNoLogs("voice-node", "INFO"):
+                node._on_message({"type": "voice.tts.mute", "muted": False})
+            applied.assert_not_called()
+            await self.drain()
+            self.assertEqual(self.outbox(), [played("A", 0, "ended")])  # it was not stopped
+            node._on_message({"type": "voice.tts.mute", "muted": True})
+            with self.assertNoLogs("voice-node", "INFO"):
+                node._on_message({"type": "voice.tts.mute", "muted": True})
+            applied.assert_called_once_with(True)
+            menu.assert_called_once_with(menu_bar.state_line(True))
+        self.assertTrue(node._speech.muted())
+
+    async def test_a_menu_mute_without_a_connection_is_refused_and_the_checkbox_put_back(self):
+        node = self.node
+        node._ws_ready = False
+        for muted, signum in ((False, menu_bar.MUTE_SIGNAL), (True, menu_bar.UNMUTE_SIGNAL)):
+            with self.subTest(muted=muted):
+                node.set_muted(muted)  # the state the server last sent
+                with mock.patch.object(node, "_tell_menu_bar") as menu, \
+                        self.assertLogs("voice-node", "WARNING"):
+                    await self.signal(signum)
+                self.assertEqual(node._speech.muted(), muted)
+                menu.assert_called_once_with(menu_bar.state_line(muted))
+                self.assertEqual(self.outbox(), [])  # nothing waits to override the server
+
+    async def test_after_a_reconnect_the_node_takes_the_servers_mute_and_resends_none(self):
+        node = self.node
+        got: list[list[dict]] = []
+        finished = asyncio.Event()
+
+        async def server(ws):
+            mine: list[dict] = []
+            got.append(mine)
+            mine.append(json.loads(await ws.recv()))  # ws.device-name
+            mine.append(json.loads(await ws.recv()))  # subscribe
+            if len(got) == 1:
+                await ws.send(json.dumps({"type": "voice.tts.mute", "muted": False}))
+                os.kill(os.getpid(), menu_bar.MUTE_SIGNAL)
+                mine.append(json.loads(await ws.recv()))
+                await ws.close()
+                return
+            await ws.send(json.dumps({"type": "voice.tts.mute", "muted": False}))
+            await ws.send(json.dumps(audio("A", "a")))
+            mine.append(json.loads(await ws.recv()))
+            finished.set()
+            await ws.wait_closed()
+
+        real_sleep = asyncio.sleep
+
+        async def no_backoff(seconds, *args):
+            await real_sleep(0 if seconds == 5 else seconds, *args)
+
+        async with websockets.serve(server, "127.0.0.1", 0) as srv:
+            node.server_url = f"http://127.0.0.1:{srv.sockets[0].getsockname()[1]}"
+            node._ws_ready = False
+            node._running = True
+            with mock.patch("voice_node.asyncio.sleep", no_backoff):
+                listener = asyncio.create_task(node._ws_listener())
+                try:
+                    await asyncio.wait_for(finished.wait(), 5)
+                finally:
+                    node._running = False
+                    listener.cancel()
+                    await asyncio.gather(listener, return_exceptions=True)
+        self.assertEqual(got[0][2], {"type": "voice.tts.mute", "muted": True})  # the click, once
+        # The second connection: the node says nothing about the mute and plays, unmuted.
+        self.assertEqual(
+            [m["type"] for m in got[1]], ["ws.device-name", "subscribe", "voice.tts.played"]
+        )
+        self.assertEqual(got[1][2], played("A", 0, "ended"))
+        self.assertFalse(node._speech.muted())
+
     async def test_mute_signal_tells_the_server_first_then_cuts_speech_until_the_unmute_signal(self):
         node = self.node
         node._on_message(audio("A", "a", 0, done=False, seconds=2))
@@ -246,20 +326,26 @@ class NodeSpeechTest(unittest.IsolatedAsyncioTestCase):
             })
         self.assertFalse(self.node._can_stream)
 
-    async def test_a_reconnect_keeps_reports_and_the_mute_and_drops_the_rest(self):
+    async def test_a_reconnect_keeps_reports_and_drops_the_rest_the_mute_included(self):
         node = self.node
         queued = [
             played("A", 0, "ended"),
             {"type": "voice-stream.chunk", "audio": ""},
             {"type": "voice.tts.stop"},  # late, it would skip a different reply
-            {"type": "voice.tts.mute", "muted": True},
+            {"type": "voice.tts.mute", "muted": True},  # the server owns the mute
             {"type": "voice-stream.stop"},
             played("A", 1, "stopped"),
         ]
         for msg in queued:
             node._outbox.put_nowait(msg)
         node._drop_stale_outbox()
-        self.assertEqual(self.outbox(), [queued[0], queued[3], queued[5]])
+        self.assertEqual(self.outbox(), [queued[0], queued[5]])
+
+    async def test_a_mute_whose_send_failed_is_not_sent_again(self):
+        node = self.node
+        node._unsent = {"type": "voice.tts.mute", "muted": True}
+        node._drop_stale_outbox()
+        self.assertEqual(self.outbox(), [])
 
     async def test_a_report_whose_send_fails_goes_out_on_the_next_connection(self):
         node = self.node
@@ -306,7 +392,7 @@ class NodeSpeechTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["type"] for m in got[:2]], ["ws.device-name", "subscribe"])
         self.assertEqual(got[2:], [played("A", 0, "ended"), played("A", 1, "ended"), played("B", 0, "stopped")])
 
-    async def test_the_menu_shows_a_mute_that_came_from_the_server(self):
+    async def test_the_menu_shows_the_volume_and_a_mute_that_came_from_the_server(self):
         with tempfile.TemporaryDirectory() as tmp:
             heard = Path(tmp) / "stdin"
             script = (
@@ -322,7 +408,9 @@ class NodeSpeechTest(unittest.IsolatedAsyncioTestCase):
                 self.node._on_message({"type": "voice.tts.mute", "muted": True})
                 self.node._on_message({"type": "voice.tts.mute", "muted": False})
                 await self.signal(menu_bar.MUTE_SIGNAL)
-                expected = menu_bar.state_line(True) + menu_bar.state_line(False) + menu_bar.state_line(True)
+                expected = menu_bar.volume_line(100) + b"".join(
+                    menu_bar.state_line(muted) for muted in (True, False, True)
+                )
                 end = time.monotonic() + 3
                 while time.monotonic() < end and (not heard.exists() or heard.read_bytes() != expected):
                     await asyncio.sleep(0.02)
@@ -330,11 +418,105 @@ class NodeSpeechTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 self.node._stop_menu_bar()
 
+    async def test_the_node_takes_the_latest_volume_the_helper_writes_and_saves_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = Path(tmp) / "node-volume"
+            self.node.volume_file = saved
+            # A drag, then noise, then the helper closes its end (it ended).
+            script = (
+                "import os, sys\n"
+                "os.write(1, b'volume 80\\nvolume 55\\nvolume 30\\nnot a volume\\n')\n"
+                "os.close(1)\n"
+                "sys.stdin.buffer.read()\n"
+            )
+            with mock.patch.object(menu_bar, "helper_command", lambda _pid: [sys.executable, "-c", script]):
+                self.node._start_menu_bar()
+            try:
+                fd = self.node._menu_bar_proc.stdout.fileno()
+                end = time.monotonic() + 3
+                while time.monotonic() < end and self.node.volume != 30:
+                    await asyncio.sleep(0.02)
+                self.assertEqual(self.node.volume, 30)
+                self.assertAlmostEqual(self.node._player._gain, 0.09)
+                self.assertEqual(load_volume(saved), 30)
+                self.assertEqual(self.outbox(), [])  # the server never hears of the volume
+                await asyncio.sleep(0.05)
+                # The closed pipe is no longer watched: it would wake the loop for ever.
+                self.assertFalse(asyncio.get_running_loop().remove_reader(fd))
+            finally:
+                self.node._stop_menu_bar()
+
+
+class VolumeFileTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "voice" / "node-volume"
+
+    def test_full_volume_when_none_is_saved(self):
+        with self.assertNoLogs("voice-node", "WARNING"):
+            self.assertEqual(load_volume(self.path), 100)
+
+    def test_saves_and_loads(self):
+        for percent in (0, 37, 100):
+            save_volume(self.path, percent)
+            self.assertEqual(load_volume(self.path), percent)
+        self.assertEqual([p.name for p in self.path.parent.iterdir()], ["node-volume"])
+
+    def test_a_file_without_a_volume_means_full_volume(self):
+        self.path.parent.mkdir()
+        for content in ("", "loud", "101", "-1"):
+            self.path.write_text(content)
+            with self.subTest(content=content), self.assertLogs("voice-node", "WARNING"):
+                self.assertEqual(load_volume(self.path), 100)
+
+    def test_a_volume_that_cannot_be_saved_still_applies(self):
+        self.path.parent.write_text("a file where the directory should be")
+        node = VoiceNode("http://server", "node", "model", volume_file=None)
+        node.volume_file = self.path
+        with self.assertLogs("voice-node", "WARNING"):
+            node.set_volume(40)
+        self.assertEqual(node.volume, 40)
+        self.assertAlmostEqual(node._player._gain, 0.16)
+
+    def test_the_node_starts_at_the_saved_volume(self):
+        save_volume(self.path, 25)
+        node = VoiceNode("http://server", "node", "model", volume_file=self.path)
+        self.assertEqual(node.volume, 25)
+        self.assertAlmostEqual(node._player._gain, 0.0625)
+
+
+class VolumeLineTest(unittest.TestCase):
+    def test_a_line_round_trips(self):
+        for percent in (0, 5, 100):
+            line = menu_bar.volume_line(percent)
+            self.assertEqual(line, f"volume {percent}\n".encode())
+            self.assertEqual(menu_bar.latest_volume([line.rstrip(b"\n")]), percent)
+
+    def test_the_latest_valid_line_wins(self):
+        lines = [b"volume 10", b"volume 70", b"muted", b"volume 101", b"volume -3", b"volume x", b"volume", b""]
+        self.assertEqual(menu_bar.latest_volume(lines), 70)
+
+    def test_no_volume_line(self):
+        for lines in ([], [b"muted"], [b"volume 1.5"], [b"loudness 3"], [b"volume 3 4"]):
+            with self.subTest(lines=lines):
+                self.assertIsNone(menu_bar.latest_volume(lines))
+
+    def test_the_slider_writes_each_new_whole_percent_once(self):
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+        menu = menu_bar.SpeechMenu(send=lambda _: None, send_volume=menu_bar.volume_sender(write))
+        for value in (100.0, 99.6, 80.2, 79.8, 50.0, -1.0, 120.0):
+            menu.set_volume(value)
+        lines, closed = menu_bar.read_lines(read)
+        self.assertEqual(lines, [b"volume 80", b"volume 50", b"volume 0", b"volume 100"])
+        self.assertFalse(closed)
 
 class SpeechMenuTest(unittest.TestCase):
     def test_mute_is_a_checkbox_that_sends_its_state_and_stop_is_one_off(self):
         sent: list = []
-        menu = menu_bar.SpeechMenu(send=sent.append)
+        menu = menu_bar.SpeechMenu(send=sent.append, send_volume=sent.append)
         self.assertFalse(menu.muted)
         menu.toggle_mute()
         self.assertTrue(menu.muted)
@@ -361,7 +543,7 @@ class SpeechMenuTest(unittest.TestCase):
             self.assertFalse(menu_bar.available())
 
 class NodeStateTest(unittest.TestCase):
-    """The helper's side of the pipe that carries the node's mute state."""
+    """The helper's side of the pipe that carries the node's state."""
 
     def setUp(self):
         self.read, self.write = os.pipe()
@@ -369,23 +551,28 @@ class NodeStateTest(unittest.TestCase):
 
     def test_reads_the_latest_state_without_blocking(self):
         self.addCleanup(os.close, self.write)
-        self.assertIsNone(menu_bar.read_mute_state(self.read))
+        self.assertEqual(menu_bar.read_node_state(self.read), (None, None))
         os.write(self.write, menu_bar.state_line(True))
-        self.assertIs(menu_bar.read_mute_state(self.read), True)
-        self.assertIsNone(menu_bar.read_mute_state(self.read))
-        os.write(self.write, menu_bar.state_line(True) + menu_bar.state_line(False))
-        self.assertIs(menu_bar.read_mute_state(self.read), False)
+        self.assertEqual(menu_bar.read_node_state(self.read), (True, None))
+        self.assertEqual(menu_bar.read_node_state(self.read), (None, None))
+        os.write(self.write, menu_bar.state_line(True) + menu_bar.volume_line(60) + menu_bar.state_line(False))
+        self.assertEqual(menu_bar.read_node_state(self.read), (False, 60))
+        os.write(self.write, menu_bar.volume_line(20))
+        self.assertEqual(menu_bar.read_node_state(self.read), (None, 20))  # not a mute change
 
     def test_a_closed_pipe_reads_as_no_news(self):
         os.close(self.write)
-        self.assertIsNone(menu_bar.read_mute_state(self.read))
+        self.assertEqual(menu_bar.read_node_state(self.read), (None, None))
+        self.assertEqual(menu_bar.read_lines(self.read), ([], True))
 
     def test_showing_the_nodes_state_sends_nothing_back(self):
         os.close(self.write)
         sent: list = []
-        menu = menu_bar.SpeechMenu(send=sent.append)
-        menu.show(True)
-        self.assertEqual((menu.muted, menu.icon(), sent), (True, menu_bar.MUTED, []))
+        menu = menu_bar.SpeechMenu(send=sent.append, send_volume=sent.append)
+        menu.show(True, 35)
+        self.assertEqual((menu.muted, menu.volume, menu.icon(), sent), (True, 35, menu_bar.MUTED, []))
+        menu.show(volume=40)
+        self.assertEqual((menu.muted, menu.volume), (True, 40))
         menu.toggle_mute()  # one click unmutes what the server muted
         self.assertEqual(sent, [menu_bar.UNMUTE_SIGNAL])
 

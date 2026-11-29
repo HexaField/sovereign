@@ -20,6 +20,10 @@ is as exact as the latency the device reports.
 
 The stream closes after linger_s without audio, so it does not hold the device
 (or follow a stale default device) between conversations.
+
+The volume (set_volume) scales the samples of each write just before it goes
+out, so a change also reaches the clip that plays, from the next write on; what
+the device already buffers keeps the old volume.
 """
 
 from __future__ import annotations
@@ -34,6 +38,8 @@ import wave
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Protocol
+
+import numpy as np
 
 log = logging.getLogger("voice-node")
 
@@ -76,6 +82,26 @@ def decode_wav(data: bytes) -> Clip:
         raise ValueError(f"not a playable WAV: {rate} Hz, {channels} channels, {width} bytes")
     # A truncated file can end inside a frame.
     return Clip(rate, channels, width, frames[: len(frames) - len(frames) % (channels * width)])
+
+
+def scale(frames: bytes, width: int, gain: float) -> bytes:
+    """PCM frames with every sample times `gain`, clipped to what `width` bytes hold.
+
+    As in a WAV: 8-bit samples are unsigned, wider ones signed and little-endian.
+    """
+    if gain == 1:
+        return frames
+    sign = 0x80 if width == 1 else 0  # flips unsigned 8-bit to signed and back
+    # Each sample in the high bytes of an int32, then shifted down to keep its sign.
+    wide = np.zeros((len(frames) // width, 4), np.uint8)
+    wide[:, 4 - width :] = np.frombuffer(frames, np.uint8).reshape(-1, width)
+    wide[:, 3] ^= sign
+    samples = wide.view("<i4")[:, 0] >> (32 - 8 * width)
+    limit = 1 << (8 * width - 1)
+    scaled = np.clip(np.rint(samples * gain), -limit, limit - 1).astype("<i4")
+    out = scaled.view(np.uint8).reshape(-1, 4)[:, :width].copy()
+    out[:, width - 1] ^= sign
+    return out.tobytes()
 
 
 @dataclass
@@ -169,6 +195,7 @@ class GaplessPlayer:
         self._lock = threading.Lock()
         self._cuts = 0
         self._closing = False
+        self._gain = 1.0  # any thread may set it (set_volume)
         self._thread: threading.Thread | None = None
         # Everything below belongs to the output thread.
         self._seen_cuts = 0
@@ -199,6 +226,11 @@ class GaplessPlayer:
         with self._lock:
             self._cuts += 1
         self._jobs.put(None)  # wake the thread
+
+    def set_volume(self, percent: int) -> None:
+        """Play at `percent` (0–100) of the slider, from the next write on. The gain is the
+        square of the fraction, so equal slider steps sound about equally loud."""
+        self._gain = (min(100, max(0, percent)) / 100) ** 2
 
     def close(self, timeout: float = 2.0) -> None:
         """Cut, and end the output thread."""
@@ -285,7 +317,7 @@ class GaplessPlayer:
                     self._apply_cut()
                     self._resolve(job, CUT)
                     return
-                data = clip.frames[start : start + step]
+                data = scale(clip.frames[start : start + step], clip.width, self._gain)
                 before = self._clock()
                 self._out.write(data)
                 # A buffer that had run dry starts again with this write.

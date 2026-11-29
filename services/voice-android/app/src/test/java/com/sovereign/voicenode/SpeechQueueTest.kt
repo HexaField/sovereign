@@ -25,6 +25,7 @@ class SpeechQueueTest {
         }
         private val sounds = Collections.synchronizedList(mutableListOf<Sound>())
         val thread = Executors.newSingleThreadExecutor()
+        @Volatile var cuts = 0 // calls of cut(), also with nothing to cut
 
         override fun play(wav: ByteArray, onWritten: () -> Unit, onHeard: (Boolean) -> Unit) {
             val sound = Sound(String(wav), onWritten, onHeard)
@@ -34,6 +35,7 @@ class SpeechQueueTest {
         }
 
         override fun cut() {
+            cuts++
             val open = synchronized(sounds) { sounds.filter { !it.over } }
             if (open.isEmpty()) return
             log.add("cut")
@@ -349,5 +351,28 @@ class SpeechQueueTest {
         q.finishAll()
         assertEquals(listOf("C0"), log.toList())
         assertEquals(listOf("A0 stopped", "A1 stopped", "B0 stopped", "C0 ended"), reports.sorted())
+    }
+
+    @Test
+    fun theSameMuteStateAgainChangesNothing() {
+        val q = queue(cueWithinMs = 0)
+        player.auto = false
+        q.add("A", 0, last = true)
+        settle()
+        q.setMuted(false) // as sent on every connection
+        assertEquals(0, player.cuts)
+        player.finish("A0")
+        q.finishAll()
+        q.setMuted(true)
+        q.setMuted(true)
+        assertEquals(1, player.cuts)
+        q.add("B", 0, last = true)
+        q.setMuted(false)
+        q.add("C", 0, last = true)
+        settle()
+        player.finish("C0")
+        q.finishAll()
+        assertEquals(listOf("A0", "C0"), log.toList())
+        assertEquals(listOf("A0 ended", "B0 stopped", "C0 ended"), reports.toList())
     }
 }

@@ -8,7 +8,7 @@ import time
 import unittest
 import wave
 
-from audio_out import CUT, FAILED, HEARD, GaplessPlayer, decode_wav
+from audio_out import CUT, FAILED, HEARD, Clip, GaplessPlayer, decode_wav, scale
 from fake_output import RATE, FakeCard, wav
 
 
@@ -30,6 +30,47 @@ class DecodeWavTest(unittest.TestCase):
             with self.subTest(bad=bad[:8]), self.assertRaises(ValueError):
                 decode_wav(bad)
 
+
+def pcm(width: int, *samples: int) -> bytes:
+    """Samples as WAV frames: 8-bit unsigned (given here around 0), wider signed little-endian."""
+    if width == 1:
+        return bytes(s + 128 for s in samples)
+    return b"".join(s.to_bytes(width, "little", signed=True) for s in samples)
+
+
+class ScaleTest(unittest.TestCase):
+    def test_full_volume_leaves_the_frames_as_they_are(self):
+        for width in (1, 2, 3, 4):
+            frames = bytes(range(24))
+            with self.subTest(width=width):
+                self.assertEqual(scale(frames, width, 1.0), frames)
+
+    def test_zero_is_silence(self):
+        for width in (1, 2, 3, 4):
+            top = (1 << (8 * width - 1)) - 1
+            with self.subTest(width=width):
+                self.assertEqual(scale(pcm(width, top, -top - 1, 5, -5), width, 0.0), pcm(width, 0, 0, 0, 0))
+
+    def test_scales_each_sample_keeping_its_sign(self):
+        for width in (1, 2, 3, 4):
+            top = (1 << (8 * width - 1)) - 1
+            with self.subTest(width=width):
+                self.assertEqual(
+                    scale(pcm(width, 100, -100, 0, top - 1, -top - 1), width, 0.5),
+                    pcm(width, 50, -50, 0, (top - 1) // 2, -(top + 1) // 2),
+                )
+
+    def test_clips_at_the_formats_limits_instead_of_wrapping(self):
+        for width in (1, 2, 3, 4):
+            top = (1 << (8 * width - 1)) - 1
+            with self.subTest(width=width):
+                self.assertEqual(
+                    scale(pcm(width, top, -top - 1, top // 2 + 10, 3), width, 2.0),
+                    pcm(width, top, -top - 1, top, 6),
+                )
+
+    def test_no_frames(self):
+        self.assertEqual(scale(b"", 2, 0.5), b"")
 
 class PlayerTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -144,6 +185,26 @@ class PlayerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.card.streams[0].closed, "abort")
         self.assertEqual(await self.result(self.play("b", 0.1)), HEARD)
         self.assertEqual(len(self.card.streams), 2)
+
+    async def test_the_volume_scales_what_goes_to_the_device(self):
+        for percent, sample in ((100, 10000), (50, 2500), (0, 0), (250, 10000), (-5, 0)):
+            with self.subTest(percent=percent):
+                self.player.set_volume(percent)
+                written = len(self.card.streams)
+                clip = Clip(RATE, 1, 2, pcm(2, 10000) * 400)
+                self.assertEqual(await self.result(self.player.play(clip)), HEARD)
+                data = b"".join(bytes(s.data) for s in self.card.streams[max(0, written - 1) :])
+                self.assertEqual(data[-len(clip.frames) :], pcm(2, sample) * 400)
+
+    async def test_a_volume_change_reaches_the_clip_that_plays(self):
+        sound = self.player.play(Clip(RATE, 1, 2, pcm(2, 10000) * RATE))  # one second
+        await asyncio.sleep(0.2)
+        self.player.set_volume(50)
+        self.assertEqual(await self.result(sound), HEARD)
+        data = bytes(self.card.streams[0].data)
+        self.assertEqual(len(data), 2 * RATE)
+        self.assertEqual(data[:2], pcm(2, 10000))
+        self.assertEqual(data[-2:], pcm(2, 2500))
 
     async def test_close_ends_the_thread_and_the_stream(self):
         self.play("a", 2.0)

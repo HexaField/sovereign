@@ -45,11 +45,15 @@ launchctl load ~/Library/LaunchAgents/com.sovereign.voice-node.plist
 
 ## Speech playback
 
+The server gives the speech for a device name to the voice node on it, not to a browser tab that shares the name.
+
 Whole replies play one after another (`tts_queue.py`). A reply is one clip or a stream of chunks; its chunks play in order, and the queue waits up to 20 s of silence for a late one before it gives up on the rest. A short cue sounds between back-to-back replies. An acknowledgement goes ahead of replies that wait, but never interrupts one.
 
 **No gaps** (`audio_out.py`): one output stream stays open while speech plays. Each clip is decoded when it arrives and written straight behind the one before. The stream closes after 0.5 s without audio, so the next one opens on the current default output device. A clip in another sample format than the one before (the 24 kHz cue next to a voice at another rate) waits for the stream to finish and opens a new one.
 
 **Push-to-talk** (the hotkey here, or a capture on another connection under this device name) cuts the output within about 40 ms. Every clip not heard to its end plays again, whole, after the release.
+
+**Volume** (0–100 %, default 100) scales the samples as they are written, so a change also reaches the clip that plays, apart from what the audio device already holds. It is this node's own setting, on top of the system volume, and the server never hears of it. The node keeps it in `~/.sovereign/data/voice/node-volume` (a number) and reads that file when it starts. The macOS menu bar slider changes it; without the menu, edit the file and restart the node.
 
 ### Messages
 
@@ -58,22 +62,25 @@ Whole replies play one after another (`tts_queue.py`). A reply is one clip or a 
 | `voice.tts.audio` | server → node | A clip: `utterance`, `chunk {index, done}`, `kind`, base64 WAV `audio`. A copy without `audio` is ignored. |
 | `voice.tts.played` | node → server | `{utterance, index, outcome}`, once for every clip received. |
 | `voice.tts.stop` | both | Server → node: stop speaking. Node → server: the menu's "Stop speaking" (skip this reply). |
-| `voice.tts.mute` | both | `{muted}`. Server → node: mute or unmute. Node → server: a mute change made here. |
+| `voice.tts.mute` | both | `{muted}`. Server → node: the device's mute, sent after the node announces its name and on each change; the same state again does nothing. Node → server: a mute change made here. |
 
 `outcome` is `ended` when the clip's last frame has left the audio device, and `stopped` when stop or mute cut or dropped it, or it could not play (bad audio, output device failure, or a chunk of a reply that is already over). Nothing is sent for a held clip until it has played again. The node works out `ended` from the frames it wrote, the sample rate and the output latency that PortAudio reports; a device that reports too little latency (some wireless speakers) gets its report that much early.
 
-Reports and mute changes made while the WebSocket is down go out after it reconnects.
+**The server owns the mute**, one state for each device name. The node takes it, starts unmuted until the server says otherwise, and never sends its own mute again after a reconnect. A mute change made here needs the connection: while the WebSocket is down the node refuses it and the checkbox stays as it was ("Stop speaking" still works). A change that was on its way when the connection dropped is not sent again; the server's state applies.
+
+Reports made while the WebSocket is down go out after it reconnects.
 
 ## Menu bar (macOS)
 
 On macOS the node shows the Sovereign hex in the menu bar (with a slash while muted):
 
-- **Mute speech** (a checkbox): stops the reply that plays, clears the queue and drops new speech until you untick it. Unticking plays no backlog. The node sends the change to the server (`voice.tts.mute`).
+- **Mute speech** (a checkbox): stops the reply that plays, clears the queue and drops new speech until you untick it. Unticking plays no backlog. The node sends the change to the server (`voice.tts.mute`). It shows the server's state, and does nothing while the node is not connected.
 - **Stop speaking**: stops the reply that plays and clears the queue, once. The node sends `voice.tts.stop`, so the server skips to the next reply.
+- **Volume** (a slider, 0–100 %): the node's playback volume, changed while you drag.
 
-The speaker button in a Sovereign tab's header does the same stop when it turns TTS off: the server sends `voice.tts.stop` to every connection under the tab's device name. The menu uses AppKit through PyObjC (`pyobjc-framework-Cocoa`, which pynput already installs). Without it, and on Linux, the node runs without a menu.
+The speaker button in a Sovereign tab's header is the same device mute as "Mute speech": a change in either shows in both. The menu uses AppKit through PyObjC (`pyobjc-framework-Cocoa`, which pynput already installs). Without it, and on Linux, the node runs without a menu.
 
-The icon belongs to a small helper process, `menu_bar.py --node-pid <pid>`, which the node starts and stops. AppKit must stay out of the node's own process: there it collides with the push-to-talk keyboard listener, and macOS aborts the node. The helper sends the node signals, which you can also send by hand:
+The icon belongs to a small helper process, `menu_bar.py --node-pid <pid>`, which the node starts and stops. AppKit must stay out of the node's own process: there it collides with the push-to-talk keyboard listener, and macOS aborts the node. For stop and mute the helper sends the node signals, which you can also send by hand:
 
 | Signal    | Effect        |
 | --------- | ------------- |
@@ -85,7 +92,7 @@ The icon belongs to a small helper process, `menu_bar.py --node-pid <pid>`, whic
 kill -USR1 <voice node pid>   # stop the reply that plays
 ```
 
-The signals reach the server like the menu items. The checkbox follows every mute change, also one from the server or from a signal sent by hand: the node writes its state to the helper's standard input. The helper quits when the node ends, also when the node is killed.
+The signals act like the menu items, also on the server. The checkbox follows every mute change, also one from the server or from a signal sent by hand: the node writes its state to the helper's standard input. A signal carries no value, so the slider uses a pipe the other way: the helper writes `volume <0-100>` lines to its standard output, the node reads them and the latest one wins. The helper quits when the node ends, also when the node is killed.
 
 ## Wake word model
 

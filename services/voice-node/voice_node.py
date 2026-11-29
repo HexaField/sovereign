@@ -36,6 +36,7 @@ import aiohttp
 import numpy as np
 
 from audio_out import GaplessPlayer, PyAudioOutput, decode_wav
+from menu_bar import FULL_VOLUME
 from tts_queue import SpeechQueue
 
 logging.basicConfig(
@@ -53,10 +54,10 @@ FORMAT_WIDTH = 2  # 16-bit PCM
 # Push-to-talk sends long speech in segments of this length (keys still held).
 PTT_SEGMENT_S = 120.0
 
-# Messages still worth sending after a reconnect: how clips ended, and the mute the user
-# set. The rest belongs to the dead connection (microphone audio), or would act late (a
-# stop would skip a different reply).
-KEPT_ACROSS_CONNECTIONS = ("voice.tts.played", "voice.tts.mute")
+# Messages still worth sending after a reconnect: how clips ended. The rest belongs to the
+# dead connection (microphone audio), or would act late (a stop would skip a different
+# reply; a mute would override the server, which owns it and sends it to a new connection).
+KEPT_ACROSS_CONNECTIONS = ("voice.tts.played",)
 
 
 def _cue_wav() -> bytes:
@@ -81,6 +82,8 @@ CUE_WAV = _cue_wav()
 
 # Device ID — persisted across restarts
 DEVICE_ID_FILE = Path.home() / ".sovereign" / "data" / "voice" / "node-device-id"
+# Playback volume (0–100), set with the menu bar slider — persisted across restarts
+VOLUME_FILE = DEVICE_ID_FILE.with_name("node-volume")
 
 
 def get_or_create_device_id() -> str:
@@ -92,6 +95,30 @@ def get_or_create_device_id() -> str:
     DEVICE_ID_FILE.write_text(device_id)
     log.info("Generated device ID: %s", device_id)
     return device_id
+
+def load_volume(path: Path) -> int:
+    """The saved volume in percent; full volume when none is saved or the file is no volume."""
+    try:
+        percent = int(path.read_text())
+        if 0 <= percent <= FULL_VOLUME:
+            return percent
+        log.warning("Ignoring the saved volume %d: not in 0–100", percent)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        log.warning("Cannot read the saved volume: %s", e)
+    return FULL_VOLUME
+
+
+def save_volume(path: Path, percent: int):
+    """Write the volume whole: a node killed mid-write keeps the old one."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(path.name + ".tmp")
+        partial.write_text(f"{percent}\n")
+        os.replace(partial, path)
+    except OSError as e:
+        log.warning("Cannot save the volume: %s", e)
 
 
 def find_wake_model(model_path: str | None) -> str:
@@ -216,6 +243,7 @@ class VoiceNode:
         hotkey=None,
         device_name: str | None = None,
         menu_bar: bool = False,
+        volume_file: Path | None = None,
     ):
         self.server_url = server_url.rstrip("/")
         self.device_id = device_id
@@ -251,6 +279,10 @@ class VoiceNode:
         self._silence = threading.Event()
         # One output stream, held open while speech plays (audio_out.py).
         self._player = GaplessPlayer(PyAudioOutput, silence=self._silence)
+        # The playback volume stays on this node; without a file it is not kept.
+        self.volume_file = volume_file
+        self.volume = load_volume(volume_file) if volume_file else FULL_VOLUME
+        self._player.set_volume(self.volume)
         self._speech = SpeechQueue(self._player, decode_wav(CUE_WAV), report=self._report)
         # Fallback reply ids (thread + kind) for a server that sends no utterance id.
         self._fallback_ids: dict[str, str] = {}
@@ -718,7 +750,7 @@ class VoiceNode:
             if target and target != self.device_id:
                 return
             self._play_audio(msg)
-        # Speech stopped on this device name (the speaker button in a Sovereign tab).
+        # Speech stopped on this device name ("Stop speaking" here, in a tab or on another player).
         elif msg_type == "voice.tts.stop":
             log.info("Speech stopped from Sovereign")
             self.stop_speech()
@@ -747,17 +779,34 @@ class VoiceNode:
         self._speech.stop()
 
     def set_muted(self, muted: bool):
-        """Mute: stop now and drop new speech until unmuted. Unmute plays no backlog."""
+        """Mute: stop now and drop new speech until unmuted. Unmute plays no backlog.
+
+        The same state again changes nothing: the server sends it on every connection.
+        """
+        if muted == self._speech.muted():
+            return
+        import menu_bar
+
         log.info("Speech %s", "muted" if muted else "unmuted")
         self._speech.set_muted(muted)
-        self._tell_menu_bar(muted)
+        self._tell_menu_bar(menu_bar.state_line(muted))
+
+    def set_volume(self, percent: int):
+        """Play at `percent` (0–100), from now on and after a restart."""
+        if percent == self.volume:
+            return
+        self.volume = percent
+        self._player.set_volume(percent)
+        if self.volume_file:
+            save_volume(self.volume_file, percent)
 
     def handle_speech_signals(self, loop: asyncio.AbstractEventLoop):
         """Take the menu bar helper's signals on `loop` (also usable by hand: kill -USR1 <pid>).
 
         menu_bar.STOP_SIGNAL stops speaking; MUTE_SIGNAL and UNMUTE_SIGNAL set the mute.
-        Both go to the server too. The helper sends the state it shows, never a toggle, and
-        the node tells it every mute change (_tell_menu_bar), so the two cannot drift.
+        Stop and mute go to the server too; a mute change needs the connection. The helper
+        sends the state it shows, never a toggle, and the node tells it every mute change
+        (_tell_menu_bar), so the two cannot drift.
         """
         import menu_bar
 
@@ -773,31 +822,53 @@ class VoiceNode:
         self.stop_speech()
 
     def _mute_from_menu(self, muted: bool):
+        import menu_bar
+
+        if not self._ws_ready:
+            # The server owns the mute and sends its own state to the next connection, so a
+            # change made now would be lost. Refuse it, and put the checkbox back.
+            log.warning("Not connected to Sovereign — mute left as it was")
+            self._tell_menu_bar(menu_bar.state_line(self._speech.muted()))
+            return
         # Before the "stopped" reports, so the server knows why the clips stopped.
         self._outbox.put_nowait({"type": "voice.tts.mute", "muted": muted})
         self.set_muted(muted)
 
-    def _tell_menu_bar(self, muted: bool):
-        """Keep the helper's checkbox on the node's mute, wherever the change came from."""
+    def _tell_menu_bar(self, line: bytes):
+        """Write a state line (menu_bar.state_line, volume_line) to the helper, if it runs."""
         proc = self._menu_bar_proc
         if proc is None or proc.stdin is None:
             return
-        import menu_bar
-
         try:
-            proc.stdin.write(menu_bar.state_line(muted))
+            proc.stdin.write(line)
             proc.stdin.flush()
         except (OSError, ValueError) as e:
-            log.warning("Menu bar helper did not take the mute state: %s", e)
+            log.warning("Menu bar helper did not take the node's state: %s", e)
+
+    def _read_menu_bar(self, fd: int):
+        """Take what the helper wrote: of the volumes that wait, the latest counts."""
+        import menu_bar
+
+        lines, closed = menu_bar.read_lines(fd)
+        if closed:
+            asyncio.get_running_loop().remove_reader(fd)
+        volume = menu_bar.latest_volume(lines)
+        if volume is not None:
+            self.set_volume(volume)
 
     def _start_menu_bar(self):
+        """Start the helper, listen to it and show it the volume. Call on the asyncio loop."""
         import menu_bar
 
         try:
-            self._menu_bar_proc = menu_bar.start_helper(os.getpid())
-            log.info("Menu bar helper started (pid %d)", self._menu_bar_proc.pid)
+            proc = self._menu_bar_proc = menu_bar.start_helper(os.getpid())
+            log.info("Menu bar helper started (pid %d)", proc.pid)
         except Exception as e:
             log.warning("Menu bar helper did not start: %s — running without the menu", e)
+            return
+        fd = proc.stdout.fileno()
+        asyncio.get_running_loop().add_reader(fd, self._read_menu_bar, fd)
+        self._tell_menu_bar(menu_bar.volume_line(self.volume))
 
     def _stop_menu_bar(self):
         proc, self._menu_bar_proc = self._menu_bar_proc, None
@@ -805,6 +876,7 @@ class VoiceNode:
             return
         import menu_bar
 
+        asyncio.get_running_loop().remove_reader(proc.stdout.fileno())
         menu_bar.stop_helper(proc)
         log.info("Menu bar helper stopped")
 
@@ -922,7 +994,7 @@ def main():
     parser.add_argument(
         "--no-menu-bar",
         action="store_true",
-        help="macOS: show no menu bar item (Mute speech / Stop speaking)",
+        help="macOS: show no menu bar item (Mute speech / Stop speaking / Volume)",
     )
     args = parser.parse_args()
 
@@ -953,6 +1025,7 @@ def main():
             push_to_talk=True,
             hotkey=args.hotkey,
             device_name=args.device_name,
+            volume_file=VOLUME_FILE,
         )
     else:
         model_path = find_wake_model(args.model)
@@ -966,6 +1039,7 @@ def main():
             input_device=args.input_device,
             push_to_talk=False,
             device_name=args.device_name,
+            volume_file=VOLUME_FILE,
         )
     import menu_bar
 

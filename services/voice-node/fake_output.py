@@ -31,6 +31,7 @@ class FakeStream:
         self.bytes_per_s = rate * channels * width
         self.end = 0.0  # when the audio written so far has left the buffer
         self.closed: str | None = None  # "drain" or "abort"
+        self.data = bytearray()  # everything written
 
     def write(self, data: bytes):
         assert self.closed is None, "write after close"
@@ -40,6 +41,7 @@ class FakeStream:
         now = time.monotonic()
         starved = self.end != 0.0 and now > self.end
         self.end = max(self.end, now) + len(data) / self.bytes_per_s
+        self.data += data
         self.card.record(self, data[:1].decode("latin-1"), now, starved)
         time.sleep(max(0.0, self.end - self.card.buffer_s - time.monotonic()))
 

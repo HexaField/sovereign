@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""macOS menu bar helper for the voice node: "Mute speech" and "Stop speaking".
+"""macOS menu bar helper for the voice node: "Mute speech", "Stop speaking" and
+a "Volume" slider.
 
 A separate process, started by the node:
 
@@ -7,27 +8,37 @@ A separate process, started by the node:
 
 "Mute speech" is a checkbox. While it is ticked, the node stops the clip that
 plays, clears its queue and drops new speech; unticking it plays no backlog.
-"Stop speaking" is a one-off stop, like the speaker button in Sovereign's
-header. The icon shows whether speech is muted.
+The mute belongs to the device name: the speaker button in a Sovereign tab's
+header shows and sets the same state. "Stop speaking" is a one-off stop of the
+reply that plays. "Volume" (0–100 %) sets the level the node plays at. The icon shows
+whether speech is muted.
 
 Why a process of its own: AppKit and pynput's keyboard listener both call the
 Text Services Manager, and macOS aborts a process that calls it from two
 threads at once (the node's push-to-talk thread and AppKit's main thread). In
 two processes they never meet.
 
-The helper tells the node what to do with POSIX signals (see STOP_SIGNAL,
-MUTE_SIGNAL, UNMUTE_SIGNAL); the node handles them on its asyncio loop and
-passes them on to the Sovereign server. The helper sends the state its
-checkbox shows (mute on, mute off), never a toggle: two equal signals that
-arrive together merge into one, which would lose a toggle but not a "mute
-on". The node and the helper both start unmuted, and the helper is new with
-each node.
+Helper → node, mute and stop: POSIX signals (see STOP_SIGNAL, MUTE_SIGNAL,
+UNMUTE_SIGNAL); the node handles them on its asyncio loop and passes them on to
+the Sovereign server. The helper sends the state its checkbox shows (mute on,
+mute off), never a toggle: two equal signals that arrive together merge into
+one, which would lose a toggle but not a "mute on".
 
-The mute can also change without the menu (the server's voice.tts.mute, a
-signal sent by hand). The node writes every change to the helper's standard
-input (state_line), and the helper sets its checkbox from it (read_mute_state)
-on its next tick. A pipe, not a signal: a signal sent to a helper that has not
-yet set up its handler would end it.
+Helper → node, volume: a signal carries no value, so the helper writes a
+`volume <0-100>` line (volume_line) to its standard output, a pipe the node
+reads. It writes one line for each new whole percent while the slider moves,
+and the node takes only the latest of the lines that wait. The volume stays on
+the node; the server never hears of it. A helper started by hand has no such
+pipe, so its slider changes nothing.
+
+Node → helper: the Sovereign server owns the mute, and the node keeps the
+volume. The node writes the volume when it starts the helper, and every mute
+change (one from the menu, the server or a signal sent by hand), to the
+helper's standard input (state_line, volume_line). The helper sets its checkbox
+and slider from these lines (read_node_state) on its next tick. A pipe, not a
+signal: a signal sent to a helper that has not yet set up its handler would end
+it. A click that the node refuses (it is not connected to the server) gets the
+unchanged state back, which unticks or reticks the box.
 
 The helper ends when the node ends: it checks the node four times a second
 and quits once the node's pid is gone (or it lost the node as its parent), so
@@ -35,7 +46,8 @@ a killed node leaves no icon behind.
 
 AppKit comes from PyObjC (pyobjc-framework-Cocoa), which pynput already
 installs on macOS. Only the helper imports it, in run(); the node imports this
-module for the signal numbers and available(), which loads no AppKit.
+module for the signal numbers, the pipe lines and available(), which loads no
+AppKit.
 """
 
 from __future__ import annotations
@@ -63,8 +75,11 @@ MUTE_SIGNAL = signal.SIGUSR2  # mute speech
 # while the menu shows "muted".) macOS has no real-time signals.
 UNMUTE_SIGNAL = signal.SIGURG
 
-# How often the helper checks that the node still runs, and reads its mute state.
+# How often the helper checks that the node still runs, and reads what it wrote.
 WATCH_INTERVAL_S = 0.25
+
+# The volume, in percent of the clips' own level: the slider's top, and the default.
+FULL_VOLUME = 100
 
 # The icon states: the Sovereign hex (as in the web client's favicon.svg), with a slash when muted.
 SPEAKING = "speaking"
@@ -84,20 +99,21 @@ def helper_command(node_pid: int) -> list[str]:
 
 
 def start_helper(node_pid: int) -> subprocess.Popen:
-    """Start the helper as a child process. Its log goes to the node's stdout and stderr.
+    """Start the helper as a child process. Its log goes to the node's stderr.
 
-    The node writes its mute changes to the child's stdin (state_line).
+    The node writes its state to the child's stdin and reads the volume from its stdout.
     """
-    return subprocess.Popen(helper_command(node_pid), stdin=subprocess.PIPE)
+    return subprocess.Popen(helper_command(node_pid), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
 
 def stop_helper(proc: subprocess.Popen, timeout: float = 2.0) -> None:
     """End the helper: SIGTERM, then SIGKILL if it is still there after `timeout`."""
-    if proc.stdin is not None:
-        try:
-            proc.stdin.close()
-        except OSError:
-            pass  # it ended with data still unsent
+    for pipe in (proc.stdin, proc.stdout):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass  # it ended with data still unsent
     if proc.poll() is not None:
         return
     proc.terminate()
@@ -113,16 +129,39 @@ def state_line(muted: bool) -> bytes:
     return b"muted\n" if muted else b"speaking\n"
 
 
-def read_mute_state(fd: int) -> bool | None:
-    """The latest mute state waiting on `fd`, or None when there is none. Never blocks."""
+def volume_line(percent: int) -> bytes:
+    """The volume on either pipe."""
+    return b"volume %d\n" % percent
+
+
+def latest_volume(lines: list[bytes]) -> int | None:
+    """The percent of the last valid volume line in `lines`, or None when there is none."""
+    for line in reversed(lines):
+        word, _, value = line.partition(b" ")
+        if word == b"volume" and value.isdigit() and int(value) <= FULL_VOLUME:
+            return int(value)
+    return None
+
+
+def read_lines(fd: int) -> tuple[list[bytes], bool]:
+    """The lines waiting on `fd`, and True once the other end has closed it. Never blocks.
+
+    Each line is written whole (it is far shorter than PIPE_BUF), so none arrives in parts.
+    """
     data = b""
-    while select.select([fd], [], [], 0)[0]:
+    closed = False
+    while not closed and select.select([fd], [], [], 0)[0]:
         more = os.read(fd, 4096)
-        if not more:
-            break  # the node closed its end
+        closed = not more
         data += more
-    lines = data.split(b"\n")[:-1]
-    return lines[-1] == b"muted" if lines else None
+    return data.split(b"\n")[:-1], closed
+
+
+def read_node_state(fd: int) -> tuple[bool | None, int | None]:
+    """The latest mute and volume waiting on `fd`, each None when there is no news. Never blocks."""
+    lines, _closed = read_lines(fd)
+    mutes = [line == b"muted" for line in lines if line in (b"muted", b"speaking")]
+    return (mutes[-1] if mutes else None), latest_volume(lines)
 
 
 def node_gone(node_pid: int, parented: bool) -> bool:
@@ -143,19 +182,34 @@ def node_gone(node_pid: int, parented: bool) -> bool:
 
 
 class SpeechMenu:
-    """The menu's state and actions, without AppKit. `send` delivers a signal to the node."""
+    """The menu's state and actions, without AppKit.
 
-    def __init__(self, send: Callable[[int], None]):
+    `send` delivers a signal to the node, `send_volume` a volume in percent.
+    """
+
+    def __init__(self, send: Callable[[int], None], send_volume: Callable[[int], None]):
         self.muted = False
+        self.volume = FULL_VOLUME
         self._send = send
+        self._send_volume = send_volume
 
     def toggle_mute(self) -> None:
         self.muted = not self.muted
         self._send(MUTE_SIGNAL if self.muted else UNMUTE_SIGNAL)
 
-    def show(self, muted: bool) -> None:
-        """Take the node's mute state. Sends nothing back."""
-        self.muted = muted
+    def set_volume(self, value: float) -> None:
+        """The slider moved to `value`. Only a new whole percent goes to the node."""
+        percent = min(FULL_VOLUME, max(0, round(value)))
+        if percent != self.volume:
+            self.volume = percent
+            self._send_volume(percent)
+
+    def show(self, muted: bool | None = None, volume: int | None = None) -> None:
+        """Take what the node says (None: no news). Sends nothing back."""
+        if muted is not None:
+            self.muted = muted
+        if volume is not None:
+            self.volume = volume
 
     def stop(self) -> None:
         self._send(STOP_SIGNAL)
@@ -167,6 +221,12 @@ class SpeechMenu:
 def signal_sender(node_pid: int) -> Callable[[int], None]:
     def send(signum: int) -> None:
         os.kill(node_pid, signum)
+
+    return send
+
+def volume_sender(fd: int) -> Callable[[int], None]:
+    def send(percent: int) -> None:
+        os.write(fd, volume_line(percent))
 
     return send
 
@@ -219,15 +279,19 @@ def run(node_pid: int) -> None:
         NSApplicationActivationPolicyAccessory,
         NSControlStateValueOff,
         NSControlStateValueOn,
+        NSFont,
         NSMenu,
         NSMenuItem,
+        NSSlider,
         NSStatusBar,
+        NSTextField,
         NSVariableStatusItemLength,
+        NSView,
     )
-    from Foundation import NSObject, NSTimer
+    from Foundation import NSMakeRect, NSObject, NSTimer
 
     parented = os.getppid() == node_pid
-    menu = SpeechMenu(signal_sender(node_pid))
+    menu = SpeechMenu(signal_sender(node_pid), volume_sender(sys.stdout.fileno()))
 
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)  # no Dock icon
@@ -245,6 +309,7 @@ def run(node_pid: int) -> None:
         button.setTitle_("")
         button.setToolTip_(label)
         mute_item.setState_(NSControlStateValueOn if menu.muted else NSControlStateValueOff)
+        slider.setIntValue_(menu.volume)
 
     def quit_if_node_gone() -> None:
         if node_gone(node_pid, parented):
@@ -259,39 +324,56 @@ def run(node_pid: int) -> None:
         if state_fd is None:
             return
         try:
-            muted = read_mute_state(state_fd)
-            if muted is not None:
-                menu.show(muted)
+            muted, volume = read_node_state(state_fd)
+            if muted is not None or volume is not None:
+                menu.show(muted, volume)
                 refresh()
         except Exception:
-            log.exception("Menu bar: reading the node's mute state failed")
+            log.exception("Menu bar: reading the node's state failed")
+
+    def act(what: str, action: Callable[[], None]) -> None:
+        """Run a menu action. An exception must not reach AppKit."""
+        try:
+            action()
+            refresh()
+        except (ProcessLookupError, BrokenPipeError):
+            quit_if_node_gone()
+        except Exception:
+            log.exception("Menu bar: %s failed", what)
 
     class VoiceNodeMenuTarget(NSObject):
         def mute_(self, _sender):
-            try:
-                menu.toggle_mute()
-                refresh()
-            except ProcessLookupError:
-                quit_if_node_gone()
-            except Exception:
-                log.exception("Menu bar: mute failed")
+            act("mute", menu.toggle_mute)
 
         def stopSpeaking_(self, _sender):
-            try:
-                menu.stop()
-            except ProcessLookupError:
-                quit_if_node_gone()
-            except Exception:
-                log.exception("Menu bar: stop failed")
+            act("stop", menu.stop)
+
+        def volume_(self, sender):
+            act("volume", lambda: menu.set_volume(sender.doubleValue()))
 
     target = VoiceNodeMenuTarget.alloc().init()
     bar_menu = NSMenu.alloc().init()
     for entry in (mute_item, stop_item):
         entry.setTarget_(target)
         bar_menu.addItem_(entry)
+    # A slider in a menu item: a view with its label above it.
+    volume_view = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 220, 48))
+    volume_label = NSTextField.labelWithString_("Volume")
+    volume_label.setFont_(NSFont.menuFontOfSize_(0))  # 0: the menu's own size
+    volume_label.setFrame_(NSMakeRect(20, 26, 186, 18))
+    slider = NSSlider.sliderWithValue_minValue_maxValue_target_action_(
+        menu.volume, 0, FULL_VOLUME, target, "volume:"
+    )
+    slider.setContinuous_(True)  # act while it is dragged, not only on release
+    slider.setFrame_(NSMakeRect(20, 4, 186, 22))
+    volume_view.addSubview_(volume_label)
+    volume_view.addSubview_(slider)
+    volume_item = NSMenuItem.alloc().init()
+    volume_item.setView_(volume_view)
+    bar_menu.addItem_(volume_item)
     item.setMenu_(bar_menu)
     refresh()
-    log.info("Menu bar: Mute speech / Stop speaking (voice node %d)", node_pid)
+    log.info("Menu bar: Mute speech / Stop speaking / Volume (voice node %d)", node_pid)
 
     NSTimer.scheduledTimerWithTimeInterval_repeats_block_(WATCH_INTERVAL_S, True, lambda _timer: tick())
     # The locals (status item, target, timer) stay alive while the loop runs, so the item stays shown.
