@@ -46,6 +46,7 @@ import { s46ForgeWired } from './s46-forge-wired.js'
 import { s47ForgeRethink } from './s47-forge-rethink.js'
 import { s48Graphcoder } from './s48-graphcoder.js'
 import { s49GraphcoderStructure } from './s49-graphcoder-structure.js'
+import { s50SpeechQueue } from './s50-speech-queue.js'
 
 export const ALL_SCENARIOS: Scenario[] = [
   s1ColdStart,
@@ -154,5 +155,7 @@ export const ALL_SCENARIOS: Scenario[] = [
   // Graphcoder P0: status and stats of an indexed checkout the code index found.
   s48Graphcoder,
   // Graphcoder P1: the structure of a change (symbols, module, reach, tests), then cached.
-  s49GraphcoderStructure
+  s49GraphcoderStructure,
+  // The server speech queue at measured voice speeds: latency, no gaps, stop, mute, silent device.
+  s50SpeechQueue
 ]

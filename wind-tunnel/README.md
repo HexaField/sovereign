@@ -58,6 +58,7 @@ wind-tunnel/
 | s8 | Config & Membranes | Config endpoint, client config, membrane CRUD |
 | s9 | Session Resume | Sessions rehydrate + resume after a restart |
 | s10 | AD4M Waker | A second agent's WE-shaped mentions wake presence once each; substrings, other DIDs and own writes never do; no re-delivery after a restart; reply lands (ad4m lane) |
+| s50 | Speech Queue | Voice replies at measured model and TTS speeds: first audio soon after the turn, no gaps, stop, mute, stale acks, a silent device |
 
 ## Mock LLM
 
@@ -70,15 +71,16 @@ The mock implements Anthropic's `/v1/messages` endpoint with SSE streaming. Feat
 
 ### Mock API
 
-| Endpoint        | Method | Purpose                                |
-| --------------- | ------ | -------------------------------------- |
-| `/health`       | GET    | Health check                           |
-| `/v1/messages`  | POST   | Anthropic messages API (streaming SSE) |
-| `/v1/models`    | GET    | Model list                             |
-| `/mock/log`     | GET    | Request log (for assertions)           |
-| `/mock/log`     | DELETE | Clear request log                      |
-| `/mock/script`  | POST   | Register scripted response             |
-| `/mock/scripts` | DELETE | Clear all scripts                      |
+| Endpoint             | Method | Purpose                                                                 |
+| -------------------- | ------ | ----------------------------------------------------------------------- |
+| `/health`            | GET    | Health check                                                            |
+| `/v1/messages`       | POST   | Anthropic messages API (streaming SSE)                                  |
+| `/v1/models`         | GET    | Model list                                                              |
+| `/mock/log`          | GET    | Request log (for assertions)                                            |
+| `/mock/log`          | DELETE | Clear request log                                                       |
+| `/mock/script`       | POST   | Register scripted response                                              |
+| `/mock/scripts`      | DELETE | Clear all scripts                                                       |
+| `/mock/voice-timing` | POST   | Voice LLM and TTS take real time until the next reset (see `AGENTS.md`) |
 
 ### Scripted response format
 

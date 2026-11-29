@@ -2,10 +2,17 @@
 // server and plays them through the Web Audio API.
 //
 // The server sends WAV audio as base64-encoded JSON on the chat WS
-// channel. Every clip goes through one speech queue (tts-queue.ts): whole
-// replies play one after another, a cue sounds between back-to-back
-// replies, and only an explicit stop cuts playback short. "Play aloud"
-// uses the same queue.
+// channel, one reply at a time from its speech queue. Every clip goes
+// through one local queue (tts-queue.ts): a reply's clips play back to back
+// with no gap, a cue sounds between back-to-back replies, and only an
+// explicit stop cuts playback short. "Play aloud" audio uses the same queue.
+//
+// For each clip the server sends, this tab answers `voice.tts.played` once:
+// 'ended' when the clip has played out, 'stopped' when a stop or a mute cut
+// or dropped it. The server paces synthesis and its queue by these reports.
+// `voice.tts.stop` (another tab or player skipped the reply) and
+// `voice.tts.mute` (another one muted) stop playback here; the server holds
+// the mute state and sends no audio while muted.
 //
 // The server routes TTS by device NAME (a page refresh mints a fresh
 // deviceId), and sends the audio to ONE connection under that name: the
@@ -18,7 +25,8 @@ import { startMediaKeepAlive, updateNowPlaying, isKeepAliveActive } from './medi
 import { createSpeechQueue } from './tts-queue.js'
 
 let audioContext: AudioContext | null = null
-let currentSource: AudioScheduledSourceNode | null = null
+/** Sources started and still to end. */
+const sources = new Set<AudioBufferSourceNode>()
 const [playing, setPlaying] = createSignal(false)
 let cleanup: (() => void) | null = null
 
@@ -38,12 +46,13 @@ export function interruptTts(): void {
   speech.stop()
 }
 
-/** Stop speech on this device now: this tab at once, and through the server
- *  every connection under this device name (the voice node and other tabs),
- *  each of which stops its clip and drops its queue. */
+/** Skip the reply being spoken on this device: this tab at once, and through
+ *  the server every connection under this device name (the voice node and
+ *  other tabs). The server then moves on to the device's next reply. */
 export function stopSpeechHere(ws: WsStore): void {
-  interruptTts()
+  // The stop goes out ahead of the 'stopped' reports the interrupt sends.
   ws.send({ type: 'voice.tts.stop' } as any)
+  interruptTts()
 }
 
 /** Convert a base64 string to an ArrayBuffer. */
@@ -56,31 +65,27 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer
 }
 
-/** Play one source node; resolve when it ends or is stopped. */
-function playSource(source: AudioScheduledSourceNode): Promise<void> {
-  return new Promise<void>((resolve) => {
-    currentSource = source
-    source.onended = () => {
-      if (currentSource === source) currentSource = null
-      resolve()
-    }
-    source.start()
-  })
-}
-
 /** The Web Audio side of the speech queue. */
-const speech = createSpeechQueue(
+const speech = createSpeechQueue<AudioBuffer>(
   {
-    async play(clip) {
+    decode: async (clip) => getAudioContext().decodeAudioData(clip.slice(0)),
+    start(buffer, at) {
       const ctx = getAudioContext()
-      try {
-        const source = ctx.createBufferSource()
-        source.buffer = await ctx.decodeAudioData(clip.slice(0))
-        source.connect(ctx.destination)
-        await playSource(source)
-      } catch (err) {
-        console.error('[tts-player] decode/play failed:', err)
-      }
+      const source = ctx.createBufferSource()
+      source.buffer = buffer
+      source.connect(ctx.destination)
+      // The audio clock places a clip to the sample: scheduled at the end of
+      // the one before, it follows without a gap.
+      const startAt = Math.max(at ?? 0, ctx.currentTime)
+      const done = new Promise<void>((resolve) => {
+        source.onended = () => {
+          sources.delete(source)
+          resolve()
+        }
+      })
+      source.start(startAt)
+      sources.add(source)
+      return { endsAt: startAt + buffer.duration, done }
     },
     async cue() {
       // Two soft rising tones: one reply ended, the next begins.
@@ -104,12 +109,14 @@ const speech = createSpeechQueue(
       await new Promise((r) => setTimeout(r, 400))
     },
     stop() {
-      try {
-        currentSource?.stop()
-      } catch {
-        // already stopped
+      for (const source of sources) {
+        try {
+          source.stop()
+        } catch {
+          // already stopped
+        }
       }
-      currentSource = null
+      sources.clear()
     }
   },
   { onActiveChange: setPlaying }
@@ -120,7 +127,8 @@ export interface TtsAudioMessage {
   kind?: string
   text?: string
   audio?: string
-  chunk?: { index: number; total: number; done: boolean }
+  /** The clip's place in its reply; `done` marks the last one. */
+  chunk?: { index: number; done: boolean }
   /** The reply this clip belongs to; its chunks share the id. */
   utterance?: string
 }
@@ -139,7 +147,7 @@ function utteranceOf(msg: TtsAudioMessage): string {
 }
 
 /** Handle one voice.tts.audio message that carries audio: queue it. */
-function handleIncomingAudio(msg: TtsAudioMessage): void {
+function handleIncomingAudio(ws: WsStore, msg: TtsAudioMessage): void {
   // Start the media keep-alive on first TTS playback — the voice
   // interaction serves as the user gesture that satisfies autoplay policy.
   if (!isKeepAliveActive()) startMediaKeepAlive()
@@ -147,11 +155,17 @@ function handleIncomingAudio(msg: TtsAudioMessage): void {
   // Show the spoken text on the lock screen / notification shade
   if (msg.text) updateNowPlaying(msg.text)
 
+  const { utterance, chunk } = msg
   speech.enqueue({
     utterance: utteranceOf(msg),
     clip: base64ToArrayBuffer(msg.audio as string),
-    last: !msg.chunk || msg.chunk.done,
-    priority: msg.kind === 'ack'
+    last: !chunk || chunk.done,
+    priority: msg.kind === 'ack',
+    // An older server sends no ids to report against.
+    report:
+      utterance && chunk
+        ? (outcome) => ws.send({ type: 'voice.tts.played', utterance, index: chunk.index, outcome } as any)
+        : undefined
   })
 }
 
@@ -199,10 +213,14 @@ export function initTtsPlayer(ws: WsStore): () => void {
   const unsubAudio = ws.on('voice.tts.audio', (msg: any) => {
     if (!msg.audio) return
     console.log(`[tts-player] ${msg.kind ?? 'audio'}: "${msg.text?.slice(0, 60) ?? ''}"`)
-    handleIncomingAudio(msg)
+    handleIncomingAudio(ws, msg)
   })
-  // Speech stopped on this device name (the header button here or in another tab).
+  // Speech stopped on this device name (a button here, in another tab or on another player).
   const unsubStop = ws.on('voice.tts.stop', () => interruptTts())
+  // Another connection under this device name muted: drop what plays and waits here.
+  const unsubMute = ws.on('voice.tts.mute', (msg: any) => {
+    if (msg.muted) interruptTts()
+  })
   const stopReporting = reportActivity(ws)
 
   // Log status messages for debugging
@@ -217,6 +235,7 @@ export function initTtsPlayer(ws: WsStore): () => void {
   cleanup = () => {
     unsubAudio()
     unsubStop()
+    unsubMute()
     unsubAckPending()
     unsubSummaryPending()
     stopReporting()

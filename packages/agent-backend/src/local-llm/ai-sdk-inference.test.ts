@@ -392,3 +392,100 @@ describe('reasoning capability detection', () => {
     expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('chat_template_kwargs'))
   })
 })
+
+describe('createAiSdkInferenceClient — stream', () => {
+  let fetchSpy: ReturnType<typeof vi.fn>
+  let originalFetch: typeof globalThis.fetch
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch
+    fetchSpy = vi.fn()
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  const encoder = new TextEncoder()
+  const event = (delta: Record<string, unknown>, finish: string | null = null) =>
+    encoder.encode(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-1',
+        object: 'chat.completion.chunk',
+        model: 'test-model',
+        choices: [{ index: 0, delta, finish_reason: finish }]
+      })}\n\n`
+    )
+
+  /** An SSE response the test writes by hand. */
+  function openStream() {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c
+      }
+    })
+    fetchSpy.mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason), { once: true })
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    })
+    return {
+      send: (delta: Record<string, unknown>) => controller.enqueue(event(delta)),
+      close() {
+        controller.enqueue(event({}, 'stop'))
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        controller.close()
+      }
+    }
+  }
+
+  it('yields each text delta while the completion is still open', async () => {
+    const sse = openStream()
+    const client = createAiSdkInferenceClient(makeConfig())
+    const stream = client.stream([{ role: 'user', content: 'hi' }])
+
+    sse.send({ role: 'assistant', content: 'The build ' })
+    expect((await stream.next()).value).toEqual({ choices: [{ delta: { content: 'The build ' } }] })
+    sse.send({ content: 'passed.' })
+    expect((await stream.next()).value).toEqual({ choices: [{ delta: { content: 'passed.' } }] })
+    sse.close()
+    expect((await stream.next()).done).toBe(true)
+
+    const body = JSON.parse((findStreamingCall(fetchSpy) as any)[1].body)
+    expect(body.max_tokens).toBe(512)
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false })
+  })
+
+  it('stops the request when the caller aborts', async () => {
+    const sse = openStream()
+    const client = createAiSdkInferenceClient(makeConfig())
+    const abort = new AbortController()
+    const stream = client.stream([{ role: 'user', content: 'hi' }], { signal: abort.signal })
+
+    sse.send({ role: 'assistant', content: 'One. ' })
+    await stream.next()
+    abort.abort()
+    await expect(stream.next()).rejects.toThrow()
+    expect((fetchSpy.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true)
+  })
+
+  it('throws when the server refuses the request', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchSpy.mockResolvedValue(new Response('{"error":{"message":"model not loaded"}}', { status: 400 }))
+    const client = createAiSdkInferenceClient(makeConfig())
+
+    await expect(client.stream([{ role: 'user', content: 'hi' }]).next()).rejects.toThrow('model not loaded')
+  })
+
+  it('yields the reasoning of a model that answers with nothing else', async () => {
+    const sse = openStream()
+    const client = createAiSdkInferenceClient(makeConfig())
+    const stream = client.stream([{ role: 'user', content: 'hi' }])
+    sse.send({ role: 'assistant', reasoning_content: 'Only thoughts.' })
+    sse.close()
+    const parts: string[] = []
+    for await (const chunk of stream) parts.push(chunk.choices[0].delta.content)
+    expect(parts).toEqual(['Only thoughts.'])
+  })
+})

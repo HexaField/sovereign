@@ -5,7 +5,8 @@ import { formatTimestamp as sharedFormatTimestamp } from '../../lib/format.js'
 import { messageToMarkdown, downloadText, exportMessagePdf, turnsToMarkdown, exportThreadPdf } from './export.js'
 import { turns, ttsDeliveredTurns } from './store.js'
 import { speakText } from '../voice/speak.js'
-import { interruptTts, isTtsPlaying } from '../voice/tts-player.js'
+import { stopSpeechHere, isTtsPlaying } from '../voice/tts-player.js'
+import { wsStore } from '../../ws/index.js'
 import {
   WriteIcon,
   BotIcon,
@@ -147,6 +148,8 @@ function ContextMenuItem(props: { icon: JSX.Element | string; label: string; onC
 
 export interface MessageBubbleProps {
   turn: ParsedTurn
+  /** The thread the turn belongs to. */
+  threadKey?: string
   pending?: boolean
   forwarded?: ForwardedMessage
   onCopyText?: (text: string) => void
@@ -556,7 +559,7 @@ export function MessageBubble(props: MessageBubbleProps) {
                   icon={<span innerHTML={stopIcon} />}
                   label="Stop playback"
                   onClick={() => {
-                    interruptTts()
+                    stopSpeechHere(wsStore)
                     hideMenu()
                   }}
                 />
@@ -569,7 +572,7 @@ export function MessageBubble(props: MessageBubbleProps) {
                   if (ttsLoading()) return
                   setTtsLoading(true)
                   setTtsError('')
-                  speakText(content())
+                  speakText(content(), props.threadKey)
                     .then(() => {
                       setTtsLoading(false)
                       hideMenu()

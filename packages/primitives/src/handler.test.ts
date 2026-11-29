@@ -404,6 +404,20 @@ describe('WsHandler', () => {
       expect(ws2.sent).toHaveLength(0)
     })
 
+    it('leaves out the connection named as the exception', () => {
+      const handler = createWsHandler(mockBus())
+      handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
+      const ws1 = mockWs()
+      const ws2 = mockWs()
+      handler.handleConnection(ws1, 'd1')
+      handler.handleConnection(ws2, 'd2')
+      ws1.emit('message', JSON.stringify({ type: 'ws.device-name', deviceName: 'Alex Phone' }))
+      ws2.emit('message', JSON.stringify({ type: 'ws.device-name', deviceName: 'Alex Phone' }))
+      handler.sendToDeviceName('Alex Phone', { type: 'voice.tts.mute' }, 'd1')
+      expect(ws1.sent.some((s) => JSON.parse(s as string).type === 'voice.tts.mute')).toBe(false)
+      expect(ws2.sent.some((s) => JSON.parse(s as string).type === 'voice.tts.mute')).toBe(true)
+    })
+
     it('reaches no connection when nothing announces the given name', () => {
       const handler = createWsHandler(mockBus())
       handler.registerChannel('status', { serverMessages: [], clientMessages: [] })

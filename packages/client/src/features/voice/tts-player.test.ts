@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { initTtsPlayer, interruptTts, isTtsPlaying, stopSpeechHere } from './tts-player.js'
+import { initTtsPlayer, interruptTts, isTtsPlaying, playBase64Audio, stopSpeechHere } from './tts-player.js'
 import type { WsStore } from '../../ws/ws-store.js'
 
 // jsdom implements no media playback; the lock-screen keep-alive stays out of these tests.
@@ -43,28 +43,48 @@ function createMockWsStore(): WsStore & { fire: (type: string, msg: unknown) => 
  *  it for the module's lifetime, so re-installing a fresh mock class per
  *  test would not take effect after the first playback — spies stay
  *  constant instead and each test clears their call history. */
-function installFakeAudioContext(): {
-  start: ReturnType<typeof vi.fn>
-  connect: ReturnType<typeof vi.fn>
-  decodeAudioData: ReturnType<typeof vi.fn>
-} {
+function installFakeAudioContext() {
+  /** Seconds each decoded clip lasts. */
+  const CLIP_S = 0.02
   const start = vi.fn()
+  /** Where on the audio clock each clip was scheduled. */
+  const schedule: { name: string; at: number; endsAt: number }[] = []
   const connect = vi.fn()
-  // Each decoded "buffer" is the clip's text, so tests can read the play order.
-  const decodeAudioData = vi.fn(async (data: ArrayBuffer) => new TextDecoder().decode(data))
+  // Each decoded "buffer" is named after the clip's text, so tests can read the play order.
+  const decodeAudioData = vi.fn(async (data: ArrayBuffer) => {
+    const name = new TextDecoder().decode(data)
+    if (name.startsWith('broken')) throw new Error('not audio')
+    return { name, duration: CLIP_S }
+  })
   const MockAudioContext = vi.fn().mockImplementation(function (this: any) {
+    const born = performance.now()
+    const clock = () => (performance.now() - born) / 1000
     this.state = 'running'
-    this.currentTime = 0
+    Object.defineProperty(this, 'currentTime', { get: clock })
     this.destination = {}
     this.decodeAudioData = decodeAudioData
-    // A source "plays" for one macrotask, then fires onended (stop ends it at once).
+    // A source sounds from its start time for the clip's length, then fires onended (stop ends it at once).
     this.createBufferSource = vi.fn(() => {
+      let timers: ReturnType<typeof setTimeout>[] = []
       const source: any = { buffer: null, connect, onended: null }
-      source.start = vi.fn(() => {
-        start(source.buffer)
-        setTimeout(() => source.onended?.(), 5)
+      const end = () => {
+        timers.forEach(clearTimeout)
+        timers = []
+        const ended = source.onended
+        source.onended = null
+        ended?.()
+      }
+      source.start = vi.fn((when = 0) => {
+        // The schedule keeps what was asked; a time already past plays at once.
+        schedule.push({ name: source.buffer.name, at: when, endsAt: when + source.buffer.duration })
+        const at = Math.max(when, clock())
+        const endsAt = at + source.buffer.duration
+        timers = [
+          setTimeout(() => start(source.buffer.name), (at - clock()) * 1000),
+          setTimeout(end, (endsAt - clock()) * 1000)
+        ]
       })
-      source.stop = vi.fn(() => source.onended?.())
+      source.stop = vi.fn(end)
       return source
     })
     const param = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() }
@@ -78,21 +98,23 @@ function installFakeAudioContext(): {
     this.resume = vi.fn().mockResolvedValue(undefined)
   })
   Object.defineProperty(globalThis, 'AudioContext', { value: MockAudioContext, writable: true, configurable: true })
-  return { start, connect, decodeAudioData }
+  return { start, schedule, connect, decodeAudioData }
 }
 
 const AUDIO_B64 = Buffer.from('fake-wav-bytes').toString('base64')
 
-const { start, connect, decodeAudioData } = installFakeAudioContext()
+const { start, schedule, connect, decodeAudioData } = installFakeAudioContext()
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+/** Long enough for a clip to start sounding, too short for it to end. */
+const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
 
 describe('tts-player', () => {
   beforeEach(() => {
+    interruptTts()
     start.mockClear()
+    schedule.length = 0
     connect.mockClear()
     decodeAudioData.mockClear()
-    interruptTts()
   })
 
   afterEach(() => {
@@ -112,8 +134,138 @@ describe('tts-player', () => {
     cleanup()
   })
 
+  /** One clip as the server sends it: part `index` of reply `utterance`. */
+  const speechClip = (ws: ReturnType<typeof createMockWsStore>, utterance: string, index: number, done = false) =>
+    ws.fire('voice.tts.audio', {
+      type: 'voice.tts.audio',
+      threadId: 't1',
+      kind: 'summary',
+      utterance,
+      audio: Buffer.from(`${utterance}${index}`).toString('base64'),
+      chunk: { index, done },
+      durationMs: 20
+    })
+  const sent = (ws: WsStore) => (ws.send as ReturnType<typeof vi.fn>).mock.calls.map(([m]) => m)
+  const reports = (ws: WsStore) =>
+    sent(ws)
+      .filter((m) => m.type === 'voice.tts.played')
+      .map((m) => `${m.utterance}${m.index} ${m.outcome}`)
+
+  it('schedules the chunks of a reply back to back on the audio clock', async () => {
+    const ws = createMockWsStore()
+    const cleanup = initTtsPlayer(ws)
+    for (const i of [0, 1, 2]) speechClip(ws, 'gapless-', i, i === 2)
+    await tick()
+
+    expect(schedule.map((s) => s.name)).toEqual(['gapless-0', 'gapless-1', 'gapless-2'])
+    expect(schedule[1].at).toBe(schedule[0].endsAt)
+    expect(schedule[2].at).toBe(schedule[1].endsAt)
+    await settle()
+    cleanup()
+  })
+
+  it('reports each clip with voice.tts.played once it has played out', async () => {
+    const ws = createMockWsStore()
+    const cleanup = initTtsPlayer(ws)
+    speechClip(ws, 'ended-', 0)
+    speechClip(ws, 'ended-', 1, true)
+    await tick()
+    expect(reports(ws)).toEqual([])
+    await settle()
+
+    expect(sent(ws).filter((m) => m.type === 'voice.tts.played')).toEqual([
+      { type: 'voice.tts.played', utterance: 'ended-', index: 0, outcome: 'ended' },
+      { type: 'voice.tts.played', utterance: 'ended-', index: 1, outcome: 'ended' }
+    ])
+    cleanup()
+  })
+
+  it('reports an undecodable clip as ended and plays on', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const ws = createMockWsStore()
+    const cleanup = initTtsPlayer(ws)
+    speechClip(ws, 'broken', 0)
+    ws.fire('voice.tts.audio', {
+      kind: 'summary',
+      utterance: 'broken',
+      audio: Buffer.from('fine').toString('base64'),
+      chunk: { index: 1, done: true }
+    })
+    await settle()
+
+    expect(start.mock.calls).toEqual([['fine']])
+    expect(reports(ws)).toEqual(['broken0 ended', 'broken1 ended'])
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('reports clips cut by voice.tts.stop as stopped, late ones included', async () => {
+    const ws = createMockWsStore()
+    const cleanup = initTtsPlayer(ws)
+    speechClip(ws, 'cut-', 0)
+    speechClip(ws, 'cut-', 1)
+    await tick()
+
+    ws.fire('voice.tts.stop', { type: 'voice.tts.stop' })
+    speechClip(ws, 'cut-', 2, true)
+    await settle()
+
+    expect(reports(ws)).toEqual(['cut-0 stopped', 'cut-1 stopped', 'cut-2 stopped'])
+    expect(start.mock.calls).toEqual([['cut-0']])
+    cleanup()
+  })
+
+  it('stops and drops everything on a forwarded mute, and plays what follows an unmute', async () => {
+    const ws = createMockWsStore()
+    const cleanup = initTtsPlayer(ws)
+    speechClip(ws, 'muted-', 0)
+    speechClip(ws, 'muted-', 1)
+    await tick()
+
+    ws.fire('voice.tts.mute', { type: 'voice.tts.mute', muted: true })
+    expect(isTtsPlaying()).toBe(false)
+    expect(reports(ws)).toEqual(['muted-0 stopped', 'muted-1 stopped'])
+
+    ws.fire('voice.tts.mute', { type: 'voice.tts.mute', muted: false })
+    await settle()
+    expect(start.mock.calls).toEqual([['muted-0']]) // no backlog
+
+    speechClip(ws, 'unmuted-', 0, true)
+    await settle()
+    expect(start.mock.calls).toEqual([['muted-0'], ['unmuted-0']])
+    cleanup()
+  })
+
+  it('asks the server to stop before it reports the cut clips', async () => {
+    const ws = createMockWsStore()
+    const cleanup = initTtsPlayer(ws)
+    speechClip(ws, 'order-', 0)
+    await tick()
+
+    stopSpeechHere(ws)
+
+    expect(
+      sent(ws)
+        .filter((m) => m.type.startsWith('voice.tts.'))
+        .map((m) => m.type)
+    ).toEqual(['voice.tts.stop', 'voice.tts.played'])
+    cleanup()
+  })
+
+  it('sends no report for audio that is no queued job’s clip', async () => {
+    const ws = createMockWsStore()
+    const cleanup = initTtsPlayer(ws)
+    ws.fire('voice.tts.audio', { threadId: 't1', kind: 'summary', audio: Buffer.from('old').toString('base64') })
+    playBase64Audio(Buffer.from('local').toString('base64'))
+    await settle()
+
+    expect(start.mock.calls.filter(([n]) => n !== 'cue')).toEqual([['old'], ['local']])
+    expect(reports(ws)).toEqual([])
+    cleanup()
+  })
+
   const b64 = (s: string) => Buffer.from(s).toString('base64')
-  const played = () => start.mock.calls.map(([b]) => b)
+  const played = () => start.mock.calls.map(([name]) => name)
   const settle = () => new Promise((resolve) => setTimeout(resolve, 1500))
 
   it('plays two overlapping replies one after the other, with the cue between, by utterance id', async () => {

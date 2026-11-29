@@ -8,6 +8,16 @@ While speech-to-text streams, the transcript shows in the thread as an outlined 
 - **A resume starts a new segment after the current text** (`voice/streaming.ts`), so edits made while paused stay. A paused segment's final transcript that lands after the resume is dropped (`owedFinals`); one that lands while the user edits is ignored by `InputArea`.
 - **Server path:** wind-tunnel s38 drives `voice-stream.start/chunk/stop` against the mock `/transcribe` and checks the interim and final transcripts.
 
+## Voice replies: the web player
+
+`features/voice/tts-queue.ts` (pure scheduling) plus `tts-player.ts` (Web Audio). The server sends one reply at a time; the wire contract is in `packages/voice/AGENTS.md`.
+
+- **Gapless:** each clip is decoded on arrival and started on the audio clock at the exact end of the one before (`source.start(endsAt)`), while that one still plays. Never wait for `onended` to start the next clip.
+- **Reports:** one `voice.tts.played` per clip, in order: `ended` when it played out (also for a clip that cannot be decoded, so the server moves on), `stopped` when a stop or a mute cut or dropped it. The server paces synthesis and its queue by these.
+- **Stop:** `stopSpeechHere` sends `voice.tts.stop` **before** `interruptTts()`, so the server skips the job before the `stopped` reports arrive. `voice.tts.stop` and `voice.tts.mute { muted: true }` from the server stop playback. The web client has no mute control.
+- **Play aloud** (`speak.ts`): `POST /api/voice/speak` with this tab's `deviceId` and device name. 202 `{ utterance }`: the audio arrives over the socket like any reply. 200: the server could not reach this device, so the response carries the audio. 409: muted.
+- Under vitest the queue runs against a fake player (`tts-queue.test.ts`); wind-tunnel s50 covers the server's half.
+
 ## File quick-open (Cmd+P / Ctrl+P)
 
 - **Key:** `isQuickOpenKey` in `hooks/useKeyboardShortcuts.ts` — Cmd+P on macOS (Ctrl+P stays "previous line" in text fields), Ctrl+P (or Cmd/Super+P) elsewhere, never inside the terminal (`.xterm`, Ctrl+P is the shell's previous command). Cmd+K and Cmd/Ctrl+P close each other's palette.

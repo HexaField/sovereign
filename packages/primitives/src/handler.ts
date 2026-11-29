@@ -17,8 +17,9 @@ export interface WsHandler {
    *  one physical device share a name but hold distinct connections. Use
    *  this for TTS audio: the name persists across a page refresh even
    *  though the refresh mints a fresh deviceId, so audio finds the right
-   *  tab where a plain sendTo would miss it. */
-  sendToDeviceName(name: string, msg: WsMessage): void
+   *  tab where a plain sendTo would miss it. `except` names one connection
+   *  to leave out. */
+  sendToDeviceName(name: string, msg: WsMessage, except?: string): void
   /** Send speech audio to ONE connection under a device name, so several
    *  tabs (or a tab and a voice node) on one machine never all speak. The
    *  speaker: the first of `prefer` that is live under that name, else a
@@ -113,9 +114,9 @@ export function createWsHandler(bus: EventBus): WsHandler {
 
   // Walk every announced name and forward to each match — covers multiple
   // tabs that share one physical device's name.
-  const sendToDeviceName = (name: string, msg: WsMessage): void => {
+  const sendToDeviceName = (name: string, msg: WsMessage, except?: string): void => {
     for (const [deviceId, storedName] of deviceNames) {
-      if (storedName === name) sendTo(deviceId, msg)
+      if (storedName === name && deviceId !== except) sendTo(deviceId, msg)
     }
   }
 

@@ -67,7 +67,7 @@ import { registerChatWs } from '@sovereign/chat'
 import { createThreadRoutes } from '@sovereign/threads'
 import { registerThreadsWs } from '@sovereign/threads'
 import { createForwardHandler } from '@sovereign/threads'
-import { createVoiceModule, createVoiceResponse, DEFAULT_SUMMARY_SYSTEM } from '@sovereign/voice'
+import { createVoiceModule, createVoiceResponse, createSpeakRoute, spokenSummaryMessages } from '@sovereign/voice'
 import { createVoiceRoutes } from '@sovereign/voice'
 import { registerVoiceStreamChannel } from '@sovereign/voice'
 import { createConversationSummary, createConversationSummaryRoutes } from '@sovereign/voice'
@@ -356,19 +356,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       }
     })
   )
-
-  // ── Streaming STT (real-time transcription via WS) ──────────────────
-  if (cfg.voice.transcribeUrl) {
-    registerVoiceStreamChannel({
-      ws: wsHandler,
-      transcribeUrl: () => configStore.get<SovereignConfig['voice']>('voice')?.transcribeUrl || cfg.voice.transcribeUrl,
-      // Push-to-talk on a voice node streams here and lands in the presence thread.
-      presence: {
-        threadId: () => voiceGatewayId?.(),
-        send: (text, opts) => (voiceForward ? voiceForward(text, opts) : Promise.resolve({ delivered: false }))
-      }
-    })
-  }
 
   const recordingsService = createRecordingsService(dataDir)
   app.use(registerRecordingRoutes(recordingsService))
@@ -1187,6 +1174,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // simple-conversation module so text-originated assistant turns receive
   // real LLM summaries instead of truncated raw text.
   let summarizeForSimpleConversation: ((text: string) => Promise<string>) | undefined
+  let stopVoiceReplies: (() => void) | undefined
+  let stopSimpleConversation: (() => void) | undefined
   const { voiceLlm, summaryLlm } = createVoiceLlmClients(configStore, dataDir)
   {
     const voiceResponse = createVoiceResponse({
@@ -1215,18 +1204,14 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
           wsHandler.sendToDeviceName(deviceName, msg as any)
           return undefined
         }
-        const spoke = wsHandler.sendSpeechToDeviceName(deviceName, msg as any, speakers)
-        // Push fallback — nothing under the name is connected (phone
-        // backgrounded/locked): push the spoken text instead, once per
-        // reply rather than once per sentence.
-        const chunk = msg.chunk as { index: number } | undefined
-        if (!spoke && msg.text && (!chunk || chunk.index === 0)) {
-          void notificationsModule.pushManager.sendAll({ type: 'voice.reply', text: msg.text, threadId: msg.threadId })
-          console.log(
-            `[voice-push-fallback] device "${deviceName}" offline — push notification sent: "${String(msg.text).slice(0, 60)}"`
-          )
-        }
-        return spoke
+        return wsHandler.sendSpeechToDeviceName(deviceName, msg as any, speakers)
+      },
+      isDeviceConnected: (deviceName: string) => wsHandler.isDeviceNameConnected(deviceName),
+      // Nothing under the device name is connected (phone backgrounded or
+      // locked): push the spoken text instead.
+      pushFallback: (threadId: string, text: string) => {
+        void notificationsModule.pushManager.sendAll({ type: 'voice.reply', text, threadId })
+        console.log(`[voice-push-fallback] device offline — push notification sent: "${text.slice(0, 60)}"`)
       },
       getDeviceName: (deviceId: string) => wsHandler.getDeviceName(deviceId),
       getLastActiveDeviceName: () => wsHandler.getLastActiveDeviceName(),
@@ -1242,65 +1227,41 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       }
     })
 
-    // ── On-demand TTS speak endpoint ──────────────────────────────────
-    // Summarises text via the same LLM prompt used for voice response,
-    // synthesises via F5-TTS, and returns base64 audio for client-side
-    // playback (e.g. "Play aloud" context menu on assistant messages).
-    app.post('/api/voice/speak', async (req, res) => {
-      const { text } = (req as any).body ?? {}
-      if (!text || typeof text !== 'string') {
-        res.status(400).json({ error: 'text required' })
-        return
-      }
-
+    // The spoken version of a text, written with the voice reply prompt.
+    const summarizeForSpeech = async (text: string): Promise<string> => {
       const v = configStore.get<SovereignConfig['voice']>('voice')
-      if (!v?.ttsUrl) {
-        res.status(503).json({ error: 'No TTS service configured' })
-        return
-      }
+      const completion = await voiceLlm.complete(spokenSummaryMessages(text, v?.prompts?.summarySystem))
+      return completion.choices?.[0]?.message?.content?.trim() || ''
+    }
 
-      try {
-        // Summarise for spoken delivery (same prompt as voice response summary)
-        const summaryPrompt = v?.prompts?.summarySystem || DEFAULT_SUMMARY_SYSTEM
-        type Role = 'system' | 'user' | 'assistant' | 'tool'
-        const messages: Array<{ role: Role; content: string }> = [
-          { role: 'system', content: summaryPrompt },
-          {
-            role: 'user',
-            content: `Summarize this assistant response for spoken delivery:\n\n${text.slice(0, 4000)}`
-          }
-        ]
-        const completion = await voiceLlm.complete(messages)
-        const spokenText = completion.choices?.[0]?.message?.content?.trim() || text.slice(0, 500)
-
-        // Synthesise audio
-        const { audio, durationMs } = await voiceModule.synthesize(spokenText)
-        const audioBase64 = audio.toString('base64')
-
-        res.json({ audio: audioBase64, spokenText, durationMs })
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        console.error('[voice-speak] synthesis failed:', msg)
-        res.status(500).json({ error: msg })
+    // ── Streaming STT and the speech playback protocol (WS) ───────────
+    // Registered with or without STT: players report playback here.
+    registerVoiceStreamChannel({
+      ws: wsHandler,
+      transcribeUrl: () => configStore.get<SovereignConfig['voice']>('voice')?.transcribeUrl || cfg.voice.transcribeUrl,
+      speech: voiceResponse,
+      // Push-to-talk on a voice node streams here and lands in the presence thread.
+      presence: {
+        threadId: () => voiceGatewayId?.(),
+        send: (text, opts) => (voiceForward ? voiceForward(text, opts) : Promise.resolve({ delivered: false }))
       }
     })
 
+    // "Play aloud" on an assistant message.
+    app.use(
+      createSpeakRoute({
+        speech: voiceResponse,
+        getDeviceName: (deviceId) => wsHandler.getDeviceName(deviceId),
+        isDeviceConnected: (deviceName) => wsHandler.isDeviceNameConnected(deviceName),
+        ttsUrl: () => configStore.get<SovereignConfig['voice']>('voice')?.ttsUrl ?? '',
+        summarize: summarizeForSpeech,
+        synthesize: (text) => voiceModule.synthesize(text)
+      })
+    )
+
     // Expose the summarize function for the simple-conversation module
     // so text-originated turns get real LLM summaries, not truncation.
-    summarizeForSimpleConversation = async (text: string) => {
-      const v = configStore.get<SovereignConfig['voice']>('voice')
-      const summaryPrompt = v?.prompts?.summarySystem || DEFAULT_SUMMARY_SYSTEM
-      type Role = 'system' | 'user' | 'assistant' | 'tool'
-      const messages: Array<{ role: Role; content: string }> = [
-        { role: 'system', content: summaryPrompt },
-        {
-          role: 'user',
-          content: `Summarize this assistant response for spoken delivery:\n\n${text.slice(0, 4000)}`
-        }
-      ]
-      const completion = await voiceLlm.complete(messages)
-      return completion.choices?.[0]?.message?.content?.trim() || ''
-    }
+    summarizeForSimpleConversation = summarizeForSpeech
 
     // TTS override state query — clients fetch on thread switch / reconnect
     app.get('/api/voice/tts-override', (req, res) => {
@@ -1322,8 +1283,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       })
     })
 
-    // Expose for shutdown
-    ;(app as any).__voiceResponse = voiceResponse
+    stopVoiceReplies = voiceResponse.shutdown
   }
 
   // ── Voice error → presence-internal self-heal ─────────────────────
@@ -1439,6 +1399,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     })
 
     ;(app as any).__simpleConversation = simpleConversation
+    stopSimpleConversation = simpleConversation.shutdown
   }
 
   registerChatWs(wsHandler, chatModule, bus)
@@ -1770,7 +1731,12 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
 
   return {
     shutdown() {
-      // Forge first: it writes tasks. Then the task + Forge meta snapshots
+      // Speech first: it aborts its LLM and TTS calls and withdraws the
+      // replies the presence view still waits for. Then the view writes the
+      // turns it held for them.
+      stopVoiceReplies?.()
+      stopSimpleConversation?.()
+      // Forge next: it writes tasks. Then the task + Forge meta snapshots
       // (the outbox is already on disk).
       timeline.stop()
       forgeService.stop()

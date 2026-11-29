@@ -1,7 +1,8 @@
-// Voice streaming — WebSocket channel registration.
+// Voice — WebSocket channel registration.
 //
 // Registers a `voice-stream` channel on the WS handler for real-time
-// speech-to-text. The client sends audio chunks as base64 strings;
+// speech-to-text and for the speech playback protocol. For speech-to-text the
+// client sends audio chunks as base64 strings;
 // the server accumulates and periodically transcribes via the batch
 // whisper-stt HTTP endpoint, returning partial transcripts.
 //
@@ -24,24 +25,54 @@
 //
 // voice-stream.capture tells every connection under a device name whether any
 // of them captures speech now, so the device's speaker (the voice node) holds
-// its speech instead of playing into the microphone.
+// its speech instead of playing into the microphone. The speech queue gets the
+// same state, and times no playback report while a device captures.
+//
+// Speech playback (one queue of speech jobs per device name, speech-scheduler.ts):
+//   Server → Client:
+//     voice.tts.audio  { threadId, text, audio, kind: 'ack' | 'summary' | 'speak', utterance,
+//                        chunk: { index, done }, durationMs }
+//         audio: base64 WAV, on ONE connection under the device name (the others get the
+//         message without it). index counts the utterance's clips from 0; done marks its last.
+//     voice.tts.stop   {}                  (to every connection under the device name,
+//                                          the sender too, ahead of the next job's audio)
+//     voice.tts.mute   { muted: boolean }  (to the other connections under the device name:
+//                                          an echo would undo the sender's quick second toggle)
+//   Client → Server:
+//     voice.tts.played { utterance, index, outcome: 'ended' | 'stopped' }
+//         From the connection that played the clip: when its audio finished ('ended'), or
+//         when stop or mute cut or dropped it ('stopped'). Nothing while the player holds;
+//         a clip cut by a hold and replayed reports once, when it ends.
+//     voice.tts.stop   {}                  skip the device's active job
+//     voice.tts.mute   { muted: boolean }  while muted the device holds no job and gets none
 
 import type { WsChannelOptions } from '@sovereign/core'
 import { createStreamingManager } from './streaming.js'
+import type { SpeechReport } from './speech-scheduler.js'
 
 /** Minimal WsHandler surface needed by the voice-stream channel. Avoids
  *  a hard dependency on @sovereign/primitives. */
 interface WsHandlerLike {
   registerChannel(name: string, options: WsChannelOptions): void
   sendTo(deviceId: string, msg: Record<string, unknown>): void
-  sendToDeviceName(name: string, msg: Record<string, unknown>): void
+  sendToDeviceName(name: string, msg: Record<string, unknown>, except?: string): void
   getDeviceName(deviceId: string): string | undefined
+}
+
+/** What a device's players tell the speech queue (createVoiceResponse). */
+export interface SpeechControl {
+  played(deviceName: string, report: SpeechReport): void
+  stop(deviceName: string): void
+  mute(deviceName: string, muted: boolean): void
+  capture(deviceName: string, active: boolean): void
 }
 
 export interface VoiceStreamChannelDeps {
   ws: WsHandlerLike
   /** The STT /transcribe endpoint, read when each stream starts so a config change applies. */
   transcribeUrl: () => string
+  /** The speech queue the playback messages and capture state go to. */
+  speech?: SpeechControl
   /** The presence thread, and how to send a voice message to it (deliver: 'presence'). */
   presence?: {
     threadId(): string | undefined
@@ -61,8 +92,15 @@ interface StartPayload {
   deliver?: string
 }
 
+function playbackReport(payload: unknown): SpeechReport | undefined {
+  const { utterance, index, outcome } = (payload ?? {}) as Record<string, unknown>
+  if (typeof utterance !== 'string' || !Number.isInteger(index) || (index as number) < 0) return
+  if (outcome !== 'ended' && outcome !== 'stopped') return
+  return { utterance, index: index as number, outcome }
+}
+
 export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
-  const { ws, transcribeUrl, presence } = deps
+  const { ws, transcribeUrl, presence, speech } = deps
   const manager = createStreamingManager()
   // The current presence-delivering stream per device.
   const delivering = new Map<string, Target>()
@@ -76,7 +114,18 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
     if (on && name) capturing.set(deviceId, name)
     else capturing.delete(deviceId)
     if (!name) return
-    ws.sendToDeviceName(name, { type: 'voice-stream.capture', active: [...capturing.values()].includes(name) })
+    const active = [...capturing.values()].includes(name)
+    speech?.capture(name, active)
+    ws.sendToDeviceName(name, { type: 'voice-stream.capture', active })
+  }
+
+  /** Send to every connection under the sender's device name (the voice node
+   *  and each tab), or back to a sender with no name. Returns the name. */
+  const toPlayers = (deviceId: string, msg: Record<string, unknown>): string | undefined => {
+    const name = ws.getDeviceName(deviceId)
+    if (name) ws.sendToDeviceName(name, msg)
+    else ws.sendTo(deviceId, msg)
+    return name
   }
 
   // Drafts come only from the device's current stream: a stopped stream's
@@ -98,20 +147,50 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
       'voice-stream.error',
       'voice-stream.draft',
       'voice-stream.capture',
-      'voice.tts.stop'
+      'voice.tts.stop',
+      'voice.tts.mute'
     ],
-    clientMessages: ['voice-stream.start', 'voice-stream.chunk', 'voice-stream.stop', 'voice.tts.stop'],
+    clientMessages: [
+      'voice-stream.start',
+      'voice-stream.chunk',
+      'voice-stream.stop',
+      'voice.tts.played',
+      'voice.tts.stop',
+      'voice.tts.mute'
+    ],
     onMessage(type, payload, deviceId) {
-      // Stop speech now on the sender's device: every connection under its name
-      // (the voice node and each tab) stops the clip it plays and drops its queue.
+      // The players hear of a stop first: the queue's next clip must not
+      // reach them ahead of it, or the stop would cut that clip.
       if (type === 'voice.tts.stop') {
+        const name = toPlayers(deviceId, { type })
+        if (name) speech?.stop(name)
+        return
+      }
+
+      if (type === 'voice.tts.mute') {
+        const { muted } = (payload ?? {}) as { muted?: unknown }
+        if (typeof muted !== 'boolean') return
         const name = ws.getDeviceName(deviceId)
-        if (name) ws.sendToDeviceName(name, { type: 'voice.tts.stop' })
-        else ws.sendTo(deviceId, { type: 'voice.tts.stop' })
+        if (!name) return
+        // The sender has applied it already.
+        ws.sendToDeviceName(name, { type, muted }, deviceId)
+        speech?.mute(name, muted)
+        return
+      }
+
+      if (type === 'voice.tts.played') {
+        const name = ws.getDeviceName(deviceId)
+        const report = playbackReport(payload)
+        if (name && report) speech?.played(name, report)
         return
       }
 
       if (type === 'voice-stream.start') {
+        const url = transcribeUrl()
+        if (!url) {
+          ws.sendTo(deviceId, { type: 'voice-stream.error', message: 'No transcription service configured' })
+          return
+        }
         const start = (payload ?? {}) as StartPayload
         const deviceName = ws.getDeviceName(deviceId)
         const threadId = presence?.threadId()
@@ -122,7 +201,7 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
           delivering.delete(deviceId)
         }
         manager.startSession(deviceId, {
-          transcribeUrl: transcribeUrl(),
+          transcribeUrl: url,
           format: start.format === 'pcm16' ? 'pcm16' : 'webm',
           sampleRate: start.sampleRate,
           onTranscript(text, isFinal) {

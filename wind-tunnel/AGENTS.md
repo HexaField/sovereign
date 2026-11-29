@@ -52,6 +52,16 @@ The images skip the client build unless `WITH_CLIENT=1` (compose: `SWT_WITH_CLIE
 - **Mock GitHub** (`wind-tunnel/mock-github/`, container `mock-github`, host port 8910, `ctx.mockGithubUrl`) — see below.
 - **Scenarios** (`wind-tunnel/src/scenarios/`) — TypeScript modules implementing the `Scenario` interface.
 
+## Speech: the mock voice models and s50
+
+The mock also stands in for the voice models: the OpenAI endpoint (`/v1/chat/completions`, the voice LLM) and the TTS routes (`POST /synthesize`, `POST /synthesize/stream`). All answer at once by default. `POST /mock/voice-timing` makes them take real time until the next reset, with the defaults in `MEASURED_VOICE_TIMING` (a body overrides single fields):
+
+- LLM: prompt at 1,130 tokens/s, then SSE at 41 tokens/s (a token is 4 characters).
+- `/synthesize/stream`: 260 ms of audio per word, a first chunk after 670 ms whatever the length, then a real-time factor of 0.25; chunks of 1.2 s, then 2 s.
+- `/synthesize`: 200 ms plus 0.25 × the audio.
+
+**s50** (`s50-speech-queue.ts`) turns timing on and plays the speech queue as a device would: its fake player takes `durationMs` per clip, back to back, and answers `voice.tts.played`. It asserts chunk order and `done`, first audio within 2.5 s of the assistant turn, no clip arriving after the one before has ended, stop skipping to the next job, mute dropping everything with no backlog, a stale ack dropped, and a device that never reports not blocking the queue. Its summary line carries the measured numbers as JSON. A scenario that reads `voice.tts.audio` must send `voice.tts.played` for each clip, else the device's queue moves on only once the reply's length plus 5 s has passed (s22, s37, s39 report at once).
+
 ## Mock GitHub (`wind-tunnel/mock-github/`)
 
 Answers what the forge adapter (`packages/forges`) sends, from an in-memory model (`model.ts`) that scenarios seed and mutate. The runner resets it before every scenario, like the mock LLM.

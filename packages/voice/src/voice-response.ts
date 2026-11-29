@@ -1,19 +1,27 @@
-// Voice Response Module — automatic TTS for voice-originated messages.
+// Voice Response Module — spoken replies.
 //
-// Two pipelines:
-//   1. ACK — on voice message, immediately generate a brief contextual
-//      acknowledgment via local-llm, synthesize via TTS, push audio to
-//      the originating device.
-//   2. SUMMARY — when the assistant response arrives, summarize it into
-//      spoken natural language via local-llm, synthesize, push audio.
+// Three kinds of speech job, queued per device name (speech-scheduler.ts):
+//   1. ack — on a voice message: a brief contextual acknowledgment, spoken
+//      on the originating device.
+//   2. summary — when the assistant response arrives: a spoken summary of it.
+//   3. speak — "Play aloud" from a client.
 //
-// Both pipelines fire only when `config.voice.autoTts` is true and a
-// TTS URL is configured.  Dependency-injected — no cross-package imports.
+// The scheduler calls the LLM when a job reaches the front, synthesises it
+// sentence by sentence and sends each audio chunk at once. The automatic jobs
+// run only when `config.voice.autoTts` (or a thread's TTS override) and a TTS
+// URL allow it.  Dependency-injected — no cross-package imports.
 
-import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { EventBus } from '@sovereign/core'
 import { createWriteThroughFile, type WriteThroughFile } from '@sovereign/primitives'
+import {
+  createSpeechScheduler,
+  skipsSpeech,
+  type SpeechClip,
+  type SpeechClock,
+  type SpeechJob,
+  type SpeechOutcome
+} from './speech-scheduler.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -29,15 +37,21 @@ export interface VoiceResponseConfig {
   summarySystemPrompt: string
 }
 
+export type LlmMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string }
+
 export interface LlmCompleter {
-  complete(messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: string }>): Promise<{
+  complete(
+    messages: LlmMessage[],
+    opts?: { signal?: AbortSignal }
+  ): Promise<{
     choices: Array<{ message: { content: string | null } }>
   }>
-  /** Optional streaming variant. When present, the summary pipeline
-   *  streams LLM output token-by-token → sentence-splits → feeds each
-   *  sentence to TTS as it completes. First audio plays after one
-   *  sentence, not after the entire summary finishes generating. */
-  stream?(messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: string }>): AsyncGenerator<{
+  /** Optional streaming variant. When present, a job's first sentence is
+   *  synthesised while the LLM still writes the rest. */
+  stream?(
+    messages: LlmMessage[],
+    opts?: { signal?: AbortSignal }
+  ): AsyncGenerator<{
     choices: Array<{ delta: { content?: string | null } }>
   }>
 }
@@ -55,11 +69,9 @@ export interface TtsStreamChunk {
 export interface VoiceResponseDeps {
   bus: EventBus
   synthesize: (text: string) => Promise<{ audio: Buffer; durationMs: number }>
-  /** Stream TTS as sentence-level audio chunks. When provided, the
-   *  summary pipeline streams each sentence to the client as it
-   *  finishes synthesizing — first audio arrives after one sentence,
-   *  not after the full text completes. Falls back to single
-   *  synthesize() when absent. */
+  /** Stream one sentence's TTS as audio chunks. When provided, each chunk
+   *  goes to the player as it arrives. Falls back to single synthesize()
+   *  when absent. */
   synthesizeStream?: (
     text: string,
     onChunk: (chunk: TtsStreamChunk) => void,
@@ -81,10 +93,17 @@ export interface VoiceResponseDeps {
    *  under any name), or undefined when no activity is known. TTS-override
    *  summaries go there, so they follow the user between devices. */
   getLastActiveDeviceName: () => string | undefined
+  /** Whether any live connection announces this device name. */
+  isDeviceConnected: (deviceName: string) => boolean
+  /** Deliver a summary as a push notification: its device had no connection,
+   *  so none of it was heard. */
+  pushFallback: (threadId: string, text: string) => void
   /** Current config (called per-event so hot-reload works). */
   config: () => VoiceResponseConfig
   /** Data directory for persisting state across restarts. */
   dataDir: string
+  /** Timers of the speech queue. */
+  clock?: SpeechClock
 }
 
 // ── Prompt defaults ───────────────────────────────────────────────────
@@ -119,8 +138,17 @@ Rules:
 - If the response contains a list of items, mention the count and highlight the most important ones.
 - For error reports, state what failed and what to do next.`
 
-/** Sentinel the summary LLM returns when the response needs no TTS. */
-const SKIP_SENTINEL = 'SKIP'
+/** The LLM prompt that turns a written reply into a spoken one.
+ *  `systemPrompt` is the configured override; empty uses the default. */
+export function spokenSummaryMessages(text: string, systemPrompt?: string): LlmMessage[] {
+  return [
+    { role: 'system', content: systemPrompt || DEFAULT_SUMMARY_SYSTEM },
+    { role: 'user', content: `Summarize this assistant response for spoken delivery:\n\n${text.slice(0, 4000)}` }
+  ]
+}
+
+/** "Play aloud" reads this much of the source text when the LLM yields no summary. */
+export const SPEAK_FALLBACK_CHARS = 500
 
 // ── Module ─────────────────────────────────────────────────────────────
 
@@ -146,6 +174,8 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     sendToDeviceName,
     getDeviceName,
     getLastActiveDeviceName,
+    isDeviceConnected,
+    pushFallback,
     config,
     dataDir
   } = deps
@@ -178,348 +208,176 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     })
   }
 
-  // In-flight ack abort controllers — so we can cancel TTS synthesis
-  // if the real response arrives before the ack finishes.
-  const ackAbort = new Map<string, AbortController>()
+  const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
-  // The connection speaking each thread's current chunked reply. Later
-  // chunks follow the one that spoke before them, so a reply never splits
-  // across tabs; `preferred` (the origin) backs it up if that one drops.
-  // The entry lives only for the length of one reply.
-  const speakerOf = new Map<string, string>()
+  // ── LLM side of a job ─────────────────────────────────────────────
 
-  // The utterance id of each thread's current chunked reply. Every audio
-  // message carries one, so players keep a reply's chunks together. An
-  // unchunked clip (an ack) gets its own id and leaves both maps alone, so
-  // it never splits a reply still streaming on the same thread.
-  const utteranceOf = new Map<string, string>()
-
-  function speak(deviceName: string, msg: Record<string, unknown> & { threadId: string }, preferred?: string): void {
-    const { threadId } = msg
-    const chunk = msg.chunk as { index: number; done: boolean } | undefined
-    if (chunk?.index === 0) speakerOf.delete(threadId)
-    if (chunk && (chunk.index === 0 || !utteranceOf.has(threadId))) utteranceOf.set(threadId, randomUUID())
-    const utterance = chunk ? utteranceOf.get(threadId)! : randomUUID()
-    const pinned = chunk ? speakerOf.get(threadId) : undefined
-    const speaker = sendToDeviceName(
-      deviceName,
-      { ...msg, utterance },
-      [pinned, preferred].filter((id): id is string => !!id)
-    )
-    if (!chunk) return
-    if (speaker && !chunk.done) speakerOf.set(threadId, speaker)
-    else speakerOf.delete(threadId)
-    if (chunk.done) utteranceOf.delete(threadId)
-  }
-
-  // ── ACK pipeline ───────────────────────────────────────────────────
-
-  async function generateAck(
-    threadId: string,
-    userText: string,
-    deviceName: string,
-    preferred?: string
-  ): Promise<void> {
-    const cfg = config()
-    if (!cfg.autoTts || !cfg.ttsUrl) return
-
-    const controller = new AbortController()
-    ackAbort.set(threadId, controller)
-
+  async function ackMessages(threadId: string, userText: string): Promise<LlmMessage[]> {
+    // Recent context (last 4 turns)
+    let context: Array<{ role: string; content: string }> = []
     try {
-      // Fetch recent context (last 4 turns)
-      let context: Array<{ role: string; content: string }> = []
-      try {
-        context = await getRecentTurns(threadId, 4)
-      } catch {
-        // No history yet — proceed without context
-      }
-
-      if (controller.signal.aborted) return
-
-      // Build the prompt — config override takes precedence, then fallback
-      const ackPrompt = cfg.ackSystemPrompt || DEFAULT_ACK_SYSTEM
-      type Role = 'system' | 'user' | 'assistant' | 'tool'
-      const messages: Array<{ role: Role; content: string }> = [{ role: 'system', content: ackPrompt }]
-
-      // Add recent context as condensed history
-      if (context.length > 0) {
-        const summary = context.map((t) => `${t.role}: ${t.content?.slice(0, 200) ?? ''}`).join('\n')
-        messages.push({
-          role: 'user',
-          content: `Recent conversation:\n${summary}\n\nNew user message: "${userText}"\n\nGenerate a brief spoken acknowledgment.`
-        })
-      } else {
-        messages.push({
-          role: 'user',
-          content: `New user message: "${userText}"\n\nGenerate a brief spoken acknowledgment.`
-        })
-      }
-
-      // Generate ack text via local-llm
-      const completion = await llm.complete(messages)
-      const ackText = completion.choices?.[0]?.message?.content?.trim()
-
-      if (!ackText || controller.signal.aborted) return
-
-      // Notify client that ack audio is coming
-      sendToDeviceName(deviceName, { type: 'voice.ack.pending', threadId, text: ackText })
-
-      // Synthesize audio
-      const { audio, durationMs } = await synthesize(ackText)
-
-      if (controller.signal.aborted) {
-        // Real response arrived before TTS finished — skip playback
-        console.log(`[voice-response] ack cancelled for ${threadId} (response arrived first)`)
-        return
-      }
-
-      // Push audio as base64-encoded JSON; one connection under the name plays it
-      speak(
-        deviceName,
-        { type: 'voice.tts.audio', threadId, text: ackText, audio: audio.toString('base64'), kind: 'ack' },
-        preferred
-      )
-      console.log(
-        `[voice-response] ack delivered to ${deviceName}: "${ackText}" (${durationMs}ms TTS, ${audio.length}B)`
-      )
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      console.error(`[voice-response] ack generation failed for ${threadId}: ${msg}`)
-      emitVoiceError('ack-generation', msg, threadId)
-    } finally {
-      ackAbort.delete(threadId)
+      context = await getRecentTurns(threadId, 4)
+    } catch {
+      // No history yet — proceed without context
     }
+    // Config override takes precedence, then the fallback
+    const system = config().ackSystemPrompt || DEFAULT_ACK_SYSTEM
+    const ask = `New user message: "${userText}"\n\nGenerate a brief spoken acknowledgment.`
+    const history = context.map((t) => `${t.role}: ${t.content?.slice(0, 200) ?? ''}`).join('\n')
+    return [
+      { role: 'system', content: system },
+      { role: 'user', content: history ? `Recent conversation:\n${history}\n\n${ask}` : ask }
+    ]
   }
 
-  // ── SUMMARY pipeline ──────────────────────────────────────────────
-
-  // ── Sentence boundary detection for streaming LLM → TTS ───────────
-
-  /** Detect if the accumulated text ends at a sentence boundary.
-   *  Returns the index past the last complete sentence, or -1. */
-  function findSentenceEnd(text: string): number {
-    // Match sentence-ending punctuation followed by whitespace or end-of-string.
-    // Handles . ! ? and common abbreviations like "Mr." by requiring a space after.
-    const pattern = /[.!?](?:\s|$)/g
-    let lastEnd = -1
-    let match: RegExpExecArray | null
-    while ((match = pattern.exec(text)) !== null) {
-      lastEnd = match.index + 1 // position after the punctuation
+  /** The reply for a job, asked for when the job reaches the front. */
+  async function* jobText(job: SpeechJob, signal: AbortSignal): AsyncGenerator<string> {
+    const messages =
+      job.kind === 'ack'
+        ? await ackMessages(job.threadId, job.sourceText)
+        : spokenSummaryMessages(job.sourceText, config().summarySystemPrompt)
+    if (signal.aborted) return
+    if (!llm.stream) {
+      const completion = await llm.complete(messages, { signal })
+      yield completion.choices?.[0]?.message?.content ?? ''
+      return
     }
-    return lastEnd
-  }
-
-  /** Stream LLM tokens → split into sentences → synthesise each via TTS
-   *  sequentially. Returns the joined summary text so the caller can emit
-   *  `presence.reply` with the real content (not a placeholder).
-   *
-   *  Two phases:
-   *    1. Collect — stream LLM tokens, split into sentences
-   *    2. Deliver — call `onTextReady` with the full text, then synthesise
-   *       and send each sentence's audio in order */
-  async function streamSummaryToTts(
-    messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: string }>,
-    threadId: string,
-    deviceName: string,
-    onTextReady: (summaryText: string) => void,
-    preferred?: string
-  ): Promise<string> {
-    if (!llm.stream || !synthesizeStream) return ''
-
-    let accumulated = ''
-    // Collect sentences as they split out of the LLM stream, then
-    // synthesise + deliver them sequentially after streaming ends.
-    // This ensures chunks arrive at the client in order.
-    const sentences: string[] = []
-
-    // Phase 1: stream LLM tokens — split into sentences as they arrive
-    for await (const chunk of llm.stream(messages)) {
+    for await (const chunk of llm.stream(messages, { signal })) {
       const delta = chunk.choices?.[0]?.delta?.content
-      if (!delta) continue
-      accumulated += delta
-
-      // Check for complete sentences
-      const sentenceEnd = findSentenceEnd(accumulated)
-      if (sentenceEnd > 0) {
-        const completeSentence = accumulated.slice(0, sentenceEnd).trim()
-        accumulated = accumulated.slice(sentenceEnd).trimStart()
-        if (completeSentence) sentences.push(completeSentence)
-      }
+      if (delta) yield delta
     }
-
-    // Flush remaining text
-    const remaining = accumulated.trim()
-    if (remaining) sentences.push(remaining)
-
-    if (sentences.length === 0) return ''
-
-    const summaryText = sentences.join(' ')
-
-    // LLM decided this response needs no spoken delivery
-    if (summaryText.trim() === SKIP_SENTINEL) {
-      console.log(`[voice-response] LLM returned SKIP — no TTS for this turn`)
-      return ''
-    }
-
-    // Notify the caller with the real summary text (between LLM
-    // collection and TTS synthesis — cancels the deferred raw turn
-    // in the simple conversation store before the grace window expires).
-    onTextReady(summaryText)
-
-    // Phase 2: synthesise and deliver each sentence sequentially
-    const total = sentences.length
-    for (let idx = 0; idx < total; idx++) {
-      const sentence = sentences[idx]
-      const isFinal = idx === total - 1
-      try {
-        const { audio, durationMs } = await synthesize(sentence)
-        speak(
-          deviceName,
-          {
-            type: 'voice.tts.audio',
-            threadId,
-            text: sentence,
-            audio: audio.toString('base64'),
-            kind: 'summary',
-            chunk: { index: idx, total, done: isFinal }
-          },
-          preferred
-        )
-        console.log(
-          `[voice-response] streaming summary [${idx + 1}/${total}] to ${deviceName}: "${sentence.slice(0, 40)}…" (${durationMs}ms TTS)`
-        )
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        console.error(`[voice-response] TTS failed for sentence ${idx}:`, msg)
-        emitVoiceError('tts-synthesis', msg, threadId)
-      }
-    }
-
-    console.log(`[voice-response] streaming summary complete: ${total} sentence(s) to ${deviceName}`)
-    return summaryText
   }
 
-  async function generateSummary(
+  // ── TTS side of a job ─────────────────────────────────────────────
+
+  async function synthesizeSentence(
+    sentence: string,
+    onChunk: (clip: SpeechClip) => void,
+    signal: AbortSignal
+  ): Promise<void> {
+    if (!synthesizeStream) {
+      const { audio, durationMs } = await synthesize(sentence)
+      onChunk({ audio: audio.toString('base64'), durationMs, done: true })
+      return
+    }
+    await synthesizeStream(
+      sentence,
+      ({ audio, durationMs, done }) => onChunk({ audio: audio.toString('base64'), durationMs, done }),
+      { signal }
+    )
+  }
+
+  // ── Reply text → simple conversation view and push ────────────────
+  //
+  // Every summary job is announced with `presence.reply.pending` and answered
+  // with exactly one of `presence.reply` (the spoken text) or
+  // `presence.reply.dropped`, so the view holds its raw copy of the turn until
+  // the spoken one is known not to come.
+
+  /** Spoken text of the summary jobs still queued or playing, by utterance id. */
+  const readyText = new Map<string, string>()
+  /** Aborts the LLM calls made for devices that had no connection. */
+  const offline = new AbortController()
+
+  function emitReply(threadId: string, text: string, replyId: string): void {
+    bus.emit({
+      type: 'presence.reply',
+      timestamp: new Date().toISOString(),
+      source: 'voice-response',
+      payload: { modality: 'voice', text, threadId, replyId }
+    })
+  }
+
+  function emitReplyDropped(threadId: string, replyId: string): void {
+    bus.emit({
+      type: 'presence.reply.dropped',
+      timestamp: new Date().toISOString(),
+      source: 'voice-response',
+      payload: { threadId, replyId }
+    })
+  }
+
+  /** Offline replies whose LLM call is still running, by utterance id. */
+  const offlineReplies = new Map<string, string>()
+
+  /** The device had no connection before the LLM ran: write the summary for
+   *  the push notification and the simple view. */
+  async function summarizeForPush(job: SpeechJob): Promise<void> {
+    const { id, threadId } = job
+    offlineReplies.set(id, threadId)
+    try {
+      const messages = spokenSummaryMessages(job.sourceText, config().summarySystemPrompt)
+      const completion = await llm.complete(messages, { signal: offline.signal })
+      const text = completion.choices?.[0]?.message?.content?.trim()
+      if (!offlineReplies.delete(id)) return
+      if (!text || skipsSpeech(text)) return emitReplyDropped(threadId, id)
+      emitReply(threadId, text, id)
+      pushFallback(threadId, text)
+    } catch (err) {
+      if (!offlineReplies.delete(id)) return
+      console.error(`[voice-response] summary generation failed for ${threadId}: ${errorText(err)}`)
+      emitVoiceError('summary-generation', errorText(err), threadId)
+      emitReplyDropped(threadId, id)
+    }
+  }
+
+  // ── The queue ─────────────────────────────────────────────────────
+
+  function onSettled(job: SpeechJob, { end, delivered }: SpeechOutcome): void {
+    console.log(`[voice-response] ${job.kind} for ${job.deviceName} ${end} after ${delivered} clip(s)`)
+    if (job.kind !== 'summary') return
+    const text = readyText.get(job.id)
+    readyText.delete(job.id)
+    if (end === 'unreachable' && delivered === 0) {
+      if (text === undefined) void summarizeForPush(job)
+      else pushFallback(job.threadId, text)
+    } else if (text === undefined) {
+      emitReplyDropped(job.threadId, job.id)
+    }
+  }
+
+  const scheduler = createSpeechScheduler({
+    text: jobText,
+    synthesize: synthesizeSentence,
+    send: (deviceName, msg, speakers) => {
+      const speaker = sendToDeviceName(deviceName, { ...msg }, speakers)
+      return typeof speaker === 'string' ? speaker : undefined
+    },
+    isConnected: isDeviceConnected,
+    onTextReady(job, text) {
+      if (job.kind === 'speak') return
+      sendToDeviceName(job.deviceName, { type: `voice.${job.kind}.pending`, threadId: job.threadId, text })
+      if (job.kind !== 'summary') return
+      readyText.set(job.id, text)
+      emitReply(job.threadId, text, job.id)
+    },
+    onSettled,
+    onError(job, stage, err) {
+      const label = stage === 'tts' ? 'tts-synthesis' : `${job.kind}-generation`
+      console.error(`[voice-response] ${label} failed for ${job.threadId || job.deviceName}: ${errorText(err)}`)
+      emitVoiceError(label, errorText(err), job.threadId || undefined)
+    },
+    clock: deps.clock
+  })
+
+  function queueSummary(
     threadId: string,
     responseText: string,
+    turnAt: string,
     deviceName: string,
     preferred?: string
-  ): Promise<void> {
-    const cfg = config()
-    if (!cfg.ttsUrl) return
-
-    try {
-      // Cancel any in-flight ack for this thread
-      const ackCtrl = ackAbort.get(threadId)
-      if (ackCtrl) {
-        ackCtrl.abort()
-        ackAbort.delete(threadId)
-      }
-
-      // Skip empty or very short responses
-      if (!responseText || responseText.trim().length < 5) return
-
-      // Build the summary prompt — config override takes precedence
-      const summaryPrompt = cfg.summarySystemPrompt || DEFAULT_SUMMARY_SYSTEM
-      type Role = 'system' | 'user' | 'assistant' | 'tool'
-      const messages: Array<{ role: Role; content: string }> = [
-        { role: 'system', content: summaryPrompt },
-        {
-          role: 'user',
-          content: `Summarize this assistant response for spoken delivery:\n\n${responseText.slice(0, 4000)}`
-        }
-      ]
-
-      // ── Streaming path: LLM tokens → sentence split → TTS per sentence
-      // When the LLM supports streaming, each sentence gets synthesised
-      // and delivered as it completes — first audio after ~1 sentence.
-      if (llm.stream && synthesizeStream) {
-        await streamSummaryToTts(
-          messages,
-          threadId,
-          deviceName,
-          (summaryText) => {
-            // Fires after LLM collection but before TTS synthesis —
-            // emits real summary text into the simple conversation and
-            // cancels the deferred raw-turn timer.
-            sendToDeviceName(deviceName, { type: 'voice.summary.pending', threadId, text: summaryText })
-            bus.emit({
-              type: 'presence.reply',
-              timestamp: new Date().toISOString(),
-              source: 'voice-response',
-              payload: { modality: 'voice', text: summaryText, threadId }
-            })
-          },
-          preferred
-        )
-        return
-      }
-
-      // ── Batch path: generate full summary, then synthesise ──────────
-      const completion = await llm.complete(messages)
-      const summaryText = completion.choices?.[0]?.message?.content?.trim()
-
-      if (!summaryText) return
-
-      // LLM decided this response needs no spoken delivery
-      if (summaryText === SKIP_SENTINEL) {
-        console.log(`[voice-response] LLM returned SKIP — no TTS for this turn`)
-        return
-      }
-
-      // Feed the simple conversation log — Hex's spoken response.
-      bus.emit({
-        type: 'presence.reply',
-        timestamp: new Date().toISOString(),
-        source: 'voice-response',
-        payload: { modality: 'voice', text: summaryText, threadId }
-      })
-
-      // Notify client that summary audio is coming
-      sendToDeviceName(deviceName, { type: 'voice.summary.pending', threadId, text: summaryText })
-
-      // Use streaming TTS when available — the client receives each sentence's
-      // audio as it finishes synthesizing, cutting perceived latency from
-      // "full text time" to "one sentence time".
-      if (synthesizeStream) {
-        let chunkCount = 0
-        await synthesizeStream(summaryText, (chunk) => {
-          chunkCount++
-          speak(
-            deviceName,
-            {
-              type: 'voice.tts.audio',
-              threadId,
-              text: chunk.sentence,
-              audio: chunk.audio.toString('base64'),
-              kind: 'summary',
-              chunk: { index: chunk.index, total: chunk.total, done: chunk.done }
-            },
-            preferred
-          )
-          console.log(
-            `[voice-response] summary chunk [${chunk.index + 1}/${chunk.total}] delivered to ${deviceName}: "${chunk.sentence.slice(0, 40)}…" (${chunk.durationMs}ms TTS)`
-          )
-        })
-        console.log(`[voice-response] summary stream complete for ${deviceName}: ${chunkCount} chunk(s)`)
-      } else {
-        // Fallback: single-shot synthesis
-        const { audio, durationMs } = await synthesize(summaryText)
-        speak(
-          deviceName,
-          { type: 'voice.tts.audio', threadId, text: summaryText, audio: audio.toString('base64'), kind: 'summary' },
-          preferred
-        )
-        console.log(
-          `[voice-response] summary delivered to ${deviceName}: "${summaryText.slice(0, 60)}…" (${durationMs}ms TTS, ${audio.length}B)`
-        )
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      console.error(`[voice-response] summary generation failed for ${threadId}: ${msg}`)
-      emitVoiceError('summary-generation', msg, threadId)
-    }
+  ): void {
+    // Skip very short responses
+    if (!config().ttsUrl || responseText.trim().length < 5) return
+    const replyId = scheduler.enqueue({ kind: 'summary', threadId, sourceText: responseText, deviceName, preferred })
+    if (!replyId) return
+    // The job starts in a later microtask, so this precedes its reply.
+    bus.emit({
+      type: 'presence.reply.pending',
+      timestamp: new Date().toISOString(),
+      source: 'voice-response',
+      payload: { threadId, replyId, turnAt }
+    })
   }
 
   // ── Event subscriptions ───────────────────────────────────────────
@@ -543,6 +401,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
         return next
       })
       console.log(`[voice-response] TTS override OFF for ${payload.threadId}`)
+      scheduler.dropThread(payload.threadId)
     }
 
     const current = overrideFile.read()
@@ -586,7 +445,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
       [threadId]: { deviceName, ...(deviceId ? { deviceId } : {}), threadId, timestamp: Date.now() }
     }))
 
-    void generateAck(threadId, text, deviceName, deviceId)
+    scheduler.enqueue({ kind: 'ack', threadId, sourceText: text, deviceName, preferred: deviceId })
   })
 
   // Listen for assistant turns completing
@@ -614,17 +473,15 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
         delete next[payload.threadId!]
         return next
       })
-      void generateSummary(payload.threadId, responseText, origin.deviceName, origin.deviceId)
+      queueSummary(payload.threadId, responseText, event.timestamp, origin.deviceName, origin.deviceId)
       return
     }
 
     if (override) {
-      const cfg = config()
-      if (!cfg.ttsUrl) return
       // The user's current device, not the one that switched TTS on; the
       // stored name only when no activity is known (e.g. after a restart).
       const target = getLastActiveDeviceName() || override.deviceName
-      void generateSummary(payload.threadId, responseText, target)
+      queueSummary(payload.threadId, responseText, event.timestamp, target)
     }
   })
 
@@ -654,10 +511,36 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
       const entry = overrideFile.read()[threadId]
       return { enabled: !!entry, deviceName: entry?.deviceName ?? null }
     },
+    /** "Play aloud": queue a spoken version of `text` on a device. Returns the
+     *  utterance id, or undefined while the device is muted. */
+    speak(request: { deviceName: string; text: string; threadId?: string; preferred?: string }): string | undefined {
+      const { deviceName, text, threadId = '', preferred } = request
+      return scheduler.enqueue({
+        kind: 'speak',
+        threadId,
+        sourceText: text,
+        deviceName,
+        preferred,
+        fallbackText: text.slice(0, SPEAK_FALLBACK_CHARS)
+      })
+    },
+    /** A player's `voice.tts.played`. */
+    played: scheduler.played,
+    /** `voice.tts.stop`: skip the device's active job. */
+    stop: scheduler.stop,
+    /** `voice.tts.mute`: a muted device holds no job and accepts none. */
+    mute: scheduler.mute,
+    isMuted: scheduler.isMuted,
+    /** The device started or ended capturing speech. */
+    capture: scheduler.capture,
     shutdown() {
       clearInterval(expiryTimer)
-      for (const ctrl of ackAbort.values()) ctrl.abort()
-      ackAbort.clear()
+      scheduler.shutdown()
+      offline.abort()
+      for (const [replyId, threadId] of offlineReplies) {
+        offlineReplies.delete(replyId)
+        emitReplyDropped(threadId, replyId)
+      }
       overrideFile.flush()
       pendingFile.flush()
     }

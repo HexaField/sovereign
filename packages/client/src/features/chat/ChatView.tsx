@@ -444,7 +444,7 @@ export function ChatView(props: ChatViewProps) {
                 ) : (
                   /* Message bubble — skip for assistant turns with empty content */
                   (msg.turn.content?.trim() || msg.turn.role !== 'assistant') && (
-                    <MessageBubble turn={msg.turn} pending={msg.pending} />
+                    <MessageBubble turn={msg.turn} pending={msg.pending} threadKey={props.threadKey} />
                   )
                 )}
 

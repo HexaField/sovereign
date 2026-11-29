@@ -3,7 +3,8 @@
 // Drop-in replacement for the old createInferenceClient — same external API
 // (complete, healthCheck, updateConfig) but uses the Vercel AI SDK
 // v7 internally. The tool loop, progressive disclosure, and all downstream
-// code remain unchanged.
+// code remain unchanged. `stream` adds the reply as text deltas, which the
+// voice pipeline speaks sentence by sentence.
 //
 // Uses streamText (not generateText) to keep the TCP connection alive
 // during long generations — same keep-alive strategy as the original
@@ -242,22 +243,7 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
     messages: ChatMessage[],
     opts?: { tools?: ToolSchema[]; signal?: AbortSignal }
   ): Promise<CompletionResponse> {
-    const { system, core } = toModelMessages(messages)
-    const tools = opts?.tools?.length ? toAiSdkTools(opts.tools) : undefined
-
-    const stream = streamText({
-      model: getProvider().chatModel(state.model),
-      system: system || undefined,
-      messages: core,
-      tools,
-      toolChoice: tools ? 'auto' : undefined,
-      // v7 default stopWhen is isStepCount(1) — single inference call.
-      // Our tool loop handles iteration, so the default works perfectly.
-      maxRetries: 0, // retries handled in custom fetch
-      temperature: state.temperature,
-      maxOutputTokens: state.maxTokens,
-      abortSignal: opts?.signal
-    })
+    const stream = startStream(messages, opts)
 
     // Collect stream parts — keeps the TCP connection alive during long
     // generations (same keep-alive strategy as the raw SSE client).
@@ -356,9 +342,51 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
     }
   }
 
+  function startStream(messages: ChatMessage[], opts?: { tools?: ToolSchema[]; signal?: AbortSignal }) {
+    const { system, core } = toModelMessages(messages)
+    const tools = opts?.tools?.length ? toAiSdkTools(opts.tools) : undefined
+
+    return streamText({
+      model: getProvider().chatModel(state.model),
+      system: system || undefined,
+      messages: core,
+      tools,
+      toolChoice: tools ? 'auto' : undefined,
+      // v7 default stopWhen is isStepCount(1) — single inference call.
+      // Our tool loop handles iteration, so the default works perfectly.
+      maxRetries: 0, // retries handled in custom fetch
+      temperature: state.temperature,
+      maxOutputTokens: state.maxTokens,
+      abortSignal: opts?.signal
+    })
+  }
+
+  /** The reply as text deltas, each as it arrives, in the OpenAI chunk shape.
+   *  Throws when the request fails or `signal` aborts it. A model that answers
+   *  in reasoning content alone yields that once, at the end. */
+  async function* stream(
+    messages: ChatMessage[],
+    opts?: { signal?: AbortSignal }
+  ): AsyncGenerator<{ choices: Array<{ delta: { content: string } }> }> {
+    let spoke = false
+    let reasoning = ''
+    for await (const part of startStream(messages, opts).fullStream) {
+      if (part.type === 'error') {
+        throw part.error instanceof Error ? part.error : new Error(String(part.error))
+      }
+      if (part.type === 'abort') throw new Error('Completion aborted')
+      if (part.type === 'reasoning-delta') reasoning += part.text
+      if (part.type === 'text-delta' && part.text) {
+        spoke = true
+        yield { choices: [{ delta: { content: part.text } }] }
+      }
+    }
+    if (!spoke && reasoning) yield { choices: [{ delta: { content: reasoning } }] }
+  }
+
   function updateConfig(patch: Partial<InferenceClientConfig>): void {
     Object.assign(state, patch)
   }
 
-  return { complete, healthCheck, updateConfig }
+  return { complete, stream, healthCheck, updateConfig }
 }
