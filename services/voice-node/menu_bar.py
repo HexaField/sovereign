@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""macOS menu bar helper for the voice node: "Mute speech", "Stop speaking" and
-a "Volume" slider.
+"""macOS menu bar helper for the voice node: "Mute speech", "Stop speaking", a
+"Volume" slider, the unread notifications, and the desktop banners.
 
 A separate process, started by the node:
 
@@ -11,7 +11,11 @@ plays, clears its queue and drops new speech; unticking it plays no backlog.
 The mute belongs to the device name: the speaker button in a Sovereign tab's
 header shows and sets the same state. "Stop speaking" is a one-off stop of the
 reply that plays. "Volume" (0–100 %) sets the level the node plays at. The icon shows
-whether speech is muted.
+whether speech is muted, and the number of unread notifications beside it.
+
+"Notifications" lists the latest unread ones: a click opens the thread it came
+from and marks it read; "Mark all read" marks every one. "Show notifications"
+is a checkbox for the desktop banners on this Mac, nothing else.
 
 Why a process of its own: AppKit and pynput's keyboard listener both call the
 Text Services Manager, and macOS aborts a process that calls it from two
@@ -24,21 +28,40 @@ the Sovereign server. The helper sends the state its checkbox shows (mute on,
 mute off), never a toggle: two equal signals that arrive together merge into
 one, which would lose a toggle but not a "mute on".
 
-Helper → node, volume: a signal carries no value, so the helper writes a
-`volume <0-100>` line (volume_line) to its standard output, a pipe the node
-reads. It writes one line for each new whole percent while the slider moves,
-and the node takes only the latest of the lines that wait. The volume stays on
-the node; the server never hears of it. A helper started by hand has no such
-pipe, so its slider changes nothing.
+Everything else goes over two pipes, one line per message (parse_line):
 
-Node → helper: the Sovereign server owns the mute, and the node keeps the
-volume. The node writes the volume when it starts the helper, and every mute
-change (one from the menu, the server or a signal sent by hand), to the
-helper's standard input (state_line, volume_line). The helper sets its checkbox
-and slider from these lines (read_node_state) on its next tick. A pipe, not a
-signal: a signal sent to a helper that has not yet set up its handler would end
-it. A click that the node refuses (it is not connected to the server) gets the
-unchanged state back, which unticks or reticks the box.
+    helper → node (the helper's standard output)
+        volume <0-100>              the slider moved to a new whole percent
+        show-notifications on|off   the checkbox
+        open <id>                   a click on an unread notification
+        read-all                    "Mark all read"
+
+    node → helper (the helper's standard input)
+        muted | speaking            the mute (the Sovereign server owns it)
+        volume <0-100>              when the node starts the helper
+        show-notifications on|off   when the node starts the helper
+        unread <n>                  the number of unread notifications
+        recent <json>               the latest unread: [{"id", "title"}]
+        notif <json>                show a banner: {"title", "body"}
+
+Of the state lines that wait, the latest of each counts; every `notif`, `open`
+and `read-all` counts. A line that is none of these is ignored and the first one
+logged. The node keeps the volume and the checkbox; the volume never reaches the
+server. A helper started by hand has no such pipes, so its slider and
+notification items change nothing. The helper sets its menu from the node's
+lines (read_node_state) on its next tick. A pipe, not a signal: a signal sent to
+a helper that has not yet set up its handler would end it. A mute click that the
+node refuses (it is not connected to the server) gets the unchanged state back,
+which unticks or reticks the box.
+
+Banners come from NSUserNotificationCenter, in this process (post_banner). It is
+deprecated, but it works from a Python that is an app bundle (Homebrew's and
+python.org's are), where macOS asks once whether "Python" may notify.
+UNUserNotificationCenter needs a PyObjC framework that the node does not
+install. `osascript -e 'display notification'` posts as Script Editor, which
+macOS does not ask about: until it is allowed by hand, nothing shows and the
+command still succeeds. It is only the fallback for a Python that is no bundle,
+where there is no notification centre.
 
 The helper ends when the node ends: it checks the node four times a second
 and quits once the node's pid is gone (or it lost the node as its parent), so
@@ -54,6 +77,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import logging
 import os
 import select
@@ -81,6 +105,27 @@ WATCH_INTERVAL_S = 0.25
 # The volume, in percent of the clips' own level: the slider's top, and the default.
 FULL_VOLUME = 100
 
+# How many unread notifications the menu lists.
+RECENT_LIMIT = 5
+
+# The most characters of a notification that go over the pipe, and of a title in the menu.
+TITLE_CHARS = 200
+BODY_CHARS = 500
+MENU_TITLE_CHARS = 60
+
+# A banner for a Python without a notification centre. The text arrives as the script's
+# arguments, so it is never read as AppleScript or by a shell.
+OSASCRIPT_BANNER = (
+    "/usr/bin/osascript",
+    "-e", "on run argv",
+    "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+    "-e", "end run",
+    "--",
+)
+
+# What the node tells the helper to show (read_node_state).
+NODE_STATE = ("muted", "volume", "show_notifications", "unread", "recent")
+
 # The icon states: the Sovereign hex (as in the web client's favicon.svg), with a slash when muted.
 SPEAKING = "speaking"
 MUTED = "muted"
@@ -101,7 +146,7 @@ def helper_command(node_pid: int) -> list[str]:
 def start_helper(node_pid: int) -> subprocess.Popen:
     """Start the helper as a child process. Its log goes to the node's stderr.
 
-    The node writes its state to the child's stdin and reads the volume from its stdout.
+    The node writes its state to the child's stdin and reads the menu's lines from its stdout.
     """
     return subprocess.Popen(helper_command(node_pid), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
@@ -134,34 +179,117 @@ def volume_line(percent: int) -> bytes:
     return b"volume %d\n" % percent
 
 
-def latest_volume(lines: list[bytes]) -> int | None:
-    """The percent of the last valid volume line in `lines`, or None when there is none."""
-    for line in reversed(lines):
-        word, _, value = line.partition(b" ")
-        if word == b"volume" and value.isdigit() and int(value) <= FULL_VOLUME:
-            return int(value)
+def show_notifications_line(show: bool) -> bytes:
+    """The \"Show notifications\" checkbox on either pipe."""
+    return b"show-notifications on\n" if show else b"show-notifications off\n"
+
+
+def unread_line(count: int) -> bytes:
+    return b"unread %d\n" % count
+
+
+def _clip(text: str, limit: int) -> str:
+    """`text` without NULs (no argument or menu title may hold one), at most `limit` characters."""
+    text = text.replace("\0", "")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _json_line(word: str, value) -> bytes:
+    # JSON escapes newlines, and everything outside ASCII, so the value stays on its line.
+    return f"{word} {json.dumps(value)}\n".encode()
+
+
+def recent_line(notifications: list[dict]) -> bytes:
+    """The latest unread notifications (each with \"id\" and \"title\"), newest first."""
+    return _json_line("recent", [
+        {"id": n["id"], "title": _clip(" ".join(n["title"].split()), TITLE_CHARS)} for n in notifications
+    ])
+
+
+def banner_line(title: str, body: str) -> bytes:
+    return _json_line("notif", {"title": _clip(title, TITLE_CHARS), "body": _clip(body, BODY_CHARS)})
+
+
+def open_line(notification_id: str) -> bytes:
+    """A click on a notification. Its id holds no white space (the server's are UUIDs)."""
+    return f"open {notification_id}\n".encode()
+
+
+READ_ALL_LINE = b"read-all\n"
+
+
+def _strings(value, *keys: str) -> bool:
+    """True when `value` is an object with a string under each of `keys`."""
+    return isinstance(value, dict) and all(isinstance(value.get(key), str) for key in keys)
+
+
+def parse_line(line: bytes) -> tuple[str, object] | None:
+    """One line from either pipe (without its newline) as (name, value), or None when it is no message."""
+    if line in (b"muted", b"speaking"):
+        return "muted", line == b"muted"
+    if line == b"read-all":
+        return "read_all", None
+    word, _, rest = line.partition(b" ")
+    try:
+        if word == b"volume" and rest.isdigit() and int(rest) <= FULL_VOLUME:
+            return "volume", int(rest)
+        if word == b"show-notifications" and rest in (b"on", b"off"):
+            return "show_notifications", rest == b"on"
+        if word == b"unread" and rest.isdigit():
+            return "unread", int(rest)
+        if word == b"open" and rest.split() == [rest]:
+            return "open", rest.decode()
+        if word == b"recent":
+            value = json.loads(rest)
+            if isinstance(value, list) and all(_strings(item, "id", "title") for item in value):
+                return "recent", value
+        if word == b"notif":
+            value = json.loads(rest)
+            if _strings(value, "title", "body"):
+                return "notif", value
+    except ValueError:  # bad JSON or UTF-8, or a number too long to read
+        pass
     return None
 
 
-def read_lines(fd: int) -> tuple[list[bytes], bool]:
-    """The lines waiting on `fd`, and True once the other end has closed it. Never blocks.
+class LineReader:
+    """The messages that arrive on a pipe, read without ever blocking.
 
-    Each line is written whole (it is far shorter than PIPE_BUF), so none arrives in parts.
+    A line that has arrived only in part waits for the rest. Lines that are no message
+    are dropped; the first one is logged.
     """
-    data = b""
-    closed = False
-    while not closed and select.select([fd], [], [], 0)[0]:
-        more = os.read(fd, 4096)
-        closed = not more
-        data += more
-    return data.split(b"\n")[:-1], closed
+
+    def __init__(self, fd: int):
+        self.fd = fd
+        self._partial = b""
+        self._complained = False
+
+    def read(self) -> tuple[list[tuple[str, object]], bool]:
+        """The messages waiting (see parse_line), and True once the other end has closed the pipe."""
+        data = b""
+        closed = False
+        while not closed and select.select([self.fd], [], [], 0)[0]:
+            more = os.read(self.fd, 4096)
+            closed = not more
+            data += more
+        *lines, self._partial = (self._partial + data).split(b"\n")
+        messages = []
+        for line in lines:
+            message = parse_line(line)
+            if message is not None:
+                messages.append(message)
+            elif not self._complained:
+                self._complained = True
+                log.warning("Menu bar pipe: ignoring the line %r (further bad lines are not logged)", line[:80])
+        return messages, closed
 
 
-def read_node_state(fd: int) -> tuple[bool | None, int | None]:
-    """The latest mute and volume waiting on `fd`, each None when there is no news. Never blocks."""
-    lines, _closed = read_lines(fd)
-    mutes = [line == b"muted" for line in lines if line in (b"muted", b"speaking")]
-    return (mutes[-1] if mutes else None), latest_volume(lines)
+def read_node_state(reader: LineReader) -> tuple[dict, list[dict]]:
+    """What the node has written: the latest of each state (NODE_STATE names, only those with
+    news) and every banner to show, in order. Never blocks."""
+    messages, _closed = reader.read()
+    state = {name: value for name, value in messages if name in NODE_STATE}
+    return state, [value for name, value in messages if name == "notif"]
 
 
 def node_gone(node_pid: int, parented: bool) -> bool:
@@ -184,14 +312,17 @@ def node_gone(node_pid: int, parented: bool) -> bool:
 class SpeechMenu:
     """The menu's state and actions, without AppKit.
 
-    `send` delivers a signal to the node, `send_volume` a volume in percent.
+    `send` delivers a signal to the node, `write` a line (see parse_line).
     """
 
-    def __init__(self, send: Callable[[int], None], send_volume: Callable[[int], None]):
+    def __init__(self, send: Callable[[int], None], write: Callable[[bytes], None]):
         self.muted = False
         self.volume = FULL_VOLUME
+        self.show_notifications = True
+        self.unread = 0
+        self.recent: list[dict] = []
         self._send = send
-        self._send_volume = send_volume
+        self._write = write
 
     def toggle_mute(self) -> None:
         self.muted = not self.muted
@@ -202,20 +333,54 @@ class SpeechMenu:
         percent = min(FULL_VOLUME, max(0, round(value)))
         if percent != self.volume:
             self.volume = percent
-            self._send_volume(percent)
+            self._write(volume_line(percent))
 
-    def show(self, muted: bool | None = None, volume: int | None = None) -> None:
+    def toggle_notifications(self) -> None:
+        self.show_notifications = not self.show_notifications
+        self._write(show_notifications_line(self.show_notifications))
+
+    def open(self, index: int) -> None:
+        """A click on the notification listed at `index`."""
+        if 0 <= index < len(self.recent):
+            self._write(open_line(self.recent[index]["id"]))
+
+    def mark_all_read(self) -> None:
+        self._write(READ_ALL_LINE)
+
+    def show(
+        self,
+        muted: bool | None = None,
+        volume: int | None = None,
+        show_notifications: bool | None = None,
+        unread: int | None = None,
+        recent: list[dict] | None = None,
+    ) -> None:
         """Take what the node says (None: no news). Sends nothing back."""
         if muted is not None:
             self.muted = muted
         if volume is not None:
             self.volume = volume
+        if show_notifications is not None:
+            self.show_notifications = show_notifications
+        if unread is not None:
+            self.unread = unread
+        if recent is not None:
+            self.recent = recent[:RECENT_LIMIT]
 
     def stop(self) -> None:
         self._send(STOP_SIGNAL)
 
-    def icon(self) -> tuple[str, str]:
+    def icon(self) -> str:
         return MUTED if self.muted else SPEAKING
+
+    def badge(self) -> str:
+        """The text beside the icon: the unread count, nothing when all is read."""
+        if not self.unread:
+            return ""
+        return str(self.unread) if self.unread < 100 else "99+"
+
+    def titles(self) -> list[str]:
+        return [_clip(item["title"], MENU_TITLE_CHARS) for item in self.recent]
 
 
 def signal_sender(node_pid: int) -> Callable[[int], None]:
@@ -224,11 +389,23 @@ def signal_sender(node_pid: int) -> Callable[[int], None]:
 
     return send
 
-def volume_sender(fd: int) -> Callable[[int], None]:
-    def send(percent: int) -> None:
-        os.write(fd, volume_line(percent))
+def line_sender(fd: int) -> Callable[[bytes], None]:
+    def send(line: bytes) -> None:
+        os.write(fd, line)
 
     return send
+
+
+def post_banner(center, notification_class, title: str, body: str) -> None:
+    """Show a desktop notification through `center` (an NSUserNotificationCenter, with its
+    NSUserNotification class), or through osascript when there is none (see the module docstring)."""
+    if center is None:
+        subprocess.Popen([*OSASCRIPT_BANNER, title, body], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        return
+    banner = notification_class.alloc().init()
+    banner.setTitle_(title)
+    banner.setInformativeText_(body)
+    center.deliverNotification_(banner)
 
 
 def hex_image(muted: bool):
@@ -280,6 +457,8 @@ def run(node_pid: int) -> None:
         NSControlStateValueOff,
         NSControlStateValueOn,
         NSFont,
+        NSImageLeft,
+        NSImageOnly,
         NSMenu,
         NSMenuItem,
         NSSlider,
@@ -288,28 +467,57 @@ def run(node_pid: int) -> None:
         NSVariableStatusItemLength,
         NSView,
     )
-    from Foundation import NSMakeRect, NSObject, NSTimer
+    from Foundation import (
+        NSMakeRect,
+        NSObject,
+        NSRunLoop,
+        NSRunLoopCommonModes,
+        NSTimer,
+        NSUserNotification,
+        NSUserNotificationCenter,
+    )
 
     parented = os.getppid() == node_pid
-    menu = SpeechMenu(signal_sender(node_pid), volume_sender(sys.stdout.fileno()))
+    menu = SpeechMenu(signal_sender(node_pid), line_sender(sys.stdout.fileno()))
 
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)  # no Dock icon
 
     item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
-    mute_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Mute speech", "mute:", "")
-    stop_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Stop speaking", "stopSpeaking:", "")
+
+    def menu_item(title: str, action: str | None = None):
+        """A menu entry; without an action AppKit greys it out."""
+        return NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
+
+    mute_item = menu_item("Mute speech", "mute:")
+    stop_item = menu_item("Stop speaking", "stopSpeaking:")
+    show_item = menu_item("Show notifications", "showNotifications:")
+    unread_items = [menu_item("", "openNotification:") for _ in range(RECENT_LIMIT)]
+    for index, entry in enumerate(unread_items):
+        entry.setTag_(index)
+    none_item = menu_item("No unread notifications")
+    read_all_item = menu_item("Mark all read", "markAllRead:")
 
     icons = {state: hex_image(state == MUTED) for state in (SPEAKING, MUTED)}
 
     def refresh() -> None:
         label = "Sovereign speech muted" if menu.muted else "Sovereign speech on"
+        badge = menu.badge()
         button = item.button()
         button.setImage_(icons[menu.icon()])
-        button.setTitle_("")
-        button.setToolTip_(label)
+        button.setTitle_(badge)
+        button.setImagePosition_(NSImageLeft if badge else NSImageOnly)
+        button.setToolTip_(f"{label}, {menu.unread} unread" if badge else label)
         mute_item.setState_(NSControlStateValueOn if menu.muted else NSControlStateValueOff)
         slider.setIntValue_(menu.volume)
+        show_item.setState_(NSControlStateValueOn if menu.show_notifications else NSControlStateValueOff)
+        titles = menu.titles()
+        for index, entry in enumerate(unread_items):
+            entry.setHidden_(index >= len(titles))
+            if index < len(titles):
+                entry.setTitle_(titles[index])
+        none_item.setHidden_(menu.unread > 0)
+        read_all_item.setHidden_(menu.unread == 0)
 
     def quit_if_node_gone() -> None:
         if node_gone(node_pid, parented):
@@ -317,19 +525,23 @@ def run(node_pid: int) -> None:
             NSApp().terminate_(None)
 
     # The node's pipe (start_helper). Started by hand in a terminal, there is none.
-    state_fd = None if sys.stdin is None or sys.stdin.isatty() else sys.stdin.fileno()
+    from_node = None if sys.stdin is None or sys.stdin.isatty() else LineReader(sys.stdin.fileno())
+    # None for a Python that is no app bundle (post_banner then uses osascript).
+    center = NSUserNotificationCenter.defaultUserNotificationCenter()
 
     def tick() -> None:
         quit_if_node_gone()
-        if state_fd is None:
+        if from_node is None:
             return
         try:
-            muted, volume = read_node_state(state_fd)
-            if muted is not None or volume is not None:
-                menu.show(muted, volume)
+            state, banners = read_node_state(from_node)
+            if state:
+                menu.show(**state)
                 refresh()
+            for banner in banners:
+                post_banner(center, NSUserNotification, banner["title"], banner["body"])
         except Exception:
-            log.exception("Menu bar: reading the node's state failed")
+            log.exception("Menu bar: taking the node's lines failed")
 
     def act(what: str, action: Callable[[], None]) -> None:
         """Run a menu action. An exception must not reach AppKit."""
@@ -351,6 +563,15 @@ def run(node_pid: int) -> None:
         def volume_(self, sender):
             act("volume", lambda: menu.set_volume(sender.doubleValue()))
 
+        def showNotifications_(self, _sender):
+            act("show notifications", menu.toggle_notifications)
+
+        def openNotification_(self, sender):
+            act("open notification", lambda: menu.open(sender.tag()))
+
+        def markAllRead_(self, _sender):
+            act("mark all read", menu.mark_all_read)
+
     target = VoiceNodeMenuTarget.alloc().init()
     bar_menu = NSMenu.alloc().init()
     for entry in (mute_item, stop_item):
@@ -371,11 +592,22 @@ def run(node_pid: int) -> None:
     volume_item = NSMenuItem.alloc().init()
     volume_item.setView_(volume_view)
     bar_menu.addItem_(volume_item)
+    bar_menu.addItem_(NSMenuItem.separatorItem())
+    bar_menu.addItem_(menu_item("Notifications"))  # the section's heading
+    for entry in (*unread_items, none_item, read_all_item, show_item):
+        entry.setTarget_(target)
+        bar_menu.addItem_(entry)
     item.setMenu_(bar_menu)
     refresh()
-    log.info("Menu bar: Mute speech / Stop speaking / Volume (voice node %d)", node_pid)
+    log.info(
+        "Menu bar: speech controls and notifications (voice node %d); banners through %s",
+        node_pid,
+        "osascript" if center is None else "NSUserNotificationCenter",
+    )
 
-    NSTimer.scheduledTimerWithTimeInterval_repeats_block_(WATCH_INTERVAL_S, True, lambda _timer: tick())
+    timer = NSTimer.scheduledTimerWithTimeInterval_repeats_block_(WATCH_INTERVAL_S, True, lambda _timer: tick())
+    # Also while the menu is open: the node's writes must not pile up in the pipe and block it.
+    NSRunLoop.currentRunLoop().addTimer_forMode_(timer, NSRunLoopCommonModes)
     # The locals (status item, target, timer) stay alive while the loop runs, so the item stays shown.
     app.run()
 

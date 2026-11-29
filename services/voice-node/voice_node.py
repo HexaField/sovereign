@@ -4,7 +4,9 @@
 Runs on Raspberry Pi, macOS, or any Linux box with a microphone.
 Listens for the configured wake word, captures speech after detection,
 sends it to Sovereign for transcription, and plays back TTS responses
-from Sovereign via WebSocket.
+from Sovereign via WebSocket. It also follows Sovereign's notifications: on
+macOS the menu bar helper shows them as banners and lists the unread ones;
+elsewhere the node logs them.
 
 The wake phrase depends on which model the user trained. Each Sovereign
 instance trains its own wake word matching the assistant name.
@@ -12,6 +14,7 @@ instance trains its own wake word matching the assistant name.
 Architecture:
     Mic → OpenWakeWord (wake detect) → VAD capture → POST /api/voice/transcribe
     WS ← tts.play events (filtered by deviceId) → speaker playback
+    WS ← notification.new / notification.read → menu bar helper (banner, unread list)
 
 Usage:
     .venv/bin/python voice_node.py --server http://<sovereign-host>:5801
@@ -30,13 +33,15 @@ import threading
 import time
 import uuid
 import wave
+import webbrowser
 from pathlib import Path
 
 import aiohttp
 import numpy as np
 
 from audio_out import GaplessPlayer, PyAudioOutput, decode_wav
-from menu_bar import FULL_VOLUME
+from menu_bar import FULL_VOLUME, RECENT_LIMIT
+from notifications import Unread, fetch_unread, mark_read, parse_notification, thread_url
 from tts_queue import SpeechQueue
 
 logging.basicConfig(
@@ -53,6 +58,9 @@ FORMAT_WIDTH = 2  # 16-bit PCM
 
 # Push-to-talk sends long speech in segments of this length (keys still held).
 PTT_SEGMENT_S = 120.0
+
+# How long to wait before fetching the unread notifications again after a failure.
+UNREAD_RETRY_S = 30.0
 
 # Messages still worth sending after a reconnect: how clips ended. The rest belongs to the
 # dead connection (microphone audio), or would act late (a stop would skip a different
@@ -84,6 +92,8 @@ CUE_WAV = _cue_wav()
 DEVICE_ID_FILE = Path.home() / ".sovereign" / "data" / "voice" / "node-device-id"
 # Playback volume (0–100), set with the menu bar slider — persisted across restarts
 VOLUME_FILE = DEVICE_ID_FILE.with_name("node-volume")
+# "Show notifications" (on or off), the menu bar checkbox — persisted across restarts
+NOTIFICATIONS_FILE = DEVICE_ID_FILE.with_name("node-notifications")
 
 
 def get_or_create_device_id() -> str:
@@ -111,14 +121,32 @@ def load_volume(path: Path) -> int:
 
 
 def save_volume(path: Path, percent: int):
-    """Write the volume whole: a node killed mid-write keeps the old one."""
+    save_setting(path, str(percent))
+
+
+def load_show_notifications(path: Path) -> bool:
+    """The saved \"Show notifications\"; on when none is saved or the file says neither."""
+    try:
+        saved = path.read_text().strip()
+        if saved in ("on", "off"):
+            return saved == "on"
+        log.warning("Ignoring the saved notification setting %r: not on or off", saved[:20])
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        log.warning("Cannot read the saved notification setting: %s", e)
+    return True
+
+
+def save_setting(path: Path, value: str):
+    """Write a setting file whole: a node killed mid-write keeps the old one."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_name(path.name + ".tmp")
-        partial.write_text(f"{percent}\n")
+        partial.write_text(f"{value}\n")
         os.replace(partial, path)
     except OSError as e:
-        log.warning("Cannot save the volume: %s", e)
+        log.warning("Cannot save %s: %s", path.name, e)
 
 
 def find_wake_model(model_path: str | None) -> str:
@@ -244,6 +272,7 @@ class VoiceNode:
         device_name: str | None = None,
         menu_bar: bool = False,
         volume_file: Path | None = None,
+        notifications_file: Path | None = None,
     ):
         self.server_url = server_url.rstrip("/")
         self.device_id = device_id
@@ -271,6 +300,13 @@ class VoiceNode:
         # macOS: run the menu bar helper (menu_bar.py) as a child process while the node runs.
         self.menu_bar = menu_bar
         self._menu_bar_proc = None
+        self._menu_bar_reader = None
+        # The server's unread notifications, and whether this machine shows banners for new ones.
+        self._unread = Unread()
+        self.notifications_file = notifications_file
+        self.show_notifications = load_show_notifications(notifications_file) if notifications_file else True
+        # Tasks started by a menu click; asyncio keeps only weak references to them.
+        self._tasks: set[asyncio.Task] = set()
         # Speech holds while push-to-talk is down or another connection under this device
         # name captures speech (the server's voice-stream.capture), so it never plays into a mic.
         self._ptt_down = False
@@ -485,6 +521,9 @@ class VoiceNode:
         try:
             while self._running:
                 if recording:
+                    # The user is at this device: it becomes the device the server
+                    # speaks notifications on.
+                    self._ws_send(loop, {"type": "ws.active"})
                     gen = self._ws_gen
                     streaming = self._stream_alive(gen)
                     if streaming:
@@ -648,6 +687,8 @@ class VoiceNode:
     async def _send_audio(self, wav_data: bytes):
         """POST captured audio to Sovereign for transcription."""
         url = f"{self.server_url}/api/voice/transcribe"
+        # The user spoke here: this device becomes the one the server speaks notifications on.
+        self._outbox.put_nowait({"type": "ws.active"})
         log.info("Sending %.1f KB audio to %s", len(wav_data) / 1024, url)
 
         try:
@@ -678,7 +719,7 @@ class VoiceNode:
             log.error("Send failed: %s", e)
 
     async def _ws_listener(self):
-        """Maintain a WebSocket connection for TTS playback events."""
+        """Maintain a WebSocket connection for TTS playback and notification events."""
         import ssl
         import websockets
 
@@ -708,11 +749,14 @@ class VoiceNode:
                     log.info("WebSocket connected — announced as '%s', listening for TTS events", self.device_name)
                     # Push-to-talk streams on this channel; drop what a dead connection left.
                     await ws.send(json.dumps({"type": "subscribe", "channels": ["voice-stream"]}))
+                    await ws.send(json.dumps({"type": "subscribe", "channels": ["notifications"]}))
                     self._drop_stale_outbox()
                     self._can_stream = True
                     self._ws_gen += 1
                     self._ws_ready = True
                     sender = asyncio.create_task(self._send_outbox(ws))
+                    # The events carry only changes: fetch what is unread now.
+                    loader = asyncio.create_task(self._load_unread())
                     try:
                         async for raw in ws:
                             try:
@@ -724,11 +768,12 @@ class VoiceNode:
                     finally:
                         self._ws_ready = False
                         sender.cancel()
+                        loader.cancel()
                         # No capture news without the server: do not stay silent on a stale "on".
                         self._remote_capture = False
                         self._update_hold()
                         # A send that failed has left its message in _unsent; take its error here.
-                        await asyncio.gather(sender, return_exceptions=True)
+                        await asyncio.gather(sender, loader, return_exceptions=True)
 
             except asyncio.CancelledError:
                 raise
@@ -757,6 +802,11 @@ class VoiceNode:
         # Speech muted or unmuted on this device name elsewhere. Not sent back.
         elif msg_type == "voice.tts.mute":
             self.set_muted(bool(msg.get("muted")))
+        elif msg_type == "notification.new":
+            self._on_notification(msg)
+        elif msg_type == "notification.read":
+            if isinstance(msg.get("ids"), list) and self._unread.read(msg["ids"]):
+                self._show_unread()
         elif msg_type == "voice-stream.capture":
             self._remote_capture = bool(msg.get("active"))
             self._update_hold()
@@ -835,7 +885,7 @@ class VoiceNode:
         self.set_muted(muted)
 
     def _tell_menu_bar(self, line: bytes):
-        """Write a state line (menu_bar.state_line, volume_line) to the helper, if it runs."""
+        """Write lines (see menu_bar.parse_line) to the helper, if it runs."""
         proc = self._menu_bar_proc
         if proc is None or proc.stdin is None:
             return
@@ -845,19 +895,26 @@ class VoiceNode:
         except (OSError, ValueError) as e:
             log.warning("Menu bar helper did not take the node's state: %s", e)
 
-    def _read_menu_bar(self, fd: int):
-        """Take what the helper wrote: of the volumes that wait, the latest counts."""
-        import menu_bar
-
-        lines, closed = menu_bar.read_lines(fd)
+    def _read_menu_bar(self):
+        """Take what the helper wrote. Of the volumes that wait, the latest counts."""
+        messages, closed = self._menu_bar_reader.read()
         if closed:
-            asyncio.get_running_loop().remove_reader(fd)
-        volume = menu_bar.latest_volume(lines)
+            asyncio.get_running_loop().remove_reader(self._menu_bar_reader.fd)
+        volume = None
+        for name, value in messages:
+            if name == "volume":
+                volume = value
+            elif name == "show_notifications":
+                self.set_show_notifications(value)
+            elif name == "open":
+                self._start_task(self._open_notification(value))
+            elif name == "read_all":
+                self._start_task(self._mark_read(self._unread.ids()))
         if volume is not None:
             self.set_volume(volume)
 
     def _start_menu_bar(self):
-        """Start the helper, listen to it and show it the volume. Call on the asyncio loop."""
+        """Start the helper, listen to it and show it the saved settings. Call on the asyncio loop."""
         import menu_bar
 
         try:
@@ -866,9 +923,11 @@ class VoiceNode:
         except Exception as e:
             log.warning("Menu bar helper did not start: %s — running without the menu", e)
             return
-        fd = proc.stdout.fileno()
-        asyncio.get_running_loop().add_reader(fd, self._read_menu_bar, fd)
-        self._tell_menu_bar(menu_bar.volume_line(self.volume))
+        self._menu_bar_reader = menu_bar.LineReader(proc.stdout.fileno())
+        asyncio.get_running_loop().add_reader(self._menu_bar_reader.fd, self._read_menu_bar)
+        self._tell_menu_bar(
+            menu_bar.volume_line(self.volume) + menu_bar.show_notifications_line(self.show_notifications)
+        )
 
     def _stop_menu_bar(self):
         proc, self._menu_bar_proc = self._menu_bar_proc, None
@@ -879,6 +938,80 @@ class VoiceNode:
         asyncio.get_running_loop().remove_reader(proc.stdout.fileno())
         menu_bar.stop_helper(proc)
         log.info("Menu bar helper stopped")
+
+    def set_show_notifications(self, show: bool):
+        """Show banners for new notifications on this machine, or not, from now on and after a restart."""
+        if show == self.show_notifications:
+            return
+        self.show_notifications = show
+        log.info("Desktop notifications %s", "on" if show else "off")
+        if self.notifications_file:
+            save_setting(self.notifications_file, "on" if show else "off")
+
+    def _on_notification(self, msg: dict):
+        """A new notification: count it, list it, and show a banner unless those are off."""
+        import menu_bar
+
+        notification = parse_notification(msg)
+        if notification is None or notification["read"]:
+            return
+        log.info(
+            "Notification (%s): %s — %.200s",
+            msg.get("severity", "info"), notification["title"], notification["body"],
+        )
+        self._unread.add(notification)
+        self._show_unread()
+        if self.show_notifications:
+            self._tell_menu_bar(menu_bar.banner_line(notification["title"], notification["body"]))
+
+    def _show_unread(self):
+        """Give the menu the unread count and the latest titles."""
+        import menu_bar
+
+        self._tell_menu_bar(
+            menu_bar.unread_line(self._unread.count) + menu_bar.recent_line(self._unread.latest(RECENT_LIMIT))
+        )
+
+    async def _load_unread(self):
+        """Fetch the unread notifications, trying again until it works (cancelled with the connection)."""
+        while True:
+            self._unread.begin_load()
+            try:
+                self._unread.load(await fetch_unread(self.server_url))
+                break
+            except Exception as e:
+                log.warning("Cannot fetch notifications: %s — trying again in %.0fs", e, UNREAD_RETRY_S)
+                await asyncio.sleep(UNREAD_RETRY_S)
+        log.info("Unread notifications: %d", self._unread.count)
+        self._show_unread()
+
+    async def _open_notification(self, notification_id: str):
+        """A click in the menu: open the thread it came from in the browser, and mark it read."""
+        notification = self._unread.get(notification_id)
+        if notification is None:
+            return  # read elsewhere meanwhile
+        if notification["entityType"] == "thread" and notification["entityId"]:
+            url = thread_url(self.server_url, notification["entityId"])
+            if not await asyncio.to_thread(webbrowser.open, url):
+                log.warning("No browser opened %s", url)
+        await self._mark_read([notification_id])
+
+    async def _mark_read(self, ids: list[str]):
+        """Mark these read on the server. If it does not take them, they stay unread here."""
+        if not ids:
+            return
+        try:
+            await mark_read(self.server_url, ids)
+        except Exception as e:
+            log.warning("Cannot mark notifications read: %s", e)
+            return
+        if self._unread.read(ids):
+            self._show_unread()
+
+    def _start_task(self, coroutine):
+        task = asyncio.get_running_loop().create_task(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def _update_hold(self):
         """Hold speech while push-to-talk is down or the device captures elsewhere; else let it play."""
@@ -994,7 +1127,7 @@ def main():
     parser.add_argument(
         "--no-menu-bar",
         action="store_true",
-        help="macOS: show no menu bar item (Mute speech / Stop speaking / Volume)",
+        help="macOS: show no menu bar item (speech controls, notifications and their banners)",
     )
     args = parser.parse_args()
 
@@ -1026,6 +1159,7 @@ def main():
             hotkey=args.hotkey,
             device_name=args.device_name,
             volume_file=VOLUME_FILE,
+            notifications_file=NOTIFICATIONS_FILE,
         )
     else:
         model_path = find_wake_model(args.model)
@@ -1040,6 +1174,7 @@ def main():
             push_to_talk=False,
             device_name=args.device_name,
             volume_file=VOLUME_FILE,
+            notifications_file=NOTIFICATIONS_FILE,
         )
     import menu_bar
 

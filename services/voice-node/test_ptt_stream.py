@@ -70,7 +70,7 @@ def hold(reads: int, on_read=lambda n, node: None, node: VoiceNode | None = None
 class PushToTalkStreamTest(unittest.TestCase):
     def test_streams_the_hold_and_stops_on_release(self):
         types_, uploads = hold(4)
-        self.assertEqual(types_, ["voice-stream.start"] + ["voice-stream.chunk"] * 4 + ["voice-stream.stop"])
+        self.assertEqual(types_, ["ws.active", "voice-stream.start"] + ["voice-stream.chunk"] * 4 + ["voice-stream.stop"])
         self.assertEqual(uploads, [])
 
     def test_uploads_the_whole_hold_when_the_connection_drops_mid_hold(self):
@@ -79,7 +79,7 @@ class PushToTalkStreamTest(unittest.TestCase):
                 node._ws_ready = False
 
         types_, uploads = hold(5, drop)
-        self.assertEqual(types_, ["voice-stream.start"] + ["voice-stream.chunk"] * 2)
+        self.assertEqual(types_, ["ws.active", "voice-stream.start"] + ["voice-stream.chunk"] * 2)
         self.assertEqual(len(uploads), 1)
         self.assertEqual(len(uploads[0]), 5)
         self.assertEqual(len(uploads[0][0]), CHUNK_SAMPLES * 2)
@@ -99,7 +99,7 @@ class PushToTalkStreamTest(unittest.TestCase):
                 node._can_stream = False
 
         types_, uploads = hold(3, refuse)
-        self.assertEqual(types_, ["voice-stream.start"])
+        self.assertEqual(types_, ["ws.active", "voice-stream.start"])
         self.assertEqual(len(uploads[0]), 3)
 
     def test_speech_is_held_while_the_hotkey_is_down(self):
