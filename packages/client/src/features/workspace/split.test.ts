@@ -3,6 +3,7 @@ import {
   DESKTOP_SNAP,
   PHONE_SNAP,
   TOGGLE_LABEL,
+  edgeTabShows,
   fitChat,
   handleRoom,
   snapSplit,
@@ -109,15 +110,42 @@ describe('the toggle', () => {
 
 describe('handleRoom', () => {
   it('gives the handle its size while both panes show', () => {
-    expect(handleRoom('split', 4)).toBe(4)
-    expect(handleRoom('split', 36)).toBe(36)
+    expect(handleRoom('split', 'x', false, 4)).toBe(4)
+    expect(handleRoom('split', 'y', false, 36)).toBe(36)
   })
 
-  it('gives it none once either pane is snapped shut', () => {
-    expect(handleRoom('chat', 4)).toBe(0)
-    expect(handleRoom('ide', 4)).toBe(0)
-    expect(handleRoom('chat', 36)).toBe(0)
-    expect(handleRoom('ide', 36)).toBe(0)
+  it('gives it none once the workspace is snapped shut', () => {
+    expect(handleRoom('chat', 'x', false, 4)).toBe(0)
+    expect(handleRoom('chat', 'y', false, 36)).toBe(0)
+  })
+
+  it('keeps the phone bar while the chat is closed, and no desktop divider', () => {
+    expect(handleRoom('ide', 'y', false, 36)).toBe(36)
+    expect(handleRoom('ide', 'x', false, 4)).toBe(0)
+  })
+
+  it('gives the desktop divider its size while the chat is dragged open', () => {
+    expect(handleRoom('ide', 'x', true, 4)).toBe(4)
+    expect(handleRoom('ide', 'y', true, 36)).toBe(36)
+  })
+})
+
+describe('edgeTabShows', () => {
+  it('shows on the desktop while the chat rests closed', () => {
+    expect(edgeTabShows('ide', 'x', false)).toBe(true)
+  })
+
+  it('gives way to the divider during a drag', () => {
+    expect(edgeTabShows('ide', 'x', true)).toBe(false)
+  })
+
+  it('does not show while the chat is open, or covers the workspace', () => {
+    expect(edgeTabShows('split', 'x', false)).toBe(false)
+    expect(edgeTabShows('chat', 'x', false)).toBe(false)
+  })
+
+  it('does not show on a phone, which has its bar', () => {
+    expect(edgeTabShows('ide', 'y', false)).toBe(false)
   })
 })
 

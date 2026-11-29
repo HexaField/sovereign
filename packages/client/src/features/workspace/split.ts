@@ -4,6 +4,9 @@
 /** Which panes show. 'chat': the workspace is closed. 'split': both. 'ide': the chat is closed. */
 export type SplitState = 'chat' | 'split' | 'ide'
 
+/** 'x': the desktop, side by side. 'y': the phone, stacked. */
+export type SplitAxis = 'x' | 'y'
+
 export interface Split {
   state: SplitState
   /** The chat pane's size while both panes show; 0 in 'ide', the whole container in 'chat'. */
@@ -58,11 +61,18 @@ export const TOGGLE_LABEL: Record<SplitState, string> = {
 }
 
 /**
- * The room the handle between the panes takes, of its full size: none once a pane is snapped shut, where the
- * header button reopens the split. `rest` is the committed state, so a drag keeps its handle until release.
+ * The room the handle between the panes takes, of its full size. It has it while both panes show and while a
+ * drag is under way. `rest` is the committed state, so a drag keeps its handle until release. At rest a closed
+ * chat leaves the phone its bar at the bottom, to bring the chat back with; the desktop has its edge tab for
+ * that, which takes no room. A closed workspace leaves nothing: the header button reopens the split.
  */
-export function handleRoom(rest: SplitState, handlePx: number): number {
-  return rest === 'split' ? handlePx : 0
+export function handleRoom(rest: SplitState, axis: SplitAxis, dragging: boolean, handlePx: number): number {
+  return dragging || rest === 'split' || (rest === 'ide' && axis === 'y') ? handlePx : 0
+}
+
+/** The desktop's tab at the right edge, over the workspace: it shows while the chat rests closed. */
+export function edgeTabShows(rest: SplitState, axis: SplitAxis, dragging: boolean): boolean {
+  return rest === 'ide' && axis === 'x' && !dragging
 }
 
 /** The persisted state. Older builds stored two flags instead: chatExpanded and chatCollapsed. */

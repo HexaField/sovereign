@@ -1,9 +1,20 @@
-// The workspace/chat split of both layouts: two panes and the handle between them. The decisions (where a drag
-// rests, how a remembered size fits, what the buttons do) are in split.ts; this draws them.
+// The workspace/chat split of both layouts: two panes, the handle between them and the desktop's edge tab. The
+// decisions (where a drag rests, how a remembered size fits, what the buttons do) are in split.ts; this draws
+// them.
 
 import { batch, createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js'
 import type { Component } from 'solid-js'
-import { DESKTOP_SNAP, PHONE_SNAP, fitChat, handleRoom, snapSplit, type Split, type SplitState } from './split.js'
+import {
+  DESKTOP_SNAP,
+  PHONE_SNAP,
+  edgeTabShows,
+  fitChat,
+  handleRoom,
+  snapSplit,
+  type Split,
+  type SplitAxis,
+  type SplitState
+} from './split.js'
 import {
   splitState,
   setSplitState,
@@ -35,10 +46,15 @@ function createLingering(on: () => boolean, ms: number): () => boolean {
   return () => on() || lingering()
 }
 
-/** A phone handle button: it closes the workspace (up) or the chat (down). */
-const StepButton: Component<{ label: string; arrow: '▲' | '▼'; onClick: (e: MouseEvent) => void }> = (props) => (
+/** A phone handle button. `class` adds to its own. */
+const StepButton: Component<{
+  label: string
+  arrow: '▲' | '▼'
+  class?: string
+  onClick: (e: MouseEvent) => void
+}> = (props) => (
   <button
-    class="flex h-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 text-xs"
+    class={`flex h-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 text-xs ${props.class ?? ''}`}
     style={{ color: 'var(--c-text-muted)' }}
     onClick={(e) => props.onClick(e)}
   >
@@ -50,12 +66,11 @@ const StepButton: Component<{ label: string; arrow: '▲' | '▼'; onClick: (e: 
 )
 
 /** 'x': the workspace left of the chat. 'y': the workspace above the chat. The axis is fixed per instance. */
-export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat: Component }> = (props) => {
+export const ChatSplit: Component<{ axis: SplitAxis; workspace: Component; chat: Component }> = (props) => {
   const horizontal = props.axis === 'x'
   const bounds = horizontal ? DESKTOP_SNAP : PHONE_SNAP
   const handlePx = horizontal ? DIVIDER_PX : BAR_PX
   let container!: HTMLDivElement
-  let handle!: HTMLDivElement
 
   const [length, setLength] = createSignal(0)
   onMount(() => {
@@ -78,8 +93,8 @@ export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat:
   /** A drag between the snap zones: the panes track the pointer, with no transition. */
   const following = () => preview()?.state === 'split'
 
-  /** The handle's size along the split axis now. */
-  const handleSize = () => handleRoom(splitState(), handlePx)
+  /** The handle's size along the split axis now, without the phone's inset. */
+  const handleSize = () => handleRoom(splitState(), props.axis, preview() !== null, handlePx)
 
   const chatBasis = () => {
     if (state() === 'ide') return '0px'
@@ -117,8 +132,9 @@ export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat:
       if (!dragged) {
         if (Math.abs(along(e) - along(down)) < DRAG_SLOP_PX) return
         dragged = true
-        // The drag keeps its events over anything in the panes, an iframe included.
-        handle.setPointerCapture(e.pointerId)
+        // The drag keeps its events over anything in the panes, an iframe included. The container holds them,
+        // as the edge tab goes away during its own drag.
+        container.setPointerCapture(e.pointerId)
         document.body.style.userSelect = 'none'
         document.body.style.cursor = horizontal ? 'col-resize' : 'row-resize'
       }
@@ -147,7 +163,7 @@ export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat:
     }
   }
 
-  /** A click on a handle button. */
+  /** A click on a handle button or the edge tab. */
   const press = (next: SplitState, e: MouseEvent) => {
     // The click that ends a drag does nothing. A keyboard activation (detail 0) never ends one.
     if (e.detail > 0 && dragged) return
@@ -161,11 +177,17 @@ export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat:
     visibility: hidden ? ('hidden' as const) : ('visible' as const),
     transition: following() ? 'none' : `flex-basis ${SNAP_MS}ms ease, visibility 0s linear ${hidden ? SNAP_MS : 0}ms`
   })
-  /** The handle slides away with a closing pane. */
-  const handleStyle = () => ({
-    'flex-basis': `${handleSize()}px`,
-    ...paneStyle(handleSize() === 0)
-  })
+  /** The handle slides away with a closing pane. A phone bar at the bottom clears the home indicator. */
+  const handleStyle = () => {
+    const inset = !horizontal && state() === 'ide' ? 'env(safe-area-inset-bottom)' : '0px'
+    const pane = paneStyle(handleSize() === 0)
+    return {
+      ...pane,
+      'flex-basis': `calc(${handleSize()}px + ${inset})`,
+      'padding-bottom': inset,
+      transition: following() ? 'none' : `${pane.transition}, padding-bottom ${SNAP_MS}ms ease`
+    }
+  }
   /** A pane's content holds its split size while the pane slides, so it neither reflows nor loses its scroll. */
   const held = (px: number) => ({
     width: '100%',
@@ -176,19 +198,14 @@ export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat:
   return (
     <div
       ref={container}
-      class="flex h-full w-full overflow-hidden"
+      class="relative flex h-full w-full overflow-hidden"
       classList={{ 'flex-col': !horizontal }}
       data-testid="chat-split"
       data-split={state()}
     >
       <div
         class="relative min-h-0 min-w-0 overflow-hidden"
-        style={{
-          flex: '1 1 0',
-          ...paneStyle(state() === 'chat'),
-          // A phone workspace that reaches the bottom of the screen clears the home indicator.
-          'padding-bottom': !horizontal && splitState() === 'ide' ? 'env(safe-area-inset-bottom)' : '0px'
-        }}
+        style={{ flex: '1 1 0', ...paneStyle(state() === 'chat') }}
         data-testid="split-workspace"
       >
         <div style={held(room() - fitted())}>
@@ -202,8 +219,7 @@ export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat:
         when={horizontal}
         fallback={
           <div
-            ref={handle}
-            class="grid shrink-0 cursor-row-resize touch-none grid-cols-[1fr_auto_1fr] items-stretch overflow-hidden select-none"
+            class="relative grid shrink-0 cursor-row-resize touch-none grid-cols-[1fr_auto_1fr] items-stretch overflow-hidden select-none"
             style={{
               ...handleStyle(),
               // Edge lines as shadows: borders would keep the closed handle 2 px tall.
@@ -214,7 +230,9 @@ export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat:
             data-testid="split-handle"
           >
             <div class="justify-self-start">
-              <StepButton arrow="▲" label="Hide workspace" onClick={(e) => press('chat', e)} />
+              <Show when={splitState() !== 'ide'}>
+                <StepButton arrow="▲" label="Hide workspace" onClick={(e) => press('chat', e)} />
+              </Show>
             </div>
             <span
               class="h-1 w-10 self-center rounded-full"
@@ -222,13 +240,25 @@ export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat:
               aria-hidden="true"
             />
             <div class="justify-self-end">
-              <StepButton arrow="▼" label="Hide chat" onClick={(e) => press('ide', e)} />
+              <Show
+                when={splitState() !== 'ide'}
+                // Its hit area covers the whole bar, so a tap anywhere on a closed chat's bar opens it.
+                fallback={
+                  <StepButton
+                    arrow="▲"
+                    label="Show chat"
+                    class="after:absolute after:inset-0"
+                    onClick={(e) => press('split', e)}
+                  />
+                }
+              >
+                <StepButton arrow="▼" label="Hide chat" onClick={(e) => press('ide', e)} />
+              </Show>
             </div>
           </div>
         }
       >
         <div
-          ref={handle}
           class="relative shrink-0 cursor-col-resize touch-none select-none"
           classList={{
             'bg-[var(--c-accent)]': preview() !== null,
@@ -253,6 +283,19 @@ export const ChatSplit: Component<{ axis: 'x' | 'y'; workspace: Component; chat:
           <props.chat />
         </div>
       </div>
+
+      <Show when={edgeTabShows(splitState(), props.axis, preview() !== null)}>
+        <button
+          class="absolute top-1/2 right-0 z-10 flex h-12 w-4 -translate-y-1/2 cursor-pointer touch-none items-center justify-center rounded-l border border-r-0 border-[var(--c-border-strong)] bg-[var(--c-bg-raised)] p-0 text-[10px] text-[var(--c-text-muted)] select-none hover:text-[var(--c-text)]"
+          title="Show chat"
+          aria-label="Show chat"
+          onPointerDown={onPointerDown}
+          onClick={(e) => press('split', e)}
+          data-testid="split-tab"
+        >
+          <span aria-hidden="true">‹</span>
+        </button>
+      </Show>
     </div>
   )
 }
