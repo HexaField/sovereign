@@ -92,7 +92,7 @@ Shell edits (sed -i, heredoc rewrites, Python read-modify-write) fail silently a
 
 Each file holds the sections named here. Where a section spans several packages, it sits with the package that owns its entry point.
 
-- `packages/ad4m/AGENTS.md` — SDK API changes to know the mention waker, wake text config.
+- `packages/ad4m/AGENTS.md` — SDK API changes to know, the mention waker, wake text config.
 - `packages/agent-backend/AGENTS.md` — post-rebuild session conflicts, one session per thread, Claude Agent SDK and model catalog, subagents (`agents_spawn`), turns cut short, context management.
 - `packages/agent-backend/src/harness/AGENTS.md` — subagent harnesses (other coding-agent CLIs).
 - `packages/context-metrics/AGENTS.md` — context metrics.
