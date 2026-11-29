@@ -57,16 +57,12 @@ export const TOGGLE_LABEL: Record<SplitState, string> = {
   ide: 'Show chat'
 }
 
-export interface SplitStep {
-  state: SplitState
-  label: string
-}
-
-/** One step from `state` that gives more room to the chat or to the workspace; null at that end. */
-export function splitStep(state: SplitState, towards: 'chat' | 'ide'): SplitStep | null {
-  if (state === towards) return null
-  if (state === 'split') return { state: towards, label: towards === 'chat' ? 'Hide workspace' : 'Hide chat' }
-  return { state: 'split', label: towards === 'chat' ? 'Show chat' : 'Show workspace' }
+/**
+ * The room the handle between the panes takes, of its full size: none once a pane is snapped shut, where the
+ * header button reopens the split. `rest` is the committed state, so a drag keeps its handle until release.
+ */
+export function handleRoom(rest: SplitState, handlePx: number): number {
+  return rest === 'split' ? handlePx : 0
 }
 
 /** The persisted state. Older builds stored two flags instead: chatExpanded and chatCollapsed. */

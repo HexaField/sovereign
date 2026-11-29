@@ -4,9 +4,11 @@
 // Sovereign serves (run.sh --ui builds the image with the client) and takes
 // screenshots of each resting state: at 1440x900 by mouse, at 390x844 by touch.
 // It asserts what unit tests cannot see, as it needs a real layout: where each
-// drag rests and how big the panes are, the handle and header buttons, the
-// state after a reload, a narrower window, the keyboard shortcut, and the chat
-// input with the viewport cut short as an on-screen keyboard cuts it.
+// drag rests and how big the panes are, that a snapped pane leaves no handle,
+// the handle and header buttons, the slide, the state after a reload, a
+// narrower window, the keyboard shortcut, the chat input with the viewport cut
+// short as an on-screen keyboard cuts it, and the phone's bottom against an
+// emulated home-indicator inset.
 //
 //   ./wind-tunnel/run.sh --ui --ui-script split-shots
 //
@@ -139,7 +141,7 @@ const transition = (page: Page): Promise<string> =>
 /** The header's workspace toggle, by its label. */
 const headerButton = (page: Page, label: string): Locator => page.locator(`button[title="${label}"]`)
 
-/** The state, which panes show, and that the header button says what it will do. */
+/** The state, which panes and handle show, and that the header button says what it will do. */
 async function expectState(page: Page, state: 'chat' | 'split' | 'ide', when: string): Promise<void> {
   await settle(page)
   check((await splitState(page)) === state, `${when}: the split is "${state}"`)
@@ -149,8 +151,55 @@ async function expectState(page: Page, state: 'chat' | 'split' | 'ide', when: st
     workspace === (state !== 'chat') && chat === (state !== 'ide'),
     `${when}: workspace ${workspace ? 'shows' : 'hidden'}, chat ${chat ? 'shows' : 'hidden'}`
   )
+  const handle = await pane(page, 'handle').evaluate((el) => getComputedStyle(el).visibility)
+  check(handle === (state === 'split' ? 'visible' : 'hidden'), `${when}: the handle is ${handle}`)
+  if (state !== 'split') {
+    const all = await box(page.getByTestId('chat-split'))
+    const open = await box(pane(page, state === 'chat' ? 'chat' : 'workspace'))
+    check(
+      (['x', 'y', 'width', 'height'] as const).every((side) => Math.abs(open[side] - all[side]) < 0.5),
+      `${when}: the open pane fills the split (${Math.round(open.width)}x${Math.round(open.height)} of ${Math.round(all.width)}x${Math.round(all.height)})`
+    )
+  }
   const label = { split: 'Hide workspace', chat: 'Show workspace', ide: 'Show chat' }[state]
   check(await headerButton(page, label).isVisible(), `${when}: the header button says "${label}"`)
+}
+
+/**
+ * Presses a button that closes a pane and measures halfway through the slide: the transitions are held there,
+ * then let run. The pane and the handle are on their way, and the pane's content has not resized.
+ */
+async function slideShut(
+  button: Locator,
+  closing: 'workspace' | 'chat',
+  side: 'width' | 'height',
+  when: string
+): Promise<void> {
+  const pane = `[data-testid="split-${closing}"]`
+  const selectors = [pane, `${pane} > div`, '[data-testid="split-handle"]']
+  // No named function inside: tsx wraps those in a helper that the page does not have.
+  const [before, halfway] = await button.evaluate(
+    (el: HTMLElement, { selectors, side }) => {
+      const before = selectors.map((s) => document.querySelector(s)!.getBoundingClientRect()[side])
+      el.click()
+      const slides = document.getAnimations().filter((a) => a instanceof CSSTransition)
+      for (const slide of slides) {
+        slide.pause()
+        slide.currentTime = 100
+      }
+      const halfway = selectors.map((s) => document.querySelector(s)!.getBoundingClientRect()[side])
+      for (const slide of slides) slide.play()
+      return [before, halfway] as const
+    },
+    { selectors, side }
+  )
+  const [paneWas, contentWas, handleWas] = before as [number, number, number]
+  const [paneNow, contentNow, handleNow] = halfway as [number, number, number]
+  check(
+    paneNow > 0 && paneNow < paneWas && handleNow > 0 && handleNow < handleWas,
+    `${when}, mid-slide: the ${closing} (${Math.round(paneNow)} of ${Math.round(paneWas)}) and the handle (${handleNow.toFixed(1)} of ${handleWas}) are on their way`
+  )
+  checkNear(contentNow, contentWas, `${when}, mid-slide: the ${closing}'s content holds its size`)
 }
 
 // ── Desktop ─────────────────────────────────────────────────────────────
@@ -171,6 +220,9 @@ async function closeChat(page: Page): Promise<void> {
   await settle(page)
 }
 
+/** The height of an iPhone's home indicator area in portrait. */
+const HOME_INDICATOR_PX = 34
+
 async function desktop(page: Page): Promise<void> {
   await expectState(page, 'split', 'desktop, first visit')
   checkNear(await chatWidth(page), 360, 'desktop: the chat starts 360 px wide')
@@ -188,60 +240,55 @@ async function desktop(page: Page): Promise<void> {
   // Within the left zone (a fifth of the room, here 287 px) the workspace closes.
   await dragDivider(page, 200)
   await expectState(page, 'chat', 'desktop, dragged to x=200')
-  checkNear(await chatWidth(page), 1420, 'desktop, workspace closed: the chat takes all but the rail')
-  const showWorkspace = pane(page, 'handle').getByRole('button', { name: 'Show workspace' })
-  check((await box(showWorkspace)).x === 0, 'desktop, workspace closed: a "Show workspace" tab sits at the left edge')
   // The pointer off the panes, so the shot shows them at rest.
   await page.mouse.move(700, 700)
   await shoot(page, 'desktop-ide-closed')
 
   await openApp(page)
   await expectState(page, 'chat', 'desktop, after a reload')
+  // No divider is left at the edge to drag the workspace back with.
+  await mouseDrag(page, { x: 2, y: 450 }, 600)
+  await expectState(page, 'chat', 'desktop, workspace closed, a drag from the left edge')
   await headerButton(page, 'Show workspace').click()
   await expectState(page, 'split', 'desktop, header "Show workspace"')
   checkNear(await chatWidth(page), 838, 'desktop: it opens at the last split width')
   await headerButton(page, 'Hide workspace').click()
   await expectState(page, 'chat', 'desktop, header "Hide workspace"')
-  await showWorkspace.click()
-  await expectState(page, 'split', 'desktop, the left edge tab')
+  await headerButton(page, 'Show workspace').click()
+  await expectState(page, 'split', 'desktop, header "Show workspace" again')
 
   // The right edge: the chat closes, past the edge too.
   await chatInput(page).fill('A draft that stays')
   await dragDivider(page, 1439)
   await expectState(page, 'ide', 'desktop, dragged to the right edge')
-  checkNear((await box(pane(page, 'workspace'))).width, 1420, 'desktop, chat closed: the workspace takes the rest')
-  const showChat = pane(page, 'handle').getByRole('button', { name: 'Show chat' })
-  const tab = await box(showChat)
-  checkNear(tab.x + tab.width, 1440, 'desktop, chat closed: a "Show chat" tab sits at the right edge')
-  checkNear(tab.width, 20, 'desktop, chat closed: the tab fits its rail')
   await page.mouse.move(700, 700)
   await shoot(page, 'desktop-chat-closed')
 
   await openApp(page)
   await expectState(page, 'ide', 'desktop, chat closed, after a reload')
-  await showChat.click()
-  await expectState(page, 'split', 'desktop, the "Show chat" tab')
+  await mouseDrag(page, { x: 1437, y: 450 }, 1000)
+  await expectState(page, 'ide', 'desktop, chat closed, a drag from the right edge')
+  await headerButton(page, 'Show chat').click()
+  await expectState(page, 'split', 'desktop, header "Show chat"')
   checkNear(await chatWidth(page), 838, 'desktop: the chat returns at the last split width')
 
   await chatInput(page).fill('A draft that stays')
   await closeChat(page)
-  // The divider itself drags back out of the edge: from the rail above the tab, then from the tab.
-  const rail = await box(pane(page, 'handle'))
-  await mouseDrag(page, { x: rail.x + rail.width / 2, y: rail.y + 60 }, 1000)
-  await expectState(page, 'split', 'desktop, dragged out of the right edge')
-  checkNear(await chatWidth(page), 438, 'desktop: the chat takes the dragged width')
+  // The header button is a button: the keyboard reaches it.
+  await headerButton(page, 'Show chat').focus()
+  await page.keyboard.press('Enter')
+  await expectState(page, 'split', 'desktop, Enter on the header button')
   check((await chatInput(page).inputValue()) === 'A draft that stays', 'desktop: the draft survives closing the chat')
   await chatInput(page).fill('')
-  await closeChat(page)
-  await mouseDrag(page, await centre(showChat), 900)
-  await expectState(page, 'split', 'desktop, dragged out by the tab')
-  checkNear(await chatWidth(page), 538, 'desktop: dragging the tab resizes, it does not click')
 
-  // The tab is a button: the keyboard reaches it.
   await closeChat(page)
-  await showChat.focus()
-  await page.keyboard.press('Enter')
-  await expectState(page, 'split', 'desktop, Enter on the "Show chat" tab')
+  await page.keyboard.press('Control+Shift+E')
+  await expectState(page, 'split', 'desktop, Control+Shift+E with the chat closed')
+
+  await slideShut(headerButton(page, 'Hide workspace'), 'workspace', 'width', 'desktop, "Hide workspace"')
+  await expectState(page, 'chat', 'desktop, after that slide')
+  await headerButton(page, 'Show workspace').click()
+  await expectState(page, 'split', 'desktop, back from that slide')
 
   for (const key of ['Meta+Shift+E', 'Control+Shift+E']) {
     await page.keyboard.press(key)
@@ -321,8 +368,9 @@ async function phone(page: Page): Promise<void> {
   const step = (name: string) => handle.getByRole('button', { name })
 
   await expectState(page, 'split', 'phone, first visit')
+  const full = (await box(page.getByTestId('chat-split'))).height
   const top = (await box(page.getByTestId('chat-split'))).y
-  const room = (await box(page.getByTestId('chat-split'))).height - (await box(handle)).height
+  const room = full - (await box(handle)).height
   checkNear(await paneHeight(page, 'chat'), room / 2, 'phone: the two panes start equal')
   check((await box(pane(page, 'workspace'))).y < (await box(pane(page, 'chat'))).y, 'phone: workspace above chat')
   await inputOnScreen(page, 'phone, both')
@@ -330,25 +378,26 @@ async function phone(page: Page): Promise<void> {
 
   await drag(830)
   await expectState(page, 'ide', 'phone, handle dragged to the bottom')
-  checkNear(await paneHeight(page, 'workspace'), room, 'phone, chat closed: the workspace takes the screen')
-  const bottom = await box(handle)
-  checkNear(bottom.y + bottom.height, 844, 'phone, chat closed: the handle rests at the bottom')
   await shoot(page, 'mobile-ide-full')
-  await step('Show chat').tap()
-  await expectState(page, 'split', 'phone, "Show chat"')
+
+  await headerButton(page, 'Show chat').tap()
+  await expectState(page, 'split', 'phone, header "Show chat"')
   checkNear(await paneHeight(page, 'chat'), room / 2, 'phone: the chat returns at its last height')
 
   await drag(top + 20)
   await expectState(page, 'chat', 'phone, handle dragged to the top')
-  checkNear(await paneHeight(page, 'chat'), room, 'phone, workspace closed: the chat takes the screen')
-  checkNear((await box(handle)).y, top, 'phone, workspace closed: the handle rests at the top')
   await inputOnScreen(page, 'phone, chat full')
   await shoot(page, 'mobile-chat-full')
 
   await openApp(page)
   await expectState(page, 'chat', 'phone, after a reload')
+  // No handle is left at the top to drag the workspace back with.
+  await touchDrag(cdp, { x: 195, y: top + 10 }, 300)
+  await expectState(page, 'chat', 'phone, workspace closed, a drag from the top')
+  await headerButton(page, 'Show workspace').tap()
+  await expectState(page, 'split', 'phone, header "Show workspace"')
 
-  // Any height between the zones: grab the handle at the top and leave it a third of the way down.
+  // Any height between the zones.
   await drag(300, true)
   check((await transition(page)) === '0s', 'phone, mid-drag: no transition')
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
@@ -361,15 +410,15 @@ async function phone(page: Page): Promise<void> {
   await headerButton(page, 'Hide workspace').tap()
   await expectState(page, 'chat', 'phone, header "Hide workspace"')
   await headerButton(page, 'Show workspace').tap()
-  await expectState(page, 'split', 'phone, header "Show workspace"')
-  await step('Hide chat').tap()
+  await expectState(page, 'split', 'phone, header "Show workspace" again')
+  await slideShut(step('Hide chat'), 'chat', 'height', 'phone, "Hide chat"')
   await expectState(page, 'ide', 'phone, "Hide chat"')
   await headerButton(page, 'Show chat').tap()
-  await expectState(page, 'split', 'phone, header "Show chat"')
+  await expectState(page, 'split', 'phone, header "Show chat" again')
   await step('Hide workspace').tap()
   await expectState(page, 'chat', 'phone, handle "Hide workspace"')
-  await step('Show workspace').tap()
-  await expectState(page, 'split', 'phone, handle "Show workspace"')
+  await headerButton(page, 'Show workspace').tap()
+  await expectState(page, 'split', 'phone, after the handle buttons')
   checkNear(await paneHeight(page, 'chat'), chosen, 'phone: the buttons keep the chosen height')
 
   // A drag that starts on one of the handle's buttons is a drag, not a tap.
@@ -386,6 +435,27 @@ async function phone(page: Page): Promise<void> {
   await settle(page)
   await inputOnScreen(page, 'phone, chat full, keyboard open')
   await page.setViewportSize({ width: 390, height: 844 })
+
+  // A home indicator: with the chat full, then with the workspace full, nothing reaches into it.
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: HOME_INDICATOR_PX } })
+  const clear = 844 - HOME_INDICATOR_PX
+  const bottomOf = async (target: Locator) => {
+    const b = await box(target)
+    return b.y + b.height
+  }
+  await expectState(page, 'chat', 'phone with a home indicator')
+  const inputEnd = await bottomOf(chatInput(page))
+  check(inputEnd <= clear, `phone, chat full: the input clears the home indicator (${Math.round(inputEnd)} ≤ ${clear})`)
+  await headerButton(page, 'Show workspace').tap()
+  await settle(page)
+  await step('Hide chat').tap()
+  await expectState(page, 'ide', 'phone with a home indicator, chat closed')
+  checkNear(
+    await bottomOf(pane(page, 'workspace').locator('> div')),
+    clear,
+    'phone, chat closed: the workspace ends above the home indicator'
+  )
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: {} })
 }
 
 /** The old build: the workspace or the chat, switched by the header button. */

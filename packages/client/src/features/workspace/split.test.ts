@@ -4,9 +4,9 @@ import {
   PHONE_SNAP,
   TOGGLE_LABEL,
   fitChat,
+  handleRoom,
   snapSplit,
   snapZone,
-  splitStep,
   storedSplit,
   toggledSplit
 } from './split.js'
@@ -107,20 +107,17 @@ describe('the toggle', () => {
   })
 })
 
-describe('splitStep', () => {
-  it('offers both directions from the split', () => {
-    expect(splitStep('split', 'chat')).toEqual({ state: 'chat', label: 'Hide workspace' })
-    expect(splitStep('split', 'ide')).toEqual({ state: 'ide', label: 'Hide chat' })
+describe('handleRoom', () => {
+  it('gives the handle its size while both panes show', () => {
+    expect(handleRoom('split', 4)).toBe(4)
+    expect(handleRoom('split', 36)).toBe(36)
   })
 
-  it('goes back through the split from an end, never straight across', () => {
-    expect(splitStep('ide', 'chat')).toEqual({ state: 'split', label: 'Show chat' })
-    expect(splitStep('chat', 'ide')).toEqual({ state: 'split', label: 'Show workspace' })
-  })
-
-  it('offers nothing further at that end', () => {
-    expect(splitStep('chat', 'chat')).toBeNull()
-    expect(splitStep('ide', 'ide')).toBeNull()
+  it('gives it none once either pane is snapped shut', () => {
+    expect(handleRoom('chat', 4)).toBe(0)
+    expect(handleRoom('ide', 4)).toBe(0)
+    expect(handleRoom('chat', 36)).toBe(0)
+    expect(handleRoom('ide', 36)).toBe(0)
   })
 })
 
