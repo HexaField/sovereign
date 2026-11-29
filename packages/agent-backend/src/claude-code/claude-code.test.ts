@@ -1258,11 +1258,6 @@ describe('claude-code/system-config-with-overrides wiring', () => {
     expect(options.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS).toBe('1')
   })
 
-  it('blocks the built-in Agent tool in top-level sessions: delegation goes through agents_spawn', async () => {
-    const options = await captureOptions()
-    expect(options.disallowedTools).toEqual(['Agent', 'Task'])
-  })
-
   it('keeps the specific Sovereign overrides intact alongside system config', async () => {
     const options = await captureOptions()
     // The Sovereign-specific overrides documented in the design comment:

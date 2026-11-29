@@ -85,6 +85,14 @@ export interface SovereignConfig {
        * fully-qualified ids).
        */
       modelContextWindows: Record<string, number>
+      /** Tools a thread's session may not use: a tool name, or `mcp__<server>`
+       *  for all tools of one MCP server (subagents have their own fixed tool
+       *  list). Read when a session starts. */
+      threadDisallowedTools: string[]
+      /** A thread's session lists the skill folders of `<config dir>/skills`
+       *  plus these skill names. 'all' turns the filter off: it lists every
+       *  skill the CLI finds. Read when a session starts. */
+      threadExtraSkills: string[] | 'all'
       /** LiteLLM proxy routing claude-code sessions to non-Anthropic backends. */
       litellm?: {
         url: string
