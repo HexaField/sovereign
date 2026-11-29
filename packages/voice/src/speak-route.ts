@@ -14,7 +14,7 @@ import { SPEAK_FALLBACK_CHARS } from './voice-response.js'
 export interface SpeakRouteDeps {
   /** The speech queue (createVoiceResponse). */
   speech: {
-    speak(request: { deviceName: string; text: string; threadId?: string; preferred?: string }): string | undefined
+    speak(request: { deviceName: string; text: string; threadId?: string; origin?: string }): string | undefined
   }
   /** A live connection's announced device name. */
   getDeviceName(deviceId: string): string | undefined
@@ -52,7 +52,7 @@ export function createSpeakRoute(deps: SpeakRouteDeps): Router {
           deviceName,
           text,
           threadId: textOf(body.threadId),
-          preferred: deviceId
+          origin: deviceId
         })
         if (utterance) res.status(202).json({ utterance })
         else res.status(409).json({ error: 'Speech is muted on this device' })

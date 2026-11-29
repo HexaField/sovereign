@@ -12,6 +12,7 @@
 // Pure and dependency-injected: no I/O, and every timer goes through `clock`.
 
 import { randomUUID } from 'node:crypto'
+import type { SpeakerHints } from '@sovereign/primitives'
 
 export type SpeechKind = 'ack' | 'summary' | 'speak'
 
@@ -41,8 +42,8 @@ export interface SpeechJobRequest {
    *  reply (summary) or the text to read (speak). */
   sourceText: string
   deviceName: string
-  /** The connection that should speak, when one is known. */
-  preferred?: string
+  /** The connection the job was asked from, when known. */
+  origin?: string
   /** Spoken instead when the LLM yields nothing to say: SKIP, no text, or a
    *  failure before the first sentence. */
   fallbackText?: string
@@ -112,10 +113,10 @@ export interface SpeechSchedulerDeps {
   text(job: SpeechJob, signal: AbortSignal): AsyncIterable<string>
   /** Synthesise one sentence, handing over each chunk as it arrives. */
   synthesize(sentence: string, onChunk: (clip: SpeechClip) => void, signal: AbortSignal): Promise<void>
-  /** Send a clip to one connection under the device name: the first live one
-   *  in `speakers`, else one the transport elects. Returns the connection
-   *  that got it, or undefined when there is none. */
-  send(deviceName: string, msg: SpeechAudioMessage, speakers: string[]): string | undefined
+  /** Send a clip to one connection under the device name, which the transport
+   *  elects: `current` spoke the job's last clip, `origin` asked for the job.
+   *  Returns the connection that got it, or undefined when there is none. */
+  send(deviceName: string, msg: SpeechAudioMessage, hints: SpeakerHints): string | undefined
   isConnected(deviceName: string): boolean
   /** The LLM finished a reply that has something to say. */
   onTextReady(job: SpeechJob, text: string): void
@@ -543,8 +544,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
         chunk: { index, done },
         durationMs: clip.durationMs
       },
-      // The connection that spoke the last clip, backed up by the origin.
-      [...new Set([run.speaker, run.job.preferred].filter((id): id is string => !!id))]
+      { current: run.speaker, origin: run.job.origin }
     )
     if (!speaker) return finish(device, run, 'unreachable')
     run.speaker = speaker

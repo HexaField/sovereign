@@ -62,6 +62,8 @@ The mock also stands in for the voice models: the OpenAI endpoint (`/v1/chat/com
 
 **s50** (`s50-speech-queue.ts`) turns timing on and plays the speech queue as a device would: its fake player takes `durationMs` per clip, back to back, and answers `voice.tts.played`. It asserts chunk order and `done`, first audio within 2.5 s of the assistant turn, no clip arriving after the one before has ended, stop skipping to the next job, mute dropping everything with no backlog, a stale ack dropped, and a device that never reports not blocking the queue. Its summary line carries the measured numbers as JSON. A scenario that reads `voice.tts.audio` must send `voice.tts.played` for each clip, else the device's queue moves on only once the reply's length plus 5 s has passed (s22, s37, s39 report at once).
 
+**s51** (`s51-device-voice.ts`) joins one device name as a voice node and browser tabs (told apart by the upgrade's User-Agent and `client`) and checks who gets the audio and who hears each `voice.tts.mute`. A mute outlives a scenario (the server stores it), so a scenario that mutes uses its own device name or unmutes before it ends.
+
 ## Mock GitHub (`wind-tunnel/mock-github/`)
 
 Answers what the forge adapter (`packages/forges`) sends, from an in-memory model (`model.ts`) that scenarios seed and mutate. The runner resets it before every scenario, like the mock LLM.

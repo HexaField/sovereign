@@ -1198,13 +1198,13 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
         ),
       llm: voiceLlm,
       getRecentTurns,
-      sendToDeviceName: (deviceName: string, msg: Record<string, unknown>, speakers?: string[]) => {
+      sendToDeviceName: (deviceName, msg, hints) => {
         // Text reaches every connection under the name; audio plays on one.
         if (!msg.audio) {
           wsHandler.sendToDeviceName(deviceName, msg as any)
           return undefined
         }
-        return wsHandler.sendSpeechToDeviceName(deviceName, msg as any, speakers)
+        return wsHandler.sendSpeechToDeviceName(deviceName, msg as any, hints)
       },
       isDeviceConnected: (deviceName: string) => wsHandler.isDeviceNameConnected(deviceName),
       // Nothing under the device name is connected (phone backgrounded or

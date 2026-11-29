@@ -57,8 +57,8 @@ export function Header() {
     onCleanup(cleanup)
   })
 
-  // The TTS and summary toggles act on the open thread, which only the
-  // workspace shows.
+  // The Decisions button and the summary toggle act on the open thread, which
+  // only the workspace shows.
   const threadOpen = createMemo(() => activeView() === 'workspace' && !!threadKey())
 
   const statusStyle = createMemo(() => {
@@ -106,14 +106,16 @@ export function Header() {
           </Show>
         </div>
 
-        {/* TTS + simple-conversation toggles for the open thread. */}
+        {/* Decisions + simple conversation for the open thread. */}
         <Show when={threadOpen()}>
           <Suspense>
             <ThreadDecisions />
           </Suspense>
-          <TtsToggle />
           <SummaryBubble />
         </Show>
+
+        {/* This device's speech mute, in every view. */}
+        <TtsToggle />
 
         {/* Status dot */}
         <button

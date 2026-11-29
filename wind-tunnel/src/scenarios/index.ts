@@ -47,6 +47,7 @@ import { s47ForgeRethink } from './s47-forge-rethink.js'
 import { s48Graphcoder } from './s48-graphcoder.js'
 import { s49GraphcoderStructure } from './s49-graphcoder-structure.js'
 import { s50SpeechQueue } from './s50-speech-queue.js'
+import { s51DeviceVoice } from './s51-device-voice.js'
 
 export const ALL_SCENARIOS: Scenario[] = [
   s1ColdStart,
@@ -157,5 +158,7 @@ export const ALL_SCENARIOS: Scenario[] = [
   // Graphcoder P1: the structure of a change (symbols, module, reach, tests), then cached.
   s49GraphcoderStructure,
   // The server speech queue at measured voice speeds: latency, no gaps, stop, mute, silent device.
-  s50SpeechQueue
+  s50SpeechQueue,
+  // One device name, a voice node and tabs: who speaks, and the shared mute.
+  s51DeviceVoice
 ]

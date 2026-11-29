@@ -2,6 +2,7 @@
 // and hand-fed LLM and TTS streams.
 
 import { describe, expect, it } from 'vitest'
+import type { SpeakerHints } from '@sovereign/primitives'
 import {
   createSpeechScheduler,
   SPEECH_TIMING,
@@ -116,7 +117,7 @@ function harness() {
   const time = fakeClock()
   const feeds: TextFeed[] = []
   const tts: TtsCall[] = []
-  const sent: Array<SpeechAudioMessage & { device: string; speakers: string[] }> = []
+  const sent: Array<SpeechAudioMessage & { device: string; hints: SpeakerHints }> = []
   const ready: Array<{ job: SpeechJob; text: string }> = []
   const settled: Array<{ job: SpeechJob; outcome: SpeechOutcome }> = []
   const errors: Array<{ stage: string; message: string }> = []
@@ -146,9 +147,9 @@ function harness() {
         })
       })
     },
-    send(device, msg, speakers) {
+    send(device, msg, hints) {
       if (!connected.has(device)) return undefined
-      sent.push({ ...msg, device, speakers })
+      sent.push({ ...msg, device, hints })
       return `conn-${device}`
     },
     isConnected: (device) => connected.has(device),
@@ -210,9 +211,9 @@ describe('speech scheduler: one job at a time', () => {
     expect(h.feeds).toHaveLength(2)
   })
 
-  it('sends the contract message and pins later clips to the connection that spoke', async () => {
+  it('sends the contract message, then names the connection that spoke for the later clips', async () => {
     const h = harness()
-    const id = h.scheduler.enqueue(h.job({ preferred: 'conn-origin' }))
+    const id = h.scheduler.enqueue(h.job({ origin: 'conn-origin' }))
     await settle()
     h.feeds[0].push('One. Two.')
     h.feeds[0].end()
@@ -229,27 +230,32 @@ describe('speech scheduler: one job at a time', () => {
       chunk: { index: 0, done: false },
       durationMs: 1500,
       device: 'laptop',
-      speakers: ['conn-origin']
+      hints: { origin: 'conn-origin' }
     })
-    // The connection that spoke comes first, the origin backs it up.
     expect(h.sent[1]).toMatchObject({
       text: 'Two.',
       chunk: { index: 1, done: true },
       durationMs: 700,
-      speakers: ['conn-laptop', 'conn-origin']
+      hints: { current: 'conn-laptop', origin: 'conn-origin' }
     })
   })
 
-  it('names a speaker once when the originating connection is the one speaking', async () => {
+  it('starts each job without a current speaker', async () => {
     const h = harness()
-    h.scheduler.enqueue(h.job({ preferred: 'conn-laptop' }))
-    await settle()
-    h.feeds[0].push('One. Two.')
-    h.feeds[0].end()
-    await settle()
-    await h.speakCall(0)
-    await h.speakCall(1)
-    expect(h.sent.map((m) => m.speakers)).toEqual([['conn-laptop'], ['conn-laptop']])
+    h.scheduler.enqueue(h.job({ threadId: 't1' }))
+    h.scheduler.enqueue(h.job({ threadId: 't2', origin: 'conn-origin' }))
+    for (const index of [0, 1]) {
+      await settle()
+      h.feeds[index].push('One.')
+      h.feeds[index].end()
+      await settle()
+      await h.speakCall(index)
+      await h.played('laptop', `u${index + 1}`, 0)
+    }
+    expect(h.sent.map((m) => m.hints)).toStrictEqual([
+      { current: undefined, origin: undefined },
+      { current: undefined, origin: 'conn-origin' }
+    ])
   })
 })
 

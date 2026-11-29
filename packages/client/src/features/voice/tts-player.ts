@@ -11,8 +11,9 @@
 // 'ended' when the clip has played out, 'stopped' when a stop or a mute cut
 // or dropped it. The server paces synthesis and its queue by these reports.
 // `voice.tts.stop` (another tab or player skipped the reply) and
-// `voice.tts.mute` (another one muted) stop playback here; the server holds
-// the mute state and sends no audio while muted.
+// `voice.tts.mute { muted: true }` (the device was muted, from here or any
+// other connection under its name) stop playback here; the server holds the
+// mute state and sends no audio while muted.
 //
 // The server routes TTS by device NAME (a page refresh mints a fresh
 // deviceId), and sends the audio to ONE connection under that name: the
@@ -217,7 +218,7 @@ export function initTtsPlayer(ws: WsStore): () => void {
   })
   // Speech stopped on this device name (a button here, in another tab or on another player).
   const unsubStop = ws.on('voice.tts.stop', () => interruptTts())
-  // Another connection under this device name muted: drop what plays and waits here.
+  // The device was muted: drop what plays and waits here.
   const unsubMute = ws.on('voice.tts.mute', (msg: any) => {
     if (msg.muted) interruptTts()
   })

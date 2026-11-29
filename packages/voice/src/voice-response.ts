@@ -13,7 +13,7 @@
 
 import path from 'node:path'
 import type { EventBus } from '@sovereign/core'
-import { createWriteThroughFile, type WriteThroughFile } from '@sovereign/primitives'
+import { createWriteThroughFile, type SpeakerHints, type WriteThroughFile } from '@sovereign/primitives'
 import {
   createSpeechScheduler,
   skipsSpeech,
@@ -84,9 +84,9 @@ export interface VoiceResponseDeps {
   /** Push a JSON message to the connections announced under a device name.
    *  The name persists across reconnects, so it reaches the right tab after
    *  a page refresh mints a fresh deviceId. A message carrying `audio` plays
-   *  on ONE of those connections: the first live one in `speakers`, else one
-   *  the transport elects. Returns the deviceId that got the audio. */
-  sendToDeviceName: (deviceName: string, msg: Record<string, unknown>, speakers?: string[]) => string | void
+   *  on ONE of those connections, which the transport elects using `hints`.
+   *  Returns the deviceId that got the audio. */
+  sendToDeviceName: (deviceName: string, msg: Record<string, unknown>, hints?: SpeakerHints) => string | void
   /** Resolve a live connection's announced device name from its deviceId. */
   getDeviceName: (deviceId: string) => string | undefined
   /** The device name the user was last active on (the newest `ws.active`
@@ -158,7 +158,7 @@ export const SPEAK_FALLBACK_CHARS = 500
  *  — which mints a fresh deviceId — still finds the originating tab. */
 interface VoiceOrigin {
   deviceName: string
-  /** The connection the voice request came from, when known: it speaks the reply. */
+  /** The connection the voice request came from, when known: the reply's origin. */
   deviceId?: string
   threadId: string
   timestamp: number
@@ -209,6 +209,15 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
   }
 
   const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+  /** The muted device names: the server owns each device's mute. */
+  const mutesFile = createWriteThroughFile<string[]>({
+    filePath: path.join(dataDir, 'voice', 'device-mutes.json'),
+    version: 1,
+    defaultValue: [],
+    debounceMs: 0,
+    label: 'device-mutes'
+  })
 
   // ── LLM side of a job ─────────────────────────────────────────────
 
@@ -339,8 +348,8 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
   const scheduler = createSpeechScheduler({
     text: jobText,
     synthesize: synthesizeSentence,
-    send: (deviceName, msg, speakers) => {
-      const speaker = sendToDeviceName(deviceName, { ...msg }, speakers)
+    send: (deviceName, msg, hints) => {
+      const speaker = sendToDeviceName(deviceName, { ...msg }, hints)
       return typeof speaker === 'string' ? speaker : undefined
     },
     isConnected: isDeviceConnected,
@@ -359,17 +368,18 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     },
     clock: deps.clock
   })
+  for (const deviceName of mutesFile.read()) scheduler.mute(deviceName, true)
 
   function queueSummary(
     threadId: string,
     responseText: string,
     turnAt: string,
     deviceName: string,
-    preferred?: string
+    origin?: string
   ): void {
     // Skip very short responses
     if (!config().ttsUrl || responseText.trim().length < 5) return
-    const replyId = scheduler.enqueue({ kind: 'summary', threadId, sourceText: responseText, deviceName, preferred })
+    const replyId = scheduler.enqueue({ kind: 'summary', threadId, sourceText: responseText, deviceName, origin })
     if (!replyId) return
     // The job starts in a later microtask, so this precedes its reply.
     bus.emit({
@@ -445,7 +455,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
       [threadId]: { deviceName, ...(deviceId ? { deviceId } : {}), threadId, timestamp: Date.now() }
     }))
 
-    scheduler.enqueue({ kind: 'ack', threadId, sourceText: text, deviceName, preferred: deviceId })
+    scheduler.enqueue({ kind: 'ack', threadId, sourceText: text, deviceName, origin: deviceId })
   })
 
   // Listen for assistant turns completing
@@ -513,14 +523,14 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     },
     /** "Play aloud": queue a spoken version of `text` on a device. Returns the
      *  utterance id, or undefined while the device is muted. */
-    speak(request: { deviceName: string; text: string; threadId?: string; preferred?: string }): string | undefined {
-      const { deviceName, text, threadId = '', preferred } = request
+    speak(request: { deviceName: string; text: string; threadId?: string; origin?: string }): string | undefined {
+      const { deviceName, text, threadId = '', origin } = request
       return scheduler.enqueue({
         kind: 'speak',
         threadId,
         sourceText: text,
         deviceName,
-        preferred,
+        origin,
         fallbackText: text.slice(0, SPEAK_FALLBACK_CHARS)
       })
     },
@@ -528,8 +538,15 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     played: scheduler.played,
     /** `voice.tts.stop`: skip the device's active job. */
     stop: scheduler.stop,
-    /** `voice.tts.mute`: a muted device holds no job and accepts none. */
-    mute: scheduler.mute,
+    /** `voice.tts.mute`: a muted device holds no job and accepts none. Kept
+     *  across restarts. */
+    mute(deviceName: string, muted: boolean): void {
+      mutesFile.updateSync((prev) => {
+        const others = prev.filter((name) => name !== deviceName)
+        return muted ? [...others, deviceName] : others
+      })
+      scheduler.mute(deviceName, muted)
+    },
     isMuted: scheduler.isMuted,
     /** The device started or ended capturing speech. */
     capture: scheduler.capture,

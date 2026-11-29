@@ -48,7 +48,7 @@ describe('POST /api/voice/speak', () => {
       deviceName: 'laptop',
       text: 'A reply.',
       threadId: 't1',
-      preferred: 'tab-1'
+      origin: 'tab-1'
     })
     expect(deps.synthesize).not.toHaveBeenCalled()
   })
@@ -63,7 +63,7 @@ describe('POST /api/voice/speak', () => {
       deviceName: 'laptop',
       text: 'A reply.',
       threadId: undefined,
-      preferred: 'gone'
+      origin: 'gone'
     })
   })
 

@@ -27,6 +27,7 @@ import {
 import { wsStore } from './ws/index.js'
 import { pageTitle } from './lib/page-title.js'
 import { initTtsPlayer } from './features/voice/tts-player.js'
+import { initDeviceMuteStore } from './features/voice/device-mute-store.js'
 import { initRemoteDictation } from './features/voice/remote-dictation.js'
 import { initConnectionStore, setConnectionStatus } from './features/connection/store.js'
 import { initThreadStore, threadKey, threads, threadPrimaryWorkspace } from './features/threads/store.js'
@@ -90,6 +91,8 @@ export default function App() {
     // Voice TTS playback — listens for voice.tts.audio JSON messages
     const cleanupTts = initTtsPlayer(wsStore)
     cleanups.push(cleanupTts)
+    // This device's speech mute, as the server holds it
+    cleanups.push(initDeviceMuteStore(wsStore))
     // Live text from a voice node's push-to-talk, as a draft in the presence thread
     cleanups.push(initRemoteDictation(wsStore))
 
@@ -142,8 +145,8 @@ export default function App() {
     const cleanupSimpleConversation = initSimpleConversationStore(wsStore, threadKey)
     cleanups.push(cleanupSimpleConversation)
 
-    // TTS override — tracks the speaker toggle state per thread
-    const cleanupTtsOverride = initTtsOverrideStore(wsStore, threadKey)
+    // TTS override — "Speak every reply" in the thread actions menu
+    const cleanupTtsOverride = initTtsOverrideStore(wsStore)
     cleanups.push(cleanupTtsOverride)
 
     void loadMutes()

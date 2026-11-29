@@ -17,18 +17,20 @@ export interface WsHandler {
    *  one physical device share a name but hold distinct connections. Use
    *  this for TTS audio: the name persists across a page refresh even
    *  though the refresh mints a fresh deviceId, so audio finds the right
-   *  tab where a plain sendTo would miss it. `except` names one connection
-   *  to leave out. */
-  sendToDeviceName(name: string, msg: WsMessage, except?: string): void
+   *  tab where a plain sendTo would miss it. */
+  sendToDeviceName(name: string, msg: WsMessage): void
   /** Send speech audio to ONE connection under a device name, so several
    *  tabs (or a tab and a voice node) on one machine never all speak. The
-   *  speaker: the first of `prefer` that is live under that name, else a
-   *  dedicated voice client (voice node, Android app), else the browser tab
-   *  the user touched last (ws.active), else the newest connection. The
-   *  other connections under the name get the message without its `audio`,
+   *  speaker is the first of these that is live under the name:
+   *    1. `hints.current`, so a reply never moves mid-way;
+   *    2. a dedicated voice client (voice node, Android app);
+   *    3. `hints.origin`;
+   *    4. the browser tab the user touched last (ws.active);
+   *    5. the newest connection.
+   *  The other connections under the name get the message without its `audio`,
    *  so their UI still sees the reply. Returns the speaker's deviceId, or
    *  undefined when nothing under the name is connected. */
-  sendSpeechToDeviceName(name: string, msg: WsMessage, prefer?: string[]): string | undefined
+  sendSpeechToDeviceName(name: string, msg: WsMessage, hints?: SpeakerHints): string | undefined
   sendBinary(channel: string, data: Buffer, scope?: Record<string, string>): void
   /** Send a binary frame to a single device on a named channel. Returns true
    *  if the device had an active connection, false otherwise. */
@@ -49,6 +51,14 @@ export interface WsHandler {
    *  takes the offline path rather than a device the user left. Undefined
    *  until a named connection reports activity. */
   getLastActiveDeviceName(): string | undefined
+}
+
+/** What a speech sender knows about who should speak. */
+export interface SpeakerHints {
+  /** The connection that spoke the previous clip of the same reply. */
+  current?: string
+  /** The connection the reply was asked from. */
+  origin?: string
 }
 
 export interface ConnectionInfo {
@@ -73,9 +83,9 @@ export function createWsHandler(bus: EventBus): WsHandler {
   // The TTS pipeline calls it so audio keeps reaching the right tab across
   // a page refresh, which always mints a fresh deviceId.
   const deviceNames = new Map<string, string>()
-  // Speaker election state per connection: dedicated voice clients (voice
-  // node, Android app) beat browser tabs; among tabs, the last one the user
-  // touched (ws.active) wins.
+  // Speaker election state per connection (see sendSpeechToDeviceName): when
+  // it connected, whether it is a dedicated voice client (voice node, Android
+  // app) and when the user last touched it (ws.active).
   const speakers = new Map<string, { voiceClient: boolean; connectedAt: number; activeAt: number }>()
   // When each device name last saw user activity (ws.active), across all
   // its connections, kept after they close: the device the user is on.
@@ -114,25 +124,31 @@ export function createWsHandler(bus: EventBus): WsHandler {
 
   // Walk every announced name and forward to each match — covers multiple
   // tabs that share one physical device's name.
-  const sendToDeviceName = (name: string, msg: WsMessage, except?: string): void => {
+  const sendToDeviceName = (name: string, msg: WsMessage): void => {
     for (const [deviceId, storedName] of deviceNames) {
-      if (storedName === name && deviceId !== except) sendTo(deviceId, msg)
+      if (storedName === name) sendTo(deviceId, msg)
     }
   }
 
-  const sendSpeechToDeviceName = (name: string, msg: WsMessage, prefer: string[] = []): string | undefined => {
+  const sendSpeechToDeviceName = (name: string, msg: WsMessage, hints: SpeakerHints = {}): string | undefined => {
     const named = [...deviceNames].filter(([id, n]) => n === name && connections.has(id)).map(([id]) => id)
     if (named.length === 0) return undefined
-    const rank = (id: string): [number, number, number] => {
+    // Compared left to right: the first difference decides.
+    const rank = (id: string): number[] => {
       const s = speakers.get(id)
-      return [s?.voiceClient ? 1 : 0, s?.activeAt ?? 0, s?.connectedAt ?? 0]
+      return [
+        Number(id === hints.current),
+        Number(s?.voiceClient ?? false),
+        Number(id === hints.origin),
+        s?.activeAt ?? 0,
+        s?.connectedAt ?? 0
+      ]
     }
-    const speaker =
-      prefer.find((id) => named.includes(id)) ??
-      named.reduce((best, id) => {
-        const [a, b] = [rank(id), rank(best)]
-        return (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0 ? id : best
-      })
+    const speaker = named.reduce((best, id) => {
+      const [a, b] = [rank(id), rank(best)]
+      const at = a.findIndex((value, i) => value !== b[i])
+      return a[at] > b[at] ? id : best
+    })
     const { audio: _audio, ...silent } = msg as WsMessage & { audio?: unknown }
     for (const id of named) sendTo(id, id === speaker ? msg : (silent as WsMessage))
     return speaker
@@ -289,14 +305,15 @@ export function createWsHandler(bus: EventBus): WsHandler {
           deviceNames.set(deviceId, deviceName.trim())
           // A reconnecting tab may report activity before it names itself.
           if (s?.activeAt) markNameActive(deviceName.trim(), s.activeAt)
+          for (const options of channels.values()) options.onDeviceName?.(deviceId)
         }
         // A voice client may name itself; the User-Agent covers older ones.
         if (s && client === 'voice-node') s.voiceClient = true
         return
       }
 
-      // Built-in: ws.active — a browser tab gained focus or user input, so
-      // it becomes the preferred speaker for its device name.
+      // Built-in: ws.active — a browser tab gained focus or user input, which
+      // ranks it above the other tabs of its device name as speaker.
       if (type === 'ws.active') {
         const s = speakers.get(deviceId)
         if (s) s.activeAt = Date.now()

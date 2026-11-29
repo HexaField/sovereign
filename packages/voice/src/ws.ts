@@ -36,15 +36,18 @@
 //         message without it). index counts the utterance's clips from 0; done marks its last.
 //     voice.tts.stop   {}                  (to every connection under the device name,
 //                                          the sender too, ahead of the next job's audio)
-//     voice.tts.mute   { muted: boolean }  (to the other connections under the device name:
-//                                          an echo would undo the sender's quick second toggle)
+//     voice.tts.mute   { muted: boolean }  the device's mute state: to every connection under
+//                                          the name (the sender too) on each change, and to a
+//                                          connection each time it announces its device name
 //   Client → Server:
 //     voice.tts.played { utterance, index, outcome: 'ended' | 'stopped' }
 //         From the connection that played the clip: when its audio finished ('ended'), or
 //         when stop or mute cut or dropped it ('stopped'). Nothing while the player holds;
 //         a clip cut by a hold and replayed reports once, when it ends.
 //     voice.tts.stop   {}                  skip the device's active job
-//     voice.tts.mute   { muted: boolean }  while muted the device holds no job and gets none
+//     voice.tts.mute   { muted: boolean }  set the device's mute: while muted it holds no job
+//                                          and gets none. The server keeps it across restarts, so
+//                                          a client never resends it on reconnect
 
 import type { WsChannelOptions } from '@sovereign/core'
 import { createStreamingManager } from './streaming.js'
@@ -55,7 +58,7 @@ import type { SpeechReport } from './speech-scheduler.js'
 interface WsHandlerLike {
   registerChannel(name: string, options: WsChannelOptions): void
   sendTo(deviceId: string, msg: Record<string, unknown>): void
-  sendToDeviceName(name: string, msg: Record<string, unknown>, except?: string): void
+  sendToDeviceName(name: string, msg: Record<string, unknown>): void
   getDeviceName(deviceId: string): string | undefined
 }
 
@@ -64,6 +67,7 @@ export interface SpeechControl {
   played(deviceName: string, report: SpeechReport): void
   stop(deviceName: string): void
   mute(deviceName: string, muted: boolean): void
+  isMuted(deviceName: string): boolean
   capture(deviceName: string, active: boolean): void
 }
 
@@ -171,10 +175,9 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
         const { muted } = (payload ?? {}) as { muted?: unknown }
         if (typeof muted !== 'boolean') return
         const name = ws.getDeviceName(deviceId)
-        if (!name) return
-        // The sender has applied it already.
-        ws.sendToDeviceName(name, { type, muted }, deviceId)
-        speech?.mute(name, muted)
+        if (!name || !speech) return
+        speech.mute(name, muted)
+        ws.sendToDeviceName(name, { type, muted })
         return
       }
 
@@ -256,6 +259,11 @@ export function registerVoiceStreamChannel(deps: VoiceStreamChannelDeps): void {
         })
         return
       }
+    },
+
+    onDeviceName(deviceId) {
+      const name = ws.getDeviceName(deviceId)
+      if (name && speech) ws.sendTo(deviceId, { type: 'voice.tts.mute', muted: speech.isMuted(name) })
     },
 
     onDisconnect(deviceId) {

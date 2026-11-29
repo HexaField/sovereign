@@ -14,12 +14,18 @@ function setup(transcribeUrl = () => 'http://stt/transcribe') {
   const captures: string[] = []
   // What reached the device's players and its speech queue, in order.
   const speechLog: string[] = []
+  const muted = new Set<string>()
   const speech = {
     played: vi.fn((name: string, r: { utterance: string; index: number; outcome: string }) => {
       speechLog.push(`queue ${name} played ${r.utterance} ${r.index} ${r.outcome}`)
     }),
     stop: vi.fn((name: string) => void speechLog.push(`queue ${name} stop`)),
-    mute: vi.fn((name: string, muted: boolean) => void speechLog.push(`queue ${name} mute ${muted}`)),
+    mute: vi.fn((name: string, on: boolean) => {
+      if (on) muted.add(name)
+      else muted.delete(name)
+      speechLog.push(`queue ${name} mute ${on}`)
+    }),
+    isMuted: (name: string) => muted.has(name),
     capture: vi.fn((name: string, active: boolean) => void speechLog.push(`queue ${name} capture ${active}`))
   }
   const ws = {
@@ -27,10 +33,9 @@ function setup(transcribeUrl = () => 'http://stt/transcribe') {
       channel = options
     },
     sendTo: vi.fn(),
-    sendToDeviceName: vi.fn((name: string, msg: Record<string, unknown>, except?: string) => {
+    sendToDeviceName: vi.fn((name: string, msg: Record<string, unknown>) => {
       if (msg.type === 'voice-stream.capture') captures.push(`${name} ${msg.active ? 'on' : 'off'}`)
-      else if (String(msg.type).startsWith('voice.tts.'))
-        speechLog.push(`players ${name}${except ? ` but ${except}` : ''} ${JSON.stringify(msg)}`)
+      else if (String(msg.type).startsWith('voice.tts.')) speechLog.push(`players ${name} ${JSON.stringify(msg)}`)
       else log.push(`draft ${name} ${msg.threadId} "${msg.text}"${msg.done ? ' done' : ''}`)
     }),
     getDeviceName: (id: string) => (id === 'node' || id === 'mac-tab' ? 'Mac' : undefined)
@@ -248,16 +253,27 @@ describe('voice-stream channel — the speech queue', () => {
     expect(speechLog).toEqual(['players Mac {"type":"voice.tts.stop"}', 'queue Mac stop'])
   })
 
-  it('forwards a mute and an unmute to the other players, then to the queue', () => {
+  it('sets the queue’s mute, then tells every player under the name, the sender too', () => {
     const { send, speechLog } = setup()
     send('voice.tts.mute', { muted: true }, 'mac-tab')
     send('voice.tts.mute', { muted: false }, 'node')
-    // Not back to the sender: a late echo would undo a quick second toggle.
     expect(speechLog).toEqual([
-      'players Mac but mac-tab {"type":"voice.tts.mute","muted":true}',
       'queue Mac mute true',
-      'players Mac but node {"type":"voice.tts.mute","muted":false}',
-      'queue Mac mute false'
+      'players Mac {"type":"voice.tts.mute","muted":true}',
+      'queue Mac mute false',
+      'players Mac {"type":"voice.tts.mute","muted":false}'
+    ])
+  })
+
+  it('tells a connection its device’s mute state each time it names itself', () => {
+    const { send, ws, channel } = setup()
+    channel().onDeviceName!('node')
+    send('voice.tts.mute', { muted: true }, 'mac-tab')
+    channel().onDeviceName!('node')
+    channel().onDeviceName!('tab') // no name known: nothing to say
+    expect(ws.sendTo.mock.calls).toEqual([
+      ['node', { type: 'voice.tts.mute', muted: false }],
+      ['node', { type: 'voice.tts.mute', muted: true }]
     ])
   })
 
@@ -327,7 +343,7 @@ describe('speech protocol — through the real WS handler', () => {
   function connect() {
     const bus = { emit: () => {}, on: () => () => {}, once: () => () => {}, history: () => [] }
     const handler = createWsHandler(bus as never)
-    const speech = { played: vi.fn(), stop: vi.fn(), mute: vi.fn(), capture: vi.fn() }
+    const speech = { played: vi.fn(), stop: vi.fn(), mute: vi.fn(), isMuted: () => false, capture: vi.fn() }
     registerVoiceStreamChannel({ ws: handler, transcribeUrl: () => 'http://stt/transcribe', speech })
     const devices: Array<[string, string]> = [
       ['node', 'Mac'],
@@ -355,10 +371,10 @@ describe('speech protocol — through the real WS handler', () => {
     expect(speech.stop.mock.calls).toEqual([['Mac']])
   })
 
-  it('sends a mute to every other connection under the name', () => {
+  it('sends a mute to every connection under the name, the sender too', () => {
     const { from, received, speech } = connect()
     from(0, { type: 'voice.tts.mute', muted: true })
-    expect(received('voice.tts.mute')).toEqual([0, 1, 1, 0])
+    expect(received('voice.tts.mute')).toEqual([1, 1, 1, 0])
     expect(speech.mute.mock.calls).toEqual([['Mac', true]])
   })
 
@@ -382,7 +398,7 @@ describe('speech protocol — a stop and the next job', () => {
         yield 'A reply.'
       },
       synthesize: async (_sentence, onChunk) => onChunk({ audio: 'clip', durationMs: 60_000, done: true }),
-      send: (name, msg, speakers) => handler.sendSpeechToDeviceName(name, { ...msg }, speakers),
+      send: (name, msg, hints) => handler.sendSpeechToDeviceName(name, { ...msg }, hints),
       isConnected: (name) => handler.isDeviceNameConnected(name),
       onTextReady: () => {},
       onSettled: () => {},
@@ -404,9 +420,27 @@ describe('speech protocol — a stop and the next job', () => {
         .filter((m) => String(m.type).startsWith('voice.tts.'))
         .map((m) => (m.type === 'voice.tts.audio' ? `audio ${m.utterance}` : m.type))
     const speak = () => scheduler.enqueue({ kind: 'summary', threadId: 't1', sourceText: 'source', deviceName: 'Mac' })
-    return { scheduler, from, heard, speak }
+    /** A further connection under the name, and the mute states it has heard. */
+    const join = (id: string) => {
+      const sock = Object.assign(new EventEmitter(), { sent: [] as string[], close() {} })
+      const send = (data: string) => void sock.sent.push(data)
+      handler.handleConnection(Object.assign(sock, { send }) as never, id)
+      sock.emit('message', JSON.stringify({ type: 'ws.device-name', deviceName: 'Mac' }))
+      return sock.sent.map((s) => JSON.parse(s))
+    }
+    return { scheduler, from, heard, speak, join }
   }
   const spoken = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+  it('tells a connection that joins later the queue’s mute state', () => {
+    const { scheduler, from, join, speak } = queued()
+    from(1, { type: 'voice.tts.mute', muted: true })
+    expect(join('late')).toEqual([{ type: 'voice.tts.mute', muted: true }])
+    expect(speak()).toBeUndefined()
+    from(0, { type: 'voice.tts.mute', muted: false })
+    expect(join('later')).toEqual([{ type: 'voice.tts.mute', muted: false }])
+    scheduler.shutdown()
+  })
 
   it('reaches every player ahead of the next job’s audio', async () => {
     const { scheduler, from, heard, speak } = queued()

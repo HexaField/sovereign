@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createVoiceResponse, DEFAULT_SUMMARY_SYSTEM } from './voice-response.js'
 import type { VoiceResponseDeps, LlmCompleter, VoiceResponseConfig, TtsStreamChunk } from './voice-response.js'
 import type { EventBus, BusEvent } from '@sovereign/core'
+import type { SpeakerHints } from '@sovereign/primitives'
 
 // --- Helpers ---
 
@@ -79,7 +80,7 @@ function createDeps() {
   const bus = createMockBus()
   // Audio goes to one connection under the name, whose id comes back.
   const sendToDeviceName = vi.fn(
-    (_name: string, msg: Record<string, unknown>, _speakers?: string[]): string | undefined =>
+    (_name: string, msg: Record<string, unknown>, _hints?: SpeakerHints): string | undefined =>
       msg.audio ? 'conn-1' : undefined
   )
   const getDeviceName = vi.fn((_deviceId: string): string | undefined => undefined)
@@ -133,8 +134,8 @@ function silent(deps: VoiceResponseDeps) {
 function listen(deps: VoiceResponseDeps) {
   const vr: ReturnType<typeof createVoiceResponse> = silent({
     ...deps,
-    sendToDeviceName: (name, msg, speakers) => {
-      const speaker = deps.sendToDeviceName(name, msg, speakers)
+    sendToDeviceName: (name, msg, hints) => {
+      const speaker = deps.sendToDeviceName(name, msg, hints)
       if (msg.audio && speaker) {
         const { index } = msg.chunk as { index: number }
         queueMicrotask(() => vr.played(name, { utterance: msg.utterance as string, index, outcome: 'ended' }))
@@ -505,7 +506,7 @@ describe('voice response — streaming pipeline', () => {
     expect(llm.signals[0].aborted).toBe(true)
     expect(ttsSignals[0].aborted).toBe(true)
     expect(llm.stream).toHaveBeenCalledTimes(2)
-    expect(sendToDeviceName).not.toHaveBeenCalledWith('Alex Phone', expect.objectContaining({ threadId: 't1' }), [])
+    expect(audioOf(sendToDeviceName).filter(([, msg]) => msg.threadId === 't1')).toEqual([])
   })
 
   it('drops a muted device’s jobs, takes no new ones, and plays no backlog on unmute', async () => {
@@ -528,6 +529,27 @@ describe('voice response — streaming pipeline', () => {
     expect(complete).toHaveBeenCalledTimes(1)
     expect(audioOf(sendToDeviceName)).toHaveLength(1)
     expect(pushFallback).not.toHaveBeenCalled()
+  })
+
+  it('keeps each device’s mute across restarts', () => {
+    const { deps, dataDir } = createDeps()
+    const first = silent(deps)
+    first.mute('Alex Phone', true)
+    first.mute('Alex Phone', true)
+    first.mute('Mac', true)
+    first.mute('Mac', false)
+    first.shutdown()
+
+    const file = path.join(dataDir, 'voice', 'device-mutes.json')
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ version: 1, data: ['Alex Phone'] })
+    const second = silent(deps)
+    expect([second.isMuted('Alex Phone'), second.isMuted('Mac')]).toEqual([true, false])
+    expect(second.speak({ deviceName: 'Alex Phone', text: 'Anything.' })).toBeUndefined()
+    expect(second.speak({ deviceName: 'Mac', text: 'Anything.' })).toEqual(expect.any(String))
+
+    second.mute('Alex Phone', false)
+    second.shutdown()
+    expect(silent(deps).isMuted('Alex Phone')).toBe(false)
   })
 
   it('holds the report timeout while the device captures speech', async () => {
@@ -905,12 +927,16 @@ describe('voice response — speak (Play aloud)', () => {
     const { deps, bus, sendToDeviceName, complete, pushFallback } = createDeps()
     const vr = listen(deps)
 
-    const utterance = vr.speak({ deviceName: 'Mac', text: 'A long reply.', threadId: 't1', preferred: 'tab-2' })
+    const utterance = vr.speak({ deviceName: 'Mac', text: 'A long reply.', threadId: 't1', origin: 'tab-2' })
     await flush()
 
     expect(utterance).toEqual(expect.any(String))
     expect(audioOf(sendToDeviceName)).toEqual([
-      ['Mac', expect.objectContaining({ kind: 'speak', utterance, threadId: 't1', text: 'Spoken text.' }), ['tab-2']]
+      [
+        'Mac',
+        expect.objectContaining({ kind: 'speak', utterance, threadId: 't1', text: 'Spoken text.' }),
+        { origin: 'tab-2' }
+      ]
     ])
     expect(complete.mock.calls[0][0]).toEqual([
       { role: 'system', content: DEFAULT_SUMMARY_SYSTEM },
@@ -1093,9 +1119,9 @@ describe('voice response — speaker', () => {
     assistantTurn(bus, 't1', 'All builds pass.')
     await flush()
 
-    expect(audioOf(sendToDeviceName).map(([, msg, speakers]) => [msg.kind, speakers])).toEqual([
-      ['ack', ['tab-1']],
-      ['summary', ['tab-1']]
+    expect(audioOf(sendToDeviceName).map(([, msg, hints]) => [msg.kind, hints])).toEqual([
+      ['ack', { origin: 'tab-1' }],
+      ['summary', { origin: 'tab-1' }]
     ])
   })
 
@@ -1108,10 +1134,10 @@ describe('voice response — speaker', () => {
     assistantTurn(bus, 't2', 'A longer reply to read aloud.')
     await flush()
 
-    expect(audioOf(sendToDeviceName).map(([, msg, speakers]) => [(msg.chunk as any).index, speakers])).toEqual([
-      [0, []],
-      [1, ['node']],
-      [2, ['node']]
+    expect(audioOf(sendToDeviceName).map(([, msg, hints]) => [(msg.chunk as any).index, hints])).toEqual([
+      [0, {}],
+      [1, { current: 'node' }],
+      [2, { current: 'node' }]
     ])
     expect(new Set(messagesOf(sendToDeviceName).map((m) => m.utterance)).size).toBe(1)
   })

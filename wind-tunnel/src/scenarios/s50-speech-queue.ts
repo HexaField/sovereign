@@ -8,7 +8,7 @@
 //   2. Interrupt: a stop skips to the next reply, whose audio the forwarded
 //      stop does not cut; the acknowledgment that reply overtook is dropped.
 //   3. Mute: drops the playing and the waiting replies, holds no backlog, and
-//      reaches the device's other connections but not the sender.
+//      reaches every connection of the device, the sender too.
 //   4. A silent device (no reports) does not block the queue.
 
 import WebSocket from 'ws'
@@ -96,8 +96,8 @@ async function connect(baseUrl: string, userAgent: string, onMessage: (msg: any)
 function createPlayer() {
   const clips: Clip[] = []
   const turns: { threadId: string; content: string; at: number }[] = []
-  /** `voice.tts.stop` and `voice.tts.mute` as the server forwarded them here. */
-  const echoes: { type: string; at: number }[] = []
+  /** `voice.tts.stop` and `voice.tts.mute` as the server sent them here. */
+  const echoes: { type: string; muted?: boolean; at: number }[] = []
   const cut = new Set<string>()
   let ws: WebSocket
   let tail = 0
@@ -124,7 +124,7 @@ function createPlayer() {
     if (msg.type === 'chat.turn' && msg.turn?.role === 'assistant') {
       turns.push({ threadId: msg.threadId, content: String(msg.turn.content ?? ''), at })
     } else if (msg.type === 'voice.tts.stop' || msg.type === 'voice.tts.mute') {
-      echoes.push({ type: msg.type, at })
+      echoes.push({ type: msg.type, muted: msg.muted, at })
       if (msg.type === 'voice.tts.stop' || msg.muted) stopPlayback()
     } else if (msg.type === 'voice.tts.audio' && msg.audio) {
       // 24 kHz mono 16-bit WAV: 48 bytes of audio a millisecond.
@@ -343,13 +343,15 @@ export const s50SpeechQueue: Scenario = {
       const leaked = player.clips.filter((c) => c.arrivedAt > mutedAt + 250)
       metrics.clipsAfterMute = leaked.length
       check(leaked.length === 0, `mute: ${leaked.length} clips arrived after the mute or as backlog`)
+      // The other connection hears the state when it joins, then each change.
       check(
-        observed.map((m) => m.muted).join() === 'true,false',
+        observed.map((m) => m.muted).join() === 'false,true,false',
         `mute: the other connection got ${JSON.stringify(observed.map((m) => m.muted))}`
       )
+      const own = player.echoes.slice(echoesBefore).filter((e) => e.type === 'voice.tts.mute')
       check(
-        !player.echoes.slice(echoesBefore).some((e) => e.type === 'voice.tts.mute'),
-        'mute: the sender got its own mute back'
+        own.map((e) => e.muted).join() === 'true,false',
+        `mute: the sender got ${JSON.stringify(own.map((e) => e.muted))} back`
       )
       const afterUnmute = await say('s50 quick short')
       check(await summaryOf(afterUnmute), 'mute: nothing played after unmuting')

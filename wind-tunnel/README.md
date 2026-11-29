@@ -59,6 +59,7 @@ wind-tunnel/
 | s9 | Session Resume | Sessions rehydrate + resume after a restart |
 | s10 | AD4M Waker | A second agent's WE-shaped mentions wake presence once each; substrings, other DIDs and own writes never do; no re-delivery after a restart; reply lands (ad4m lane) |
 | s50 | Speech Queue | Voice replies at measured model and TTS speeds: first audio soon after the turn, no gaps, stop, mute, stale acks, a silent device |
+| s51 | Device Voice | A voice node and two tabs under one device name: the node speaks, else the tab that asked; one mute reaches every connection, new ones included |
 
 ## Mock LLM
 
@@ -198,6 +199,8 @@ It checks that the header badge (a compact count pill) reads 3, that the panel l
 `--ui-script <name>` runs another script from `src/ui/` (default `thread-decisions-shots`). `./wind-tunnel/run.sh --ui --ui-script theme-tabs-shots` opens two tabs in one browser context, picks a theme in tab A through the real picker, and checks that tab B takes it without a reload (the `storage` event) and that a second context (another device) does not. With `--baseline` it expects B to stay unchanged. Shots: `<prefix>-{tab-A,tab-B,other-device}.png`.
 
 `./wind-tunnel/run.sh --ui --ui-script thread-crons-shots` shoots the cron list in the thread settings dropdown, the add-cron form and a refused create. With `--baseline` (on a checkout from before the change) it shoots the old list and the Manage Crons modal.
+
+`./wind-tunnel/run.sh --ui --ui-script device-mute-shots` shoots the header speaker button (the device's mute) and the thread actions menu, and checks that every tab of a device follows a mute, a tab opened later shows it, and "Speak every reply" keeps its tick over a reload. With `--baseline` it only takes the two shots a build without the change also has. Shots: `<prefix>-{desktop,mobile}-{header-speaker,header-muted,thread-menu,thread-menu-speaking}.png`.
 
 ## Isolation (HARD RULE)
 
