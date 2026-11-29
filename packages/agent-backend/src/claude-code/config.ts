@@ -146,6 +146,9 @@ export function claudeCodeConfigFromStore(
   const modelContextWindows =
     configStore.get<Record<string, number>>('agentBackend.claudeCode.modelContextWindows') || undefined
 
+  const threadDisallowedTools = configStore.get<string[]>('agentBackend.claudeCode.threadDisallowedTools')
+  const threadExtraSkills = configStore.get<string[] | 'all'>('agentBackend.claudeCode.threadExtraSkills')
+
   const contextManagement = configStore.get<{ filter?: Record<string, unknown> }>('contextManagement') ?? undefined
 
   // LiteLLM proxy — env vars take precedence over config store so the overlay
@@ -167,6 +170,8 @@ export function claudeCodeConfigFromStore(
     agentDir,
     defaultModel,
     modelContextWindows,
+    threadDisallowedTools,
+    threadExtraSkills,
     mcpServers: Object.keys(mcpServers).length > 0 ? mcpServers : undefined,
     contextManagement,
     litellm: litellmUrl ? { url: litellmUrl, apiKey: litellmApiKey } : undefined

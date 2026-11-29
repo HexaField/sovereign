@@ -32,6 +32,12 @@ export interface ClaudeCodeConfig {
    * "X / 200k" usage bar. Unknown models fall back to 200_000.
    */
   modelContextWindows?: Record<string, number>
+  /** Tools a thread's session may not use (a tool name, or `mcp__<server>`).
+   *  Unset: the `@sovereign/config` default. Subagents have their own tool list. */
+  threadDisallowedTools?: string[]
+  /** Skills a thread's session lists besides `<configDir>/skills`; 'all' lists
+   *  every skill. Unset: the `@sovereign/config` default. */
+  threadExtraSkills?: string[] | 'all'
   /**
    * MCP servers to register with every session. Keys are server names. When
    * omitted, only the built-in `sovereign` server (registered by the adapter)

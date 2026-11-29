@@ -80,7 +80,6 @@ import {
   MAX_SUBAGENTS_PER_PARENT,
   subagentMcpServers,
   SUBAGENT_BUILTIN_TOOLS,
-  MAIN_DISALLOWED_TOOLS,
   SUBAGENT_AUTO_COMPACT_WINDOW,
   THREAD_AUTO_COMPACT_WINDOW,
   SUBAGENT_TIMEOUT_MS
@@ -89,6 +88,7 @@ import { formatSubagentResult, subagentEndedError } from '@sovereign/core'
 import { ensureAd4mSkill, findUnreachableAgentModels } from './personality.js'
 import type { ClaudeAdapterInternal, ClaudeCodeConfig, ClaudeSessionState, SubagentRun, ToolPolicy } from './types.js'
 import { createContextFilter } from './context-filter.js'
+import { createThreadSurface } from './thread-surface.js'
 import type { ContextFilter, ContextFilterConfig } from './context-filter.js'
 import type { DeviceInfo } from '@sovereign/core'
 import type { ActiveSessions } from '../active-sessions.js'
@@ -374,6 +374,7 @@ export function createClaudeCodeBackend(
     return family ? nativeContextWindow(bare) : DEFAULT_CONTEXT_WINDOW
   }
   const query = deps.sdkQuery ?? sdkQuery
+  const threadSurface = createThreadSurface()
 
   // Agent definitions that name a model a Claude session cannot reach fail
   // with HTTP 404 on every call — say so at startup. The check never throws.
@@ -1382,9 +1383,10 @@ export function createClaudeCodeBackend(
       // injects ALL built-in schemas regardless of allowedTools (Workflow,
       // Agent, WebFetch, Task*, Cron*, Monitor, … ~30k tokens). `tools`
       // restricts which schemas get injected; `allowedTools` which can run.
-      // No Agent in the list: subagents never spawn subagents. Top-level
-      // sessions lose the built-in Agent too: they delegate via agents_spawn.
-      ...(isSubagent ? { tools: SUBAGENT_BUILTIN_TOOLS } : { disallowedTools: MAIN_DISALLOWED_TOOLS }),
+      // No Agent in the list: subagents never spawn subagents. Threads lose
+      // the configured tools (Agent among them: they delegate via
+      // agents_spawn) and list only the configured skills.
+      ...(isSubagent ? { tools: SUBAGENT_BUILTIN_TOOLS } : threadSurface(cfgAtStart)),
       mcpServers: sessionMcpServers,
       hooks: buildHooks(),
       // Settings sources:

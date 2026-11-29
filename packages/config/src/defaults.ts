@@ -27,7 +27,27 @@ export const defaults: SovereignConfig = {
       defaultModel: 'claude-opus-5-5',
       // Empty: each model's native window applies (1M from Opus/Sonnet 4.6
       // on, 200K for Haiku and older models). Add entries only to override.
-      modelContextWindows: {}
+      modelContextWindows: {},
+      // Each blocked tool also drops out of the thread's prompt. Delegation
+      // goes through agents_spawn and schedules through Sovereign's crons.
+      // `mcp__<server>` blocks all tools of one MCP server.
+      threadDisallowedTools: [
+        'Agent',
+        'Task',
+        'CronCreate',
+        'CronDelete',
+        'CronList',
+        'PushNotification',
+        'RemoteTrigger',
+        'Workflow',
+        'EnterWorktree',
+        'ExitWorktree',
+        'NotebookEdit',
+        'DesignSync',
+        'mcp__claude_ai_Claude_Docs'
+      ],
+      // The full skill list is long and is sent again after each compaction.
+      threadExtraSkills: ['cozempic']
     },
     localLlm: {
       baseUrl: 'http://localhost:8080',

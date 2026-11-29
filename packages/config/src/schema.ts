@@ -60,6 +60,13 @@ export const schema = {
               type: 'object',
               additionalProperties: { type: 'number' }
             },
+            threadDisallowedTools: { type: 'array', items: { type: 'string' } },
+            threadExtraSkills: {
+              anyOf: [
+                { type: 'array', items: { type: 'string' } },
+                { type: 'string', enum: ['all'] }
+              ]
+            },
             litellm: {
               type: 'object',
               properties: {

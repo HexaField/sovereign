@@ -32,6 +32,33 @@ describe('Config Schema', () => {
       expect(validate({ server: { ...defaults.server, allowedOrigins: 'https://app.example.org' } }).valid).toBe(false)
     })
 
+    it('accepts the thread tool block list and extra skills, defaults included, and rejects junk', () => {
+      const cc = defaults.agentBackend.claudeCode
+      expect(cc.threadDisallowedTools).toEqual([
+        'Agent',
+        'Task',
+        'CronCreate',
+        'CronDelete',
+        'CronList',
+        'PushNotification',
+        'RemoteTrigger',
+        'Workflow',
+        'EnterWorktree',
+        'ExitWorktree',
+        'NotebookEdit',
+        'DesignSync',
+        'mcp__claude_ai_Claude_Docs'
+      ])
+      expect(cc.threadExtraSkills).toEqual(['cozempic'])
+      const bad = (claudeCode: Record<string, unknown>) =>
+        invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, claudeCode: { ...cc, ...claudeCode } } })
+      expect(bad({ threadDisallowedTools: [], threadExtraSkills: [] })).toEqual([])
+      expect(bad({ threadExtraSkills: 'all' })).toEqual([])
+      expect(bad({ threadDisallowedTools: 'Agent' })).toContain('/agentBackend/claudeCode/threadDisallowedTools')
+      expect(bad({ threadExtraSkills: 'none' })).toContain('/agentBackend/claudeCode/threadExtraSkills')
+      expect(bad({ threadExtraSkills: [1] })).not.toEqual([])
+    })
+
     // A key a release stops reading must stay valid in a config that sets it:
     // the build refuses to deploy a schema the live config fails.
     it('accepts the retired localLlm.toolCallFormat a config may still set', () => {

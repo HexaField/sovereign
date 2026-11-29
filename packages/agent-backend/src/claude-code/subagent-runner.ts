@@ -13,9 +13,6 @@ import { withEditRoot } from './config.js'
  *  WebFetch and WebSearch serve research children (deep-research researchers). */
 export const SUBAGENT_BUILTIN_TOOLS = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'WebFetch', 'WebSearch']
 
-/** Built-in tools top-level sessions may not call: delegation goes through `agents_spawn`. */
-export const MAIN_DISALLOWED_TOOLS = ['Agent', 'Task']
-
 /** Tokens at which a subagent's SDK compacts mid-turn. A subagent works in
  *  one long turn; without this it grows towards the model's 1M window and re-reads it on every call.
  *  It must stay well above the subagent's starting prompt, or the SDK
