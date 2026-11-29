@@ -14,9 +14,8 @@ export function VoiceDraftBubble(props: { draft: VoiceDraft }) {
     editor.style.height = `${editor.scrollHeight}px`
   }
 
-  // Focus the editor when edit mode opens, cursor at the end. Several chat
-  // views can be mounted at once (a hidden desktop panel behind the phone's
-  // full-screen chat): only the visible one takes focus.
+  // Focus the editor when edit mode opens, cursor at the end, only when the
+  // bubble is visible (a closed chat pane stays mounted).
   // Only when `editing` turns on: every keystroke republishes the draft (a new
   // object), so an effect reading `props.draft` directly re-ran on each one and
   // put the caret back at the end. The memo changes only when `editing` does.

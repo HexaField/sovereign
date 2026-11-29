@@ -4,7 +4,7 @@
 
 While speech-to-text streams, the transcript shows in the thread as an outlined user bubble with a recording dot (`chat/VoiceDraftBubble.tsx`), not in the input bar, so the chat area is room to read it. `InputArea` publishes the draft through `chat/voice-draft-store.ts`; `ChatView` renders it for its own thread and routes edits back. Tap the bubble to pause the mic and edit in place; blur resumes; Enter sends.
 
-- **Dictation state is module-level** in `InputArea.tsx` (`editingTranscript`, `voiceUsedForMessage`): a phone mounts two input areas and two chat views (a hidden desktop panel behind the full-screen chat). Per-instance state let the hidden one enter edit mode while the visible one, which owns the mic, overwrote the edit. Only the visible bubble's editor takes focus.
+- **Dictation state is module-level** in `InputArea.tsx` (`editingTranscript`, `voiceUsedForMessage`), shared by the input area and the draft bubble. A closed chat pane stays mounted, so only a visible bubble's editor takes focus.
 - **A resume starts a new segment after the current text** (`voice/streaming.ts`), so edits made while paused stay. A paused segment's final transcript that lands after the resume is dropped (`owedFinals`); one that lands while the user edits is ignored by `InputArea`.
 - **Server path:** wind-tunnel s38 drives `voice-stream.start/chunk/stop` against the mock `/transcribe` and checks the interim and final transcripts.
 
@@ -19,6 +19,23 @@ While speech-to-text streams, the transcript shows in the thread as an outlined 
 - **Speak every reply** (`chat/tts-override-store.ts`): the per-thread TTS override, a checkbox item in the thread actions menu (`threads/ThreadActions.tsx`). It speaks only replies to the user's own messages, so every send must carry a client origin (`clientOrigin` in `chat/store.ts`: this connection's `deviceId`, `text` or `voice`). The menu loads its thread's state when it opens; `voice.tts-override.state` keeps it current. Ticked means this device holds it; another device's name shows beside the unticked item. wind-tunnel `--ui --ui-script device-mute-shots` checks both controls in a browser.
 - **Play aloud** (`speak.ts`): `POST /api/voice/speak` with this tab's `deviceId` and device name. 202 `{ utterance }`: the audio arrives over the socket like any reply. 200: the server could not reach this device, so the response carries the audio. 409: muted.
 - Under vitest the queue runs against a fake player (`tts-queue.test.ts`); wind-tunnel s50 covers the server's half.
+
+## Layout: the workspace/chat split (`features/workspace/split.ts`, `ChatSplit.tsx`)
+
+One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop shows the workspace left of the chat, the phone shows it above the chat. Each width mounts one layout and one `ChatPane`.
+
+- **States** (`SplitState`): `chat` (workspace closed), `split`, `ide` (chat closed). `split.ts` holds every decision and is pure; `ChatSplit.tsx` draws it. Put new rules in `split.ts`: `createEffect` and `onMount` never run under vitest.
+- **Snap zones:** each end has a zone of `SNAP_FRACTION` (a fifth) of the room the panes share, held within `DESKTOP_SNAP` (240–320 px) or `PHONE_SNAP` (200–240 px). A drag follows the pointer between the zones, and a pane dragged smaller than its zone closes. There is no maximum chat size apart from that.
+- **The phone minimum holds the focused chat input** (about 180 px: its buttons stack). Lower it and the input leaves the screen when the on-screen keyboard shortens the viewport (`--app-height`).
+- **Remembered size:** the desktop stores the chat width in pixels, the phone the chat's share of the height, so the keyboard shrinks both panes. Only a rest in `split` stores it. `fitChat` fits it to the present room without overwriting it, so a wider window gets the old width back. State and sizes persist per thread (`split`, `chatPanelWidth`, `chatPanelRatio`); `storedSplit` reads the `chatExpanded`/`chatCollapsed` flags of older builds.
+- **Controls:** the header button and Cmd/Ctrl+Shift+E call `toggleSplit` (`split` to `chat`; either end back to `split`); labels come from `TOGGLE_LABEL`. In `split` the phone handle adds "Hide workspace" and "Hide chat" buttons; handle and buttons drag. `showWorkspace` (opening a file) opens the workspace only when the chat covers it.
+- **Workspace closed (`chat`):** no handle on either layout. The chat takes the whole container, and the header button (or the shortcut) is the way back. The handle slides away with the pane and is then hidden.
+- **Chat closed (`ide`)** keeps a way to pull the chat back, by click or tap (to `split`) or by drag (same snap zones; a release in the closing zone leaves it closed):
+  - Desktop: a "Show chat" tab (`edgeTabShows`) at the right edge, vertically centred. It lies over the workspace and takes no room. There is no divider at rest; during a drag the tab makes way for it.
+  - Phone: the handle stays at the bottom (`handleRoom`) with its grip and a "Show chat" button, whose hit area is the whole bar. It adds the bottom safe-area inset to its height; the chat input has its own (`safe-bottom`).
+- **A drag keeps its handle until release:** `handleRoom` and the bar's buttons go by the stored state. The drag's pointer capture is on the split container, as the tab leaves the page during its own drag.
+- **Panes:** the chat stays mounted while closed, so its draft and scroll survive. The workspace unmounts once its pane has slid shut (`createLingering`). A drag between the zones has no transition; a snap takes `SNAP_MS`.
+- Real layout is checked only in a browser: `./wind-tunnel/run.sh --ui --ui-script split-shots`.
 
 ## File quick-open (Cmd+P / Ctrl+P)
 

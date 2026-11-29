@@ -16,25 +16,15 @@ import { TabIcon, TabPanel } from './TabPanel.js'
 import {
   activeSidebarTab,
   setActiveSidebarTab,
-  chatExpanded,
-  toggleChatExpanded,
-  chatPanelWidth,
-  setChatPanelWidth,
   sidebarCollapsed,
   setSidebarCollapsed,
   sidebarWidth,
   setSidebarWidth,
-  chatCollapsed,
-  setChatCollapsed,
   SIDEBAR_TABS,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_SNAP_THRESHOLD,
-  CHAT_PANEL_DEFAULT_WIDTH,
-  CHAT_PANEL_MIN_WIDTH,
-  CHAT_PANEL_MAX_WIDTH,
-  CHAT_SNAP_THRESHOLD,
   activeMobileTab,
   setActiveMobileTab,
   swipeMobileTab,
@@ -43,6 +33,7 @@ import {
   issueDetailParams,
   activeWorkspace
 } from './store.js'
+import { ChatSplit } from './ChatSplit.js'
 
 // Chat imports — lazy-loaded for progressive rendering
 const ChatView = lazy(() => import('../chat/ChatView.js').then((m) => ({ default: m.ChatView })))
@@ -223,9 +214,8 @@ const MainContentArea: Component = () => {
   )
 }
 
-// Generic resize handle hook
+// The sidebar's resize handle. The workspace/chat divider is ChatSplit's.
 function createResizeHandle(opts: {
-  getWidth: () => number
   setWidth: (w: number) => void
   minWidth: number
   maxWidth: number
@@ -233,7 +223,6 @@ function createResizeHandle(opts: {
   snapThreshold: number
   collapsed: () => boolean
   setCollapsed: (v: boolean) => void
-  side: 'left' | 'right'
 }) {
   const [dragging, setDragging] = createSignal(false)
   const [hovered, setHovered] = createSignal(false)
@@ -245,7 +234,7 @@ function createResizeHandle(opts: {
     document.body.style.cursor = 'col-resize'
 
     const onMouseMove = (e: MouseEvent) => {
-      const rawWidth = opts.side === 'right' ? window.innerWidth - e.clientX : e.clientX
+      const rawWidth = e.clientX
 
       if (opts.collapsed()) {
         // Snap open if dragged past threshold
@@ -307,20 +296,20 @@ const ResizeDivider: Component<{
   )
 }
 
-// Small toggle button to reopen a collapsed panel
-const ReopenButton: Component<{ side: 'left' | 'right'; onClick: () => void }> = (props) => {
+// Small toggle button to reopen the collapsed sidebar
+const SidebarReopenButton: Component<{ onClick: () => void }> = (props) => {
   return (
     <button
       style={{
         position: 'absolute',
         top: '50%',
         transform: 'translateY(-50%)',
-        [props.side === 'left' ? 'left' : 'right']: '0',
+        left: '0',
         width: '16px',
         height: '48px',
         background: 'var(--c-bg-raised)',
         border: '1px solid var(--c-border)',
-        'border-radius': props.side === 'left' ? '0 4px 4px 0' : '4px 0 0 4px',
+        'border-radius': '0 4px 4px 0',
         cursor: 'pointer',
         display: 'flex',
         'align-items': 'center',
@@ -331,14 +320,15 @@ const ReopenButton: Component<{ side: 'left' | 'right'; onClick: () => void }> =
         padding: '0'
       }}
       onClick={props.onClick}
-      title={props.side === 'left' ? 'Show sidebar' : 'Show chat'}
+      title="Show sidebar"
     >
-      {props.side === 'left' ? '›' : '‹'}
+      ›
     </button>
   )
 }
 
-// §3.5 — Right Panel Chat (now functional)
+// §3.5 — The chat pane of the split
+
 /** Convert simple conversation entries to ChatMessage[] for the summary view.
  *  Shared across all chat rendering paths. */
 function summaryMessages(): ChatMessage[] {
@@ -354,23 +344,12 @@ function summaryMessages(): ChatMessage[] {
   }))
 }
 
-const ChatPanel: Component = () => {
+/** Mounted once per layout and kept while the pane is closed, so the draft and the scroll position stay. */
+const ChatPane: Component = () => {
   // Init chat store for the active thread
   onMount(() => {
     const cleanup = initChatStore(threadKey, wsStore)
     onCleanup(() => cleanup?.())
-  })
-
-  const resize = createResizeHandle({
-    getWidth: chatPanelWidth,
-    setWidth: setChatPanelWidth,
-    minWidth: CHAT_PANEL_MIN_WIDTH,
-    maxWidth: CHAT_PANEL_MAX_WIDTH,
-    defaultWidth: CHAT_PANEL_DEFAULT_WIDTH,
-    snapThreshold: CHAT_SNAP_THRESHOLD,
-    collapsed: chatCollapsed,
-    setCollapsed: setChatCollapsed,
-    side: 'right'
   })
 
   // Build messages from turns — switches to summary view when toggled
@@ -384,91 +363,7 @@ const ChatPanel: Component = () => {
   const simple = () => showSimpleView()
 
   return (
-    <>
-      {/* Resize divider */}
-      <ResizeDivider
-        dragging={resize.dragging()}
-        hovered={resize.hovered()}
-        onMouseDown={resize.onMouseDown}
-        onMouseEnter={() => resize.setHovered(true)}
-        onMouseLeave={() => resize.setHovered(false)}
-      />
-      <Show when={!chatCollapsed()}>
-        <div
-          class="flex h-full flex-col overflow-hidden"
-          style={{
-            width: `${chatPanelWidth()}px`,
-            'min-width': `${CHAT_PANEL_MIN_WIDTH}px`,
-            'max-width': `${CHAT_PANEL_MAX_WIDTH}px`,
-            transition: resize.dragging() ? 'none' : 'width 200ms ease'
-          }}
-        >
-          <Suspense fallback={<ChatSkeleton />}>
-            <Show
-              when={!isViewingSubagent()}
-              fallback={
-                <SubagentView
-                  navStack={subagentNavStack()}
-                  parentLabel={threadKey() || 'Main'}
-                  onBack={() => popSubagent()}
-                  onNavigateTo={navigateToDepth}
-                  onViewSubagent={pushSubagent}
-                />
-              }
-            >
-              <div
-                style={{
-                  position: 'relative',
-                  display: 'flex',
-                  'flex-direction': 'column',
-                  flex: '1',
-                  'min-height': '0'
-                }}
-              >
-                <ChatView
-                  messages={displayMessages()}
-                  streamingHtml={simple() ? '' : streamingHtml()}
-                  agentStatus={agentStatus()}
-                  liveWork={simple() ? [] : liveWork()}
-                  liveThinkingText={liveThinkingText()}
-                  compacting={simple() ? false : compacting()}
-                  isRetryCountdownActive={simple() ? false : isRetryCountdownActive()}
-                  retryCountdownSeconds={simple() ? 0 : retryCountdownSeconds()}
-                  onSend={sendMessage}
-                  onAbort={abortChat}
-                  threadKey={threadKey()}
-                  onViewSubagent={pushSubagent}
-                  mode={simple() ? 'summary' : 'full'}
-                />
-              </div>
-
-              <InputArea onSend={sendMessage} threadKey={threadKey()} />
-            </Show>
-          </Suspense>
-        </div>
-      </Show>
-    </>
-  )
-}
-
-// §3.2 — Expanded Chat View (full-screen chat)
-const ExpandedChatView: Component = () => {
-  onMount(() => {
-    const cleanup = initChatStore(threadKey, wsStore)
-    onCleanup(() => cleanup?.())
-  })
-
-  const messages = createMemo((): ChatMessage[] =>
-    turns().map((t) => ({
-      turn: t,
-      pending: t.pending
-    }))
-  )
-  const displayMessages = createMemo((): ChatMessage[] => (showSimpleView() ? summaryMessages() : messages()))
-  const simple = () => showSimpleView()
-
-  return (
-    <div class="flex h-full flex-col" style={{ background: 'var(--c-bg)' }}>
+    <div class="flex min-h-0 flex-1 flex-col" style={{ background: 'var(--c-bg)' }}>
       <Suspense fallback={<ChatSkeleton />}>
         <Show
           when={!isViewingSubagent()}
@@ -482,9 +377,7 @@ const ExpandedChatView: Component = () => {
             />
           }
         >
-          <div
-            style={{ position: 'relative', display: 'flex', 'flex-direction': 'column', flex: '1', 'min-height': '0' }}
-          >
+          <div class="relative flex min-h-0 flex-1 flex-col">
             <ChatView
               messages={displayMessages()}
               streamingHtml={simple() ? '' : streamingHtml()}
@@ -501,60 +394,6 @@ const ExpandedChatView: Component = () => {
               mode={simple() ? 'summary' : 'full'}
             />
           </div>
-
-          <InputArea onSend={sendMessage} threadKey={threadKey()} />
-        </Show>
-      </Suspense>
-    </div>
-  )
-}
-
-// §7.3 — Mobile Chat Panel (full-screen chat for mobile)
-const MobileChatPanel: Component = () => {
-  onMount(() => {
-    const cleanup = initChatStore(threadKey, wsStore)
-    onCleanup(() => cleanup?.())
-  })
-
-  const messages = createMemo((): ChatMessage[] =>
-    turns().map((t) => ({
-      turn: t,
-      pending: t.pending
-    }))
-  )
-  const displayMessages = createMemo((): ChatMessage[] => (showSimpleView() ? summaryMessages() : messages()))
-  const simple = () => showSimpleView()
-
-  return (
-    <div class="flex h-full flex-col">
-      <Suspense fallback={<ChatSkeleton />}>
-        <Show
-          when={!isViewingSubagent()}
-          fallback={
-            <SubagentView
-              navStack={subagentNavStack()}
-              parentLabel={threadKey() || 'Main'}
-              onBack={() => popSubagent()}
-              onNavigateTo={navigateToDepth}
-              onViewSubagent={pushSubagent}
-            />
-          }
-        >
-          <ChatView
-            messages={displayMessages()}
-            streamingHtml={simple() ? '' : streamingHtml()}
-            agentStatus={agentStatus()}
-            liveWork={simple() ? [] : liveWork()}
-            liveThinkingText={liveThinkingText()}
-            compacting={simple() ? false : compacting()}
-            isRetryCountdownActive={simple() ? false : isRetryCountdownActive()}
-            retryCountdownSeconds={simple() ? 0 : retryCountdownSeconds()}
-            onSend={sendMessage}
-            onAbort={abortChat}
-            threadKey={threadKey()}
-            onViewSubagent={pushSubagent}
-            mode={simple() ? 'summary' : 'full'}
-          />
 
           <InputArea onSend={sendMessage} threadKey={threadKey()} />
         </Show>
@@ -595,7 +434,7 @@ const MobileWorkspace: Component = () => {
   const currentLabel = () => MOBILE_TAB_ORDER.find((t) => t.key === activeMobileTab())?.label ?? 'Files'
 
   return (
-    <div class="flex h-full flex-col" style={{ background: 'var(--c-bg)' }}>
+    <div class="flex h-full flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
       <div
         class="relative flex items-center border-b px-3 py-2"
         style={{ 'border-color': 'var(--c-border)' }}
@@ -619,9 +458,12 @@ const MobileWorkspace: Component = () => {
         >
           {currentLabel()} ▾
         </button>
+      </div>
+      <div class="relative flex min-h-0 flex-1 flex-col">
+        {/* Over the panel and no taller than it, so a short pane scrolls the list instead of cutting it off. */}
         <Show when={dropdownOpen()}>
           <div
-            class="absolute top-full left-0 z-50 w-48 border shadow-lg"
+            class="absolute top-0 left-0 z-50 max-h-full w-48 overflow-y-auto border shadow-lg"
             style={{ background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' }}
           >
             <For each={MOBILE_TAB_ORDER}>
@@ -643,18 +485,76 @@ const MobileWorkspace: Component = () => {
             </For>
           </div>
         </Show>
+        <div class="flex-1 overflow-auto">
+          <Suspense
+            fallback={
+              <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
+                Loading...
+              </p>
+            }
+          >
+            <TabPanel id={activeMobileTab()} layout="phone" />
+          </Suspense>
+        </div>
       </div>
-      <div class="flex-1 overflow-auto">
-        <Suspense
-          fallback={
-            <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
-              Loading...
-            </p>
-          }
+    </div>
+  )
+}
+
+// §3.1 — The desktop workspace: sidebar and main content, left of the chat
+const DesktopWorkspace: Component = () => {
+  const sidebarResize = createResizeHandle({
+    setWidth: setSidebarWidth,
+    minWidth: SIDEBAR_MIN_WIDTH,
+    maxWidth: SIDEBAR_MAX_WIDTH,
+    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
+    snapThreshold: SIDEBAR_SNAP_THRESHOLD,
+    collapsed: sidebarCollapsed,
+    setCollapsed: setSidebarCollapsed
+  })
+
+  return (
+    <div class="relative flex h-full overflow-hidden">
+      {/* Sidebar reopen button */}
+      <Show when={sidebarCollapsed()}>
+        <SidebarReopenButton
+          onClick={() => {
+            setSidebarCollapsed(false)
+            setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)
+          }}
+        />
+      </Show>
+
+      {/* §3.1 — Sidebar */}
+      <Show when={!sidebarCollapsed()}>
+        <div
+          class="flex flex-col border-r"
+          style={{
+            width: `${sidebarWidth()}px`,
+            'min-width': `${SIDEBAR_MIN_WIDTH}px`,
+            'max-width': `${SIDEBAR_MAX_WIDTH}px`,
+            'border-color': 'var(--c-border)',
+            background: 'var(--c-bg-raised)',
+            transition: sidebarResize.dragging() ? 'none' : 'width 200ms ease',
+            'flex-shrink': '0'
+          }}
         >
-          <TabPanel id={activeMobileTab()} layout="phone" />
-        </Suspense>
-      </div>
+          <SidebarTabBar />
+          <SidebarContent />
+        </div>
+      </Show>
+
+      {/* Sidebar resize divider */}
+      <ResizeDivider
+        dragging={sidebarResize.dragging()}
+        hovered={sidebarResize.hovered()}
+        onMouseDown={sidebarResize.onMouseDown}
+        onMouseEnter={() => sidebarResize.setHovered(true)}
+        onMouseLeave={() => sidebarResize.setHovered(false)}
+      />
+
+      {/* §3.1 — Main Content with file tabs */}
+      <MainContentArea />
     </div>
   )
 }
@@ -667,115 +567,13 @@ const WorkspaceView: Component = () => {
     threadKey() // track dependency
     setSubagentNavStack([])
   })
-  const sidebarResize = createResizeHandle({
-    getWidth: sidebarWidth,
-    setWidth: setSidebarWidth,
-    minWidth: SIDEBAR_MIN_WIDTH,
-    maxWidth: SIDEBAR_MAX_WIDTH,
-    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
-    snapThreshold: SIDEBAR_SNAP_THRESHOLD,
-    collapsed: sidebarCollapsed,
-    setCollapsed: setSidebarCollapsed,
-    side: 'left'
-  })
-
-  const handleKeydown = (e: KeyboardEvent) => {
-    // Only register keyboard shortcuts on desktop
-    if (window.innerWidth < 768) return
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === 'E') {
-      e.preventDefault()
-      toggleChatExpanded()
-    }
-  }
-
-  createEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.addEventListener('keydown', handleKeydown)
-    }
-    onCleanup(() => {
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('keydown', handleKeydown)
-      }
-    })
-  })
 
   return (
     <div class="flex h-full flex-col" style={{ background: 'var(--c-bg)' }}>
       {/* One layout is mounted: the mobile one below 768px, the desktop one from 768px up. Hiding the other with
           CSS kept both mounted, so every panel in it (files, git, diff) fetched and polled twice. */}
-      <Show
-        when={desktop()}
-        fallback={
-          <div class="flex h-full flex-col">
-            <Show when={chatExpanded()} fallback={<MobileWorkspace />}>
-              <MobileChatPanel />
-            </Show>
-          </div>
-        }
-      >
-        <div class="flex h-full flex-col">
-          {chatExpanded() ? (
-            <ExpandedChatView />
-          ) : (
-            <div class="relative flex flex-1 overflow-hidden">
-              {/* Sidebar reopen button */}
-              <Show when={sidebarCollapsed()}>
-                <ReopenButton
-                  side="left"
-                  onClick={() => {
-                    setSidebarCollapsed(false)
-                    setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)
-                  }}
-                />
-              </Show>
-
-              {/* §3.1 — Sidebar */}
-              <Show when={!sidebarCollapsed()}>
-                <div
-                  class="flex flex-col border-r"
-                  style={{
-                    width: `${sidebarWidth()}px`,
-                    'min-width': `${SIDEBAR_MIN_WIDTH}px`,
-                    'max-width': `${SIDEBAR_MAX_WIDTH}px`,
-                    'border-color': 'var(--c-border)',
-                    background: 'var(--c-bg-raised)',
-                    transition: sidebarResize.dragging() ? 'none' : 'width 200ms ease',
-                    'flex-shrink': '0'
-                  }}
-                >
-                  <SidebarTabBar />
-                  <SidebarContent />
-                </div>
-              </Show>
-
-              {/* Sidebar resize divider */}
-              <ResizeDivider
-                dragging={sidebarResize.dragging()}
-                hovered={sidebarResize.hovered()}
-                onMouseDown={sidebarResize.onMouseDown}
-                onMouseEnter={() => sidebarResize.setHovered(true)}
-                onMouseLeave={() => sidebarResize.setHovered(false)}
-              />
-
-              {/* §3.1 — Main Content with file tabs */}
-              <MainContentArea />
-
-              {/* §3.5 — Chat panel (right side, resizable) */}
-              <ChatPanel />
-
-              {/* Chat reopen button when collapsed */}
-              <Show when={chatCollapsed()}>
-                <ReopenButton
-                  side="right"
-                  onClick={() => {
-                    setChatCollapsed(false)
-                    setChatPanelWidth(CHAT_PANEL_DEFAULT_WIDTH)
-                  }}
-                />
-              </Show>
-            </div>
-          )}
-        </div>
+      <Show when={desktop()} fallback={<ChatSplit axis="y" workspace={MobileWorkspace} chat={ChatPane} />}>
+        <ChatSplit axis="x" workspace={DesktopWorkspace} chat={ChatPane} />
       </Show>
     </div>
   )

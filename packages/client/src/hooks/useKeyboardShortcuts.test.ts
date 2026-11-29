@@ -20,7 +20,7 @@ import { handleShortcut, isMacPlatform, isQuickOpenKey } from './useKeyboardShor
 import { quickSwitchOpen, setQuickSwitchOpen } from '../features/threads/QuickSwitchModal.js'
 import { quickOpenOpen, setQuickOpenOpen } from '../features/workspace/FileQuickOpen.js'
 import { activeView, _setActiveView } from '../features/nav/store.js'
-import { chatExpanded, setChatExpanded, sidebarCollapsed, setSidebarCollapsed } from '../features/workspace/store.js'
+import { splitState, setSplitState, sidebarCollapsed, setSidebarCollapsed } from '../features/workspace/store.js'
 
 function makeKeyEvent(key: string, metaKey = true, shiftKey = false): KeyboardEvent {
   let prevented = false
@@ -41,7 +41,7 @@ function makeKeyEvent(key: string, metaKey = true, shiftKey = false): KeyboardEv
 
 beforeEach(() => {
   _setActiveView('workspace')
-  setChatExpanded(false)
+  setSplitState('split')
   setSidebarCollapsed(false)
 })
 
@@ -57,12 +57,20 @@ describe('§8 Keyboard Shortcuts', () => {
     expect(activeView()).toBe('workspace')
   })
 
-  it('Cmd+Shift+E toggles chat expanded', () => {
-    expect(chatExpanded()).toBe(false)
+  it('Cmd+Shift+E closes and reopens the workspace', () => {
+    expect(splitState()).toBe('split')
     handleShortcut(makeKeyEvent('E', true, true))
-    expect(chatExpanded()).toBe(true)
+    expect(splitState()).toBe('chat')
     handleShortcut(makeKeyEvent('E', true, true))
-    expect(chatExpanded()).toBe(false)
+    expect(splitState()).toBe('split')
+  })
+
+  it('Ctrl+Shift+E does the same', () => {
+    const event = { ...makeKeyEvent('E', false, true), ctrlKey: true, preventDefault: () => {} } as KeyboardEvent
+    expect(handleShortcut(event)).toBe(true)
+    expect(splitState()).toBe('chat')
+    expect(handleShortcut(makeKeyEvent('E', false, true))).toBe(false)
+    expect(splitState()).toBe('chat')
   })
 
   it('Cmd+B toggles sidebar', () => {
