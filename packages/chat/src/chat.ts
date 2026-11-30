@@ -218,6 +218,25 @@ export function createChatModule(
   /** Whether the user caused each thread's run: `chat.turn.completed` carries it. */
   const runCause = createRunCauseTracker()
 
+  // ── Thread activity. A thread's `lastActivity` moves for a message sent to
+  // it and for what its agent's run produces: work items, streamed text, a
+  // reply. Status events, system turns (resume notices, restart
+  // continuations) and settings changes are not activity. ──
+  function touchThread(threadId: string, at?: number): void {
+    try {
+      threadManager.touch(threadId, at)
+    } catch {
+      /* the registry write failed: never lose the event over a timestamp */
+    }
+  }
+
+  /** A run's output arrives in bursts: record it at most once per interval. */
+  const OUTPUT_TOUCH_INTERVAL_MS = 15_000
+  function noteOutput(threadId: string, at: number = Date.now()): void {
+    const last = threadManager.get(threadId)?.lastActivity ?? 0
+    if (at - last >= OUTPUT_TOUCH_INTERVAL_MS) touchThread(threadId, at)
+  }
+
   /** The backend went busy: open the turn, with whatever set it going. */
   function noteBusy(threadId: string): void {
     if (openTurns.has(threadId)) return
@@ -602,10 +621,15 @@ export function createChatModule(
     'subagent.failed'
   ]
 
+  /** The thread a session key belongs to: the mapping, else a thread whose id is the key. */
+  const threadOfKey = (key: string): string | undefined =>
+    sessionToThread.get(key) ?? (threadManager.get(key) ? key : undefined)
+
   for (const eventName of backendEvents) {
     backend.on(eventName, (data: Record<string, unknown>) => {
       const sessionKey = data.sessionKey as string | undefined
-      const threadId = sessionKey ? sessionToThread.get(sessionKey) : undefined
+      // Unmapped sessions count too: sessions_send reaches a thread's agent without this queue.
+      const threadId = sessionKey ? threadOfKey(sessionKey) : undefined
       // Subagent lifecycle events name the parent session instead.
       const activeThread =
         threadId ?? (typeof data.parentKey === 'string' ? sessionToThread.get(data.parentKey) : undefined)
@@ -645,6 +669,7 @@ export function createChatModule(
           }
         } else if (eventName === 'chat.work') {
           runCause.output(threadId)
+          noteOutput(threadId, (data.work as { timestamp?: number } | undefined)?.timestamp)
           const items = currentWork.get(threadId) ?? []
           items.push(data.work)
           // Cap accumulated work items to prevent unbounded growth during long agent runs
@@ -665,6 +690,7 @@ export function createChatModule(
           })
         } else if (eventName === 'chat.stream') {
           runCause.output(threadId)
+          noteOutput(threadId)
           const prev = currentStreamText.get(threadId) ?? ''
           currentStreamText.set(threadId, prev + (data.text as string))
           persistLiveState(threadId)
@@ -679,13 +705,8 @@ export function createChatModule(
           // queue entry for this thread, even if no separate 'idle' status
           // event arrives. Idempotent with the chat.status handler above.
           completeInFlight(threadId)
-          // Refresh the thread's `lastActivity` so the dropdown's "Nm ago"
-          // stays honest without a polling round-trip.
-          try {
-            threadManager.touch(threadId)
-          } catch {
-            /* thread may have been deleted mid-turn */
-          }
+          // The reply's own time: a turn delivered late is not new activity.
+          if (isAssistantTurn) touchThread(threadId, (data.turn as { timestamp?: number }).timestamp)
           // Backend SDKs are inconsistent about whether they emit
           // `chat.status: idle` after the final assistant turn — some only
           // do it on the next user input, others not at all. Synthesize one
@@ -767,9 +788,6 @@ export function createChatModule(
     })
   }
 
-  /** The thread a session key belongs to: the mapping, else a thread whose id is the key. */
-  const threadOfKey = (key: string): string | undefined =>
-    sessionToThread.get(key) ?? (threadManager.get(key) ? key : undefined)
   const subagentLabels = new Map<string, string>() // childKey -> label
   function emitSubagent(type: string, data: Record<string, unknown>): void {
     const parentKey = typeof data.parentKey === 'string' ? data.parentKey : undefined
@@ -1079,15 +1097,9 @@ export function createChatModule(
       synthRoleById.set(queued.id, opts.synthRole)
     }
     if (!queued.deduplicated) viaById.set(queued.id, viaOf(opts))
-    // A new message is activity too: without this, a thread's time only moved
-    // when a turn finished, so a long turn showed the previous turn's time.
-    if (!queued.deduplicated) {
-      try {
-        threadManager.touch(threadId)
-      } catch {
-        /* thread may have been deleted */
-      }
-    }
+    // A new message is activity. A system notice (restart continuation, watcher
+    // report) is not: what the agent then does with it is.
+    if (!queued.deduplicated && opts?.synthRole !== 'system') touchThread(threadId)
     if (opts?.origin && !queued.deduplicated) {
       // Notify presence-aware consumers (last-origin tracker, etc.).
       bus.emit({
@@ -1349,7 +1361,7 @@ export function createChatModule(
      * Inject an assistant turn produced outside the SDK (e.g. by
      * `presence_reply_text`). Runs the same lifecycle as a backend-sourced
      * `chat.turn`: WS broadcast, chatEvents emit, bus `chat.turn.completed`,
-     * `threadManager.touch`, and idle-status synthesis.
+     * thread activity, and idle-status synthesis.
      *
      * The turn is NOT written into the SDK's JSONL (the session owns that
      * file); it lives only in the WS/SSE stream and the bus event log.
@@ -1383,12 +1395,7 @@ export function createChatModule(
         payload: { threadId, turn }
       })
 
-      // Update thread activity timestamp.
-      try {
-        threadManager.touch(threadId)
-      } catch {
-        /* thread may have been deleted */
-      }
+      touchThread(threadId, turn.timestamp)
 
       // Synthesize an idle status so the UI converges.
       const idleData = { threadId, status: 'idle' }

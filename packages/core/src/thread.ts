@@ -110,9 +110,17 @@ export interface ThreadInfo {
   /** Absolute repo path pinned to this thread. The diff panel shows only
    *  this repo and auto-selects it. Unset = show all repos. */
   pinnedRepoPath?: string
+  /**
+   * Time (ms) of the last real activity: a message sent to the thread, or
+   * output or a reply from its agent's run. Settings changes, status events and
+   * restarts do not move it.
+   */
   lastActivity: number
   unreadCount: number
+  /** `'working'` while a turn of this thread's own agent runs. Live state. */
   agentStatus: AgentStatus
+  /** Subagents of this thread (nested ones included) running now. Live state. */
+  runningSubagents: number
   createdAt: number
   archived: boolean
 }

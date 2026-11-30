@@ -215,7 +215,7 @@ export function createThreadRoutes(
     return b as AgentBackend
   }
 
-  router.get('/api/threads', async (req, res) => {
+  router.get('/api/threads', (req, res) => {
     // Accept both `orgId` (legacy wire alias) and `workspaceId` / `membraneId`
     // as filter params. `orgId` is translated to `workspaceId` server-side.
     const filter: Record<string, unknown> = {}
@@ -227,18 +227,9 @@ export function createThreadRoutes(
     filter.active = req.query.active !== 'false'
     const threads = threadManager.list(filter as never)
 
-    // Overlay lastActivity from each backend's `getActivityMap()` so the
-    // sort reflects on-disk freshness even when the thread registry hasn't
-    // been touched recently.
-    const activityMap = await collectActivityMap(opts?.backend)
-
-    const merged = threads.map((t) => {
-      const freshTs = Math.max(activityMap.get(t.id) ?? 0, t.lastActivity ?? 0) || t.lastActivity
-      return { ...decorateThread(t), lastActivity: freshTs }
-    })
-    merged.sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))
-
-    res.json({ threads: merged })
+    // `lastActivity` goes out as stored. Session file times are not activity:
+    // a restart or a settings change rewrites those files.
+    res.json({ threads: threads.map(decorateThread) })
   })
 
   // Static-path GETs must be registered BEFORE `/api/threads/:key` (Express
@@ -274,7 +265,8 @@ export function createThreadRoutes(
         }
         for (const s of subagentSessions) {
           const status = s.agentStatus || 'done'
-          const isActive = status === 'running' || status === 'working' || status === 'thinking'
+          // `waiting`: a run between turns, waiting on its background tasks. Not finished.
+          const isActive = ['running', 'working', 'thinking', 'waiting'].includes(status)
           if (!isActive) continue
           if (!s.parentKey) continue
           // Bare-UUID scheme: parentKey is the parent thread's id (or, for
@@ -991,7 +983,7 @@ export function createThreadRoutes(
     if (!sessionKey) return res.status(400).json({ error: 'sessionKey required' })
     const thread = threadManager.get(sessionKey)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
-    thread.agentStatus = 'idle'
+    threadManager.update(thread.id, { agentStatus: 'idle' })
     res.json({ success: true, thread })
   })
 
@@ -1000,7 +992,7 @@ export function createThreadRoutes(
     if (!sessionKey) return res.status(400).json({ error: 'sessionKey required' })
     const thread = threadManager.get(sessionKey)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
-    thread.agentStatus = 'idle'
+    threadManager.update(thread.id, { agentStatus: 'idle' })
     res.json({ success: true, thread })
   })
 

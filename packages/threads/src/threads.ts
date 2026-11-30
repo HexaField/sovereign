@@ -111,9 +111,12 @@ function projectToV2(raw: any, orgToMembrane: Map<string, string>): ThreadInfo {
         : raw.presence === 'internal' || raw.presence === 'gateway'
           ? raw.presence
           : undefined,
-    lastActivity: raw.lastActivity ?? Date.now(),
+    // A record without a time has no known activity: never stamp it "now".
+    lastActivity: raw.lastActivity ?? raw.createdAt ?? 0,
     unreadCount: raw.unreadCount ?? 0,
-    agentStatus: raw.agentStatus ?? 'idle',
+    // Live state is never read from disk: a restart ends every run.
+    agentStatus: 'idle',
+    runningSubagents: 0,
     createdAt: raw.createdAt ?? Date.now(),
     archived: !!raw.archived
   }
@@ -199,7 +202,9 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
   }
 
   function persistThreadsImmediate(): void {
-    atomicWrite(threadsPath, JSON.stringify({ version: SCHEMA_VERSION, threads: [...threads.values()] }, null, 2))
+    // Live state belongs to this process. Others read the file directly, so it always says idle.
+    const stored = [...threads.values()].map((t) => ({ ...t, agentStatus: 'idle', runningSubagents: 0 }))
+    atomicWrite(threadsPath, JSON.stringify({ version: SCHEMA_VERSION, threads: stored }, null, 2))
   }
 
   function persistEventsImmediate(): void {
@@ -253,6 +258,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       lastActivity: now,
       unreadCount: 0,
       agentStatus: 'idle',
+      runningSubagents: 0,
       createdAt: now,
       archived: false
     }
@@ -315,6 +321,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       route?: AgentRoute | null
       subagentRoute?: AgentRoute | null
       pinnedRepoPath?: string | null
+      agentStatus?: 'idle'
     }
   ): ThreadInfo | undefined {
     const thread = threads.get(id)
@@ -358,6 +365,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       if (patch.subagentRoute === null) delete thread.subagentRoute
       else thread.subagentRoute = { ...patch.subagentRoute }
     }
+    if (patch.agentStatus !== undefined) thread.agentStatus = patch.agentStatus
     if (patch.presence !== undefined) {
       if (patch.presence === null) {
         delete thread.presence
@@ -372,7 +380,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
         thread.presence = role
       }
     }
-    thread.lastActivity = Date.now()
+    // A settings change is not activity: `lastActivity` stays.
     persistThreadsImmediate()
     bus.emit({
       type: 'thread.updated',
@@ -403,7 +411,6 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     const exists = thread.entities.some((e) => entityRefKey(e) === entityRefKey(entity))
     if (!exists) {
       thread.entities.push(entity)
-      thread.lastActivity = Date.now()
       persistThreadsImmediate()
       bus.emit({
         type: 'thread.entity.added',
@@ -419,7 +426,6 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     const thread = threads.get(id)
     if (!thread) return undefined
     thread.entities = thread.entities.filter((e) => !(e.entityType === entityType && e.entityRef === entityRef))
-    thread.lastActivity = Date.now()
     persistThreadsImmediate()
     bus.emit({
       type: 'thread.entity.removed',
@@ -449,27 +455,27 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
   function addEvent(id: string, event: ThreadEvent): void {
     if (!events.has(id)) events.set(id, [])
     events.get(id)!.push(event)
-    const thread = threads.get(id)
-    if (thread) {
-      thread.lastActivity = event.timestamp
-      persistThreadsImmediate()
-    }
     persistEventsImmediate()
   }
 
-  function touch(id: string): void {
-    const thread = threads.get(id)
-    if (!thread) return
-    thread.lastActivity = Date.now()
-    persistThreadsImmediate()
-    // Broadcast so connected clients re-sort the thread dropdown and
-    // re-render "Nm ago" without polling.
+  /** Tell clients that fields of a thread changed. */
+  function broadcastPatch(thread: ThreadInfo, patch: Partial<ThreadInfo>): void {
     bus.emit({
       type: 'thread.updated',
       timestamp: new Date().toISOString(),
       source: 'threads',
-      payload: { threadId: id, patch: { lastActivity: thread.lastActivity }, thread }
+      payload: { threadId: thread.id, patch, thread }
     })
+  }
+
+  function touch(id: string, at: number = Date.now()): void {
+    const thread = threads.get(id)
+    if (!thread || at <= thread.lastActivity) return
+    thread.lastActivity = at
+    persistThreadsImmediate()
+    // Broadcast so connected clients re-sort the thread list and re-render
+    // "Nm ago" without polling.
+    broadcastPatch(thread, { lastActivity: at })
   }
 
   /**
@@ -486,12 +492,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     if (!thread) return undefined
     thread.unreadCount = (thread.unreadCount ?? 0) + 1
     persistThreadsImmediate()
-    bus.emit({
-      type: 'thread.updated',
-      timestamp: new Date().toISOString(),
-      source: 'threads',
-      payload: { threadId: id, patch: { unreadCount: thread.unreadCount }, thread }
-    })
+    broadcastPatch(thread, { unreadCount: thread.unreadCount })
     return thread.unreadCount
   }
 
@@ -505,12 +506,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     if ((thread.unreadCount ?? 0) === 0) return false
     thread.unreadCount = 0
     persistThreadsImmediate()
-    bus.emit({
-      type: 'thread.updated',
-      timestamp: new Date().toISOString(),
-      source: 'threads',
-      payload: { threadId: id, patch: { unreadCount: 0 }, thread }
-    })
+    broadcastPatch(thread, { unreadCount: 0 })
     return true
   }
 
@@ -540,6 +536,52 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       create({ label: `${p.projectId}#${p.id}`, entities: [entity] })
     }
   })
+
+  // ── Live state: agent working, subagents running ────────────────────
+  // Kept from the chat module's turn events and the subagent events. It is not
+  // activity, so none of it moves `lastActivity`.
+  /** Running subagent key → the thread it counts on. */
+  const runningSubagents = new Map<string, string>()
+
+  function setLiveState(id: string, patch: Partial<Pick<ThreadInfo, 'agentStatus' | 'runningSubagents'>>): void {
+    const thread = threads.get(id)
+    if (!thread) return
+    const keys = Object.keys(patch) as Array<keyof typeof patch>
+    if (keys.every((key) => thread[key] === patch[key])) return
+    Object.assign(thread, patch)
+    broadcastPatch(thread, patch)
+  }
+
+  function countSubagents(threadId: string): void {
+    const count = [...runningSubagents.values()].filter((owner) => owner === threadId).length
+    setLiveState(threadId, { runningSubagents: count })
+  }
+
+  bus.on('chat.turn.started', (event) => {
+    setLiveState((event.payload as { threadId: string }).threadId, { agentStatus: 'working' })
+  })
+  bus.on('chat.turn.ended', (event) => {
+    setLiveState((event.payload as { threadId: string }).threadId, { agentStatus: 'idle' })
+  })
+
+  bus.on('subagent.spawned', (event) => {
+    const p = event.payload as { threadId?: string; parentKey?: string; childKey: string }
+    // A nested subagent's parent is itself a subagent: count it on the same thread.
+    const owner =
+      [p.threadId, p.parentKey].find((key) => key && threads.has(key)) ?? runningSubagents.get(p.parentKey ?? '')
+    if (!owner) return
+    runningSubagents.set(p.childKey, owner)
+    countSubagents(owner)
+  })
+  for (const ended of ['subagent.completed', 'subagent.failed']) {
+    bus.on(ended, (event) => {
+      const { childKey } = event.payload as { childKey: string }
+      const owner = runningSubagents.get(childKey)
+      if (!owner) return
+      runningSubagents.delete(childKey)
+      countSubagents(owner)
+    })
+  }
 
   function getPresenceThread(role: 'internal' | 'gateway'): ThreadInfo | null {
     for (const t of threads.values()) {

@@ -456,6 +456,29 @@ describe('initThreadStore', () => {
     cleanup()
   })
 
+  it('reads the threads again when the socket reconnects, keeping the shown list meanwhile', async () => {
+    const listed = (agentStatus: 'idle' | 'working', ok = true) => ({
+      ok,
+      json: () => Promise.resolve({ threads: [{ ...mockThread('t1'), agentStatus }] })
+    })
+    mockFetch.mockResolvedValue(listed('working'))
+    const ws = createMockWs()
+    const cleanup = initThreadStore(ws as any)
+    await vi.waitFor(() => expect(threads()[0]?.agentStatus).toBe('working'))
+
+    mockFetch.mockResolvedValue(listed('idle'))
+    ws._emit('ws.reconnected', { type: 'ws.reconnected' })
+    expect(threads()).toHaveLength(1)
+    await vi.waitFor(() => expect(threads()[0]?.agentStatus).toBe('idle'))
+
+    // A server that is not ready yet answers with an error: the list stays.
+    mockFetch.mockResolvedValue({ ok: false, json: () => Promise.resolve({ error: 'starting' }) })
+    ws._emit('ws.reconnected', { type: 'ws.reconnected' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(threads()).toHaveLength(1)
+    cleanup()
+  })
+
   it('ignores malformed thread.created events', () => {
     mockFetch.mockResolvedValue({ json: () => Promise.resolve({ threads: [] }) })
     const ws = createMockWs()

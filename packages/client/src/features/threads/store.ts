@@ -31,15 +31,30 @@ function readThreadFromHash(): string {
   return match ? match[1] : ''
 }
 
+const threadsUrl = (orgId: string) => (orgId ? `/api/threads?orgId=${encodeURIComponent(orgId)}` : '/api/threads')
+
+const listedThreads = (data: any): ThreadInfo[] => (data.threads ?? data ?? []).filter((t: ThreadInfo) => t.id)
+
+/** Read the active org's threads again. The shown list stays until the answer arrives. */
+function refreshThreads(): void {
+  const id = activeOrgIdForThreads()
+  apiFetch(threadsUrl(id))
+    .then(async (r) => {
+      if (!r.ok) return
+      const raw = listedThreads(await r.json())
+      if (activeOrgIdForThreads() === id) setThreads(raw)
+    })
+    .catch(() => {})
+}
+
 export function fetchThreadsForOrg(orgId?: string): void {
   const id = orgId ?? activeOrgIdForThreads()
   // Clear stale threads immediately so the UI doesn't show the previous workspace's threads
   setThreads([])
-  const url = id ? `/api/threads?orgId=${encodeURIComponent(id)}` : '/api/threads'
-  apiFetch(url)
+  apiFetch(threadsUrl(id))
     .then((r) => r.json())
     .then((data: any) => {
-      const raw: ThreadInfo[] = (data.threads ?? data ?? []).filter((t: ThreadInfo) => t.id)
+      const raw = listedThreads(data)
       setThreads(raw)
       // Reconcile: if current threadKey doesn't exist in this workspace's threads,
       // keep it anyway if it looks like a valid thread key (user navigated directly).
@@ -63,11 +78,10 @@ export function fetchThreadsForOrg(orgId?: string): void {
 export function switchWorkspaceThreads(orgId: string): void {
   setActiveOrgIdForThreads(orgId)
   // Fetch threads and auto-switch to most recent
-  const url = `/api/threads?orgId=${encodeURIComponent(orgId)}`
-  apiFetch(url)
+  apiFetch(threadsUrl(orgId))
     .then((r) => r.json())
     .then((data: any) => {
-      const raw: ThreadInfo[] = (data.threads ?? data ?? []).filter((t: ThreadInfo) => t.id)
+      const raw = listedThreads(data)
       setThreads(raw)
       // Switch to most recent thread (server returns sorted by lastActivity desc)
       const first = raw[0]
@@ -253,6 +267,9 @@ export function initThreadStore(wsStore?: WsStore, initialOrgId?: string): () =>
         if (id) dropThread(id)
       })
     )
+
+    // Updates sent while the socket was down (e.g. a server restart) never arrive.
+    unsubs.push(ws.on('ws.reconnected', refreshThreads))
 
     unsubs.push(
       ws.on('thread.status', (msg: any) => {

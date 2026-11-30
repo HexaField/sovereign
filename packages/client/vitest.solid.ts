@@ -22,7 +22,11 @@ export const SOLID_RENDER_TEST_FILES = [
   here('./src/features/chat/RoutePicker.test.tsx'),
   here('./src/features/forge/DecisionsView.tsx'),
   here('./src/features/forge/MobileSheet.tsx'),
-  here('./src/features/forge/decisions-focus.test.tsx')
+  here('./src/features/forge/decisions-focus.test.tsx'),
+  here('./src/features/dashboard/ThreadList.tsx'),
+  here('./src/features/dashboard/ThreadList.render.test.tsx'),
+  here('./src/features/threads/ThreadActions.tsx'),
+  here('./src/features/threads/ThreadStatus.tsx')
 ]
 
 /** solid-js's browser builds, by import specifier: the jsdom environment runs components on these. */
