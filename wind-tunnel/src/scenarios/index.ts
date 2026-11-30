@@ -49,6 +49,7 @@ import { s49GraphcoderStructure } from './s49-graphcoder-structure.js'
 import { s50SpeechQueue } from './s50-speech-queue.js'
 import { s51DeviceVoice } from './s51-device-voice.js'
 import { s52SpokenNotifications } from './s52-spoken-notifications.js'
+import { s53ThreadOverview } from './s53-thread-overview.js'
 
 export const ALL_SCENARIOS: Scenario[] = [
   s1ColdStart,
@@ -163,5 +164,8 @@ export const ALL_SCENARIOS: Scenario[] = [
   // One device name, a voice node and tabs: who speaks, and the shared mute.
   s51DeviceVoice,
   // Only user-caused runs are spoken; agent notifications reach a voice node and are spoken.
-  s52SpokenNotifications
+  s52SpokenNotifications,
+  // The thread list: real activity only (also across a restart), live working and subagent state.
+  // Restarts the Sovereign container.
+  s53ThreadOverview
 ]

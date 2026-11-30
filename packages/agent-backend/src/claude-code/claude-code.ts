@@ -1276,6 +1276,24 @@ export function createClaudeCodeBackend(
     }
   }
 
+  /** A session's built-in (Task) subagents run inside its CLI process: once
+   *  that exits, one that never reported a stop is over. `agents_spawn` runs
+   *  have their own process and end through `finishRun`. */
+  function endOrphanedSubagents(parentKey: string): void {
+    for (const child of internal.sessions.values()) {
+      if (child.parentSessionKey !== parentKey || child.run || child.agentStatus === 'idle') continue
+      child.agentStatus = 'idle'
+      persistState(child)
+      internal.subagentToParent.delete(child.backendSessionId)
+      emitter.emit('subagent.failed', {
+        parentKey,
+        childKey: child.sessionKey,
+        ...(child.label ? { label: child.label } : {}),
+        error: 'ended with its parent session'
+      })
+    }
+  }
+
   function startSessionLoop(state: ClaudeSessionState): InputPump {
     const pump = makeInputPump(state.backendSessionId)
     const abort = new AbortController()
@@ -1529,6 +1547,7 @@ export function createClaudeCodeBackend(
         state.agentStatus = 'idle'
         // A child process that exits mid-run still owes its parent a message.
         if (state.run) finishRun(state)
+        endOrphanedSubagents(state.sessionKey)
         emitter.emit('chat.status', { sessionKey: state.sessionKey, status: 'idle' })
       }
     })()

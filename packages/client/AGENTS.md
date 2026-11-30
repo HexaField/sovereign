@@ -37,6 +37,14 @@ One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop
 - **Panes:** the chat stays mounted while closed, so its draft and scroll survive. The workspace unmounts once its pane has slid shut (`createLingering`). A drag between the zones has no transition; a snap takes `SNAP_MS`.
 - Real layout is checked only in a browser: `./wind-tunnel/run.sh --ui --ui-script split-shots`.
 
+## Thread overview (`features/dashboard/ThreadList.tsx`)
+
+- **The server owns every row value.** `lastActivity`, `agentStatus` and `runningSubagents` come from `GET /api/threads` and `thread.updated` patches (meaning: `packages/threads/AGENTS.md`). `applyThreadUpdate` takes a patch as sent; never keep the larger time or guess activity on the client.
+- **Row state** (`features/threads/ThreadStatus.tsx`, shared with the header thread picker): "Working" while the agent works, "N agents" while subagents run. The age beside the title is only the last activity.
+- **Previews** are read for the newest 30 rows on load, then again (after 1 s, once per burst) when a patch changes that row's `lastActivity` or `agentStatus`. Responses older than the latest read are dropped, and a failed read keeps the shown text.
+- **Missed events:** a restart or dropped socket loses patches, so the list and the threads store read again on `ws.reconnected` (the list also on tab return, unless a row menu or rename is open).
+- Ages re-render on a `CLOCK_MS` tick. `ThreadList.render.test.tsx` covers the live behaviour in jsdom.
+
 ## File quick-open (Cmd+P / Ctrl+P)
 
 - **Key:** `isQuickOpenKey` in `hooks/useKeyboardShortcuts.ts` — Cmd+P on macOS (Ctrl+P stays "previous line" in text fields), Ctrl+P (or Cmd/Super+P) elsewhere, never inside the terminal (`.xterm`, Ctrl+P is the shell's previous command). Cmd+K and Cmd/Ctrl+P close each other's palette.

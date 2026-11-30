@@ -6,6 +6,7 @@ import { TOGGLE_LABEL } from './split.js'
 import { threadKey, switchThread, threads, createThread, moveThread, renameThread } from '../threads/store.js'
 import { createThreadActions } from '../threads/thread-actions.js'
 import { ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
+import { WorkingBadge, isWorking } from '../threads/ThreadStatus.js'
 import { ChatSettingsButton } from '../chat/ChatSettings.js'
 import { startNotificationPolling } from '../notifications/store.js'
 import { ExpandIcon, CollapseIcon } from '../../ui/icons.js'
@@ -722,11 +723,16 @@ export function WorkspaceHeaderContent() {
                               <span class="text-xs">●</span>
                             </Show>
                             <span class="truncate">{t.label ?? t.id}</span>
-                            <Show when={t.lastActivity}>
-                              <span class="ml-auto shrink-0 text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
-                                {t.lastActivity ? formatRelativeTime(t.lastActivity, nowTick()) : ''}
-                              </span>
-                            </Show>
+                            <span class="ml-auto flex shrink-0 items-center gap-2 text-[10px]">
+                              <Show when={isWorking(t.agentStatus)}>
+                                <WorkingBadge />
+                              </Show>
+                              <Show when={t.lastActivity}>
+                                <span style={{ color: 'var(--c-text-muted)' }}>
+                                  {t.lastActivity ? formatRelativeTime(t.lastActivity, nowTick()) : ''}
+                                </span>
+                              </Show>
+                            </span>
                           </a>
                         }
                       >

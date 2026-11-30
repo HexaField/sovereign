@@ -691,6 +691,45 @@ describe('claude-code/SubagentStart + SubagentStop tracking', () => {
     return { backend, stub, parentKey: 'parent', parentSessionId: stub.captured.sessionId as string }
   }
 
+  // A built-in (Task) subagent runs inside the parent's CLI process. When that
+  // process exits without a SubagentStop, nothing else would ever end it.
+  it('ends a Task subagent that is still running when its parent session loop exits', async () => {
+    let exit!: () => void
+    const exited = new Promise<void>((resolve) => (exit = resolve))
+    const capture = capturingSdkQuery()
+    const stub = (args: any) => {
+      const query = capture(args)
+      const init = query.next.bind(query)
+      let calls = 0
+      // The stream stays open after init until the test ends the process.
+      query.next = async () => (calls++ === 0 ? init() : (await exited, { done: true, value: undefined }))
+      return query
+    }
+    const backend = createClaudeCodeBackend(
+      { dataDir, cwd, agentDir: join(dataDir, 'agent') },
+      { sdkQuery: stub as any }
+    )
+    const failed: Array<{ parentKey: string; childKey: string; error?: string }> = []
+    backend.on('subagent.failed', (data) => failed.push(data))
+    await backend.createSession('parent', { threadKey: 'parent' })
+    await backend.sendMessage('parent', 'hello')
+    for (let i = 0; i < 20 && !capture.captured.options; i++) await new Promise((r) => setImmediate(r))
+    const parent = { session_id: capture.captured.sessionId }
+    const start = getHook(capture.captured.options, 'SubagentStart')
+    const stop = getHook(capture.captured.options, 'SubagentStop')
+    await start({ ...parent, hook_event_name: 'SubagentStart', agent_id: 'finished', agent_type: 'Explore' })
+    await start({ ...parent, hook_event_name: 'SubagentStart', agent_id: 'orphan', agent_type: 'Explore' })
+    await stop({ ...parent, hook_event_name: 'SubagentStop', agent_id: 'finished' })
+    expect(failed).toEqual([])
+
+    exit()
+    await vi.waitFor(() => expect(failed).toHaveLength(1))
+
+    expect(failed[0]).toMatchObject({ parentKey: 'parent', childKey: 'orphan' })
+    const children = await backend.listSessions({ kind: 'subagent' })
+    expect(children.map((c) => c.agentStatus)).toEqual(['idle', 'idle'])
+  })
+
   it('SubagentStart flips the child agentStatus to "working" (was "idle" before the fix)', async () => {
     const { backend, stub, parentSessionId } = await spinUpSession()
     const onSubagentStart = getHook(stub.captured.options, 'SubagentStart')

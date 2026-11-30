@@ -9,3 +9,11 @@
 - `routes.ts POST /api/threads` — extracts `model` from `req.body`, normalises it (strips a `provider/` prefix if present), passes the bare id to `threadManager.create()` and to `createSession()` as `{ provider: 'anthropic', model: bareId }`.
 
 The `PATCH /api/threads/:key/model` route and `update()` were already correct — only `create()` and the POST route needed fixing.
+
+# Thread overview: `lastActivity` and live state
+
+The thread list (REST `GET /api/threads`, WS `thread.updated`) is the user's overview of what each thread is doing. It serves the stored record as it is.
+
+- **`lastActivity` is the time of the thread's last real activity**: a message sent to it, work or streamed text from its run, an assistant turn. `threadManager.touch(id, at)` is the only thing that moves it, and only forward; pass the event's own time where one exists, so a late or replayed event does not read as new. The chat module decides what counts (`touchThread` / `noteOutput` in `packages/chat/src/chat.ts`; run output is recorded at most every 15 s). Not activity: `update()` (any setting), entity bindings, routed forge events, status events, system turns (restart continuations, watcher reports), history reads, server start. Never derive it from session file times: a restart rewrites those files. A stored record without a time loads as `createdAt`, else 0.
+- **`agentStatus` and `runningSubagents` are live state.** `threads.json` always stores `idle` and 0 (`context-metrics` reads the file directly) and a load ignores what it says. Reset the status through `update()` (as `clear-lock` and `stop` do), never by writing the record, or clients miss it. The thread manager keeps both from the bus: `chat.turn.started` / `chat.turn.ended`, and `subagent.spawned` / `subagent.completed` / `subagent.failed` (`threads.ts`, "Live state"). A nested subagent counts on the thread at the top of its chain. Every change goes out as a `thread.updated` patch and leaves `lastActivity` alone.
+- A subagent counts until its end event arrives, so every runner must emit one on every way out.

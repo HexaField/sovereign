@@ -97,6 +97,8 @@ export interface ThreadManager {
       route?: AgentRoute | null
       /** Set the subagent route; `null` to clear. */
       subagentRoute?: AgentRoute | null
+      /** Reset the live working state (`clear-lock`, `stop`). Turn events set it; it is never stored. */
+      agentStatus?: 'idle'
     }
   ): ThreadInfo | undefined
   /** Returns the single thread carrying the given presence role, or null when
@@ -109,7 +111,8 @@ export interface ThreadManager {
   getEntities(id: string): EntityBinding[]
   getThreadsForEntity(entity: EntityBinding): ThreadInfo[]
   addEvent(id: string, event: ThreadEvent): void
-  touch(id: string): void
+  /** Record real activity at `at` (default: now). `lastActivity` only moves forward. */
+  touch(id: string, at?: number): void
   getEvents(id: string, opts?: { limit?: number; offset?: number; since?: number }): ThreadEvent[]
   /** Increment a thread's `unreadCount`, persist, and broadcast `thread.updated`.
    *  Returns the new count, or `undefined` if the thread doesn't exist. */

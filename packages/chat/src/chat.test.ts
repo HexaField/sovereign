@@ -531,11 +531,12 @@ describe('§2.4 Chat Module (Server)', () => {
     const { threadId, sessionKey } = await chatModule.handleSessionCreate()
     const touchSpy = threadManager.touch as ReturnType<typeof vi.fn>
     touchSpy.mockClear()
+    const timestamp = Date.now() - 5000
     emitBackendEvent(backend, 'chat.turn', {
       sessionKey,
-      turn: { role: 'assistant', content: 'hello', workItems: [], thinkingBlocks: [], timestamp: Date.now() }
+      turn: { role: 'assistant', content: 'hello', workItems: [], thinkingBlocks: [], timestamp }
     } as any)
-    expect(touchSpy).toHaveBeenCalledWith(threadId)
+    expect(touchSpy).toHaveBeenCalledWith(threadId, timestamp)
   })
 
   // Regression: a thread's time only moved when a turn finished, so a long
@@ -545,7 +546,7 @@ describe('§2.4 Chat Module (Server)', () => {
     const touchSpy = threadManager.touch as ReturnType<typeof vi.fn>
     touchSpy.mockClear()
     await chatModule.handleSend(threadId, 'start a long task')
-    expect(touchSpy).toHaveBeenCalledWith(threadId)
+    expect(touchSpy).toHaveBeenCalledWith(threadId, undefined)
     touchSpy.mockClear()
     await chatModule.handleSend(threadId, 'start a long task')
     expect(touchSpy).not.toHaveBeenCalled()
