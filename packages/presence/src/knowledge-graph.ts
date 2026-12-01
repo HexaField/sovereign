@@ -9,6 +9,8 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { SHACLShape } from '@coasys/ad4m'
+import type { ShapeJson } from '@coasys/ad4m'
 import type { Ad4mClientManager } from '@sovereign/ad4m'
 
 export interface KnowledgeGraphBootstrapOpts {
@@ -193,22 +195,13 @@ async function runBootstrap(opts: KnowledgeGraphBootstrapOpts, name: string): Pr
     return
   }
 
-  let existingClasses: string[] = []
-  try {
-    existingClasses = await proxy.subjectClasses()
-  } catch {
-    // AD4M may not support subjectClasses() on this version — register anyway
-  }
-
   const registered: string[] = [...(cached?.registeredModels ?? [])]
   for (const [className, definition] of Object.entries(schemas)) {
-    if (existingClasses.includes(className)) {
-      if (!registered.includes(className)) registered.push(className)
-      continue
-    }
     try {
-      const shaclJson = typeof definition === 'string' ? definition : JSON.stringify(definition)
-      await proxy.addSdna(className, '', 'subject_class', shaclJson)
+      // The executor leaves a class whose stored shape is this one alone, so a start
+      // that registers again writes nothing.
+      const shapeJson = (typeof definition === 'string' ? JSON.parse(definition) : definition) as ShapeJson
+      await proxy.registerShapes([SHACLShape.fromJSON(shapeJson)])
       console.log(TAG, `registered model: ${className}`)
       if (!registered.includes(className)) registered.push(className)
     } catch (err) {

@@ -1,8 +1,8 @@
 // The waker on the real SDK down to the socket: the real Ad4mClient,
-// PerspectiveClient, QuerySubscriptionProxy and WakerSubscriptionManager over a
+// PerspectiveClient, LiveQuery and WakerSubscriptionManager over a
 // fake WebSocket that answers as the executor does. The SDK fakes in
 // waker.sdk.test.ts stop above the wire, so they did not see the SDK send
-// `perspective.modelSubscribe` without the `subscriptionId` that executors from
+// `perspective.modelSubscribe` (now `perspective.subscribe`) without the `subscriptionId` that executors from
 // ad4m 90bfd2796 (0.13.1-staging.9) require.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Ad4mClient } from '@coasys/ad4m'
@@ -38,8 +38,7 @@ function answer(frame: Frame): { result?: unknown; error?: { code: number; messa
           }
         ]
       }
-    case 'perspective.modelSubscribe':
-    case 'perspective.subscribeQuery': {
+    case 'perspective.subscribe': {
       const id = frame.params.subscriptionId
       if (typeof id !== 'string')
         return {
@@ -112,8 +111,8 @@ describe('startWaker over the SDK wire', () => {
     const subscribed = `[ad4m] [waker] mention-${NEIGHBOURHOOD}: subscription initialized successfully`
     await vi.waitFor(() => expect(log.mock.calls.map((c) => c[0])).toContain(subscribed), { timeout: 2000 })
 
-    const opens = frames.filter((f) => f.type === 'perspective.modelSubscribe')
-    expect(opens.map((f) => [f.params.uuid, f.params.class_name])).toEqual([
+    const opens = frames.filter((f) => f.type === 'perspective.subscribe')
+    expect(opens.map((f) => [f.params.uuid, f.params.model?.className])).toEqual([
       [NEIGHBOURHOOD, 'ad4m://TextContent'],
       [NEIGHBOURHOOD, 'ad4m://Mentioning']
     ])

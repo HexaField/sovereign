@@ -7,7 +7,8 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { LinkQuery } from '@coasys/ad4m'
+import { LinkQuery, SHACLShape } from '@coasys/ad4m'
+import type { ShapeJson } from '@coasys/ad4m'
 import type { Ad4mClientManager } from '@sovereign/ad4m'
 import type { LinkGraph, LinkPattern, LinkTriple } from './link-graph.js'
 import { matches } from './link-graph.js'
@@ -43,8 +44,7 @@ interface ProxyLike {
   name?: string | null
   get(q: LinkQuery): Promise<Array<{ data: LinkTriple; [k: string]: unknown }>>
   linkMutations(m: { additions: LinkTriple[]; removals: unknown[] }): Promise<unknown>
-  subjectClasses(): Promise<string[]>
-  addSdna(name: string, sdnaCode: string, sdnaType: 'subject_class', shaclJson?: string): Promise<unknown>
+  registerShapes(shapes: SHACLShape[]): Promise<unknown>
 }
 
 interface CachedState {
@@ -151,15 +151,15 @@ export function createForgePerspective(opts: ForgePerspectiveOptions): ForgePers
     missingSince = null
 
     if (!registered.has(proxy.uuid)) {
-      const existing = await proxy.subjectClasses()
-      for (const [className, shape] of Object.entries(FORGE_SHACL_CLASSES)) {
-        if (existing.includes(className)) continue
-        try {
-          await proxy.addSdna(className, '', 'subject_class', JSON.stringify(shape))
-          log.log(TAG, `registered subject class ${className}`)
-        } catch (err) {
-          log.warn(TAG, `failed to register ${className}: ${(err as Error)?.message}`)
-        }
+      // One call: the executor leaves a class whose stored shape is the given one
+      // alone, so registering on every connect writes nothing the second time. It
+      // refuses the whole call when two shapes clash, so a failure registers none.
+      try {
+        const shapes = Object.values(FORGE_SHACL_CLASSES).map((s) => SHACLShape.fromJSON(s as ShapeJson))
+        await proxy.registerShapes(shapes)
+        log.log(TAG, `registered subject classes ${Object.keys(FORGE_SHACL_CLASSES).join(', ')}`)
+      } catch (err) {
+        log.warn(TAG, `failed to register the subject classes: ${(err as Error)?.message}`)
       }
       registered.add(proxy.uuid)
     }
