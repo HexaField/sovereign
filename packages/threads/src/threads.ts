@@ -16,6 +16,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { AgentRoute, EventBus } from '@sovereign/core'
+import { parseOpenFiles } from './open-files.js'
 import type { ThreadInfo, EntityBinding, ThreadEvent, ThreadFilter, ThreadManager, EntityType } from './types.js'
 
 const SCHEMA_VERSION = 2
@@ -66,6 +67,12 @@ function storedRoute(raw: unknown): AgentRoute | undefined {
   return { harness, provider, model, version }
 }
 
+/** A stored open-file list, or undefined when the record holds none that reads. */
+function storedOpenFiles(raw: unknown): ThreadInfo['openFiles'] {
+  const parsed = parseOpenFiles(raw)
+  return 'openFiles' in parsed ? parsed.openFiles : undefined
+}
+
 /**
  * Take any legacy thread record (v1 with `key`, or pre-membrane with
  * `orgId`) and project it onto the v2 shape (id + label, no key).
@@ -103,6 +110,7 @@ function projectToV2(raw: any, orgToMembrane: Map<string, string>): ThreadInfo {
     route: storedRoute(raw.route),
     subagentRoute: storedRoute(raw.subagentRoute),
     pinnedRepoPath: typeof raw.pinnedRepoPath === 'string' ? raw.pinnedRepoPath : undefined,
+    openFiles: storedOpenFiles(raw.openFiles),
     // Migrate legacy `presence: true` (boolean) → `presence: 'internal'`.
     // String roles pass through untouched; anything else is dropped.
     presence:
@@ -321,6 +329,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       route?: AgentRoute | null
       subagentRoute?: AgentRoute | null
       pinnedRepoPath?: string | null
+      openFiles?: ThreadInfo['openFiles'] | null
       agentStatus?: 'idle'
     }
   ): ThreadInfo | undefined {
@@ -333,6 +342,10 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     if (patch.pinnedRepoPath !== undefined) {
       if (patch.pinnedRepoPath === null) delete thread.pinnedRepoPath
       else thread.pinnedRepoPath = patch.pinnedRepoPath
+    }
+    if (patch.openFiles !== undefined) {
+      if (patch.openFiles === null) delete thread.openFiles
+      else thread.openFiles = { paths: [...patch.openFiles.paths], active: patch.openFiles.active }
     }
     if (patch.harness !== undefined) {
       if (patch.harness === null) delete thread.harness
@@ -380,7 +393,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
         thread.presence = role
       }
     }
-    // A settings change is not activity: `lastActivity` stays.
+    // A settings change (or opening a file) is not activity: `lastActivity` stays.
     persistThreadsImmediate()
     bus.emit({
       type: 'thread.updated',

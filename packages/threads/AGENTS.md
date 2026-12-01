@@ -10,6 +10,16 @@
 
 The `PATCH /api/threads/:key/model` route and `update()` were already correct — only `create()` and the POST route needed fixing.
 
+# Open files (`ThreadInfo.openFiles`)
+
+The files open in a thread's workspace belong to the thread, so every device on it shows the same list.
+
+- **Shape:** `openFiles?: { paths: string[]; active: string | null }` (`packages/core/src/thread.ts`).
+- **Write:** `PATCH /api/threads/:key` with `{ openFiles }` replaces the whole list; `null` removes it. The answer is `{ thread }`.
+- **Rules** (`src/open-files.ts`, `parseOpenFiles`): `paths` are absolute path strings and `active` is null or one of them, else 400 with an `openFiles…` error. Repeats are dropped. Over `MAX_OPEN_FILES` (50) the earliest paths go; the active one stays. A load of `threads.json` applies the same rules and drops a value that fails them.
+- A change goes out as a `thread.updated` patch (`patch.openFiles`, null when removed). It is not activity: `lastActivity` stays.
+- The client half is in `packages/client/AGENTS.md`, "Open files".
+
 # Thread overview: `lastActivity` and live state
 
 The thread list (REST `GET /api/threads`, WS `thread.updated`) is the user's overview of what each thread is doing. It serves the stored record as it is.

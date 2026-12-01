@@ -47,7 +47,9 @@ The images skip the client build unless `WITH_CLIENT=1` (compose: `SWT_WITH_CLIE
 
 **The thread list** (`--ui-script thread-overview-shots`) seeds two idle threads, one that gets a new turn while the page is open, one with two running subagents and one working (the mock holds those replies open for 180 s), then renames the oldest. It takes `<prefix>-thread-overview-{desktop,mobile}[-new-turn].png` at both widths and asserts the badges, that the rename moved nothing, and that the open row shows the new reply (`--baseline` asserts nothing).
 
-**Synthetic touch drags** (`src/ui/split-shots.ts`): space the CDP `touchMove` events out (about 20 ms) and rest before `touchEnd`. Moves sent back to back read as a flick, and headless Chromium then swallows the next tap, also on a page with no app code.
+**The file view** (`--ui-script thread-files-shots`) writes a few test files, opens three on one thread and checks the single header row at both widths, the phone's drawer, view picker and actions menu, and that a second context (another device) shows the same files after a live change and a reload, keeping its own unsaved edits. `README.md` has the shot names and the `--baseline` run.
+
+**Synthetic touch drags** (`src/ui/split-shots.ts`, `thread-files-shots.ts`): space the CDP `touchMove` events out (about 20 ms) and rest before `touchEnd`. Moves sent back to back read as a flick, and headless Chromium then swallows the next tap, also on a page with no app code.
 
 ## Architecture
 

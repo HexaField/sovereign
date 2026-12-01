@@ -34,6 +34,13 @@ export function createFileSession(deps: FileSessionDeps) {
   /** Drop the unsaved edits. */
   const discard = () => setDraft(saved())
 
+  /** Drop the file's content, edits and all. */
+  const forget = () => {
+    setData(null)
+    setSaved('')
+    setDraft('')
+  }
+
   /** Whether the open file may be replaced: no unsaved edits, or the user agreed to drop them (dropped here). */
   function confirmLeave(): boolean {
     const p = path()
@@ -50,7 +57,8 @@ export function createFileSession(deps: FileSessionDeps) {
     setMode('view')
     setError(null)
     setLoading(true)
-    discard()
+    // Nothing of the last file stays: a read that fails must not leave its content to be saved under `p`.
+    forget()
     try {
       const d = await deps.read(p, token.signal)
       if (!requests.isCurrent(token)) return
@@ -71,9 +79,10 @@ export function createFileSession(deps: FileSessionDeps) {
     setSaving(true)
     try {
       await deps.write(p, content)
-      setSaved(content)
+      // Another file may be on screen by now; its content is not this write's.
+      if (path() === p) setSaved(content)
     } catch (e) {
-      setError((e as Error).message)
+      if (path() === p) setError((e as Error).message)
     } finally {
       setSaving(false)
     }
@@ -83,10 +92,8 @@ export function createFileSession(deps: FileSessionDeps) {
   function clear(): void {
     requests.cancel()
     setLoading(false)
-    setData(null)
     setPath(null)
-    setSaved('')
-    setDraft('')
+    forget()
   }
 
   return {

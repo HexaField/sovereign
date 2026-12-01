@@ -35,7 +35,8 @@ function currentPersistKey(): string {
 
 // --- Storage helpers ---
 // Layout/panel state → localStorage (shared across tabs).
-// File-related state (open tabs, expanded dirs) → sessionStorage (per-tab isolation).
+// The file tree's expanded folders → sessionStorage (per-tab isolation). The open files live on the thread, on
+// the server (open-files.ts).
 
 function readStorage<T>(key: string, fallback: T, parse: (v: string) => T = JSON.parse): T {
   if (typeof localStorage === 'undefined') return fallback
@@ -139,20 +140,8 @@ export function isMobileWidth(): boolean {
   return window.innerWidth < 768
 }
 
-// §7.4 — Mobile file panel persistence (sessionStorage — per-tab)
-export const [lastOpenFilePath, _setLastOpenFilePath] = createSignal<string | null>(null)
-export const [mobileFileShowTree, _setMobileFileShowTree] = createSignal(true)
+// §7.4 — The file tree's expanded folders (sessionStorage — per-tab)
 export const [persistedExpandedDirs, _setPersistedExpandedDirs] = createSignal<string[]>([])
-
-export function setLastOpenFilePath(v: string | null): void {
-  _setLastOpenFilePath(v)
-  writeSession('sovereign:file:lastOpenFilePath', v)
-}
-
-export function setMobileFileShowTree(v: boolean): void {
-  _setMobileFileShowTree(v)
-  writeSession('sovereign:file:mobileFileShowTree', v)
-}
 
 export function setPersistedExpandedDirs(dirs: string[]): void {
   _setPersistedExpandedDirs(dirs)
@@ -197,41 +186,6 @@ export function setChatPanelRatio(v: number): void {
 // thread on load). No thread label is assumed to exist.
 export const [activeThreadKey, setActiveThreadKey] = createSignal('')
 
-// §3.6 — Open file tabs in main content (sessionStorage — per-tab isolation)
-export interface OpenFileTab {
-  id: string
-  path: string
-  projectId: string
-  label: string
-}
-
-const SESSION_TABS_KEY = 'sovereign:file:openTabs'
-const SESSION_ACTIVE_TAB_KEY = 'sovereign:file:activeTabId'
-
-export const [openFileTabs, setOpenFileTabs] = createSignal<OpenFileTab[]>(
-  readSession<OpenFileTab[]>(SESSION_TABS_KEY, [])
-)
-export const [activeFileTabId, setActiveFileTabId] = createSignal<string | null>(
-  readSession<string | null>(SESSION_ACTIVE_TAB_KEY, null, (v) => (v === 'null' ? null : v))
-)
-
-function persistTabs(): void {
-  writeSession(SESSION_TABS_KEY, openFileTabs())
-  writeSession(SESSION_ACTIVE_TAB_KEY, activeFileTabId())
-}
-
-export function openFileTab(filePath: string, projectId: string): void {
-  const id = `file:${projectId}:${filePath}`
-  const label = filePath.split('/').pop() ?? filePath
-  setOpenFileTabs((prev) => {
-    if (prev.some((t) => t.id === id)) return prev
-    return [...prev, { id, path: filePath, projectId, label }]
-  })
-  setActiveFileTabId(id)
-  setLastOpenFilePath(filePath)
-  persistTabs()
-}
-
 // §3.4 — Main content view types
 export type MainContentView = 'files' | 'diff' | 'planning-dag' | 'issue-detail'
 
@@ -269,20 +223,6 @@ export function openDiffView(): void {
 export function closePlanningView(): void {
   setMainContentView('files')
   setIssueDetailParams(null)
-}
-
-export function closeFileTab(id: string): void {
-  setOpenFileTabs((prev) => {
-    const next = prev.filter((t) => t.id !== id)
-    if (activeFileTabId() === id) {
-      const newActive = next.length > 0 ? next[next.length - 1].id : null
-      setActiveFileTabId(newActive)
-      const newTab = next.find((t) => t.id === newActive)
-      _setLastOpenFilePath(newTab?.path ?? null)
-    }
-    return next
-  })
-  persistTabs()
 }
 
 // §3.1 — Sidebar width and collapsed state
@@ -417,11 +357,7 @@ function restoreWorkspacePanelState(threadId: string): void {
   const view = readStorage<string>(wsKey(threadId, 'mainContentView'), 'files', (v) => v)
   const validViews: string[] = ['files', 'diff', 'planning-dag', 'issue-detail']
   _setMainContentView(validViews.includes(view) ? (view as MainContentView) : 'files')
-  // File state → sessionStorage (per-tab isolation)
-  _setLastOpenFilePath(
-    readSession<string | null>('sovereign:file:lastOpenFilePath', null, (v) => (v === 'null' ? null : v))
-  )
-  _setMobileFileShowTree(readSession('sovereign:file:mobileFileShowTree', true))
+  // The tree's folders → sessionStorage (per-tab isolation)
   _setPersistedExpandedDirs(readSession<string[]>('sovereign:file:expandedDirs', []))
 }
 

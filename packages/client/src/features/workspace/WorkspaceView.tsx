@@ -6,7 +6,6 @@ import {
   Switch,
   Match,
   lazy,
-  For,
   onMount,
   Suspense,
   createMemo
@@ -28,12 +27,12 @@ import {
   activeMobileTab,
   setActiveMobileTab,
   swipeMobileTab,
-  MOBILE_TAB_ORDER,
   mainContentView,
   issueDetailParams,
   activeWorkspace
 } from './store.js'
 import { ChatSplit } from './ChatSplit.js'
+import { ViewPicker } from './ViewPicker.js'
 
 // Chat imports — lazy-loaded for progressive rendering
 const ChatView = lazy(() => import('../chat/ChatView.js').then((m) => ({ default: m.ChatView })))
@@ -402,9 +401,9 @@ const ChatPane: Component = () => {
   )
 }
 
-// §7.3 — Mobile Workspace with swipeable tab strip
+// §7.3 — Mobile workspace: one view at a time. The file view carries the view picker in its file drawer, so it
+// starts at the top of the pane; every other view gets a row with the picker, which also swipes between views.
 const MobileWorkspace: Component = () => {
-  const [dropdownOpen, setDropdownOpen] = createSignal(false)
   let touchStartX = 0
   let touchStartY = 0
   let isHorizontalSwipe = false
@@ -431,60 +430,24 @@ const MobileWorkspace: Component = () => {
     }
   }
 
-  const currentLabel = () => MOBILE_TAB_ORDER.find((t) => t.key === activeMobileTab())?.label ?? 'Files'
-
   return (
-    <div class="flex h-full flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
-      <div
-        class="relative flex items-center border-b px-3 py-2"
-        style={{ 'border-color': 'var(--c-border)' }}
-        ref={(el: HTMLDivElement) => {
-          onMount(() => {
+    <div class="relative flex h-full flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
+      <Show when={activeMobileTab() !== 'files'}>
+        <div
+          class="flex h-10 shrink-0 items-center border-b"
+          style={{ 'border-color': 'var(--c-border)' }}
+          data-testid="view-row"
+          ref={(el: HTMLDivElement) => {
+            // The row comes and goes with the view: the listeners go with the element.
             el.addEventListener('touchstart', handleTouchStart, { passive: true })
             el.addEventListener('touchmove', handleTouchMove, { passive: false })
             el.addEventListener('touchend', handleTouchEnd, { passive: true })
-            onCleanup(() => {
-              el.removeEventListener('touchstart', handleTouchStart)
-              el.removeEventListener('touchmove', handleTouchMove)
-              el.removeEventListener('touchend', handleTouchEnd)
-            })
-          })
-        }}
-      >
-        <button
-          class="text-sm font-medium"
-          style={{ color: 'var(--c-text-heading)' }}
-          onClick={() => setDropdownOpen(!dropdownOpen())}
+          }}
         >
-          {currentLabel()} ▾
-        </button>
-      </div>
-      <div class="relative flex min-h-0 flex-1 flex-col">
-        {/* Over the panel and no taller than it, so a short pane scrolls the list instead of cutting it off. */}
-        <Show when={dropdownOpen()}>
-          <div
-            class="absolute top-0 left-0 z-50 max-h-full w-48 overflow-y-auto border shadow-lg"
-            style={{ background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' }}
-          >
-            <For each={MOBILE_TAB_ORDER}>
-              {(tab) => (
-                <button
-                  class="block w-full px-3 py-2 text-left text-sm transition-colors"
-                  style={{
-                    background: activeMobileTab() === tab.key ? 'var(--c-accent)' : 'transparent',
-                    color: 'var(--c-text)'
-                  }}
-                  onClick={() => {
-                    setActiveMobileTab(tab.key)
-                    setDropdownOpen(false)
-                  }}
-                >
-                  {tab.label}
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
+          <ViewPicker align="left" onSelect={setActiveMobileTab} />
+        </div>
+      </Show>
+      <div class="flex min-h-0 flex-1 flex-col">
         <div class="flex-1 overflow-auto">
           <Suspense
             fallback={

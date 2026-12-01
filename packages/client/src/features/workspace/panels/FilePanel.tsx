@@ -1,39 +1,31 @@
 /**
- * FilePanel — Unified file viewer with universal file tree, multi-file tab bar,
- * edit/view toggle, markdown rendering, image preview, rendered HTML (sandboxed)
- * and Monaco editor.
+ * FilePanel — the file view: one header row (drawer button, open files, actions), the file under it (rendered
+ * markdown, image, sandboxed HTML or the Monaco editor), and the file tree in a drawer over the left edge.
  *
- * The file tree shows ALL registered workspace roots (orgs), not just the
- * active workspace. Open files persist per-tab via sessionStorage.
+ * The file tree shows ALL registered workspace roots (orgs), not just the active workspace. The open files
+ * belong to the active thread (`../open-files.ts`), so every device shows the same tabs; the panel follows the
+ * thread's shown file unless it holds unsaved edits.
  *
- * Desktop: file tree slides out as overlay drawer from left edge.
- * Mobile: file tree fills the view; tapping a file switches to viewer in-place.
+ * On a phone the actions sit behind one button, and the drawer's header carries the view picker that the
+ * workspace shows as a row of its own above its other views.
  *
- * One layout is mounted, from a media query. The parts live in `./files/`: api, session (open file, draft,
- * last-open-wins), tree-state, FileTree, FileTabs, FileToolbar, FileViewer, MonacoEditor.
+ * The parts live in `./files/`: api, session (loaded file, draft, last-open-wins), open-tabs (session and open
+ * list together), tree-state, FileTree, FileToolbar, FileTabs, FileViewer, MonacoEditor.
  */
-import { Component, Show, createEffect, createSignal, onCleanup, onMount, batch } from 'solid-js'
+import { Component, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js'
 import { createDesktopLayout } from '../../../lib/media-query.js'
-import {
-  lastOpenFilePath,
-  setLastOpenFilePath,
-  mobileFileShowTree,
-  setMobileFileShowTree,
-  openFileTabs,
-  activeFileTabId,
-  setActiveFileTabId,
-  openFileTab,
-  closeFileTab,
-  type OpenFileTab
-} from '../store.js'
+import { setActiveMobileTab, type MobileTab } from '../store.js'
+import { closeFile, openFile, openFiles, takeOpens } from '../open-files.js'
+import { threadKey } from '../../threads/store.js'
+import { ViewPicker } from '../ViewPicker.js'
 import { wsStore } from '../../../ws/index.js'
 import { activeFileEffect } from './file-events.js'
 import { readFile, saveFile, type FileNode } from './files/api.js'
 import { fileName, getExt, getLanguage } from './files/file-kind.js'
 import { createFileSession } from './files/session.js'
+import { createOpenTabs } from './files/open-tabs.js'
 import { createFileTreeState } from './files/tree-state.js'
 import { FileTree } from './files/FileTree.js'
-import { FileTabBar } from './files/FileTabs.js'
 import { FileToolbar } from './files/FileToolbar.js'
 import { FileViewer } from './files/FileViewer.js'
 import { MonacoEditor } from './files/MonacoEditor.js'
@@ -47,46 +39,26 @@ const FilePanel: Component = () => {
     confirmDiscard: (p) => confirm(`Discard unsaved changes to ${fileName(p)}?`)
   })
   onCleanup(() => session.dispose())
+  const tabs = createOpenTabs(session, { files: openFiles, open: openFile, close: closeFile })
   const tree = createFileTreeState(session.path)
   const [drawerOpen, setDrawerOpen] = createSignal(false)
   const [ctxMenu, setCtxMenu] = createSignal<TreeMenuTarget | null>(null)
 
-  /** Point the tab bar and the stored path back at the open file (a tab click or file chip asked for another). */
-  const keepSelection = () => {
-    const p = session.path()
-    setLastOpenFilePath(p)
-    const tab = openFileTabs().find((t) => t.path === p)
-    if (tab) setActiveFileTabId(tab.id)
+  /** A file picked in the tree, or asked for elsewhere (a file chip, quick open). Absolute paths. */
+  const showFile = (filePath: string) => {
+    if (tabs.show(filePath)) setDrawerOpen(false)
   }
+  onCleanup(takeOpens(showFile))
 
-  // ── File operations (always absolute paths) ──
-  const openFile = (filePath: string) => {
-    if (filePath === session.path() && session.dirty()) {
-      // The file is open with edits: show it rather than reload it over them.
-      setDrawerOpen(false)
-      return
-    }
-    if (!session.confirmLeave()) return keepSelection()
-    openFileTab(filePath, '_workspace')
-    if (!desktop()) setMobileFileShowTree(false)
+  // Follow the thread's shown file: on mount, on a thread switch, and when it changes here or on another device.
+  const wanted = createMemo(() => `${threadKey()}\n${openFiles().active ?? ''}`)
+  createEffect(on(wanted, () => tabs.follow()))
+
+  /** Phone: another view replaces this panel, and its unsaved edits with it. */
+  const switchView = (view: MobileTab) => {
+    if (view !== 'files' && !session.confirmLeave()) return
     setDrawerOpen(false)
-    void session.load(filePath)
-  }
-
-  const selectTab = (tab: OpenFileTab) => {
-    if (session.path() !== tab.path) openFile(tab.path)
-  }
-
-  const closeTab = (tab: OpenFileTab) => {
-    if (tab.path === session.path() && !session.confirmLeave()) return
-    closeFileTab(tab.id)
-  }
-
-  const backToTree = () => {
-    if (!session.confirmLeave()) return
-    setMobileFileShowTree(true)
-    setLastOpenFilePath(null)
-    session.clear()
+    setActiveMobileTab(view)
   }
 
   const handleKeyDown = (e: KeyboardEvent) => {
@@ -102,35 +74,17 @@ const FilePanel: Component = () => {
   }
   const closeCtxMenu = () => setCtxMenu(null)
 
-  // ── Restore persisted file on mount + subscribe to file changes ──
   onMount(() => {
     document.addEventListener('click', closeCtxMenu)
-
-    // Restore the active tab from sessionStorage
-    const tabs = openFileTabs()
-    const activeId = activeFileTabId()
-    if (activeId && tabs.length > 0) {
-      const activeTab = tabs.find((t) => t.id === activeId)
-      if (activeTab) openFile(activeTab.path)
-    } else {
-      const stored = lastOpenFilePath()
-      if (stored && !mobileFileShowTree()) openFile(stored)
-    }
 
     wsStore.subscribe(['files'])
     const offChanged = wsStore.on('file.changed', (msg: any) => {
       const changedPath = msg.fullPath || msg.path
       if (!changedPath) return
-      const active = session.path()
-      const effect = activeFileEffect(active, changedPath, msg.kind)
-      if (effect === 'clear') {
-        batch(() => {
-          session.clear()
-          setLastOpenFilePath(null)
-        })
-      } else if (effect === 'reload' && active && !session.dirty()) {
-        openFile(active)
-      }
+      const shown = session.path()
+      const effect = activeFileEffect(shown, changedPath, msg.kind)
+      if (effect === 'clear') session.clear()
+      else if (effect === 'reload' && shown && !session.dirty()) void session.load(shown)
       // Refresh the tree for the affected root
       if (msg.root) void tree.refreshRoot(msg.root)
     })
@@ -140,115 +94,31 @@ const FilePanel: Component = () => {
     })
   })
 
-  // Open lastOpenFilePath whenever it changes externally (file chip, quick open, a closed tab)
-  createEffect(() => {
-    const stored = lastOpenFilePath()
-    if (!stored || session.loading()) return
-    if (session.path() === stored) return
-    openFile(stored)
-  })
-
   // Scroll to the open file whenever the tree comes into view.
   createEffect(() => {
-    if (drawerOpen() || mobileFileShowTree()) tree.scrollToActive()
+    if (drawerOpen()) tree.scrollToActive()
   })
 
   onCleanup(() => document.removeEventListener('click', closeCtxMenu))
 
   const hasFile = () => !!session.data() && !!session.path()
 
-  const treeView = (cls: string) => (
-    <FileTree
-      class={cls}
-      tree={tree}
-      activeFilePath={session.path()}
-      onSelectFile={openFile}
-      onContextMenu={openCtxMenu}
-    />
-  )
-
-  const toolbar = () => (
-    <FileToolbar
-      session={session}
-      desktop={desktop()}
-      drawerOpen={drawerOpen()}
-      onToggleDrawer={() => setDrawerOpen(!drawerOpen())}
-      showBack={!desktop() && !mobileFileShowTree()}
-      onBack={backToTree}
-    />
-  )
-
-  /** Error, loading, then the file in View or Edit mode. */
-  const content = () => (
+  return (
     <>
-      <Show when={session.error()}>
-        <div class="p-4 text-sm" style={{ color: 'var(--c-danger, #ef4444)' }}>
-          {session.error()}
-        </div>
-      </Show>
-      <Show when={session.loading()}>
-        <div class="p-4 text-sm" style={{ color: 'var(--c-text-muted)' }}>
-          Loading…
-        </div>
-      </Show>
-      <Show when={hasFile() && !session.loading()}>
-        <Show when={session.mode() === 'edit'} fallback={<FileViewer session={session} />}>
-          <MonacoEditor
-            value={session.draft()}
-            language={getLanguage(getExt(session.path() ?? ''))}
-            onChange={session.edit}
-            onSave={() => void session.save()}
-          />
-        </Show>
-      </Show>
-    </>
-  )
+      <div class="relative flex h-full flex-col overflow-hidden" onKeyDown={handleKeyDown}>
+        <FileToolbar
+          session={session}
+          desktop={desktop()}
+          paths={tabs.paths()}
+          drawerOpen={drawerOpen()}
+          onToggleDrawer={() => setDrawerOpen(!drawerOpen())}
+          onSelect={showFile}
+          onClose={tabs.close}
+        />
 
-  const DesktopLayout: Component = () => (
-    <div class="relative flex h-full flex-col overflow-hidden" onKeyDown={handleKeyDown}>
-      <FileTabBar onSelectTab={selectTab} onCloseTab={closeTab} />
-      {toolbar()}
-      <div class="relative flex-1 overflow-hidden">
-        {/* Drawer backdrop */}
-        <Show when={drawerOpen()}>
-          <div
-            class="absolute inset-0 z-20"
-            style={{ background: 'rgba(0,0,0,0.35)', 'backdrop-filter': 'blur(1px)' }}
-            onClick={() => setDrawerOpen(false)}
-          />
-        </Show>
-
-        {/* Drawer panel */}
-        <div
-          class="absolute top-0 bottom-0 left-0 z-30 flex flex-col overflow-hidden transition-transform duration-200"
-          style={{
-            width: '260px',
-            background: 'var(--c-bg-raised)',
-            'border-right': '1px solid var(--c-border)',
-            transform: drawerOpen() ? 'translateX(0)' : 'translateX(-100%)'
-          }}
-        >
-          <div
-            class="flex items-center justify-between border-b px-3 py-1.5"
-            style={{ 'border-color': 'var(--c-border)' }}
-          >
-            <span class="text-[10px] tracking-wider uppercase" style={{ color: 'var(--c-text-muted)' }}>
-              Explorer
-            </span>
-            <button
-              class="cursor-pointer rounded p-1 text-[14px] transition-colors"
-              style={{ color: 'var(--c-text-muted)', background: 'transparent' }}
-              onClick={() => setDrawerOpen(false)}
-            >
-              ✕
-            </button>
-          </div>
-          {treeView('flex-1')}
-        </div>
-
-        {/* Content area */}
-        <div class="h-full overflow-hidden">
-          <Show when={!hasFile() && !session.loading() && !session.error()}>
+        {/* Error, loading, then the file in View or Edit mode. */}
+        <div class="min-h-0 flex-1 overflow-hidden" data-testid="file-content">
+          <Show when={!session.path() && !session.loading()}>
             <div class="flex h-full items-center justify-center">
               <button
                 class="cursor-pointer rounded px-4 py-2 text-sm transition-colors"
@@ -259,39 +129,94 @@ const FilePanel: Component = () => {
               </button>
             </div>
           </Show>
-          {content()}
+          <Show when={session.error()}>
+            <div class="p-4 text-sm" style={{ color: 'var(--c-danger, #ef4444)' }}>
+              {session.error()}
+            </div>
+          </Show>
+          <Show when={session.loading()}>
+            <div class="p-4 text-sm" style={{ color: 'var(--c-text-muted)' }}>
+              Loading…
+            </div>
+          </Show>
+          <Show when={hasFile() && !session.loading()}>
+            <Show when={session.mode() === 'edit'} fallback={<FileViewer session={session} />}>
+              <MonacoEditor
+                value={session.draft()}
+                language={getLanguage(getExt(session.path() ?? ''))}
+                onChange={session.edit}
+                onSave={() => void session.save()}
+              />
+            </Show>
+          </Show>
+        </div>
+
+        {/* Drawer: over the file on a desktop; over the whole panel on a phone, its header in place of the row. */}
+        <Show when={drawerOpen()}>
+          <div
+            class="absolute inset-x-0 bottom-0 z-20"
+            classList={{ 'top-10': desktop(), 'top-0': !desktop() }}
+            style={{ background: 'rgba(0,0,0,0.35)', 'backdrop-filter': 'blur(1px)' }}
+            onClick={() => setDrawerOpen(false)}
+          />
+        </Show>
+        <div
+          class="absolute bottom-0 left-0 z-30 flex flex-col overflow-hidden transition-[transform,visibility] duration-200"
+          classList={{ 'top-10 w-[260px]': desktop(), 'top-0 w-[85%] max-w-80': !desktop() }}
+          style={{
+            background: 'var(--c-bg-raised)',
+            'border-right': '1px solid var(--c-border)',
+            transform: drawerOpen() ? 'translateX(0)' : 'translateX(-100%)',
+            visibility: drawerOpen() ? 'visible' : 'hidden'
+          }}
+          data-testid="file-drawer"
+        >
+          <div class="flex h-10 shrink-0 items-center border-b" style={{ 'border-color': 'var(--c-border)' }}>
+            <Show when={!desktop()}>
+              <button
+                class="flex h-full w-11 shrink-0 cursor-pointer items-center justify-center text-sm"
+                style={{ color: 'var(--c-text-muted)' }}
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close drawer"
+              >
+                ✕
+              </button>
+            </Show>
+            <span
+              class="min-w-0 flex-1 truncate text-[10px] tracking-wider uppercase"
+              classList={{ 'pl-3': desktop() }}
+              style={{ color: 'var(--c-text-muted)' }}
+            >
+              Explorer
+            </span>
+            <Show
+              when={desktop()}
+              fallback={
+                // Unmounted with the drawer, so its menu does not come back open the next time.
+                <Show when={drawerOpen()}>
+                  <ViewPicker align="right" onSelect={switchView} />
+                </Show>
+              }
+            >
+              <button
+                class="mr-2 cursor-pointer rounded p-1 text-[14px] transition-colors"
+                style={{ color: 'var(--c-text-muted)', background: 'transparent' }}
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close drawer"
+              >
+                ✕
+              </button>
+            </Show>
+          </div>
+          <FileTree
+            class="min-h-0 flex-1"
+            tree={tree}
+            activeFilePath={session.path()}
+            onSelectFile={showFile}
+            onContextMenu={openCtxMenu}
+          />
         </div>
       </div>
-    </div>
-  )
-
-  const MobileLayout: Component = () => (
-    <div class="flex h-full flex-col overflow-hidden" onKeyDown={handleKeyDown}>
-      <Show
-        when={mobileFileShowTree()}
-        fallback={
-          <>
-            <FileTabBar onSelectTab={selectTab} onCloseTab={closeTab} />
-            {toolbar()}
-            <div class="flex-1 overflow-hidden">{content()}</div>
-          </>
-        }
-      >
-        <div class="border-b px-3 py-2" style={{ 'border-color': 'var(--c-border)' }}>
-          <span class="text-[10px] tracking-wider uppercase" style={{ color: 'var(--c-text-muted)' }}>
-            Files
-          </span>
-        </div>
-        {treeView('flex-1')}
-      </Show>
-    </div>
-  )
-
-  return (
-    <>
-      <Show when={desktop()} fallback={<MobileLayout />}>
-        <DesktopLayout />
-      </Show>
 
       <Show when={ctxMenu()}>
         {(menu) => (

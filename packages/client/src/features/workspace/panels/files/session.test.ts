@@ -174,6 +174,38 @@ describe('file session: unsaved edits', () => {
     expect(deps.write).not.toHaveBeenCalled()
   })
 
+  it('a read that fails keeps nothing of the last file, so saving writes nothing under the new path', async () => {
+    const read: FileSessionDeps['read'] = async (p) => {
+      if (p === '/r/missing.ts') throw new Error('Failed to load file: Not Found')
+      return file(p, 'A')
+    }
+    const { s, deps } = session({ read })
+    await s.load('/r/a.ts')
+    await s.load('/r/missing.ts')
+    expect(s.path()).toBe('/r/missing.ts')
+    expect(s.data()).toBeNull()
+    expect(s.draft()).toBe('')
+    expect(s.dirty()).toBe(false)
+    s.edit('typed')
+    await s.save()
+    expect(deps.write).not.toHaveBeenCalled()
+  })
+
+  it('a save finishing after another file loaded leaves the new file clean', async () => {
+    let finish!: () => void
+    const write = vi.fn(() => new Promise<void>((r) => (finish = r)))
+    const { s } = session({ write })
+    await s.load('/r/a.ts')
+    s.edit('edited a')
+    const saving = s.save()
+    await s.load('/r/b.ts')
+    finish()
+    await saving
+    expect(s.draft()).toBe('content of /r/b.ts')
+    expect(s.dirty()).toBe(false)
+    expect(s.saving()).toBe(false)
+  })
+
   it('clear forgets the file (deleted on disk)', async () => {
     const { s } = session()
     await s.load('/r/a.ts')
