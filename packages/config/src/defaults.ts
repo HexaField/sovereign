@@ -44,7 +44,10 @@ export const defaults: SovereignConfig = {
         'ExitWorktree',
         'NotebookEdit',
         'DesignSync',
-        'mcp__claude_ai_Claude_Docs'
+        // Unused here: /loop wakeups, code-review findings, agent teams (threads use agents_list).
+        'ScheduleWakeup',
+        'ReportFindings',
+        'ListAgents'
       ],
       // The full skill list is long and is sent again after each compaction.
       threadExtraSkills: ['cozempic']

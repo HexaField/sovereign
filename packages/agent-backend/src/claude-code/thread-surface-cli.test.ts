@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createSdkMcpServer, query, tool, type Options } from '@anthropic-ai/claude-agent-sdk'
+import { defaults } from '@sovereign/config'
 import { createThreadSurface } from './thread-surface.js'
 
 describe('CLI request of a thread session', () => {
@@ -113,7 +114,7 @@ describe('CLI request of a thread session', () => {
 
   const DOCS = ['mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__guide']
   const OTHER = ['mcp__claude_ai_Other__batch', 'mcp__claude_ai_Other__guide']
-  const BUILTINS = ['Agent', 'CronCreate', 'CronDelete', 'CronList', 'Workflow', 'NotebookEdit']
+  const BUILTINS = ['Agent', 'CronCreate', 'CronDelete', 'CronList', 'Workflow', 'NotebookEdit', 'ScheduleWakeup']
 
   it('offers all of them without a thread surface', async () => {
     const { tools, body } = await firstRequest({})
@@ -122,7 +123,12 @@ describe('CLI request of a thread session', () => {
   }, 60_000)
 
   it('drops the default blocked tools, one connector whole, and the unlisted skills', async () => {
-    const surface = createThreadSurface()({ dataDir: root, configDir: join(root, 'sovereign') })
+    // The default list, plus one whole MCP server by `mcp__<server>`.
+    const surface = createThreadSurface()({
+      dataDir: root,
+      configDir: join(root, 'sovereign'),
+      threadDisallowedTools: [...defaults.agentBackend.claudeCode.threadDisallowedTools, 'mcp__claude_ai_Claude_Docs']
+    })
     const { tools, body } = await firstRequest(surface)
 
     for (const name of [...surface.disallowedTools!, ...BUILTINS, ...DOCS]) expect(tools).not.toContain(name)

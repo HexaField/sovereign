@@ -25,7 +25,9 @@ const DEFAULT_BLOCKED = [
   'ExitWorktree',
   'NotebookEdit',
   'DesignSync',
-  'mcp__claude_ai_Claude_Docs'
+  'ScheduleWakeup',
+  'ReportFindings',
+  'ListAgents'
 ]
 
 /** An `sdkQuery` that records each session's options and never answers. */

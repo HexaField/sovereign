@@ -47,7 +47,9 @@ describe('Config Schema', () => {
         'ExitWorktree',
         'NotebookEdit',
         'DesignSync',
-        'mcp__claude_ai_Claude_Docs'
+        'ScheduleWakeup',
+        'ReportFindings',
+        'ListAgents'
       ])
       expect(cc.threadExtraSkills).toEqual(['cozempic'])
       const bad = (claudeCode: Record<string, unknown>) =>

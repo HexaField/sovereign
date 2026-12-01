@@ -141,7 +141,7 @@ async function fetchLiteLlmModels(proxyUrl: string): Promise<ModelCatalogEntry[]
  * Threads get it here, once, at the front of the system prompt (it caches
  * well); `CLAUDE_CODE_DISABLE_CLAUDE_MDS` stops the SDK loading it a second
  * time as an attachment. Returns empty string when the file is missing or
- * unreadable — the SDK's preset prompt still works without it.
+ * unreadable; the thread then runs with the membrane context alone.
  */
 function readGlobalPersonality(agentDir: string): string {
   try {
@@ -253,11 +253,10 @@ export interface ClaudeCodeBackendDeps {
   activeSessions?: ActiveSessions
   /**
    * Per-session system-prompt append. Called once when a session loop
-   * starts; the returned text is layered on top of Claude Code's preset
-   * system prompt (which already covers the global `~/.claude/CLAUDE.md`).
-   * Sovereign uses this to inject membrane-scoped context — see
-   * `@sovereign/membranes`. Returning `undefined` leaves the SDK call
-   * untouched (no `systemPrompt` override). Safe to omit.
+   * starts; the returned text follows the global `~/.claude/CLAUDE.md` in
+   * the thread's system prompt. Sovereign uses this to inject
+   * membrane-scoped context — see `@sovereign/membranes`. Returning
+   * `undefined` adds nothing. Safe to omit.
    */
   resolveAppendSystemPrompt?: (sessionKey: string) => string | undefined
   /** Override sdkQuery for tests; defaults to the SDK's query(). */
@@ -1299,14 +1298,15 @@ export function createClaudeCodeBackend(
     const abort = new AbortController()
     state.abortController = abort
 
-    // Per-session context. Two layers, both injected via `systemPrompt.append`:
+    // Per-session context. A thread's whole system prompt is two layers (no
+    // `claude_code` preset: Sovereign owns every line of it):
     //   1. Global personality — `~/.claude/CLAUDE.md` (compiled by the
     //      Sovereign personality compiler). Loaded by Sovereign here because
     //      we've dropped the `'project'` setting source (see top comment),
     //      and the SDK's CLAUDE.md walk-up is gated by that source.
     //   2. Membrane prelude — per-thread CONTEXT.md resolved by the membrane
     //      manager, scoped to the thread's membrane id.
-    // Both are joined and appended onto the `claude_code` preset.
+    // Both are joined into the system prompt.
     //
     // Exception: subagents (sessions with a parent, started by agents_spawn)
     // get only SUBAGENT.md + the repo's AGENTS.md + an environment block as
@@ -1369,9 +1369,12 @@ export function createClaudeCodeBackend(
           }
         : // Threads get the personality once, in the system prompt below. The
           // SDK's user source would also inject ~/.claude/CLAUDE.md as an
-          // attachment, and again each time the file changes.
+          // attachment, and again each time the file changes. No claude.ai
+          // connectors: a connected one sends its MCP instructions even when
+          // `disallowedTools` blocks every tool it has.
           {
             CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+            ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
             CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(THREAD_AUTO_COMPACT_WINDOW)
           }),
       ...(useLiteLlm
@@ -1418,16 +1421,10 @@ export function createClaudeCodeBackend(
       permissionMode: 'bypassPermissions',
       allowDangerouslySkipPermissions: true,
       includePartialMessages: false,
-      // Subagents: bypass the claude_code preset entirely and use the subagent
-      // prompt as the raw system prompt. The preset carries security policy,
-      // memory-system instructions, model catalogue and context-management
-      // docs that subagents have no use for; SUBAGENT.md covers the harness
-      // essentials. Top-level sessions keep the full preset + append.
-      ...(isSubagent
-        ? { systemPrompt: combinedAppend }
-        : combinedAppend
-          ? { systemPrompt: { type: 'preset', preset: 'claude_code', append: combinedAppend } }
-          : {}),
+      // The whole system prompt, never the SDK's `claude_code` preset: threads
+      // get the personality + membrane, subagents SUBAGENT.md + repo context.
+      // The SDK still adds its environment block, skills and MCP instructions.
+      systemPrompt: combinedAppend,
       env: sessionEnv,
       stderr: (line: string) => {
         console.error(`[claude-code cli] ${line}`)
