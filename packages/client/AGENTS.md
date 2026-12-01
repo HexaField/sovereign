@@ -49,12 +49,29 @@ One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop
 
 - **Key:** `isQuickOpenKey` in `hooks/useKeyboardShortcuts.ts` — Cmd+P on macOS (Ctrl+P stays "previous line" in text fields), Ctrl+P (or Cmd/Super+P) elsewhere, never inside the terminal (`.xterm`, Ctrl+P is the shell's previous command). Cmd+K and Cmd/Ctrl+P close each other's palette.
 - **Server:** `GET /api/files/search?root=<root id or path>&q=&limit=` (`packages/files/src/file-search.ts`); the root must be one of `/api/files/roots`. The file list comes from `rg --files --hidden -g '!.git' --null` (honours `.gitignore`; looked up on PATH, then `~/.local/bin`, `/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), else a walk that skips `node_modules`/`.git`/`dist`/`build`/`target`/`.venv`. Lists cap at 500k files and are cached 30 s per root (stale served while a fresh one builds). Scoring: query characters in order, file-name matches first, word starts and runs score more; the top N is kept while scanning, so a one-letter query over ~300k files stays near 100 ms.
-- **Client:** `features/workspace/FileQuickOpen.tsx` searches the root whose id matches the active workspace (else `_global`), lists recent tabs before typing, and opens the pick with `sovereign:open-file` (which also switches the main view to files).
+- **Client:** `features/workspace/FileQuickOpen.tsx` searches the root whose id matches the active workspace (else `_global`), lists the thread's open files (newest first) before typing, and opens the pick with `sovereign:open-file` (which also switches the main view, and the phone's view, to files).
 
-## File panel tree (`features/workspace/panels/FilePanel.tsx`, `file-tree.ts`)
+## Open files (`features/workspace/open-files.ts`)
 
-- **Follows the open file** (as VS Code does): whenever the active file changes, the panel expands its root and every folder above it, and scrolls its row into view; opening the drawer (or the mobile tree) scrolls to it again.
-- **Loading follows the expanded set.** `expandedDirs` is persisted and shared by every FilePanel instance (the app mounts more than one, each with a desktop drawer and an `md:hidden` mobile copy), but each instance loads its own `treeMaps`. An effect loads the children of any expanded folder whose parent is loaded and whose own children are not — so state restored on mount, or set by another instance, fills in. Toggling a folder only changes the set.
+The tab list is the active thread's `openFiles` (server contract: `packages/threads/AGENTS.md`), so every device on the thread shows the same tabs. Nothing about it is kept in the browser.
+
+- **Writes:** a change shows at once, then goes to the server, one PATCH per thread at a time, each change applied to the newest list heard. Two devices that change a list before hearing of each other: the last write wins. A refused write (4xx) drops the change and reads the list again. While the server is unreachable the changes wait for the next change, announcement or reconnect; a page reload loses them.
+- **Reads:** `threadFiles.load` on a thread switch (`App.tsx`), `thread.updated` patches with `openFiles`, and `resync` on `ws.reconnected` (`initOpenFiles`).
+- **Paths are absolute.** `openFromOutside` (file chips, quick open, a decision's source) resolves `~/` through `GET /api/files/browse` and ignores relative paths. A mounted file panel takes these opens (`takeOpens`), so it can ask about unsaved edits.
+- **Unsaved edits stay on screen** (`panels/files/open-tabs.ts`). The panel follows the thread's `active` file, except while its draft is dirty. A held file the list no longer has (closed elsewhere, or another thread is now shown) keeps a tab on this page until the panel moves to another file. Opening another file, closing the held tab or leaving the phone's Files view asks first.
+- The panel holds one loaded file (`panels/files/session.ts`). Put new rules in `open-files.ts`, `open-tabs.ts` or `session.ts`, which run under vitest; the panel's effects do not.
+
+## File view header (`panels/files/FileToolbar.tsx`)
+
+- **One row** at both widths: the drawer button, the open files in a sideways-scrolling strip (`FileTabs.tsx`, which keeps the shown tab in view; only the shown tab has a close button, the others show theirs on hover, so a tab half scrolled out shows part of its name and never a lone ✕), then the shown file's actions. Desktop: download, View/Edit and Save in the row. Phone: a "⋯" menu with the same actions.
+- **Phone view picker** (`ViewPicker.tsx`): on Files it is at the right of the drawer's header; every other view has a row of its own for it (`MobileWorkspace`). The swipe between views is on that row only, so it never competes with the tab strip.
+- The drawer lies over the file on a desktop, and over the whole panel on a phone.
+- Browser check: `./wind-tunnel/run.sh --ui --ui-script thread-files-shots`.
+
+## File panel tree (`features/workspace/panels/files/tree-state.ts`, `file-tree.ts`)
+
+- **Follows the open file** (as VS Code does): whenever the active file changes, the panel expands its root and every folder above it, and scrolls its row into view; opening the drawer scrolls to it again.
+- **Loading follows the expanded set.** `expandedDirs` is persisted for the browser tab, so it outlives the panel, but each mounted panel loads its own `treeMaps`. An effect loads the children of any expanded folder whose parent is loaded and whose own children are not — so state restored on mount fills in. Toggling a folder only changes the set.
 - **Refresh** (`file.changed`) refetches the top level and every expanded folder together and swaps them in at once; replacing only the top level collapsed every open folder.
 - Rows carry `data-tree-path` (absolute path); the scroll moves only the tree's own scroll box.
 

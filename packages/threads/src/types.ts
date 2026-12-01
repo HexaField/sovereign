@@ -5,9 +5,9 @@
 // definition — a stale `thread.key` access then fails to compile everywhere.
 // Re-exported here for back-compat with the many `@sovereign/threads` importers.
 
-import type { AgentRoute, EntityType, EntityBinding, ThreadInfo } from '@sovereign/core'
+import type { AgentRoute, EntityType, EntityBinding, OpenFiles, ThreadInfo } from '@sovereign/core'
 
-export type { EntityType, EntityBinding, ThreadInfo } from '@sovereign/core'
+export type { EntityType, EntityBinding, OpenFiles, ThreadInfo } from '@sovereign/core'
 
 export interface ThreadEvent {
   threadId: string
@@ -97,6 +97,10 @@ export interface ThreadManager {
       route?: AgentRoute | null
       /** Set the subagent route; `null` to clear. */
       subagentRoute?: AgentRoute | null
+      /** Set the repo the diff panel is pinned to; `null` to clear. */
+      pinnedRepoPath?: string | null
+      /** Set the files open in the file view (checked by `parseOpenFiles`); `null` to clear. */
+      openFiles?: OpenFiles | null
       /** Reset the live working state (`clear-lock`, `stop`). Turn events set it; it is never stored. */
       agentStatus?: 'idle'
     }

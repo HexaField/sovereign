@@ -16,12 +16,13 @@ import './features/theme/store.js'
 import {
   activeWorkspace,
   autoSelectProject,
-  openFileTab,
   showWorkspace,
   setMainContentView,
+  setActiveMobileTab,
   syncWorkspaceForThread,
   restoreWorkspaceForThread
 } from './features/workspace/store.js'
+import { initOpenFiles, openFromOutside, threadFiles } from './features/workspace/open-files.js'
 
 // WS + connection stores
 import { wsStore } from './ws/index.js'
@@ -98,6 +99,8 @@ export default function App() {
 
     const cleanupThreads = initThreadStore(wsStore, activeWorkspace()?.orgId)
     cleanups.push(cleanupThreads)
+    // The files each thread has open, kept in step with the user's other devices
+    cleanups.push(initOpenFiles(wsStore))
 
     // Tab title follows the active thread (and its renames).
     createEffect(() => {
@@ -112,6 +115,7 @@ export default function App() {
       if (!key || key === lastSyncedThreadId) return
       lastSyncedThreadId = key
       restoreWorkspaceForThread(key)
+      void threadFiles.load(key)
       const local = threads().find((t) => t.id === key)
       const applyFrom = (t: ThreadInfo): void => {
         const target = threadPrimaryWorkspace(t) ?? '_global'
@@ -151,13 +155,14 @@ export default function App() {
 
     void loadMutes()
 
-    // Listen for sovereign:open-file events from file chips
+    // Listen for sovereign:open-file events from file chips and quick open
     const handleOpenFile = (e: Event) => {
       const { path } = (e as CustomEvent).detail
       showWorkspace()
       setMainContentView('files')
-      openFileTab(path, '_workspace')
+      setActiveMobileTab('files')
       setActiveView('workspace')
+      void openFromOutside(path)
     }
     window.addEventListener('sovereign:open-file', handleOpenFile)
     cleanups.push(() => window.removeEventListener('sovereign:open-file', handleOpenFile))

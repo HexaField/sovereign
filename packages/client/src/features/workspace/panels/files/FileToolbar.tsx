@@ -1,6 +1,9 @@
-// The bar above the open file: tree toggle (desktop) or back (phone), name, download, View/Edit, Save, size.
-import { Show, type Component } from 'solid-js'
-import { fileName, formatBytes } from './file-kind.js'
+// The file view's one header row: the drawer button, the open files, and the shown file's actions (download,
+// View/Edit, Save) — in the row on a desktop, behind one button on a phone.
+import { Show, createSignal, type Component, type JSX } from 'solid-js'
+import { FilesIcon } from '../../../../ui/icons.js'
+import { FileTabs } from './FileTabs.js'
+import { fileName } from './file-kind.js'
 import type { FileData } from './api.js'
 import type { FileSession } from './session.js'
 
@@ -17,113 +20,191 @@ function download(path: string, fd: FileData): void {
   URL.revokeObjectURL(url)
 }
 
+/** What can be done with the file on screen, shared by the desktop buttons and the phone's menu. */
+function fileActions(s: FileSession) {
+  const ready = () => !!s.data() && !!s.path() && !s.loading()
+  return {
+    ready,
+    download: () => {
+      const path = s.path()
+      const data = s.data()
+      if (path && data) download(path, data)
+    },
+    canSave: () => ready() && s.dirty() && !s.saving()
+  }
+}
+
 const modeButton = (active: boolean) => ({
   background: active ? 'var(--c-accent)' : 'transparent',
   color: active ? '#fff' : 'var(--c-text-muted)'
 })
 
-export const FileToolbar: Component<{
-  session: FileSession
-  desktop: boolean
-  drawerOpen: boolean
-  onToggleDrawer: () => void
-  /** Phone: back to the tree. */
-  onBack: () => void
-  showBack: boolean
-}> = (props) => {
+const DesktopActions: Component<{ session: FileSession }> = (props) => {
   const s = props.session
-  const hasFile = () => !!s.data() && !!s.path()
+  const actions = fileActions(s)
   return (
     <div
-      class="flex shrink-0 items-center gap-2 border-b px-3 py-1.5"
-      style={{ 'border-color': 'var(--c-border)', background: 'var(--c-bg-raised)' }}
+      class="flex shrink-0 items-center gap-1.5 border-l px-2"
+      style={{ 'border-color': 'var(--c-border)' }}
+      data-testid="file-actions"
     >
-      <Show when={props.desktop}>
+      <button
+        class="cursor-pointer rounded px-2 py-1 text-[10px] transition-colors hover:brightness-125 disabled:cursor-default disabled:opacity-40"
+        style={{ color: 'var(--c-text-muted)', border: '1px solid var(--c-border)', background: 'transparent' }}
+        onClick={actions.download}
+        disabled={!actions.ready()}
+        title="Download file"
+        aria-label="Download file"
+      >
+        ⬇
+      </button>
+
+      <div class="flex overflow-hidden rounded" style={{ border: '1px solid var(--c-border)' }}>
         <button
-          class="rounded px-1.5 py-0.5 text-[11px] transition-colors"
-          style={{ color: 'var(--c-text-muted)', background: 'transparent' }}
-          onClick={props.onToggleDrawer}
-          title={props.drawerOpen ? 'Hide files' : 'Show files'}
+          class="cursor-pointer px-2.5 py-1 text-[10px] transition-colors disabled:cursor-default disabled:opacity-40"
+          style={modeButton(s.mode() === 'view')}
+          onClick={() => s.setMode('view')}
+          disabled={!actions.ready()}
         >
-          {props.drawerOpen ? '◀' : '▶'}
+          View
         </button>
-      </Show>
-
-      <Show when={props.showBack}>
         <button
-          class="rounded px-1.5 py-0.5 text-[11px] transition-colors"
-          style={{ color: 'var(--c-text-muted)', background: 'transparent' }}
-          onClick={props.onBack}
-          title="Back to files"
+          class="cursor-pointer px-2.5 py-1 text-[10px] transition-colors disabled:cursor-default disabled:opacity-40"
+          style={modeButton(s.mode() === 'edit')}
+          onClick={() => s.setMode('edit')}
+          disabled={!actions.ready()}
         >
-          ← Files
+          Edit
         </button>
-      </Show>
+      </div>
 
-      <Show when={hasFile()}>
-        <div class="flex min-w-0 items-center gap-1.5">
-          <span class="truncate text-[12px] font-medium" style={{ color: 'var(--c-text)' }}>
-            {fileName(s.path()!)}
-          </span>
-          <Show when={s.dirty()}>
-            <span class="text-[10px]" style={{ color: '#f59e0b' }} title="Unsaved changes">
-              ●
-            </span>
-          </Show>
-        </div>
-
-        <div class="ml-auto flex items-center gap-1.5">
-          <button
-            class="cursor-pointer rounded px-2 py-1 text-[10px] transition-colors hover:brightness-125"
-            style={{ color: 'var(--c-text-muted)', border: '1px solid var(--c-border)', background: 'transparent' }}
-            onClick={() => {
-              const fp = s.path()
-              const fd = s.data()
-              if (fp && fd) download(fp, fd)
-            }}
-            title="Download file"
-          >
-            ⬇
-          </button>
-
-          <div class="flex overflow-hidden rounded" style={{ border: '1px solid var(--c-border)' }}>
-            <button
-              class="cursor-pointer px-2.5 py-1 text-[10px] transition-colors"
-              style={modeButton(s.mode() === 'view')}
-              onClick={() => s.setMode('view')}
-            >
-              View
-            </button>
-            <button
-              class="cursor-pointer px-2.5 py-1 text-[10px] transition-colors"
-              style={modeButton(s.mode() === 'edit')}
-              onClick={() => s.setMode('edit')}
-            >
-              Edit
-            </button>
-          </div>
-
-          <Show when={s.mode() === 'edit'}>
-            <button
-              class="cursor-pointer rounded px-2.5 py-1 text-[10px] transition-colors"
-              style={{
-                background: s.dirty() ? 'var(--c-accent)' : 'var(--c-bg-secondary, var(--c-bg-raised))',
-                color: s.dirty() ? '#fff' : 'var(--c-text-muted)'
-              }}
-              onClick={() => void s.save()}
-              disabled={!s.dirty() || s.saving()}
-            >
-              {s.saving() ? 'Saving…' : '⌘S Save'}
-            </button>
-          </Show>
-
-          <Show when={s.data() && props.desktop}>
-            <span class="text-[9px]" style={{ color: 'var(--c-text-muted)' }}>
-              {formatBytes(s.data()!.size)}
-            </span>
-          </Show>
-        </div>
+      <Show when={s.mode() === 'edit'}>
+        <button
+          class="cursor-pointer rounded px-2.5 py-1 text-[10px] whitespace-nowrap transition-colors"
+          style={{
+            background: s.dirty() ? 'var(--c-accent)' : 'var(--c-bg-secondary, var(--c-bg-raised))',
+            color: s.dirty() ? '#fff' : 'var(--c-text-muted)'
+          }}
+          onClick={() => void s.save()}
+          disabled={!actions.canSave()}
+        >
+          {s.saving() ? 'Saving…' : '⌘S Save'}
+        </button>
       </Show>
     </div>
   )
 }
+
+const MenuItem: Component<{
+  onPick: () => void
+  /** Set for a choice of one (the view mode): whether this is the one in force. */
+  checked?: boolean
+  disabled?: boolean
+  children: JSX.Element
+}> = (props) => (
+  <button
+    class="flex w-full cursor-pointer items-center justify-between px-3 py-2.5 text-left text-sm disabled:cursor-default disabled:opacity-40"
+    style={{ color: 'var(--c-text)', background: props.checked ? 'var(--c-bg-hover)' : 'transparent' }}
+    role={props.checked === undefined ? 'menuitem' : 'menuitemradio'}
+    aria-checked={props.checked}
+    disabled={props.disabled}
+    onClick={props.onPick}
+  >
+    <span>{props.children}</span>
+    <Show when={props.checked}>
+      <span aria-hidden="true">✓</span>
+    </Show>
+  </button>
+)
+
+/** The menu hangs under the row, over the file: its containing block is the file panel. */
+const PhoneActions: Component<{ session: FileSession }> = (props) => {
+  const s = props.session
+  const actions = fileActions(s)
+  const [open, setOpen] = createSignal(false)
+  const pick = (act: () => void) => () => {
+    setOpen(false)
+    act()
+  }
+  return (
+    <>
+      <button
+        class="flex w-11 shrink-0 cursor-pointer items-center justify-center border-l text-lg disabled:cursor-default disabled:opacity-40"
+        style={{ 'border-color': 'var(--c-border)', color: 'var(--c-text-muted)' }}
+        onClick={() => setOpen(!open())}
+        disabled={!actions.ready()}
+        aria-label="File actions"
+        aria-haspopup="menu"
+        aria-expanded={open()}
+        data-testid="file-actions-button"
+      >
+        ⋯
+      </button>
+      <Show when={open()}>
+        <div class="absolute inset-0 z-40" onClick={() => setOpen(false)} />
+        <div
+          class="absolute top-10 right-1 z-50 w-44 overflow-hidden rounded-lg border shadow-lg"
+          style={{ background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' }}
+          role="menu"
+          data-testid="file-actions-menu"
+        >
+          <MenuItem onPick={pick(actions.download)}>Download</MenuItem>
+          <MenuItem checked={s.mode() === 'view'} onPick={pick(() => s.setMode('view'))}>
+            View
+          </MenuItem>
+          <MenuItem checked={s.mode() === 'edit'} onPick={pick(() => s.setMode('edit'))}>
+            Edit
+          </MenuItem>
+          <Show when={s.mode() === 'edit'}>
+            <MenuItem disabled={!actions.canSave()} onPick={pick(() => void s.save())}>
+              {s.saving() ? 'Saving…' : 'Save'}
+            </MenuItem>
+          </Show>
+        </div>
+      </Show>
+    </>
+  )
+}
+
+export const FileToolbar: Component<{
+  session: FileSession
+  desktop: boolean
+  /** The tabs, in order. */
+  paths: string[]
+  drawerOpen: boolean
+  onToggleDrawer: () => void
+  onSelect: (path: string) => void
+  onClose: (path: string) => void
+}> = (props) => (
+  <div
+    class="flex h-10 shrink-0 items-stretch border-b"
+    style={{ 'border-color': 'var(--c-border)', background: 'var(--c-bg-raised)' }}
+    data-testid="file-header"
+  >
+    <button
+      class="flex w-11 shrink-0 cursor-pointer items-center justify-center border-r"
+      style={{ 'border-color': 'var(--c-border)', color: 'var(--c-text-muted)' }}
+      onClick={props.onToggleDrawer}
+      title={props.drawerOpen ? 'Hide files' : 'Show files'}
+      aria-label={props.drawerOpen ? 'Hide files' : 'Show files'}
+      aria-expanded={props.drawerOpen}
+      data-testid="file-drawer-toggle"
+    >
+      <FilesIcon class="h-4 w-4" />
+    </button>
+
+    <FileTabs
+      paths={props.paths}
+      shown={props.session.path()}
+      dirty={props.session.dirty()}
+      onSelect={props.onSelect}
+      onClose={props.onClose}
+    />
+
+    <Show when={props.session.path()}>
+      <Show when={props.desktop} fallback={<PhoneActions session={props.session} />}>
+        <DesktopActions session={props.session} />
+      </Show>
+    </Show>
+  </div>
+)

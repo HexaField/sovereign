@@ -23,6 +23,14 @@ export interface EntityBinding {
   entityRef: string
 }
 
+/** The files open in a thread's workspace. Every device on the thread shows the same list. */
+export interface OpenFiles {
+  /** Absolute paths, in tab order, each once. */
+  paths: string[]
+  /** The file shown: one of `paths`, or null. */
+  active: string | null
+}
+
 export interface ThreadInfo {
   /**
    * Opaque, immutable UUID — primary key everywhere in the codebase.
@@ -110,6 +118,8 @@ export interface ThreadInfo {
   /** Absolute repo path pinned to this thread. The diff panel shows only
    *  this repo and auto-selects it. Unset = show all repos. */
   pinnedRepoPath?: string
+  /** The files open in the file view. Set with PATCH /api/threads/:key. Unset = none yet. */
+  openFiles?: OpenFiles
   /**
    * Time (ms) of the last real activity: a message sent to the thread, or
    * output or a reply from its agent's run. Settings changes, status events and

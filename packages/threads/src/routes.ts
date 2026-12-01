@@ -3,6 +3,7 @@
 import { Router } from 'express'
 import type { ThreadManager } from './types.js'
 import type { ForwardHandler } from './forward.js'
+import { parseOpenFiles } from './open-files.js'
 import {
   deriveSessionKey,
   harnessNameForBackendKind,
@@ -10,6 +11,7 @@ import {
   type AgentBackend,
   type AgentBackendKind,
   type BackendRouter,
+  type OpenFiles,
   type ParsedTurn,
   type SessionSummary,
   type SubagentSummary,
@@ -535,6 +537,7 @@ export function createThreadRoutes(
       subagentModel: bodySubagentModel,
       model: bodyModel,
       pinnedRepoPath: bodyPinnedRepoPath,
+      openFiles: bodyOpenFiles,
       harness: bodyHarness
     } = req.body
     // The harness profile is the one selector: `harness` names a profile whose
@@ -569,6 +572,14 @@ export function createThreadRoutes(
     }
     if (label !== undefined && (typeof label !== 'string' || !label.trim())) {
       return res.status(400).json({ error: 'label must be a non-empty string' })
+    }
+    // The open files of the file view: `{ paths, active }`, or null to clear.
+    let openFilesPatch: { openFiles?: OpenFiles | null } = {}
+    if (bodyOpenFiles === null) openFilesPatch = { openFiles: null }
+    else if (bodyOpenFiles !== undefined) {
+      const parsed = parseOpenFiles(bodyOpenFiles)
+      if ('error' in parsed) return res.status(400).json({ error: parsed.error })
+      openFilesPatch = parsed
     }
     // Translate legacy `orgId` body field. Empty/`_global` → empty array
     // so a PATCH with `orgId: '_global'` actually moves a thread to global.
@@ -606,6 +617,7 @@ export function createThreadRoutes(
         workspaceIds,
         ...(bodyContextWindow !== undefined ? { contextWindow } : {}),
         ...presencePatch,
+        ...openFilesPatch,
         ...harnessPatch,
         ...subagentHarnessPatch,
         ...(bodySubagentBackend !== undefined ? { subagentBackend: bodySubagentBackend ?? null } : {}),

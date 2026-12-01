@@ -4,7 +4,8 @@
 
 import { createSignal, createEffect, For, Show, on, onCleanup } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
-import { activeWorkspace, openFileTabs } from './store.js'
+import { activeWorkspace } from './store.js'
+import { openFiles } from './open-files.js'
 
 export const [quickOpenOpen, setQuickOpenOpen] = createSignal(false)
 
@@ -111,15 +112,15 @@ export function FileQuickOpen() {
   let listRef: HTMLDivElement | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  /** Recently opened files, newest first, shown before the user types. */
+  /** The thread's open files, last opened first, shown before the user types. */
   const recents = (): QuickOpenResult[] => {
     const r = root()
-    return [...openFileTabs()]
+    return [...openFiles().paths]
       .reverse()
       .slice(0, 10)
-      .map((t) => ({
-        path: t.path,
-        rel: r && t.path.startsWith(r.path + '/') ? t.path.slice(r.path.length + 1) : t.path,
+      .map((path) => ({
+        path,
+        rel: r && path.startsWith(r.path + '/') ? path.slice(r.path.length + 1) : path,
         positions: []
       }))
   }
