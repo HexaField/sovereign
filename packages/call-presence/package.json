@@ -1,0 +1,17 @@
+{
+  "name": "@sovereign/call-presence",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "author": "Josh Field",
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run --root ../.. packages/call-presence/",
+    "spike": "tsx src/run-spike.ts"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "@roamhq/wrtc": "^0.10.0"
+  }
+}
