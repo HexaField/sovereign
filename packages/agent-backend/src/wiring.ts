@@ -54,8 +54,8 @@ export interface AgentBackendWiringInput {
   orgManager: OrgManager
   /**
    * Optional. When provided alongside `threadManager`, each Claude Code
-   * session gets the membrane's `CONTEXT.md` appended to the SDK's
-   * preset system prompt. Missing manager (or missing thread/membrane)
+   * session gets the membrane's `CONTEXT.md` after the global personality
+   * in its system prompt. Missing manager (or missing thread/membrane)
    * is a silent no-op — sessions still run with just the global
    * personality.
    */

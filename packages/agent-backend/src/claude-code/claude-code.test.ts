@@ -1302,11 +1302,10 @@ describe('claude-code/system-config-with-overrides wiring', () => {
     // The Sovereign-specific overrides documented in the design comment:
     expect(options.permissionMode).toBe('bypassPermissions')
     expect(options.allowDangerouslySkipPermissions).toBe(true)
-    // The systemPrompt preset is what enables CLAUDE.md walk-up; Sovereign
-    // does NOT replace it with a hand-rolled prompt.
-    if (options.systemPrompt !== undefined) {
-      expect(options.systemPrompt).toMatchObject({ type: 'preset', preset: 'claude_code' })
-    }
+    // Sovereign writes the whole system prompt: never the SDK's preset.
+    expect(typeof options.systemPrompt).toBe('string')
+    // No claude.ai connectors: their MCP instructions reach the prompt even with every tool blocked.
+    expect(options.env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false')
   })
 
   it('registers exactly one Sovereign matcher for every hook event (no double-wrap)', async () => {
