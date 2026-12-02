@@ -6,15 +6,63 @@
  */
 
 import { createCanvas, type Canvas, type SKRSContext2D } from "@napi-rs/canvas";
-import { createRequire } from "node:module";
 import { FPS, loudnessForFrame } from "./audio.ts";
 import { drawStrip, FRAME_HEIGHT, FRAME_WIDTH, MASK_HEIGHT } from "./frame-id.ts";
 
-const wrtc: any = createRequire(import.meta.url)("@roamhq/wrtc");
-const { rgbaToI420, i420ToRgba } = wrtc.nonstandard as {
-  rgbaToI420(input: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, output: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }): void;
-  i420ToRgba(input: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, output: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }): void;
-};
+type Planes = { width: number; height: number; data: Uint8ClampedArray | Uint8Array };
+
+// BT.601 limited-range conversions in plain JS. These must not come from `@roamhq/wrtc`: this module
+// runs in worker threads, and loading the wrtc addon a second time in a worker clobbers its
+// process-wide constructor references, so the next remote track (`ontrack` -> `new MediaStream`)
+// throws inside native code and aborts the process.
+function rgbaToI420(input: Planes, output: Planes): void {
+  const { width, height } = input;
+  const src = input.data;
+  const out = output.data;
+  const uOff = width * height;
+  const vOff = uOff + (width >> 1) * (height >> 1);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      out[y * width + x] = ((66 * src[i] + 129 * src[i + 1] + 25 * src[i + 2] + 128) >> 8) + 16;
+    }
+  }
+  for (let y = 0; y < height; y += 2) {
+    for (let x = 0; x < width; x += 2) {
+      let r = 0, g = 0, b = 0;
+      for (const [dy, dx] of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+        const i = ((y + dy) * width + x + dx) * 4;
+        r += src[i]; g += src[i + 1]; b += src[i + 2];
+      }
+      r >>= 2; g >>= 2; b >>= 2;
+      const c = (y >> 1) * (width >> 1) + (x >> 1);
+      out[uOff + c] = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+      out[vOff + c] = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+    }
+  }
+}
+
+function i420ToRgba(input: Planes, output: Planes): void {
+  const { width, height } = input;
+  const src = input.data;
+  const out = output.data;
+  const uOff = width * height;
+  const vOff = uOff + (width >> 1) * (height >> 1);
+  const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const c = 298 * (src[y * width + x] - 16);
+      const ci = (y >> 1) * (width >> 1) + (x >> 1);
+      const d = src[uOff + ci] - 128;
+      const e = src[vOff + ci] - 128;
+      const i = (y * width + x) * 4;
+      out[i] = clamp((c + 409 * e + 128) >> 8);
+      out[i + 1] = clamp((c - 100 * d - 208 * e + 128) >> 8);
+      out[i + 2] = clamp((c + 516 * d + 128) >> 8);
+      out[i + 3] = 255;
+    }
+  }
+}
 
 const BARS = ["#ffffff", "#e6e61a", "#1ae6e6", "#1ae61a", "#e61ae6", "#e61a1a", "#1a1ae6", "#101010"];
 const BACKGROUND = "#101418";
@@ -43,6 +91,29 @@ export class Scene {
     });
 
     this.glyph(id, loudnessForFrame(id, toneHz));
+  }
+
+  /** Presence frame: the ⬡ face, a status word and up to three caption lines. */
+  drawFace(id: number, loudness: number, status: string, captions: string[]): void {
+    const { ctx } = this;
+    ctx.fillStyle = BACKGROUND;
+    ctx.fillRect(0, 0, FRAME_WIDTH, FRAME_HEIGHT);
+    this.glyph(id, loudness);
+    ctx.fillStyle = "#58c4dd";
+    ctx.font = "bold 20px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(status, FRAME_WIDTH / 2, 40);
+    const lines = captions.slice(-2);
+    if (lines.length) {
+      ctx.fillStyle = "rgba(16, 20, 24, 0.85)";
+      ctx.fillRect(0, FRAME_HEIGHT - 66, FRAME_WIDTH, 58);
+    }
+    ctx.font = "18px sans-serif";
+    lines.forEach((line, i) => {
+      ctx.fillStyle = i === lines.length - 1 ? "#ffffff" : "#8a96a3";
+      ctx.fillText(line.length > 62 ? `${line.slice(0, 59)}...` : line, FRAME_WIDTH / 2, FRAME_HEIGHT - 44 + (i - lines.length + 1) * 24 + 24);
+    });
+    ctx.textAlign = "left";
   }
 
   /** ⬡: rotates slowly, breathes, and its edge ripples with the audio loudness. */

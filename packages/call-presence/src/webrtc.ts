@@ -14,9 +14,23 @@ const open = new Set<RTCPeerConnection>();
 /** The connections this process holds, for stats and sender parameters. */
 export const peerConnections = (): RTCPeerConnection[] => [...open];
 
+/** ICE trace of every connection: SDK-requested ice servers, state changes, local candidates, with wall-clock ms. */
+export const iceTrace: string[] = [];
+let connectionCount = 0;
+
 function specPeerConnection(configuration: RTCConfiguration = {}): RTCPeerConnection {
   const pc = new wrtc.RTCPeerConnection({ ...configuration, iceServers: [] });
   open.add(pc);
+  const tag = `pc${++connectionCount}`;
+  const trace = (what: string) => { iceTrace.push(`${Date.now()} ${tag} ${what}`); if (process.env.CP_ICE_TRACE === "live") console.error(`[ice] ${tag} ${what}`); };
+  trace(`created, SDK iceServers=${JSON.stringify((configuration.iceServers ?? []).map((s) => ({ urls: s.urls, credential: s.credential ? "<set>" : undefined })))} policy=${configuration.iceTransportPolicy ?? "all"} (shim forces none)`);
+  if (process.env.CP_ICE_TRACE) {
+    pc.addEventListener("iceconnectionstatechange", () => trace(`iceConnectionState=${pc.iceConnectionState}`));
+    pc.addEventListener("connectionstatechange", () => trace(`connectionState=${pc.connectionState}`));
+    pc.addEventListener("icegatheringstatechange", () => trace(`iceGatheringState=${pc.iceGatheringState}`));
+    pc.addEventListener("icecandidateerror", (e: any) => trace(`icecandidateerror ${e.errorCode} ${e.url ?? ""} ${e.errorText ?? ""}`));
+    pc.addEventListener("icecandidate", (e: any) => { if (e.candidate) trace(`local candidate ${e.candidate.candidate}`); });
+  }
   const setLocal = pc.setLocalDescription.bind(pc);
   const setRemote = pc.setRemoteDescription.bind(pc);
   const addCandidate = pc.addIceCandidate.bind(pc);
@@ -44,7 +58,7 @@ function specPeerConnection(configuration: RTCConfiguration = {}): RTCPeerConnec
       if (description.type === "offer" && pc.signalingState === "have-local-offer") await setLocal({ type: "rollback" });
       return setRemote(description);
     }));
-  pc.addIceCandidate = guarded((candidate: RTCIceCandidateInit) => chain(() => addCandidate(candidate)));
+  pc.addIceCandidate = guarded((candidate: RTCIceCandidateInit) => { trace(`remote candidate ${candidate?.candidate ?? "(end)"}`); return chain(() => addCandidate(candidate)); });
   pc.restartIce = () => { if (!closed) restartIce(); };
   pc.close = () => {
     if (closed) return;

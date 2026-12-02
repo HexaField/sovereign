@@ -20,7 +20,7 @@ const hintsMode = arg("hints", "first"); // first: only the first participant se
 const ad4mCore = arg("ad4m-core", process.env.AD4M_CORE ?? `${process.env.HOME}/workspaces/coasys/ad4m-sfu-hold/core`);
 mkdirSync(outDir, { recursive: true });
 
-const world = JSON.parse(readFileSync(worldFile, "utf8")) as { url: string; users: Record<string, { port: number; token: string; did: string }> };
+const world = JSON.parse(readFileSync(worldFile, "utf8")) as { url: string; executor?: string; users: Record<string, { port?: number; token: string; did: string }> };
 const names = Object.keys(world.users);
 const indexByDid = Object.fromEntries(names.map((n, i) => [world.users[n].did, i]));
 const children = names.map(() => fork(fileURLToPath(new URL("./participant.ts", import.meta.url)), [], { execArgv: process.execArgv, stdio: ["ignore", "inherit", "inherit", "ipc"] }));
@@ -43,7 +43,7 @@ const child_off = (i: number) => waiters.delete(i);
 await Promise.all(children.map((_, i) => next(i, "ready")));
 await Promise.all(children.map(async (child, i) => {
   const config: ParticipantConfig = {
-    name: names[i], index: i, port: world.users[names[i]].port, token: world.users[names[i]].token, url: world.url,
+    name: names[i], index: i, port: world.users[names[i]].port ?? 0, executor: world.executor, token: world.users[names[i]].token, url: world.url,
     room: "call-presence-spike", ad4mCore, outDir, indexByDid,
     hints: hintsMode === "all" || (hintsMode === "first" && i === 0),
   };

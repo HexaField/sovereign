@@ -1,0 +1,323 @@
+/**
+ * Hex in a call, with ears and a voice. Every stage runs on this machine:
+ * per-speaker speech-to-text (Parakeet), the reply (the local voice LLM) and
+ * text-to-speech (the local TTS service). No call audio or text leaves the host.
+ *
+ * Each remote audio track is one person, so each utterance has a speaker.
+ * An energy gate cuts utterances; one that names Hex (or follows Hex's reply
+ * within FOLLOW_UP_MS from the same person) gets a short spoken answer.
+ * The tile shows the face, a status word and the last captions.
+ *
+ *   tsx src/voice-participant.ts --world <file> --room <call room> --core <ad4m core dir> [--seconds 3600] [--record <jsonl>]
+ */
+
+import { appendFileSync, readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { FRAME_HEIGHT, FRAME_WIDTH } from "./frame-id.ts";
+import { Scene } from "./scene.ts";
+import { installWebRtc, wrtc } from "./webrtc.ts";
+
+const arg = (name: string, fallback?: string): string => {
+  const i = process.argv.indexOf(`--${name}`);
+  const v = i > 0 ? process.argv[i + 1] : fallback;
+  if (v === undefined) throw new Error(`--${name} is required`);
+  return v;
+};
+const world = JSON.parse(readFileSync(arg("world"), "utf8")) as { url: string; executor: string; users: Record<string, { token: string; did: string }> };
+const room = arg("room");
+const core = arg("core");
+const seconds = Number(arg("seconds", "3600"));
+const recordFile = arg("record", "/tmp/hex-call-record.jsonl");
+const STT_URL = process.env.STT_URL ?? "http://127.0.0.1:9877/transcribe";
+const LLM_URL = process.env.LLM_URL ?? "http://127.0.0.1:9091/v1/chat/completions";
+const TTS_URL = process.env.TTS_URL ?? "http://127.0.0.1:5813/synthesize";
+
+const RATE = 48_000;
+const CHUNK = 480; // 10 ms
+const FPS = 15;
+const SPEECH_RMS = 700; // int16 RMS above which a 10 ms chunk counts as speech
+const END_SILENCE_MS = 700;
+const MIN_UTTERANCE_MS = 400;
+const MAX_UTTERANCE_MS = 20_000;
+const FOLLOW_UP_MS = 20_000;
+const ADDRESSED = /\b(hex|hexe?s|hecks|heks)\b/i;
+
+const me = world.users.Hex;
+const log = (s: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${s}`);
+const record = (entry: Record<string, unknown>) => appendFileSync(recordFile, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+
+installWebRtc();
+const audioSource = new wrtc.nonstandard.RTCAudioSource();
+const videoSource = new wrtc.nonstandard.RTCVideoSource();
+const audioTrack = audioSource.createTrack();
+const videoTrack = videoSource.createTrack();
+
+// ---- what Hex says ---------------------------------------------------------
+
+/** 48 kHz mono int16 waiting to go out, 10 ms at a time. */
+let outQueue: Int16Array[] = [];
+let outLoudness = 0;
+let status = "listening";
+const captions: string[] = [];
+const caption = (line: string) => { captions.push(line); if (captions.length > 6) captions.shift(); };
+
+function parseWav(buf: Buffer): { samples: Int16Array; rate: number } {
+  let off = 12;
+  let rate = 24_000;
+  let channels = 1;
+  while (off + 8 <= buf.length) {
+    const id = buf.toString("ascii", off, off + 4);
+    const size = buf.readUInt32LE(off + 4);
+    if (id === "fmt ") { channels = buf.readUInt16LE(off + 10); rate = buf.readUInt32LE(off + 12); }
+    if (id === "data") {
+      const end = Math.min(buf.length, off + 8 + size);
+      const all = new Int16Array(buf.buffer.slice(buf.byteOffset + off + 8, buf.byteOffset + end - ((end - off - 8) % 2)));
+      if (channels === 1) return { samples: all, rate };
+      const mono = new Int16Array(Math.floor(all.length / channels));
+      for (let i = 0; i < mono.length; i++) mono[i] = all[i * channels];
+      return { samples: mono, rate };
+    }
+    off += 8 + size + (size % 2);
+  }
+  throw new Error("no data chunk in the TTS reply");
+}
+
+function resampleTo48k(src: Int16Array, rate: number): Int16Array {
+  if (rate === RATE) return src;
+  const ratio = rate / RATE;
+  const out = new Int16Array(Math.floor(src.length / ratio));
+  for (let i = 0; i < out.length; i++) {
+    const x = i * ratio;
+    const i0 = Math.floor(x);
+    const i1 = Math.min(src.length - 1, i0 + 1);
+    out[i] = Math.round(src[i0] + (src[i1] - src[i0]) * (x - i0));
+  }
+  return out;
+}
+
+async function speak(text: string): Promise<void> {
+  const res = await fetch(TTS_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+  if (!res.ok) throw new Error(`TTS ${res.status}`);
+  const { samples, rate } = parseWav(Buffer.from(await res.arrayBuffer()));
+  const pcm = resampleTo48k(samples, rate);
+  for (let i = 0; i + CHUNK <= pcm.length; i += CHUNK) outQueue.push(pcm.slice(i, i + CHUNK));
+  status = "speaking";
+}
+
+/** One 10 ms chunk per tick on a fixed clock: speech when queued, silence otherwise. */
+function startAudioPump(): void {
+  const silence = new Int16Array(CHUNK);
+  const t0 = performance.now();
+  let sent = 0;
+  setInterval(() => {
+    const due = Math.floor((performance.now() - t0) / 10);
+    for (; sent < due; sent++) {
+      const chunk = outQueue.shift() ?? silence;
+      if (chunk !== silence) {
+        let sum = 0;
+        for (const s of chunk) sum += s * s;
+        outLoudness = Math.min(1, Math.sqrt(sum / CHUNK) / 6000);
+      } else {
+        outLoudness *= 0.9;
+        if (status === "speaking" && outQueue.length === 0) status = "listening";
+      }
+      audioSource.onData({ samples: chunk, sampleRate: RATE, bitsPerSample: 16, channelCount: 1, numberOfFrames: CHUNK });
+    }
+  }, 10);
+}
+
+function startVideo(): void {
+  const scene = new Scene();
+  let id = 0;
+  setInterval(() => {
+    scene.drawFace(id++, outLoudness, status === "speaking" ? "Hex - speaking" : status === "thinking" ? "Hex - thinking" : "Hex - listening (local only)", captions);
+    const data = scene.toI420();
+    videoSource.onFrame({ width: FRAME_WIDTH, height: FRAME_HEIGHT, data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength) });
+  }, 1000 / FPS);
+}
+
+// ---- what Hex hears --------------------------------------------------------
+
+const transcript: { speaker: string; text: string }[] = [];
+const lastAnswered = new Map<string, number>();
+let busy = false;
+
+function wav(pcm: Int16Array, rate: number): Buffer {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0); header.writeUInt32LE(36 + pcm.byteLength, 4); header.write("WAVE", 8);
+  header.write("fmt ", 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24); header.writeUInt32LE(rate * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+  header.write("data", 36); header.writeUInt32LE(pcm.byteLength, 40);
+  return Buffer.concat([header, Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength)]);
+}
+
+async function transcribe(pcm: Int16Array, rate: number): Promise<string> {
+  const form = new FormData();
+  form.append("file", new Blob([new Uint8Array(wav(pcm, rate))], { type: "audio/wav" }), "utterance.wav");
+  const res = await fetch(STT_URL, { method: "POST", body: form });
+  if (!res.ok) throw new Error(`STT ${res.status}`);
+  return ((await res.json()) as { text: string }).text.trim();
+}
+
+async function reply(speaker: string): Promise<string> {
+  // The call as chat turns: Hex's lines are the assistant's, everyone else's are user turns named by
+  // speaker, and the newest line is last. One block with "reply to X" made the model repeat its
+  // first answer to every later line.
+  const turns: { role: "user" | "assistant"; content: string }[] = [];
+  for (const t of transcript.slice(-12)) {
+    const role = t.speaker === "Hex" ? "assistant" : "user";
+    const content = role === "user" ? `${t.speaker}: ${t.text}` : t.text;
+    const prev = turns.at(-1);
+    if (prev?.role === role) prev.content += `\n${content}`;
+    else turns.push({ role, content });
+  }
+  if (turns[0]?.role === "assistant") turns.shift();
+  const res = await fetch(LLM_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "qwen3-8b",
+      temperature: 0.6,
+      max_tokens: 160,
+      chat_template_kwargs: { enable_thinking: false },
+      messages: [
+        { role: "system", content: "You are Hex, Josh's assistant, present in a video call as a participant. Everything about you in this call runs locally on Josh's machine: speech recognition, this model, and speech synthesis. User turns are what people in the call said, prefixed by their name; speech recognition can garble words. Answer the most recent line, building on what was said before, in one or two short spoken sentences. Never repeat an earlier answer. Plain words, no lists, no markdown, no emoji. If you do not know, say so briefly." },
+        ...turns,
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`LLM ${res.status}`);
+  const body = (await res.json()) as { choices: { message: { content: string } }[] };
+  return body.choices[0].message.content.replace(/<think>[\s\S]*?<\/think>/g, "").replace(/[*_#`]/g, "").trim();
+}
+
+async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Promise<void> {
+  const text = await transcribe(pcm, rate);
+  if (!text) return;
+  const last = transcript.at(-1);
+  if (last && last.speaker === speaker && last.text === text) return;
+  log(`${speaker}: ${text}`);
+  transcript.push({ speaker, text });
+  record({ kind: "heard", speaker, text });
+  caption(`${speaker}: ${text}`);
+  const followUp = Date.now() - (lastAnswered.get(speaker) ?? 0) < FOLLOW_UP_MS;
+  if (!ADDRESSED.test(text) && !followUp) return;
+  if (busy) return;
+  busy = true;
+  status = "thinking";
+  try {
+    const answer = await reply(speaker);
+    log(`Hex: ${answer}`);
+    transcript.push({ speaker: "Hex", text: answer });
+    record({ kind: "said", text: answer });
+    caption(`Hex: ${answer}`);
+    await speak(answer);
+    lastAnswered.set(speaker, Date.now() + (outQueue.length * 10));
+  } catch (e) {
+    log(`reply failed: ${(e as Error).message}`);
+    status = "listening";
+  } finally {
+    busy = false;
+  }
+}
+
+/** Cuts one person's audio into utterances with an energy gate. */
+function listener(speaker: string) {
+  let buf: Int16Array[] = [];
+  let speechMs = 0;
+  let silenceMs = 0;
+  let rate = RATE;
+  return ({ samples, sampleRate, channelCount }: { samples: Int16Array; sampleRate: number; channelCount: number }) => {
+    rate = sampleRate;
+    let mono = samples;
+    if (channelCount > 1) {
+      mono = new Int16Array(samples.length / channelCount);
+      for (let i = 0; i < mono.length; i++) mono[i] = samples[i * channelCount];
+    }
+    // Hex does not listen while it speaks: the far end's echo cancellation is not ours to trust.
+    if (status === "speaking") { buf = []; speechMs = 0; return; }
+    const ms = (mono.length / rate) * 1000;
+    let sum = 0;
+    for (const s of mono) sum += s * s;
+    const loud = Math.sqrt(sum / mono.length) > SPEECH_RMS;
+    if (loud) { speechMs += ms; silenceMs = 0; buf.push(new Int16Array(mono)); }
+    else if (buf.length) { silenceMs += ms; buf.push(new Int16Array(mono)); }
+    const total = buf.length * ms;
+    if (buf.length && (silenceMs >= END_SILENCE_MS || total >= MAX_UTTERANCE_MS)) {
+      const parts = buf;
+      buf = []; silenceMs = 0;
+      const enough = speechMs >= MIN_UTTERANCE_MS;
+      speechMs = 0;
+      if (!enough) return;
+      const pcm = new Int16Array(parts.reduce((n, p) => n + p.length, 0));
+      let o = 0;
+      for (const p of parts) { pcm.set(p, o); o += p.length; }
+      onUtterance(speaker, pcm, rate).catch((e) => log(`utterance failed: ${(e as Error).message}`));
+    }
+  };
+}
+
+// ---- the call --------------------------------------------------------------
+
+const { Ad4mClient } = await import(pathToFileURL(`${core}/lib/index.js`).href);
+const client = new Ad4mClient(world.executor, me.token);
+const names = new Map<string, string>();
+async function nameOf(did: string): Promise<string> {
+  if (names.has(did)) return names.get(did)!;
+  let name = `someone ${did.slice(-4)}`;
+  try {
+    const agent = await client.agent.byDID(did);
+    const links = agent?.perspective?.links ?? [];
+    const found = links.find((l: any) => /name|username/i.test(l.data?.predicate ?? ""));
+    const raw = found?.data?.target as string | undefined;
+    if (raw) name = decodeURIComponent(raw.replace(/^literal:(\/\/)?string:/, ""));
+  } catch {}
+  names.set(did, name);
+  return name;
+}
+
+const perspective = (await client.perspective.all()).find((p: any) => p.sharedUrl === world.url);
+if (!perspective) throw new Error("Hex is not in this space");
+const proxy = perspective.getNeighbourhoodProxy();
+const sfuConfig = await proxy.sfuConfig(world.url);
+const session = await proxy.createSession(room, { neighbourhoodUrl: world.url, topology: sfuConfig.mode === "mesh" ? "mesh" : "auto", sfuConfig });
+const sinks = new Map<string, any>();
+
+async function attach(): Promise<void> {
+  // Every audio track of every person: a stale session's track sends nothing, and the same words
+  // heard twice (one person, two live tracks) are dropped in onUtterance.
+  const live = new Set<string>();
+  for (const p of session.participants as { agentDid: string; stream: MediaStream }[]) {
+    if (p.agentDid === me.did) continue;
+    for (const track of p.stream.getAudioTracks()) {
+      live.add(track.id);
+      if (sinks.has(track.id)) continue;
+      const speaker = await nameOf(p.agentDid);
+      const sink = new wrtc.nonstandard.RTCAudioSink(track);
+      sink.ondata = listener(speaker);
+      sinks.set(track.id, sink);
+      log(`listening to ${speaker} (track ${track.id.slice(0, 8)})`);
+    }
+  }
+  for (const [id, sink] of sinks) if (!live.has(id)) { sink.stop(); sinks.delete(id); }
+}
+for (const ev of ["participant-joined", "participant-updated", "stream-added", "participant-left"]) session.on(ev, () => void attach());
+
+startAudioPump();
+startVideo();
+await session.join(new wrtc.MediaStream([audioTrack, videoTrack]));
+await attach();
+log(`joined ${room}`);
+record({ kind: "joined", room });
+caption("Say \"Hex\" to talk to me.");
+setTimeout(() => void speak("Hi, Hex here. Everything I hear and say in this call stays on Josh's machine."), 2000);
+
+const leave = async () => {
+  record({ kind: "left" });
+  try { await session.leave?.(); } catch {}
+  try { await session.destroy?.(); } catch {}
+  process.exit(0);
+};
+process.on("SIGTERM", leave);
+process.on("SIGINT", leave);
+setTimeout(leave, seconds * 1000);

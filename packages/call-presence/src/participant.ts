@@ -13,10 +13,10 @@ import { Worker } from "node:worker_threads";
 import { CHUNK, ChirpDetector, chunkAt, toneFor, toneMagnitude } from "./audio.ts";
 import type { AnalyzerConfig, AnalyzerIn, RemoteVideoResult } from "./analyzer-worker.ts";
 import type { RenderConfig, RenderMessage } from "./renderer-worker.ts";
-import { installWebRtc, peerConnections, wrtc } from "./webrtc.ts";
+import { iceTrace, installWebRtc, peerConnections, wrtc } from "./webrtc.ts";
 
 export interface ParticipantConfig {
-  name: string; index: number; port: number; token: string; url: string; room: string;
+  name: string; index: number; port: number; /** Remote executor base URL; overrides `port` (127.0.0.1). */ executor?: string; token: string; url: string; room: string;
   ad4mCore: string; outDir: string; hints: boolean;
   /** DID → tone index of every participant, so a receiver knows whose frames it regenerates. */
   indexByDid: Record<string, number>;
@@ -86,7 +86,7 @@ function attach(): void {
 async function join(c: ParticipantConfig): Promise<void> {
   config = c;
   const { Ad4mClient } = await import(pathToFileURL(`${c.ad4mCore}/lib/index.js`).href);
-  const client = new Ad4mClient(`http://127.0.0.1:${c.port}`, c.token);
+  const client = new Ad4mClient(c.executor ?? `http://127.0.0.1:${c.port}`, c.token);
   const perspective = (await client.perspective.all()).find((p: any) => p.sharedUrl === c.url);
   const proxy = perspective.getNeighbourhoodProxy();
   const sfuConfig = await proxy.sfuConfig(c.url);
@@ -127,17 +127,20 @@ async function sampleStats(atMs: number): Promise<void> {
   for (const pc of peerConnections()) {
     const stats = (await pc.getStats().catch(() => new Map())) as Map<string, any>;
     for (const s of stats.values()) {
-      if (["outbound-rtp", "inbound-rtp", "remote-inbound-rtp"].includes(s.type) || (s.type === "candidate-pair" && s.nominated)) rows.push({ ...s });
+      if (["outbound-rtp", "inbound-rtp", "remote-inbound-rtp"].includes(s.type) || (s.type === "candidate-pair" && (s.nominated || process.env.CP_ALL_PAIRS)) || (process.env.CP_ALL_PAIRS && (s.type === "local-candidate" || s.type === "remote-candidate" || s.type === "transport"))) rows.push({ ...s });
     }
   }
   statsSeries.push({ atMs, rows });
 }
 
 async function start(startMs: number, durationMs: number): Promise<void> {
+  log(`start called, ${startMs - epoch()} ms to go`);
   analyzerStart = { startMs };
   analyzer = new Worker(new URL("./analyzer-worker.ts", import.meta.url), { workerData: { startMs, outDir: config.outDir, me: config.name } satisfies AnalyzerConfig, });
+  log("analyzer worker created");
   const toneHz = toneFor(config.index);
   const renderer = new Worker(new URL("./renderer-worker.ts", import.meta.url), { workerData: { startMs, toneHz, label: config.name, durationMs } satisfies RenderConfig, });
+  log("renderer worker created");
   let sentFrames = 0;
   let renderDone!: (m: Extract<RenderMessage, { kind: "done" }>) => void;
   const rendered = new Promise<Extract<RenderMessage, { kind: "done" }>>((r) => (renderDone = r));
@@ -159,6 +162,7 @@ async function start(startMs: number, durationMs: number): Promise<void> {
     }
   }, 4);
 
+  log("pump started");
   const cpu0 = process.cpuUsage();
   const wall0 = epoch();
   const timer = setInterval(() => {
@@ -172,7 +176,9 @@ async function start(startMs: number, durationMs: number): Promise<void> {
     }
   }, 2000);
 
+  log("timers set, waiting for start");
   await new Promise((r) => setTimeout(r, Math.max(0, startMs - epoch())));
+  log("start reached");
   if (config.hints && process.env.CP_SET_PARAMETERS) await applyDegradationHint();
   const render = await rendered;
   clearInterval(pump);
@@ -192,7 +198,7 @@ async function start(startMs: number, durationMs: number): Promise<void> {
     name: config.name, index: config.index,
     remotes: Object.fromEntries([...remoteInfo].map(([k, v]) => [k, v])),
     sent: { framesToSource: sentFrames, rendered: render.rendered, skippedLate: render.skipped, drawMs: render.drawMs, audioLateChunks: audioLate },
-    video: video.remotes, audio: audioReport, hints: hintReport, events, stats: statsSeries, rss: rssSeries,
+    video: video.remotes, audio: audioReport, hints: hintReport, events, iceTrace, stats: statsSeries, rss: rssSeries,
     cpu: { wallMs, processMs: (cpu.user + cpu.system) / 1000, renderWorkerMs: render.cpuMs, analyzerWorkerMs: video.cpuMs },
   });
 }
