@@ -350,6 +350,46 @@ describe('call profile: required tool choice and a reply tool', () => {
     ])
   })
 
+  it('text beside a non-reply tool call is not spoken', async () => {
+    const leak = toolCall('ask_presence', { question: 'Status of PR 43?' })
+    leak.choices[0].message.content = 'say: Hi Alex.</think>'
+    const { backend } = setup([leak, say('Let me check.')], { profile: REPLY_PROFILE })
+    const log = events(backend)
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, "Alex: Hex, what's the status of PR 43?")
+    await idle
+    expect(log).toEqual([
+      ['stream', 'Let me check.'],
+      ['turn', 'Let me check.']
+    ])
+  })
+
+  it('a completion with no tool call still speaks its cleaned text', async () => {
+    const { backend } = setup([text('say: Hi Alex.</think>')], { profile: REPLY_PROFILE })
+    const log = events(backend)
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, hello')
+    await idle
+    expect(log).toEqual([
+      ['stream', 'Hi Alex.'],
+      ['turn', 'Hi Alex.']
+    ])
+  })
+
+  it('a completion with no tool call that ran to the token cap is not spoken', async () => {
+    const runaway = text('Hi Alex. What is up? What is up? What is up?')
+    runaway.choices[0].finish_reason = 'length'
+    const { backend } = setup([runaway], { profile: REPLY_PROFILE })
+    const log = events(backend)
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, hello')
+    await idle
+    expect(log.filter(([kind]) => kind === 'stream')).toEqual([])
+  })
+
   it('ask_presence then say: the question goes out, then the check is spoken, in order', async () => {
     const { backend, complete, send } = setup(
       [toolCall('ask_presence', { question: 'Status of PR 43?' }), say('Let me check.')],

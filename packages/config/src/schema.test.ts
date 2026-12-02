@@ -64,7 +64,7 @@ describe('Config Schema', () => {
     it('accepts localLlm tool profiles: the call profile is the default, junk is rejected', () => {
       const ll = defaults.agentBackend.localLlm
       expect(ll.toolProfiles).toEqual({
-        call: { tools: ['say', 'ask_presence', 'read_presence'], toolChoice: 'required', replyTool: 'say' }
+        call: { tools: ['say', 'ask_presence'], toolChoice: 'required', replyTool: 'say' }
       })
       expect(ll.profilePrompts.call).toContain('ask_presence')
       const bad = (patch: Record<string, unknown>) =>

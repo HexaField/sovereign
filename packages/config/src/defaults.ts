@@ -67,8 +67,9 @@ export const defaults: SovereignConfig = {
       // A thread on a profile gets exactly these tools and no others. `call`: Hex in a live
       // video call. Every turn is one tool call (`toolChoice: required`); `say` is the spoken
       // reply and ends the turn, ask_presence hands a lookup to the presence thread.
+      // read_presence stays out: qwen3-8b read earlier calls' questions there and asked them again.
       toolProfiles: {
-        call: { tools: ['say', 'ask_presence', 'read_presence'], toolChoice: 'required', replyTool: 'say' }
+        call: { tools: ['say', 'ask_presence'], toolChoice: 'required', replyTool: 'say' }
       },
       profilePrompts: {
         call: [

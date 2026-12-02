@@ -191,17 +191,20 @@ function stripModelMetaTags(text: string): string {
     .trim()
 }
 
-/** The non-empty `text` argument of a reply-tool call, or undefined when it has none.
- *  It is spoken as is, so it gets the same cleanup as plain content, plus two leaks seen
- *  from qwen3-8b under a required tool choice: a stray `</think>` and a `say:` prefix. */
-function replyTextOf(rawArgs: unknown): string | undefined {
-  const raw = parseToolArguments(rawArgs).input.text
-  if (typeof raw !== 'string') return undefined
+/** Text to speak on a reply-tool profile: the plain-content cleanup, plus two leaks seen from
+ *  qwen3-8b under a required tool choice: a stray `</think>` and a `say:` prefix. */
+function spokenText(raw: string): string | undefined {
   const text = stripModelMetaTags(raw)
     .replace(/<\/?think>/g, '')
     .replace(/^\s*say\s*:\s*/i, '')
     .trim()
   return text || undefined
+}
+
+/** The non-empty `text` argument of a reply-tool call, or undefined when it has none. */
+function replyTextOf(rawArgs: unknown): string | undefined {
+  const raw = parseToolArguments(rawArgs).input.text
+  return typeof raw === 'string' ? spokenText(raw) : undefined
 }
 
 export async function runToolLoop(
@@ -309,9 +312,18 @@ export async function runToolLoop(
       ? resolvedToolCalls?.filter((tc) => tc.function?.name !== deps.replyTool)
       : resolvedToolCalls
 
+    // On a reply-tool profile only the reply tool speaks: plain text beside another tool call
+    // is a model leak (seen: "say: Hi.</think>" next to read_presence) and is dropped. A
+    // completion with no tool call speaks its text, unless it ran to the token cap (a runaway).
+    const content = !deps.replyTool
+      ? cleanContent
+      : callsToRun?.length
+        ? null
+        : (replyText ??
+          (contentWithoutThink && choice.finish_reason !== 'length' ? (spokenText(contentWithoutThink) ?? null) : null))
     const assistantMsg: ChatMessage = {
       role: 'assistant',
-      content: replyText !== undefined && !callsToRun?.length ? replyText : cleanContent,
+      content,
       tool_calls: replyCall ? (callsToRun?.length ? callsToRun : undefined) : resolvedToolCalls,
       // Store reasoning for history reconstruction (populates thinkingBlocks)
       reasoning: fullReasoning || undefined,
