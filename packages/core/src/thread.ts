@@ -31,6 +31,15 @@ export interface OpenFiles {
   active: string | null
 }
 
+/** The input mode of a call thread. */
+export interface CallListen {
+  mode: 'stt' | 'waker'
+  /** waker: the perspective UUID on the agent's AD4M executor. */
+  perspective?: string
+  /** waker: the call record's IRI (`ad4m://obj/…`). */
+  record?: string
+}
+
 export interface ThreadInfo {
   /**
    * Opaque, immutable UUID — primary key everywhere in the codebase.
@@ -109,6 +118,12 @@ export interface ThreadInfo {
    * the thread gets exactly those tools. Set at creation only. Unset = the general tool set.
    */
   toolProfile?: string
+  /**
+   * How a call thread (`toolProfile: 'call'`) gets its lines. `stt`: a participant process posts them.
+   * `waker`: Sovereign reads the call record `record` in AD4M perspective `perspective` and feeds the
+   * lines in itself. Set at creation only.
+   */
+  listen?: CallListen
   /**
    * An ephemeral thread (a live call): it starts with no memory and ends with its work.
    * Once archived it takes no more messages and starts no more turns; its history stays.

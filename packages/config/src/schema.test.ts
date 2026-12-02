@@ -61,6 +61,17 @@ describe('Config Schema', () => {
       expect(bad({ threadExtraSkills: [1] })).not.toEqual([])
     })
 
+    it('accepts calls settings: waker or stt input, address names, a follow-up window; junk is rejected', () => {
+      expect(defaults.calls).toEqual({ defaultInput: 'stt', addressNames: ['Hex'], followUpMs: 0 })
+      const check = (calls: unknown) => validate({ ...structuredClone(defaults), calls }).valid
+      expect(check(defaults.calls)).toBe(true)
+      expect(check({ defaultInput: 'waker', addressNames: ['Hex', 'Hexa'], followUpMs: 8000 })).toBe(true)
+      expect(check({ defaultInput: 'mic' })).toBe(false)
+      expect(check({ followUpMs: -1 })).toBe(false)
+      expect(check({ addressNames: 'Hex' })).toBe(false)
+      expect(check({ other: 1 })).toBe(false)
+    })
+
     it('accepts localLlm tool profiles: the call profile is the default, junk is rejected', () => {
       const ll = defaults.agentBackend.localLlm
       expect(ll.toolProfiles).toEqual({

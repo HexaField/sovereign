@@ -127,6 +127,11 @@ export const defaults: SovereignConfig = {
     mcpUrl: '',
     wake: structuredClone(DEFAULT_AD4M_WAKE)
   },
+  calls: {
+    defaultInput: 'stt',
+    addressNames: ['Hex'],
+    followUpMs: 0
+  },
   voice: {
     transcribeUrl: '',
     ttsUrl: '',

@@ -10,6 +10,7 @@ import {
   threadBackendKindFor,
   type AgentBackend,
   type AgentBackendKind,
+  type CallListen,
   type BackendRouter,
   type OpenFiles,
   type ParsedTurn,
@@ -135,6 +136,16 @@ export interface AskUserQuestionRouteStore {
   }>
 }
 
+/** What the thread routes ask of a call thread's input (the server builds it over AD4M). */
+export interface CallInputHooks {
+  check(
+    toolProfile: unknown,
+    listen: unknown
+  ): { ok: true; listen: CallListen | undefined } | { ok: false; status: 400 | 409; error: string }
+  start(thread: ThreadInfo): void
+  stop(threadId: string): void
+}
+
 export function createThreadRoutes(
   threadManager: ThreadManager,
   forwardHandler: ForwardHandler,
@@ -149,6 +160,8 @@ export function createThreadRoutes(
     harnesses?: HarnessRoutesConfig
     /** Agent routes: the catalogue, availability and route → profile. Unset: the routes API answers 501. */
     agentRoutes?: AgentRoutesService
+    /** A call thread's input (`listen`): validates the body, starts and stops the waker input. */
+    callInput?: CallInputHooks
   }
 ): Router {
   const router = Router()
@@ -394,6 +407,7 @@ export function createThreadRoutes(
       model: bodyModelRaw,
       toolProfile: bodyToolProfile,
       ephemeral: bodyEphemeral,
+      listen: bodyListen,
       cwd
     } = req.body ?? {}
     const workspaceIds = bodyWorkspaceIds ?? (legacyOrgId && legacyOrgId !== '_global' ? [legacyOrgId] : undefined)
@@ -431,6 +445,9 @@ export function createThreadRoutes(
     ) {
       return res.status(400).json({ error: `Unknown harness profile "${bodySubagentHarness}"` })
     }
+    const listenCheck = opts?.callInput?.check(bodyToolProfile, bodyListen)
+    if (listenCheck && !listenCheck.ok) return res.status(listenCheck.status).json({ error: listenCheck.error })
+    const listen = listenCheck?.listen
     let thread
     try {
       thread = threadManager.create({
@@ -448,7 +465,8 @@ export function createThreadRoutes(
         ...(typeof bodySubagentModel === 'string' ? { subagentModel: bodySubagentModel } : {}),
         ...(bodyModelSlash ? { model: bodyModelSlash } : {}),
         ...(typeof bodyToolProfile === 'string' && bodyToolProfile ? { toolProfile: bodyToolProfile } : {}),
-        ...(bodyEphemeral === true ? { ephemeral: true } : {})
+        ...(bodyEphemeral === true ? { ephemeral: true } : {}),
+        ...(listen ? { listen } : {})
       })
     } catch (err) {
       return res.status(400).json({ error: (err as Error).message })
@@ -480,6 +498,7 @@ export function createThreadRoutes(
     } else if (contextWindow) {
       await applyContextWindow(thread.id, contextWindow)
     }
+    opts?.callInput?.start(thread)
     res.status(201).json({ thread: decorateThread(thread) })
   })
 
@@ -493,6 +512,7 @@ export function createThreadRoutes(
       (thread.ephemeral === true || (!!thread.agentStatus && thread.agentStatus !== 'idle'))
     const deleted = threadManager.delete(req.params.key)
     if (!deleted) return res.status(404).json({ error: 'Thread not found' })
+    if (thread) opts?.callInput?.stop(thread.id)
     const sessionKey = opts?.chatModule?.getSessionKeyForThread(req.params.key) ?? deriveSessionKey(req.params.key)
     // A deleted thread must not keep a turn running in the background.
     if (busy) {

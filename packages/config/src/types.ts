@@ -216,6 +216,15 @@ export interface SovereignConfig {
     /** The text of a mention wake and its preceding messages; read at every wake. */
     wake: Ad4mWakeConfig
   }
+  /** Call threads (`toolProfile: 'call'`): how lines reach them and when Hex answers. */
+  calls: {
+    /** Input mode of a call thread created without `listen.mode`: `stt` (a participant posts every line) or `waker` (Sovereign reads the call record in AD4M). Default `stt`. */
+    defaultInput: 'stt' | 'waker'
+    /** Names that address the agent: a line holding one as a whole word (any case) starts a turn. Default `['Hex']`. */
+    addressNames: string[]
+    /** Milliseconds after an addressed line in which every line starts a turn. 0 = off. Hex's own replies do not renew it. */
+    followUpMs: number
+  }
   voice: {
     transcribeUrl: string
     ttsUrl: string

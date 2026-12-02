@@ -126,3 +126,5 @@ Each file holds the sections named here. Where a section spans several packages,
 ## Config: local-llm tool profiles
 
 `agentBackend.localLlm.toolProfiles` (name → a tool name list, or `{tools, toolChoice?: 'auto'|'required'|'schema', replyTool?}`; default `call: {tools: [say, ask_presence], toolChoice: 'schema', replyTool: 'say'}`) and `profilePrompts` (name → system prompt) are defined in config `types.ts`/`defaults.ts`/`schema.ts`. A thread with `toolProfile` set gets only those tools. See `packages/agent-backend/AGENTS.md` (Call threads).
+
+`calls` config (`defaultInput` `stt`|`waker`, `addressNames` default `['Hex']`, `followUpMs` default 0) sets how call threads get lines and when Hex answers; see `packages/threads/AGENTS.md` (`listen`, the gate) and `packages/ad4m/AGENTS.md` (Call record feed). Like the tool profiles it is in `types.ts`, `defaults.ts` and `schema.ts`, or the whole config is rejected.

@@ -316,6 +316,15 @@ export const schema = {
       },
       additionalProperties: false
     },
+    calls: {
+      type: 'object',
+      properties: {
+        defaultInput: { enum: ['stt', 'waker'] },
+        addressNames: { type: 'array', items: { type: 'string' } },
+        followUpMs: { type: 'integer', minimum: 0 }
+      },
+      additionalProperties: false
+    },
     voice: {
       type: 'object',
       properties: {
