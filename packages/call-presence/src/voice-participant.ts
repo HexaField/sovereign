@@ -31,6 +31,8 @@ const recordFile = arg("record", "/tmp/hex-call-record.jsonl");
 const STT_URL = process.env.STT_URL ?? "http://127.0.0.1:9877/transcribe";
 const LLM_URL = process.env.LLM_URL ?? "http://127.0.0.1:9091/v1/chat/completions";
 const TTS_URL = process.env.TTS_URL ?? "http://127.0.0.1:5813/synthesize";
+/** With --sovereign, the call's brain is a Sovereign call thread (tool profile `call`); without it, the LLM directly. */
+const SOVEREIGN = process.argv.includes("--sovereign") ? arg("sovereign") : null;
 
 const RATE = 48_000;
 const CHUNK = 480; // 10 ms
@@ -191,6 +193,68 @@ async function reply(speaker: string): Promise<string> {
   return body.choices[0].message.content.replace(/<think>[\s\S]*?<\/think>/g, "").replace(/[*_#`]/g, "").trim();
 }
 
+// ---- the call thread (Sovereign) -------------------------------------------
+
+let callThread: string | null = null;
+
+async function api(method: string, path: string, body?: unknown): Promise<any> {
+  const res = await fetch(`${SOVEREIGN}${path}`, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
+  return res.status === 204 ? null : res.json().catch(() => null);
+}
+
+/** Speak each assistant message of the call thread as it arrives: answers to addressed lines and presence's answers alike. */
+async function followThread(id: string): Promise<void> {
+  const res = await fetch(`${SOVEREIGN}/api/threads/${id}/events`);
+  if (!res.ok || !res.body) throw new Error(`events: ${res.status}`);
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let lastSpoken = "";
+  for await (const part of res.body as unknown as AsyncIterable<Uint8Array>) {
+    buffer += decoder.decode(part, { stream: true });
+    let end: number;
+    while ((end = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const event = /^event: (.*)$/m.exec(block)?.[1];
+      const data = /^data: (.*)$/m.exec(block)?.[1];
+      if (!event || !data) continue;
+      const payload = JSON.parse(data);
+      if (event === "stream" && !payload.replay) {
+        const text = String(payload.text ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/[*_#`]/g, "").trim();
+        if (!text || text === lastSpoken) continue;
+        lastSpoken = text;
+        log(`Hex: ${text}`);
+        record({ kind: "said", text });
+        caption(`Hex: ${text}`);
+        transcript.push({ speaker: "Hex", text });
+        speak(text).catch((e) => log(`speak failed: ${(e as Error).message}`));
+        for (const k of lastAnswered.keys()) lastAnswered.set(k, Date.now() + 5000);
+      } else if (event === "status" && payload.status === "working" && status !== "speaking") {
+        status = "thinking";
+      } else if (event === "error") {
+        log(`thread error: ${data.slice(0, 200)}`);
+        if (status === "thinking") status = "listening";
+      }
+    }
+  }
+}
+
+async function startCallThread(): Promise<void> {
+  const created = await api("POST", "/api/threads", { label: `Call: ${room.slice(-12)}`, backend: "local-llm", model: "qwen3-8b", toolProfile: "call", ephemeral: true });
+  callThread = created.thread.id as string;
+  log(`call thread ${callThread}`);
+  record({ kind: "thread", id: callThread });
+  const loop = () => followThread(callThread!).catch((e) => log(`events ended: ${(e as Error).message}`)).finally(() => { if (callThread) setTimeout(loop, 1000); });
+  loop();
+}
+
+async function endCallThread(): Promise<void> {
+  const id = callThread;
+  callThread = null;
+  if (id) await api("DELETE", `/api/threads/${id}`).catch((e) => log(`end thread: ${(e as Error).message}`));
+}
+
 async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Promise<void> {
   const text = await transcribe(pcm, rate);
   if (!text) return;
@@ -201,7 +265,14 @@ async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Prom
   record({ kind: "heard", speaker, text });
   caption(`${speaker}: ${text}`);
   const followUp = Date.now() - (lastAnswered.get(speaker) ?? 0) < FOLLOW_UP_MS;
-  if (!ADDRESSED.test(text) && !followUp) return;
+  const addressed = ADDRESSED.test(text) || followUp;
+  if (callThread) {
+    // Every line is context; an addressed one starts a turn, whose reply arrives on the event stream.
+    if (addressed) { status = "thinking"; lastAnswered.set(speaker, Date.now()); }
+    await api("POST", "/api/chat/send", { threadId: callThread, message: `${speaker}: ${text}`, ...(addressed ? {} : { contextOnly: true }) });
+    return;
+  }
+  if (!addressed) return;
   if (busy) return;
   busy = true;
   status = "thinking";
@@ -305,6 +376,7 @@ for (const ev of ["participant-joined", "participant-updated", "stream-added", "
 
 startAudioPump();
 startVideo();
+if (SOVEREIGN) await startCallThread();
 await session.join(new wrtc.MediaStream([audioTrack, videoTrack]));
 await attach();
 log(`joined ${room}`);
@@ -314,6 +386,7 @@ setTimeout(() => void speak("Hi, Hex here. Everything I hear and say in this cal
 
 const leave = async () => {
   record({ kind: "left" });
+  await endCallThread();
   try { await session.leave?.(); } catch {}
   try { await session.destroy?.(); } catch {}
   process.exit(0);
