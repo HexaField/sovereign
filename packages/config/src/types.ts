@@ -20,8 +20,10 @@ export interface ModelEndpoint {
 export interface ToolProfileConfig {
   /** The exact tool names a thread on the profile gets. */
   tools: string[]
-  /** `required` sends `tool_choice: "required"`: every completion must call a tool. Default `auto`. */
-  toolChoice?: 'auto' | 'required'
+  /** `required` sends `tool_choice: "required"`: every completion must call a tool. `schema` forces one
+   *  call through a JSON `response_format` whose first field names the tool (the prompt must describe
+   *  the tools). Default `auto`. */
+  toolChoice?: 'auto' | 'required' | 'schema'
   /** A tool whose `text` argument is the turn's spoken reply: it becomes the assistant message and ends the turn. */
   replyTool?: string
 }

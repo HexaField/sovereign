@@ -29,7 +29,7 @@ import { createBackendEmitter, createWriteThroughStore, parseTurns } from '@sove
 import type { WriteThroughStore } from '@sovereign/primitives'
 import type { LocalLlmConfig } from './config.js'
 import { createAiSdkInferenceClient } from './ai-sdk-inference.js'
-import type { ChatMessage as WireChatMessage, InferenceClient } from './inference.js'
+import type { ChatMessage as WireChatMessage, InferenceClient, ToolChoice } from './inference.js'
 import { createToolExecutor } from './tools/index.js'
 import type { ToolResult } from './tools/index.js'
 import { CORE_TOOL_SCHEMAS } from './tools/schemas.js'
@@ -945,7 +945,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
   function profileToolSet(profile: string): {
     names: Set<string>
     schemas: ToolSchema[]
-    toolChoice?: 'auto' | 'required'
+    toolChoice?: ToolChoice
     replyTool?: string
   } {
     const entry = getConfig().toolProfiles?.[profile]

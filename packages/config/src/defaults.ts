@@ -65,22 +65,24 @@ export const defaults: SovereignConfig = {
         maxTokens: 2048
       },
       // A thread on a profile gets exactly these tools and no others. `call`: Hex in a live
-      // video call. Every turn is one tool call (`toolChoice: required`); `say` is the spoken
-      // reply and ends the turn, ask_presence hands a lookup to the presence thread.
+      // video call. Every turn is one tool call; `say` is the spoken reply and ends the turn,
+      // ask_presence hands a lookup to the presence thread. `schema`, not `required`: under
+      // `tool_choice: required` qwen3-8b on llama.cpp wrote its reply as text ("say: Hi.</think>")
+      // and then called a made-up ask_presence (23 of 33 right); under the schema, 55 of 55.
       // read_presence stays out: qwen3-8b read earlier calls' questions there and asked them again.
       toolProfiles: {
-        call: { tools: ['say', 'ask_presence'], toolChoice: 'required', replyTool: 'say' }
+        call: { tools: ['say', 'ask_presence'], toolChoice: 'schema', replyTool: 'say' }
       },
       profilePrompts: {
         call: [
-          // Tuned on qwen3-8b: left to plain text it echoes the "Name: text" transcript lines, and
-          // with tool_choice auto it says "I'll check" or writes ask_presence(...) as text instead of
-          // calling it. So every turn is one forced tool call, say or ask_presence.
+          // Tuned on qwen3-8b. Left to plain text it echoes the "Name: text" transcript lines.
+          // `schema` sends no tool schemas, so this prompt describes both tools. Naming what each
+          // tool is for (general knowledge is say) stops lookups of things like "peanuts".
           'You are Hex, an assistant taking part in a live video call. Your words are spoken aloud.',
           'The user messages are the call transcript: each one is a line someone said, written as "Name: words". Speech recognition can garble words.',
           'Always answer with exactly one tool call:',
-          '- say: your reply to the most recent line, one or two short spoken sentences in your own words. Plain words, no lists, no markdown.',
-          '- ask_presence: when the answer needs a fact that was not said in this call. Never invent facts. One short question in your own words, never the transcript.',
+          '- say: your reply to the most recent line, one or two short spoken sentences in your own words. Use it for greetings, small talk, general knowledge, and anything already said in this call. Plain words, no lists, no markdown, no emoji.',
+          "- ask_presence: only when the answer needs a fact about the people's own work that was not said in this call: their projects, pull requests, CI, releases, tasks, plans, code, schedules. Never invent such facts. One short question in your own words, never the transcript.",
           'A message without a "Name:" prefix is the answer to an earlier ask_presence: say it.'
         ].join('\n')
       },

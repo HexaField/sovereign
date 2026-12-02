@@ -37,6 +37,14 @@ export interface ToolCall {
   }
 }
 
+/** How a completion picks a tool. `auto`: the model may answer in text. `required`: the
+ *  server's `tool_choice: "required"`. `schema`: no `tools` are sent; the reply is one JSON
+ *  object under a `response_format` schema whose first field, `tool`, names the tool and whose
+ *  other fields are its arguments, parsed back into one tool call. The grammar then binds the
+ *  first token, so the model cannot write text before the call (qwen3-8b on llama.cpp does under
+ *  `required`). The prompt must describe the tools: their schemas are not rendered. */
+export type ToolChoice = 'auto' | 'required' | 'schema'
+
 export interface ToolSchema {
   type: 'function'
   function: {
@@ -92,7 +100,7 @@ export interface InferenceClientConfig {
 export interface InferenceClient {
   complete(
     messages: ChatMessage[],
-    opts?: { tools?: ToolSchema[]; toolChoice?: 'auto' | 'required'; signal?: AbortSignal }
+    opts?: { tools?: ToolSchema[]; toolChoice?: ToolChoice; signal?: AbortSignal }
   ): Promise<CompletionResponse>
   healthCheck(): Promise<boolean>
   updateConfig(patch: Partial<InferenceClientConfig>): void

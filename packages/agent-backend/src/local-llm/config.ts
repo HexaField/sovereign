@@ -6,7 +6,7 @@
 
 import path from 'node:path'
 import type { ConfigStore } from '@sovereign/config'
-import type { ReasoningConfig } from './inference.js'
+import type { ReasoningConfig, ToolChoice } from './inference.js'
 
 export type { ReasoningConfig }
 
@@ -43,7 +43,7 @@ export interface EndpointConfig {
 /** A tool profile: a plain tool name list, or the tools with a forced tool choice and a reply tool. */
 export interface ToolProfile {
   tools: string[]
-  toolChoice?: 'auto' | 'required'
+  toolChoice?: ToolChoice
   replyTool?: string
 }
 

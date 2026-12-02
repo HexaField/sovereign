@@ -110,7 +110,7 @@ export const schema = {
                     type: 'object',
                     properties: {
                       tools: { type: 'array', items: { type: 'string' } },
-                      toolChoice: { enum: ['auto', 'required'] },
+                      toolChoice: { enum: ['auto', 'required', 'schema'] },
                       replyTool: { type: 'string' }
                     },
                     required: ['tools'],

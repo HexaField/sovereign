@@ -9,6 +9,7 @@ import {
   ContextOverflowError,
   type ChatMessage as WireChatMessage,
   type CompletionResponse,
+  type ToolChoice,
   type ToolSchema
 } from './inference.js'
 import type { ToolResult } from './tools/index.js'
@@ -33,7 +34,7 @@ export interface ToolLoopDeps {
   /** Sends a chat completion request, returns the full response. */
   complete: (
     messages: ChatMessage[],
-    opts?: { tools?: ToolSchema[]; toolChoice?: 'auto' | 'required'; signal?: AbortSignal }
+    opts?: { tools?: ToolSchema[]; toolChoice?: ToolChoice; signal?: AbortSignal }
   ) => Promise<CompletionResponse>
   /** Executes a tool by name. */
   executeTool: (name: string, input: Record<string, unknown>) => Promise<ToolResult>
@@ -45,7 +46,7 @@ export interface ToolLoopDeps {
   /** Maximum loop iterations (prevent infinite tool loops). */
   maxIterations?: number
   /** Sent as the completions' `tool_choice` (default `auto`). */
-  toolChoice?: 'auto' | 'required'
+  toolChoice?: ToolChoice
   /** A tool whose `text` argument is the turn's reply: that text becomes the assistant message
    *  (as a plain-text reply would) and ends the turn. With it set the loop also never runs a
    *  tool twice in a turn, and hitting `maxIterations` ends the turn quietly (no summary
