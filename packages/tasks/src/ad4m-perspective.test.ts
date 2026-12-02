@@ -4,6 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
+import { SHACLShape } from '@coasys/ad4m'
 import type { Ad4mClientManager } from '@sovereign/ad4m'
 import { createForgePerspective } from './ad4m-perspective.js'
 import { FORGE_SHACL_CLASSES } from './ontology.js'
@@ -26,7 +27,7 @@ function fakeProxy(uuid: string, name: string, isUp: () => boolean = () => true)
     if (!isUp()) throw new Error('connect ECONNREFUSED')
   }
   const classes = new Map<string, string>()
-  const calls = { mutations: 0, removalsWithTypename: 0 }
+  const calls = { mutations: 0, removalsWithTypename: 0, registerShapes: 0 }
   let n = 0
   return {
     uuid,
@@ -63,11 +64,14 @@ function fakeProxy(uuid: string, name: string, isUp: () => boolean = () => true)
         })
       }
     },
-    async subjectClasses() {
-      return [...classes.keys()]
-    },
-    async addSdna(className: string, _code: string, _type: string, json?: string) {
-      classes.set(className, json ?? '')
+    // As the executor: one call, a class keyed by the local name of its target class.
+    async registerShapes(shapes: SHACLShape[]) {
+      check()
+      calls.registerShapes++
+      for (const shape of shapes) {
+        const json = shape.toJSON()
+        classes.set(json.target_class.split('://').pop()!, JSON.stringify(json))
+      }
     }
   }
 }
@@ -128,7 +132,15 @@ describe('forge perspective (AD4M adapter)', () => {
       'Task',
       'WorkStream'
     ])
-    expect(JSON.parse(fake.perspectives[0].classes.get('Task')!)).toEqual(FORGE_SHACL_CLASSES.Task)
+    // The shape reaches the executor whole: what the SDK's own round trip gives.
+    expect(JSON.parse(fake.perspectives[0].classes.get('Task')!)).toEqual(
+      SHACLShape.fromJSON(FORGE_SHACL_CLASSES.Task as any).toJSON()
+    )
+    expect(JSON.parse(fake.perspectives[0].classes.get('Task')!)).toMatchObject({
+      target_class: (FORGE_SHACL_CLASSES.Task as any).target_class,
+      constructor_actions: (FORGE_SHACL_CLASSES.Task as any).constructor_actions
+    })
+    expect(fake.perspectives[0].calls.registerShapes).toBe(1)
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'forge-perspective.json'), 'utf-8'))).toEqual({
       perspectiveName: 'sovereign-forge',
       perspectiveUuid: g1.id

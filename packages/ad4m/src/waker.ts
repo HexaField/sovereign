@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { QuerySubscriptionProxy, WakerSubscriptionManager } from '@coasys/ad4m'
+import { WakerSubscriptionManager } from '@coasys/ad4m'
 import type { WakerSubscription } from '@coasys/ad4m'
 import type { EventBus } from '@sovereign/core'
 import type { Ad4mClientManager, Ad4mTypedClient } from './client.js'
@@ -275,9 +275,8 @@ export function startWaker(
   watchedFile?: string,
   /** The AI agent's name (e.g. "Hex"): people address it by this, not by the human's profile names. */
   configuredAgentName?: string,
-  /** Tests: a stand-in for the SDK's live query, and the debounce. */
+  /** Tests: the debounce and the discovery timings. */
   opts: {
-    QuerySubscriptionProxy?: unknown
     debounceMs?: number
     /** Longest wait for the identity or the perspective list of one connect. Default 30 s. */
     discoveryTimeoutMs?: number
@@ -322,7 +321,6 @@ export function startWaker(
   function managerFor(client: Ad4mTypedClient): WakerSubscriptionManager {
     return new WakerSubscriptionManager({
       perspectiveClient: client.perspective,
-      QuerySubscriptionProxy: opts.QuerySubscriptionProxy ?? QuerySubscriptionProxy,
       logger,
       debounceMs: opts.debounceMs ?? 2000,
       previousSeenMessages: seen,
