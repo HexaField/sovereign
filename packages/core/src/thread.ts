@@ -105,6 +105,17 @@ export interface ThreadInfo {
    */
   model?: string
   /**
+   * Tool profile of a local-llm thread (a key of `agentBackend.localLlm.toolProfiles`):
+   * the thread gets exactly those tools. Set at creation only. Unset = the general tool set.
+   */
+  toolProfile?: string
+  /**
+   * An ephemeral thread (a live call): it starts with no memory and ends with its work.
+   * Once archived it takes no more messages and starts no more turns; its history stays.
+   * Set at creation only.
+   */
+  ephemeral?: boolean
+  /**
    * The thread's agent route (harness, provider, model, version), set in the
    * thread settings. `harness` and `model` above follow it; unset = the route
    * those two give (see agent-route.ts).

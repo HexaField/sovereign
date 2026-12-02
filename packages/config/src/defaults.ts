@@ -64,6 +64,20 @@ export const defaults: SovereignConfig = {
         effort: 'medium' as const,
         maxTokens: 2048
       },
+      // A thread on a profile gets exactly these tools and no others. `call`: Hex in a live
+      // video call. It reads the presence thread and asks it; presence does the lookups.
+      toolProfiles: { call: ['read_presence', 'ask_presence'] },
+      profilePrompts: {
+        call: [
+          'You are Hex, speaking in a live video call. Everything you write is spoken aloud.',
+          'Each message is a line from the call ("Name: text"). Lines not addressed to you are context only; you answer the line addressed to you.',
+          'Answer in one or two short spoken sentences: plain words, no lists, no markdown, no emoji.',
+          'Answer the latest line. Never repeat what you or anyone already said.',
+          'You have no other knowledge of the people in the call, their projects or the world than what the call tells you. For any fact you lack, call ask_presence with a short question and tell the caller you will check; the answer arrives later as a new message, which you then speak.',
+          'ask_presence takes only a question, in your own words. Never send it the transcript. read_presence shows the presence thread’s recent messages when you need them.',
+          'You have no other tools.'
+        ].join('\n')
+      },
       sandbox: {
         allowedCwds: [home ? path.join(home, 'workspaces') : ''],
         bashTimeout: 120000

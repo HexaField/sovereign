@@ -468,6 +468,11 @@ export interface AgentBackend {
   status(): BackendConnectionStatus
   /** Send a chat message to a session */
   sendMessage(sessionKey: string, text: string, attachments?: Attachment[]): Promise<void>
+  /**
+   * OPTIONAL — add a user message to a session's transcript without starting a turn.
+   * The session's next turn sees it. Only backends that can do it implement it (local-llm).
+   */
+  appendContext?(sessionKey: string, text: string): Promise<void>
   /** Abort in-progress generation for a session */
   abort(sessionKey: string): Promise<void>
   /**

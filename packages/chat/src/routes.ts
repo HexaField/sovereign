@@ -241,7 +241,7 @@ export function createChatRoutes(
 
   router.post('/api/chat/send', async (req, res) => {
     try {
-      const { threadId, message, attachments, origin, immediate } = req.body ?? {}
+      const { threadId, message, attachments, origin, immediate, contextOnly } = req.body ?? {}
       if (!threadId || (!message && !attachments?.length)) {
         return res.status(400).json({ error: 'threadId and message are required' })
       }
@@ -256,6 +256,12 @@ export function createChatRoutes(
       const opts: Record<string, unknown> = {}
       if (origin) opts.origin = origin
       if (immediate) opts.immediate = true
+      if (contextOnly === true) {
+        if (!message || attachments?.length) {
+          return res.status(400).json({ error: 'contextOnly takes a message and no attachments' })
+        }
+        opts.contextOnly = true
+      }
       await chatModule.handleSend(threadId, message || '', parsed, Object.keys(opts).length > 0 ? opts : undefined)
       // Return current queue snapshot so HTTP-only clients have a fresh view
       // without waiting for the SSE round-trip.

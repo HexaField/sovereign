@@ -346,7 +346,13 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
   // refuse any other key, so nothing can start or resume a hidden session.
   // Without a thread manager (tests, embedded uses) there is nothing to check against.
   const threadManagerForGuard = input.threadManager
-  const isThread = threadManagerForGuard ? (key: string) => !!threadManagerForGuard.get(key) : undefined
+  // An ended ephemeral thread (a finished call) is no thread: its session takes no more turns.
+  const isThread = threadManagerForGuard
+    ? (key: string) => {
+        const t = threadManagerForGuard.get(key)
+        return !!t && !(t.ephemeral && t.archived)
+      }
+    : undefined
 
   const harnessProfiles = () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
   const harnessClaudeConfig = claudeCodeConfigGetter(configStore, dataDir, input.configDir)
@@ -528,7 +534,14 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
           subagentPromptFile: input.configDir ? `${input.configDir}/SUBAGENT.md` : undefined,
           globalPersonalityFile: globalPersonalityPath,
           sovereignTools: sharedMcpDeps,
-          mcpBridges
+          mcpBridges,
+          threadToolProfile: (sessionKey) => threadManager?.get(sessionKey)?.toolProfile,
+          // The call profile's two tools: the presence thread is the gateway thread, as in presence's reply tools.
+          callTools: {
+            presenceThreadId: () => input.presence?.gatewayThreadId() ?? null,
+            history: (threadId, limit) => sharedMcpDeps.sessions.history(threadId, limit),
+            send: (threadId, text) => sharedMcpDeps.sessions.send(threadId, text)
+          }
         })
       },
       // One ACP thread backend serves every ACP-capable harness profile — the

@@ -714,3 +714,69 @@ describe('Thread Routes — rename and delete', () => {
     expect((await request(app).delete('/api/threads/nope')).status).toBe(404)
   })
 })
+
+describe('Thread Routes — call threads (toolProfile, ephemeral)', () => {
+  let app: ReturnType<typeof express>
+  let tm: ThreadManager
+  let aborted: string[]
+  let created: Array<{ threadKey?: string; model?: { model: string } }>
+
+  beforeEach(() => {
+    const dataDir = makeTmpDir()
+    tm = createThreadManager(createEventBus(dataDir), dataDir)
+    aborted = []
+    created = []
+    const backend = createStubBackend()
+    backend.abort = async (key) => {
+      aborted.push(key)
+    }
+    const bound = {
+      ...backend,
+      createSession: async (_label: string | undefined, o: any) => {
+        created.push(o)
+        return o.threadKey
+      }
+    }
+    const routing = {
+      ...backend,
+      forKind: () => bound,
+      forSession: () => backend,
+      default: () => backend,
+      all: () => [{ kind: 'local-llm', backend }]
+    }
+    app = express()
+    app.use(express.json())
+    app.use(createThreadRoutes(tm, forwardHandler as any, { backend: routing as any }))
+  })
+
+  it('creates a call thread: local-llm, qwen3-8b, profile call, ephemeral', async () => {
+    const res = await request(app)
+      .post('/api/threads')
+      .send({ label: 'Call: standup', backend: 'local-llm', model: 'qwen3-8b', toolProfile: 'call', ephemeral: true })
+    expect(res.status).toBe(201)
+    expect(res.body.thread).toMatchObject({ toolProfile: 'call', ephemeral: true, model: 'qwen3-8b' })
+    expect(tm.get(res.body.thread.id)).toMatchObject({ toolProfile: 'call', ephemeral: true })
+    expect(created[0]).toMatchObject({ threadKey: res.body.thread.id, model: { model: 'qwen3-8b' } })
+  })
+
+  it('an ordinary thread has neither field', async () => {
+    const res = await request(app).post('/api/threads').send({ label: 'plain' })
+    expect(res.body.thread.toolProfile).toBeUndefined()
+    expect(res.body.thread.ephemeral).toBeUndefined()
+  })
+
+  it('DELETE ends an idle ephemeral thread: archived and its agent aborted', async () => {
+    const res = await request(app).post('/api/threads').send({ label: 'call', ephemeral: true, toolProfile: 'call' })
+    const id = res.body.thread.id
+    const del = await request(app).delete(`/api/threads/${id}`)
+    expect(del.status).toBe(200)
+    expect(tm.get(id)?.archived).toBe(true)
+    expect(aborted).toContain(id)
+  })
+
+  it('DELETE of an idle ordinary thread aborts nothing', async () => {
+    const res = await request(app).post('/api/threads').send({ label: 'plain' })
+    await request(app).delete(`/api/threads/${res.body.thread.id}`)
+    expect(aborted).toEqual([])
+  })
+})

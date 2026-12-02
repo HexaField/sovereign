@@ -120,3 +120,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `services/litellm/AGENTS.md` — LiteLLM proxy (local inference routing).
 - `services/voice-node/AGENTS.md` — voice node push-to-talk.
 - `wind-tunnel/AGENTS.md` — wind tunnel: quick start, scenario traps, ad4m and UI lanes, mock GitHub, API shapes, Docker config.
+
+## Config: local-llm tool profiles
+
+`agentBackend.localLlm.toolProfiles` (name → tool name list, default `call: [read_presence, ask_presence]`) and `profilePrompts` (name → system prompt) are defined in config `types.ts`/`defaults.ts`/`schema.ts`. A thread with `toolProfile` set gets only those tools. See `packages/agent-backend/AGENTS.md` (Call threads).

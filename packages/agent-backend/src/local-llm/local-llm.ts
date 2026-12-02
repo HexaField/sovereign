@@ -45,6 +45,8 @@ import { SEMBLE_TOOL_SCHEMAS, createSembleToolExecutor } from './tools/semble.js
 import { createMcpBridge } from './tools/mcp-bridge.js'
 import type { McpBridge, McpBridgeConfig } from './tools/mcp-bridge.js'
 import { toolSearchSchema, createToolSearchRegistry } from './tools/tool-search.js'
+import { CALL_TOOL_SCHEMAS, createCallToolExecutor } from './tools/call.js'
+import type { CallToolsDeps } from './tools/call.js'
 import type { ToolSearchRegistry } from './tools/tool-search.js'
 import { runToolLoop } from './tool-loop.js'
 import type { ChatMessage, ToolLoopDeps } from './tool-loop.js'
@@ -75,6 +77,8 @@ const CHARS_PER_TOKEN_ESTIMATE = 4
 export interface LocalLlmBackend extends AgentBackend {
   /** Synchronously flush all file-backed session state. Call on shutdown. */
   flushState(): void
+  /** Add a line to the thread's context without starting a turn. */
+  appendContext(sessionKey: string, text: string): Promise<void>
 }
 
 export interface LocalLlmBackendDeps {
@@ -115,6 +119,11 @@ export interface LocalLlmBackendDeps {
   mcpBridges?: McpBridgeConfig[]
   /** Shared metrics accumulator. Optional — when absent, no metrics emitted. */
   metrics?: import('../metrics.js').MetricsAccumulator
+  /** The tool profile a thread runs on (`agentBackend.localLlm.toolProfiles`), read each turn.
+   *  Unset or undefined for a thread = the general tool set. */
+  threadToolProfile?: (sessionKey: string) => string | undefined
+  /** Backing for the `read_presence` / `ask_presence` tools of a call profile. */
+  callTools?: Omit<CallToolsDeps, 'currentThreadId'>
 }
 
 function defaultSystemPrompt(
@@ -289,6 +298,8 @@ interface LocalLlmSessionState {
   updatedAt: number
   /** Messages waiting for the current turn to finish — sendMessage never drops input. */
   pendingQueue: Array<{ text: string; attachments?: import('@sovereign/core').Attachment[] }>
+  /** Context-only messages that arrived mid-turn; they join `messages` when the next turn starts. */
+  pendingContext: ChatMessage[]
   /** True while a turn is actively running for this session. */
   processing: boolean
   abortController?: AbortController
@@ -834,6 +845,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         lastPromptTokens: value.lastPromptTokens,
         reasoning,
         pendingQueue: [],
+        pendingContext: [],
         processing: false,
         filesRead,
         toolExecutor: createToolExecutor({
@@ -902,6 +914,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       updatedAt: now,
       reasoning,
       pendingQueue: [],
+      pendingContext: [],
       processing: false,
       filesRead,
       toolExecutor: createToolExecutor({
@@ -923,7 +936,21 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     return path.join(deps.dataDir, 'agent-backend', 'local-llm-state', `${encodeURIComponent(sessionKey)}.json`)
   }
 
-  // ── The actual agentic turn ─────────────────────────────────────────
+  /** The exact tools of a profile: its configured names that exist, as schemas and as a name set.
+   *  A profile with no config entry has no tools. */
+  function profileToolSet(profile: string): { names: Set<string>; schemas: ToolSchema[] } {
+    const wanted = new Set(getConfig().toolProfiles?.[profile] ?? [])
+    const catalogue = [...coreSchemas, ...deferredSchemas, ...(deps.callTools ? CALL_TOOL_SCHEMAS : [])]
+    const schemas = catalogue.filter((s) => wanted.has(s.function.name))
+    for (const name of wanted) {
+      if (!schemas.some((s) => s.function.name === name)) {
+        console.warn(`[local-llm] tool profile "${profile}" names "${name}", which is not available; skipped`)
+      }
+    }
+    return { names: new Set(schemas.map((s) => s.function.name)), schemas }
+  }
+
+  // ── The actual agentic turn ─────────────────────────────────────────────────────
 
   async function runTurn(
     state: LocalLlmSessionState,
@@ -936,6 +963,12 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     state.agentStatus = 'working'
     emitter.emit('chat.status', { sessionKey: state.sessionKey, status: 'working' })
 
+    // Context-only lines that arrived while the last turn ran join the transcript
+    // ahead of this message (they are already in the history log).
+    if (state.pendingContext.length > 0) {
+      state.messages.push(...state.pendingContext)
+      state.pendingContext = []
+    }
     const userMsg: ChatMessage = { role: 'user', content: buildUserContent(text, attachments), timestamp: Date.now() }
     state.messages.push(userMsg)
     appendToHistoryLog(deps.dataDir, state.sessionKey, userMsg)
@@ -969,7 +1002,13 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // Refresh the system prompt each turn — reads live files (personality,
     // membrane CONTEXT.md, repo AGENTS.md/CLAUDE.md) that change between turns.
     // Skip for subagent sessions — they keep their lean task-focused prompt.
-    if (!state.parentSessionKey) {
+    // A thread on a tool profile gets the profile's prompt alone and exactly the
+    // profile's tools; the general prompt, personality and membrane stay out.
+    const profileName = deps.threadToolProfile?.(state.sessionKey)
+    const profileTools = profileName !== undefined ? profileToolSet(profileName) : undefined
+    if (profileName !== undefined) {
+      state.systemPrompt = getConfig().profilePrompts?.[profileName] ?? ''
+    } else if (!state.parentSessionKey) {
       const parts: string[] = []
       // 1. Global personality (~/.claude/CLAUDE.md)
       if (deps.globalPersonalityFile) {
@@ -1089,7 +1128,18 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     //   2. semble_ prefix → semble CLI executor
     //   3. MCP bridge prefix match → MCP bridge proxy
     //   4. everything else → core tool executor (Read/Write/Edit/Bash/Grep/Glob/LS)
+    const callExecutor = deps.callTools
+      ? createCallToolExecutor({ ...deps.callTools, currentThreadId: () => state.sessionKey })
+      : null
     const executeTool = async (name: string, input: Record<string, unknown>): Promise<ToolResult> => {
+      // A tool profile is enforced here as well as in the schemas the model is sent:
+      // a call to anything outside it is refused, whatever the model emits.
+      if (profileTools) {
+        if (!profileTools.names.has(name)) {
+          return { content: '', error: `Tool ${name} is not available to this thread (profile "${profileName}")` }
+        }
+        if (callExecutor && CALL_TOOL_SCHEMAS.some((s) => s.function.name === name)) return callExecutor(name, input)
+      }
       // ToolSearch — progressive disclosure meta-tool
       if (name === 'ToolSearch') {
         return toolSearchRegistry.execute(input)
@@ -1160,10 +1210,11 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         ),
       executeTool: metricsExecuteTool,
       emit: emitter.emit,
-      toolSchemas: coreSchemas,
+      toolSchemas: profileTools ? profileTools.schemas : coreSchemas,
       // Progressive tool disclosure: each iteration sends core schemas +
       // any schemas the model has loaded via ToolSearch this session.
-      getActiveSchemas: () => [...coreSchemas, ...toolSearchRegistry.getLoadedSchemas()],
+      getActiveSchemas: () =>
+        profileTools ? profileTools.schemas : [...coreSchemas, ...toolSearchRegistry.getLoadedSchemas()],
       maxIterations: DEFAULT_MAX_ITERATIONS,
       // Collect thinking blocks per-turn so the final chat.turn event carries them.
       onThinking: (content: string) => {
@@ -1665,6 +1716,22 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       console.error(`[local-llm] drainQueue error for ${sessionKey}:`, err)
       emitter.emit('chat.error', { sessionKey, error: String(err) })
     })
+  }
+
+  /** Add a user message to the transcript and the history log without starting a turn.
+   *  The next turn sees it; one that is running keeps its transcript until it ends. */
+  async function appendContext(sessionKey: string, text: string): Promise<void> {
+    if (deps.isThread && !sessions.get(sessionKey)?.parentSessionKey && !deps.isThread(sessionKey))
+      throw new Error(`local-llm: ${sessionKey} is not a thread; refusing to add context to a session no one can see`)
+    const state = ensureSession(sessionKey)
+    const msg: ChatMessage = { role: 'user', content: text, timestamp: Date.now() }
+    appendToHistoryLog(deps.dataDir, sessionKey, msg)
+    if (state.processing) {
+      state.pendingContext.push(msg)
+    } else {
+      state.messages.push(msg)
+      persist(state)
+    }
   }
 
   async function abort(sessionKey: string): Promise<void> {
@@ -2203,6 +2270,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     disconnect,
     status,
     sendMessage,
+    appendContext,
     abort,
     createSession,
     getHistory,

@@ -101,6 +101,8 @@ export const schema = {
               additionalProperties: false
             },
             modelsRegistry: { type: 'string' },
+            toolProfiles: { type: 'object', additionalProperties: { type: 'array', items: { type: 'string' } } },
+            profilePrompts: { type: 'object', additionalProperties: { type: 'string' } },
             sandbox: {
               type: 'object',
               properties: {

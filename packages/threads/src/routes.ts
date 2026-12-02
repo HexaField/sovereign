@@ -392,6 +392,8 @@ export function createThreadRoutes(
       subagentHarness: bodySubagentHarness,
       subagentModel: bodySubagentModel,
       model: bodyModelRaw,
+      toolProfile: bodyToolProfile,
+      ephemeral: bodyEphemeral,
       cwd
     } = req.body ?? {}
     const workspaceIds = bodyWorkspaceIds ?? (legacyOrgId && legacyOrgId !== '_global' ? [legacyOrgId] : undefined)
@@ -444,7 +446,9 @@ export function createThreadRoutes(
           ? { subagentHarness: bodySubagentHarness }
           : {}),
         ...(typeof bodySubagentModel === 'string' ? { subagentModel: bodySubagentModel } : {}),
-        ...(bodyModelSlash ? { model: bodyModelSlash } : {})
+        ...(bodyModelSlash ? { model: bodyModelSlash } : {}),
+        ...(typeof bodyToolProfile === 'string' && bodyToolProfile ? { toolProfile: bodyToolProfile } : {}),
+        ...(bodyEphemeral === true ? { ephemeral: true } : {})
       })
     } catch (err) {
       return res.status(400).json({ error: (err as Error).message })
@@ -482,7 +486,11 @@ export function createThreadRoutes(
   router.delete('/api/threads/:key', (req, res) => {
     const thread = threadManager.get(req.params.key)
     if (thread?.presence) return res.status(409).json({ error: 'A presence thread cannot be deleted' })
-    const busy = !!thread && !thread.archived && !!thread.agentStatus && thread.agentStatus !== 'idle'
+    // Ending an ephemeral thread (a call) always stops its agent: the call is over, even a queued turn.
+    const busy =
+      !!thread &&
+      !thread.archived &&
+      (thread.ephemeral === true || (!!thread.agentStatus && thread.agentStatus !== 'idle'))
     const deleted = threadManager.delete(req.params.key)
     if (!deleted) return res.status(404).json({ error: 'Thread not found' })
     const sessionKey = opts?.chatModule?.getSessionKeyForThread(req.params.key) ?? deriveSessionKey(req.params.key)

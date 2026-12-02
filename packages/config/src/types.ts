@@ -133,6 +133,14 @@ export interface SovereignConfig {
       }
       /** Path to a llama.cpp models.json registry supplementing endpoint model lists. */
       modelsRegistry?: string
+      /**
+       * Tool profiles: profile name → the exact tool names a thread on that profile gets.
+       * A thread whose `toolProfile` names one is limited to those tools, enforced in the
+       * schemas sent to the model and in the executor. A name with no entry gets no tools.
+       */
+      toolProfiles: Record<string, string[]>
+      /** System prompt of a thread on a tool profile, by profile name. Replaces the general prompt. */
+      profilePrompts: Record<string, string>
       /** Sandbox restrictions for the Bash tool. */
       sandbox: {
         /** Directories where Bash commands may execute. */

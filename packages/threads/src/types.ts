@@ -62,6 +62,8 @@ export interface ThreadManager {
     subagentHarness?: string
     subagentModel?: string
     model?: string
+    toolProfile?: string
+    ephemeral?: boolean
   }): ThreadInfo
   /** Get by UUID. */
   get(id: string): ThreadInfo | undefined

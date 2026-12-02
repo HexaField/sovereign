@@ -83,6 +83,10 @@ export interface LocalLlmConfig {
    * `models` array contains it.
    */
   endpoints: EndpointConfig[]
+  /** Tool profiles (name → exact tool names). A thread on a profile gets those tools only. From config; no code default. */
+  toolProfiles?: Record<string, string[]>
+  /** System prompt per profile name. Replaces the general prompt for a thread on that profile. */
+  profilePrompts?: Record<string, string>
 }
 
 // ── Raw (un-normalised) config from the store ─────────────────────────────
@@ -105,6 +109,8 @@ interface RawLocalLlmConfig {
   }
   toolCallFormat?: string
   modelsRegistry?: string
+  toolProfiles?: Record<string, string[]>
+  profilePrompts?: Record<string, string>
   sandbox?: {
     allowedCwds?: string[]
     bashTimeout?: number
@@ -197,7 +203,9 @@ export function localLlmConfigFromStore(configStore: ConfigStore, dataDir: strin
       allowedCwds: cfg.sandbox?.allowedCwds ?? (home ? [path.join(home, 'workspaces')] : []),
       bashTimeout: cfg.sandbox?.bashTimeout ?? 120000
     },
-    endpoints: resolveEndpoints(cfg.endpoints)
+    endpoints: resolveEndpoints(cfg.endpoints),
+    toolProfiles: cfg.toolProfiles ?? {},
+    profilePrompts: cfg.profilePrompts ?? {}
   }
 }
 

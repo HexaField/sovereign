@@ -61,6 +61,18 @@ describe('Config Schema', () => {
       expect(bad({ threadExtraSkills: [1] })).not.toEqual([])
     })
 
+    it('accepts localLlm tool profiles: the call profile is the default, junk is rejected', () => {
+      const ll = defaults.agentBackend.localLlm
+      expect(ll.toolProfiles).toEqual({ call: ['read_presence', 'ask_presence'] })
+      expect(ll.profilePrompts.call).toContain('ask_presence')
+      const bad = (patch: Record<string, unknown>) =>
+        invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm: { ...ll, ...patch } } })
+      expect(bad({ toolProfiles: { call: [], other: ['Read'] } })).toEqual([])
+      expect(bad({ toolProfiles: { call: 'read_presence' } })).not.toEqual([])
+      expect(bad({ toolProfiles: ['call'] })).not.toEqual([])
+      expect(bad({ profilePrompts: { call: 3 } })).not.toEqual([])
+    })
+
     // A key a release stops reading must stay valid in a config that sets it:
     // the build refuses to deploy a schema the live config fails.
     it('accepts the retired localLlm.toolCallFormat a config may still set', () => {

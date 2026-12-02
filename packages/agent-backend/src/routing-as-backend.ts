@@ -44,6 +44,11 @@ export function routingAsBackend(routing: RoutingBackend): AgentBackend {
     async sendMessage(sessionKey, text, attachments) {
       await forSession(sessionKey).sendMessage(sessionKey, text, attachments)
     },
+    async appendContext(sessionKey, text) {
+      const backend = forSession(sessionKey)
+      if (!backend.appendContext) throw new Error(`${backend.kind} cannot take context-only messages`)
+      await backend.appendContext(sessionKey, text)
+    },
     async abort(sessionKey) {
       await forSession(sessionKey).abort(sessionKey)
     },
