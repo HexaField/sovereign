@@ -161,7 +161,7 @@ async function transcribe(pcm: Int16Array, rate: number): Promise<string> {
   return ((await res.json()) as { text: string }).text.trim();
 }
 
-async function reply(speaker: string): Promise<string> {
+async function reply(): Promise<string> {
   // The call as chat turns: Hex's lines are the assistant's, everyone else's are user turns named by
   // speaker, and the newest line is last. One block with "reply to X" made the model repeat its
   // first answer to every later line.
@@ -169,7 +169,7 @@ async function reply(speaker: string): Promise<string> {
   for (const t of transcript.slice(-12)) {
     const role = t.speaker === "Hex" ? "assistant" : "user";
     const content = role === "user" ? `${t.speaker}: ${t.text}` : t.text;
-    const prev = turns.at(-1);
+    const prev = turns[turns.length - 1];
     if (prev?.role === role) prev.content += `\n${content}`;
     else turns.push({ role, content });
   }
@@ -258,7 +258,7 @@ async function endCallThread(): Promise<void> {
 async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Promise<void> {
   const text = await transcribe(pcm, rate);
   if (!text) return;
-  const last = transcript.at(-1);
+  const last = transcript[transcript.length - 1];
   if (last && last.speaker === speaker && last.text === text) return;
   log(`${speaker}: ${text}`);
   transcript.push({ speaker, text });
@@ -277,7 +277,7 @@ async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Prom
   busy = true;
   status = "thinking";
   try {
-    const answer = await reply(speaker);
+    const answer = await reply();
     log(`Hex: ${answer}`);
     transcript.push({ speaker: "Hex", text: answer });
     record({ kind: "said", text: answer });
