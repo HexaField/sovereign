@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@napi-rs/canvas": "^1.2.1",
-    "@roamhq/wrtc": "^0.10.0"
+    "@roamhq/wrtc": "^0.10.0",
+    "idiomorph": "^0.8.0",
+    "playwright-core": "1.60.0"
   }
 }

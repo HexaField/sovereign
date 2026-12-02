@@ -176,6 +176,12 @@ importers:
       '@roamhq/wrtc':
         specifier: ^0.10.0
         version: 0.10.0
+      idiomorph:
+        specifier: ^0.8.0
+        version: 0.8.0
+      playwright-core:
+        specifier: 1.60.0
+        version: 1.60.0
 
   packages/chat:
     dependencies:
@@ -4968,6 +4974,9 @@ packages:
   iconv-lite@0.7.1:
     resolution: {integrity: sha512-2Tth85cXwGFHfvRgZWszZSvdo+0Xsqmw8k8ZwxScfcBneNUraK+dxRxRm24nszx80Y0TVio8kKLt5sLE7ZCLlw==}
     engines: {node: '>=0.10.0'}
+
+  idiomorph@0.8.0:
+    resolution: {integrity: sha512-R47JBL+6jHDQvcnbppIUtXXcxi5h6+wuCEEZXnRhUltsgzPFKzThL5PuHppP9ypJuy+7WawcY1TsSBD/iQbMhw==}
 
   ieee754@1.2.1:
     resolution: {integrity: sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==}
@@ -11487,6 +11496,8 @@ snapshots:
   iconv-lite@0.7.1:
     dependencies:
       safer-buffer: 2.1.2
+
+  idiomorph@0.8.0: {}
 
   ieee754@1.2.1: {}
 

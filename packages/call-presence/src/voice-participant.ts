@@ -8,13 +8,14 @@
  * within FOLLOW_UP_MS from the same person) gets a short spoken answer.
  * The tile shows the face, a status word and the last captions.
  *
- *   tsx src/voice-participant.ts --world <file> --room <call room> --core <ad4m core dir> [--seconds 3600] [--record <jsonl>]
+ *   tsx src/voice-participant.ts --world <file> --room <call room> --core <ad4m core dir> [--seconds 3600] [--record <jsonl>] [--tile-port 5830]
  */
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { FRAME_HEIGHT, FRAME_WIDTH } from "./frame-id.ts";
-import { Scene } from "./scene.ts";
+import { HtmlTile } from "./tile-renderer.ts";
+import { createTileServer, listen } from "./tile-server.ts";
 import { installWebRtc, wrtc } from "./webrtc.ts";
 
 const arg = (name: string, fallback?: string): string => {
@@ -33,6 +34,9 @@ const LLM_URL = process.env.LLM_URL ?? "http://127.0.0.1:9091/v1/chat/completion
 const TTS_URL = process.env.TTS_URL ?? "http://127.0.0.1:5813/synthesize";
 /** With --sovereign, the call's brain is a Sovereign call thread (tool profile `call`); without it, the LLM directly. */
 const SOVEREIGN = process.argv.includes("--sovereign") ? arg("sovereign") : null;
+
+/** The tile edit API (GET/PUT /tile, PATCH /tile/:id, POST /tile/reset), on 127.0.0.1. */
+const TILE_PORT = Number(arg("tile-port", "5830"));
 
 const RATE = 48_000;
 const CHUNK = 480; // 10 ms
@@ -128,14 +132,26 @@ function startAudioPump(): void {
   }, 10);
 }
 
-function startVideo(): void {
-  const scene = new Scene();
-  let id = 0;
+/** The tile is a headless Chromium page (see tile-renderer.ts); the loop feeds it the live signals and sends what it paints. */
+let tile: HtmlTile | null = null;
+async function startVideo(): Promise<void> {
+  tile = await HtmlTile.launch();
+  const live = tile;
+  const server = createTileServer(live);
+  await listen(server, TILE_PORT);
+  log(`tile edit API on http://127.0.0.1:${TILE_PORT}/tile`);
+  let last = "";
   setInterval(() => {
-    scene.drawFace(id++, outLoudness, status === "speaking" ? "Hex - speaking" : status === "thinking" ? "Hex - thinking" : "Hex - listening (local only)", captions);
-    const data = scene.toI420();
+    const loud = Math.round(outLoudness * 1000) / 1000;
+    const key = `${loud}|${status}|${captions.join("\n")}`;
+    if (key === last) return;
+    last = key;
+    live.setSignals({ loud, state: status as "listening" | "thinking" | "speaking", captions: [...captions] });
+  }, 1000 / 30);
+  live.startVideo((data) => {
     videoSource.onFrame({ width: FRAME_WIDTH, height: FRAME_HEIGHT, data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength) });
-  }, 1000 / FPS);
+  }, FPS);
+  process.on("exit", () => server.close());
 }
 
 // ---- what Hex hears --------------------------------------------------------
@@ -375,7 +391,7 @@ async function attach(): Promise<void> {
 for (const ev of ["participant-joined", "participant-updated", "stream-added", "participant-left"]) session.on(ev, () => void attach());
 
 startAudioPump();
-startVideo();
+await startVideo();
 if (SOVEREIGN) await startCallThread();
 await session.join(new wrtc.MediaStream([audioTrack, videoTrack]));
 await attach();
@@ -389,6 +405,7 @@ const leave = async () => {
   await endCallThread();
   try { await session.leave?.(); } catch {}
   try { await session.destroy?.(); } catch {}
+  await tile?.close();
   process.exit(0);
 };
 process.on("SIGTERM", leave);

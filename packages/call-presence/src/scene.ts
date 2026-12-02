@@ -15,7 +15,7 @@ type Planes = { width: number; height: number; data: Uint8ClampedArray | Uint8Ar
 // runs in worker threads, and loading the wrtc addon a second time in a worker clobbers its
 // process-wide constructor references, so the next remote track (`ontrack` -> `new MediaStream`)
 // throws inside native code and aborts the process.
-function rgbaToI420(input: Planes, output: Planes): void {
+export function rgbaToI420(input: Planes, output: Planes): void {
   const { width, height } = input;
   const src = input.data;
   const out = output.data;

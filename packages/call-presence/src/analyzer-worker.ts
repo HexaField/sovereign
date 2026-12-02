@@ -5,14 +5,14 @@
  * latency, id gaps, stalls, and SSIM against the regenerated source frame.
  */
 
-import { writeFileSync } from "node:fs";
+import { openSync, readSync, writeFileSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 import { FPS } from "./audio.ts";
 import { decodeStrip, FRAME_HEIGHT, FRAME_WIDTH, MASK_HEIGHT } from "./frame-id.ts";
 import { i420ToPng, referenceLuma, Scene } from "./scene.ts";
 import { resizeLuma, ssim } from "./ssim.ts";
 
-export interface AnalyzerConfig { startMs: number; outDir: string; me: string }
+export interface AnalyzerConfig { startMs: number; outDir: string; me: string; /** The HTML tile sender's luma planes (every 3rd frame id): when set, SSIM of every remote's frames is taken against it. */ sentFile?: string }
 export type AnalyzerIn =
   | { kind: "frame"; remote: string; toneHz: number; width: number; height: number; data: Uint8Array; arrivalMs: number }
   | { kind: "finish" };
@@ -22,7 +22,15 @@ export interface RemoteVideoResult {
   ssim: number[]; firstArrivalMs: number; lastArrivalMs: number;
 }
 
-const { startMs, outDir, me } = workerData as AnalyzerConfig;
+const { startMs, outDir, me, sentFile } = workerData as AnalyzerConfig;
+const HTML_MASK = 40; // the stamped strip
+let sentFd = -1;
+const sentLuma = (id: number): Uint8Array | null => {
+  if (id % 3 !== 0) return null;
+  if (sentFd < 0) sentFd = openSync(sentFile!, "r");
+  const buf = new Uint8Array(FRAME_WIDTH * FRAME_HEIGHT);
+  return readSync(sentFd, buf, 0, buf.length, (id / 3) * buf.length) === buf.length ? buf : null;
+};
 const SAMPLE_MARKS_S = [20, 50, 80, 110];
 const SSIM_EVERY = 3;
 const STALL_MS = 200;
@@ -55,7 +63,12 @@ parentPort!.on("message", (m: AnalyzerIn) => {
   r.lastId = id;
   r.lastArrivalMs = m.arrivalMs;
   r.latencyMs.push(latency);
-  if (r.frames % SSIM_EVERY === 0 && m.width === FRAME_WIDTH && m.height === FRAME_HEIGHT) {
+  if (sentFile) {
+    // A simulcast layer arrives smaller: the reference is box-downscaled to it, the mask scaled and kept a multiple of 8.
+    const full = sentLuma(id);
+    if (full && m.width === FRAME_WIDTH) r.ssim.push(ssim(luma, full, FRAME_WIDTH, FRAME_HEIGHT, HTML_MASK));
+    else if (full && m.width < FRAME_WIDTH) r.ssim.push(ssim(luma, resizeLuma(full, FRAME_WIDTH, FRAME_HEIGHT, m.width, m.height), m.width, m.height, Math.ceil(HTML_MASK * m.height / FRAME_HEIGHT / 8) * 8));
+  } else if (r.frames % SSIM_EVERY === 0 && m.width === FRAME_WIDTH && m.height === FRAME_HEIGHT) {
     r.ssim.push(ssim(luma, referenceLuma(scene, id, m.toneHz), FRAME_WIDTH, FRAME_HEIGHT, MASK_HEIGHT));
   } else if (r.frames % SSIM_EVERY === 0 && m.width < FRAME_WIDTH) {
     const ref = resizeLuma(referenceLuma(scene, id, m.toneHz), FRAME_WIDTH, FRAME_HEIGHT, m.width, m.height);

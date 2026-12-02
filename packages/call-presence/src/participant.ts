@@ -13,6 +13,10 @@ import { Worker } from "node:worker_threads";
 import { CHUNK, ChirpDetector, chunkAt, toneFor, toneMagnitude } from "./audio.ts";
 import type { AnalyzerConfig, AnalyzerIn, RemoteVideoResult } from "./analyzer-worker.ts";
 import type { RenderConfig, RenderMessage } from "./renderer-worker.ts";
+import { closeSync, openSync, writeSync } from "node:fs";
+import { drawStrip, FRAME_HEIGHT, FRAME_WIDTH } from "./frame-id.ts";
+import { HtmlTile } from "./tile-renderer.ts";
+import { createTileServer, listen } from "./tile-server.ts";
 import { iceTrace, installWebRtc, peerConnections, wrtc } from "./webrtc.ts";
 
 export interface ParticipantConfig {
@@ -20,6 +24,10 @@ export interface ParticipantConfig {
   ad4mCore: string; outDir: string; hints: boolean;
   /** DID → tone index of every participant, so a receiver knows whose frames it regenerates. */
   indexByDid: Record<string, number>;
+  /** Send the HTML tile (with the frame-id strip stamped on its top rows) instead of the test pattern. `sentFile` receives every 3rd sent luma plane for the receivers' SSIM. */
+  tile?: { port: number; sentFile: string };
+  /** This participant receives the HTML tile: its remotes' frames are compared with the sender's `html-tile-sent.y` in `outDir`. */
+  htmlReceiver?: boolean;
 }
 export type ToChild = { kind: "join"; config: ParticipantConfig } | { kind: "start"; startMs: number; durationMs: number } | { kind: "close" };
 
@@ -133,22 +141,71 @@ async function sampleStats(atMs: number): Promise<void> {
   statsSeries.push({ atMs, rows });
 }
 
+let htmlTileStats: unknown = null;
+
+/** The HTML-tile sender: the page's paints on the 15 fps clock from `startMs`, id strip stamped, every 3rd luma plane written to `sentFile`. */
+async function runHtmlTile(opts: { port: number; sentFile: string }, startMs: number, durationMs: number, count: () => void, done: (m: { kind: "done"; rendered: number; skipped: number; drawMs: number[]; cpuMs: number }) => void): Promise<void> {
+  const tile = await HtmlTile.launch();
+  const server = createTileServer(tile);
+  await listen(server, opts.port);
+  log(`tile edit API on http://127.0.0.1:${opts.port}/tile`);
+  const fd = openSync(opts.sentFile, "w");
+  const lumaSize = FRAME_WIDTH * FRAME_HEIGHT;
+  // A moving signal, so the face has something to follow: a loudness wave and a caption.
+  const signalTimer = setInterval(() => {
+    const t = (epoch() - startMs) / 1000;
+    tile.setSignals({ loud: Math.max(0, Math.sin(t * 2.1) * 0.5 + 0.4), state: "speaking", captions: ["Hex tile measurement", `t = ${Math.max(0, Math.floor(t))} s`] });
+  }, 33);
+  const stats0 = await tile.processStats();
+  const wall0 = epoch();
+  const drawMs: number[] = [];
+  await new Promise((r) => setTimeout(r, Math.max(0, startMs - epoch())));
+  const paints0 = tile.paintTimes.length;
+  const clock = tile.startVideo((data, n) => {
+    const t0 = performance.now();
+    const sendMs = epoch();
+    drawStrip(n, sendMs, (x, y, w, h, white) => { for (let yy = y; yy < y + h; yy++) data.fill(white ? 235 : 16, yy * FRAME_WIDTH + x, yy * FRAME_WIDTH + x + w); });
+    if (n % 3 === 0) writeSync(fd, data, 0, lumaSize, (n / 3) * lumaSize);
+    videoSource.onFrame({ width: FRAME_WIDTH, height: FRAME_HEIGHT, data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength) });
+    drawMs.push(performance.now() - t0);
+    count();
+  }, 15);
+  await new Promise((r) => setTimeout(r, Math.max(0, startMs + durationMs - epoch())));
+  const { frames, skipped } = clock.stop();
+  clearInterval(signalTimer);
+  const stats1 = await tile.processStats();
+  const paints = tile.paintTimes.slice(paints0);
+  const gaps = paints.slice(1).map((t, i) => t - paints[i]).sort((a, b) => a - b);
+  htmlTileStats = {
+    chromium: { rssMb0: stats0.rssMb, rssMb1: stats1.rssMb, processes: stats1.processes, cpuPct: ((stats1.cpuSeconds - stats0.cpuSeconds) * 1000 / (epoch() - wall0)) * 100 },
+    screencast: { paints: paints.length, perSecond: paints.length / (durationMs / 1000), gapP50Ms: gaps[Math.floor(gaps.length / 2)], gapP95Ms: gaps[Math.floor(gaps.length * 0.95)], gapMaxMs: gaps[gaps.length - 1], gapsOver200: gaps.filter((g) => g > 200).length },
+    signalCalls: tile.signalCalls, blocked: tile.blocked,
+  };
+  closeSync(fd);
+  server.close();
+  await tile.close();
+  done({ kind: "done", rendered: frames, skipped, drawMs, cpuMs: 0 });
+}
+
 async function start(startMs: number, durationMs: number): Promise<void> {
   log(`start called, ${startMs - epoch()} ms to go`);
   analyzerStart = { startMs };
-  analyzer = new Worker(new URL("./analyzer-worker.ts", import.meta.url), { workerData: { startMs, outDir: config.outDir, me: config.name } satisfies AnalyzerConfig, });
+  analyzer = new Worker(new URL("./analyzer-worker.ts", import.meta.url), { workerData: { startMs, outDir: config.outDir, me: config.name, sentFile: config.htmlReceiver ? `${config.outDir}/html-tile-sent.y` : undefined } satisfies AnalyzerConfig, });
   log("analyzer worker created");
   const toneHz = toneFor(config.index);
-  const renderer = new Worker(new URL("./renderer-worker.ts", import.meta.url), { workerData: { startMs, toneHz, label: config.name, durationMs } satisfies RenderConfig, });
-  log("renderer worker created");
   let sentFrames = 0;
   let renderDone!: (m: Extract<RenderMessage, { kind: "done" }>) => void;
   const rendered = new Promise<Extract<RenderMessage, { kind: "done" }>>((r) => (renderDone = r));
-  renderer.on("message", (m: RenderMessage) => {
-    if (m.kind === "done") return renderDone(m);
-    sentFrames++;
-    videoSource.onFrame({ width: 640, height: 360, data: new Uint8ClampedArray(m.data.buffer, m.data.byteOffset, m.data.byteLength) });
-  });
+  if (config.tile) void runHtmlTile(config.tile, startMs, durationMs, () => sentFrames++, renderDone);
+  else {
+    const renderer = new Worker(new URL("./renderer-worker.ts", import.meta.url), { workerData: { startMs, toneHz, label: config.name, durationMs } satisfies RenderConfig, });
+    log("renderer worker created");
+    renderer.on("message", (m: RenderMessage) => {
+      if (m.kind === "done") return renderDone(m);
+      sentFrames++;
+      videoSource.onFrame({ width: 640, height: 360, data: new Uint8ClampedArray(m.data.buffer, m.data.byteOffset, m.data.byteLength) });
+    });
+  }
 
   // Audio: chunk n is due at startMs + 10n; late chunks are sent at once (an audio clock never skips).
   let chunk = 0;
@@ -198,7 +255,7 @@ async function start(startMs: number, durationMs: number): Promise<void> {
     name: config.name, index: config.index,
     remotes: Object.fromEntries([...remoteInfo].map(([k, v]) => [k, v])),
     sent: { framesToSource: sentFrames, rendered: render.rendered, skippedLate: render.skipped, drawMs: render.drawMs, audioLateChunks: audioLate },
-    video: video.remotes, audio: audioReport, hints: hintReport, events, iceTrace, stats: statsSeries, rss: rssSeries,
+    video: video.remotes, audio: audioReport, hints: hintReport, htmlTile: htmlTileStats, events, iceTrace, stats: statsSeries, rss: rssSeries,
     cpu: { wallMs, processMs: (cpu.user + cpu.system) / 1000, renderWorkerMs: render.cpuMs, analyzerWorkerMs: video.cpuMs },
   });
 }

@@ -3,7 +3,10 @@
  * waits until all joined, starts them on a common epoch-aligned start, then
  * collects their reports, writes raw JSON and prints the summary table.
  *
- *   tsx src/run-spike.ts [--world file] [--seconds 120] [--out dir] [--hints a|none|all]
+ *   tsx src/run-spike.ts [--world file] [--seconds 120] [--out dir] [--hints a|none|all] [--tile pattern|html] [--room name] [--tile-port 5831]
+ *
+ * `--tile html` makes the first participant send the HTML tile (tile-renderer.ts) instead of the test pattern and,
+ * every 5 s, edits it over its HTTP API (a card slides in, then out), so the receivers' numbers include live edits.
  */
 
 import { fork } from "node:child_process";
@@ -17,6 +20,9 @@ const worldFile = arg("world", "/tmp/call-presence-spike/world.json");
 const seconds = Number(arg("seconds", "120"));
 const outDir = arg("out", "/tmp/call-presence-spike");
 const hintsMode = arg("hints", "first"); // first: only the first participant sets hints; none; all
+const tileMode = arg("tile", "pattern");
+const tilePort = Number(arg("tile-port", "5831"));
+const room = arg("room", "call-presence-spike");
 const ad4mCore = arg("ad4m-core", process.env.AD4M_CORE ?? `${process.env.HOME}/workspaces/coasys/ad4m-sfu-hold/core`);
 mkdirSync(outDir, { recursive: true });
 
@@ -44,7 +50,8 @@ await Promise.all(children.map((_, i) => next(i, "ready")));
 await Promise.all(children.map(async (child, i) => {
   const config: ParticipantConfig = {
     name: names[i], index: i, port: world.users[names[i]].port ?? 0, executor: world.executor, token: world.users[names[i]].token, url: world.url,
-    room: "call-presence-spike", ad4mCore, outDir, indexByDid,
+    room, ad4mCore, outDir, indexByDid,
+    tile: tileMode === "html" && i === 0 ? { port: tilePort, sentFile: `${outDir}/html-tile-sent.y` } : undefined, htmlReceiver: tileMode === "html" && i !== 0,
     hints: hintsMode === "all" || (hintsMode === "first" && i === 0),
   };
   const joined = next(i, "joined");
@@ -58,6 +65,20 @@ const results = children.map((child, i) => {
   child.send({ kind: "start", startMs, durationMs: seconds * 1000 } satisfies ToChild);
   return report;
 });
+const edits: { atMs: number; status: number }[] = [];
+if (tileMode === "html") {
+  // Every 5 s from 5 s in: slide the card in, then out, by morphing one element (never a reload).
+  const edit = async (on: boolean) => {
+    const res = await fetch(`http://127.0.0.1:${tilePort}/tile/card`, { method: "PATCH", headers: { "content-type": "text/html" }, body: `<div id="card" class="card${on ? " on" : ""}">${on ? "Edit: card in" : ""}</div>` });
+    edits.push({ atMs: Date.now() - startMs, status: res.status });
+  };
+  void (async () => {
+    for (let k = 1; Date.now() < startMs + seconds * 1000 - 5000; k++) {
+      await new Promise((r) => setTimeout(r, Math.max(0, startMs + k * 5000 - Date.now())));
+      await edit(k % 2 === 1).catch(() => edits.push({ atMs: Date.now() - startMs, status: -1 }));
+    }
+  })();
+}
 const all: any[] = await Promise.all(results);
 all.forEach((r, i) => (reports[i] = r));
 children.forEach((c) => c.send({ kind: "close" }));
@@ -88,7 +109,8 @@ for (const r of all) {
     });
   }
 }
-writeFileSync(`${outDir}/results.json`, JSON.stringify({ seconds, startMs, hintsMode, summary: rows, participants: all }));
+writeFileSync(`${outDir}/results.json`, JSON.stringify({ edits, seconds, startMs, hintsMode, summary: rows, participants: all }));
 console.table(rows.map(({ sizes, sentLayers, lastOutbound, ...r }) => ({ ...r, sizes: JSON.stringify(sizes), sentLayers: sentLayers.join(",") })));
+if (tileMode === "html") console.log("edits:", edits.length, "statuses:", [...new Set(edits.map((e) => e.status))].join(","), "html tile:", JSON.stringify(all[0].htmlTile));
 for (const r of all) console.log(r.name, "hints:", JSON.stringify(r.hints), "events:", r.events.length, r.events.slice(0, 8));
 setTimeout(() => process.exit(0), 500);
