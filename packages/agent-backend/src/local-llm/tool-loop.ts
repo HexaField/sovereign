@@ -33,7 +33,7 @@ export interface ToolLoopDeps {
   /** Sends a chat completion request, returns the full response. */
   complete: (
     messages: ChatMessage[],
-    opts?: { tools?: ToolSchema[]; signal?: AbortSignal }
+    opts?: { tools?: ToolSchema[]; toolChoice?: 'auto' | 'required'; signal?: AbortSignal }
   ) => Promise<CompletionResponse>
   /** Executes a tool by name. */
   executeTool: (name: string, input: Record<string, unknown>) => Promise<ToolResult>
@@ -44,6 +44,13 @@ export interface ToolLoopDeps {
   toolSchemas: ToolSchema[]
   /** Maximum loop iterations (prevent infinite tool loops). */
   maxIterations?: number
+  /** Sent as the completions' `tool_choice` (default `auto`). */
+  toolChoice?: 'auto' | 'required'
+  /** A tool whose `text` argument is the turn's reply: that text becomes the assistant message
+   *  (as a plain-text reply would) and ends the turn. With it set the loop also never runs a
+   *  tool twice in a turn, and hitting `maxIterations` ends the turn quietly (no summary
+   *  completion, no error) since the caller wants a spoken reply or silence, not a recap. */
+  replyTool?: string
   /** Progressive tool disclosure — returns the currently active schema set
    *  (core + any schemas loaded via ToolSearch). When set, the tool loop
    *  calls this on each iteration instead of using the static `toolSchemas`. */
@@ -184,6 +191,19 @@ function stripModelMetaTags(text: string): string {
     .trim()
 }
 
+/** The non-empty `text` argument of a reply-tool call, or undefined when it has none.
+ *  It is spoken as is, so it gets the same cleanup as plain content, plus two leaks seen
+ *  from qwen3-8b under a required tool choice: a stray `</think>` and a `say:` prefix. */
+function replyTextOf(rawArgs: unknown): string | undefined {
+  const raw = parseToolArguments(rawArgs).input.text
+  if (typeof raw !== 'string') return undefined
+  const text = stripModelMetaTags(raw)
+    .replace(/<\/?think>/g, '')
+    .replace(/^\s*say\s*:\s*/i, '')
+    .trim()
+  return text || undefined
+}
+
 export async function runToolLoop(
   sessionKey: string,
   messages: ChatMessage[],
@@ -195,6 +215,7 @@ export async function runToolLoop(
   let finalContent = ''
   let toolCallCount = 0
   let lastPromptTokens: number | undefined
+  const executedTools = new Set<string>()
 
   while (iterations < maxIter) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
@@ -205,7 +226,7 @@ export async function runToolLoop(
     const activeTools = deps.getActiveSchemas ? deps.getActiveSchemas() : deps.toolSchemas
     let response: CompletionResponse
     try {
-      response = await deps.complete(messages, { tools: activeTools, signal })
+      response = await deps.complete(messages, { tools: activeTools, toolChoice: deps.toolChoice, signal })
     } catch (err) {
       if (err instanceof ContextOverflowError && deps.onContextOverflow) {
         deps.emit('chat.error', {
@@ -276,19 +297,31 @@ export async function runToolLoop(
     // Strip remaining meta tags (tool_call tags) from user-facing content
     const cleanContent = contentWithoutThink ? stripModelMetaTags(contentWithoutThink) : null
 
+    // The reply tool: its text is the turn's assistant message. Other calls in the same
+    // completion still run first, so history stays valid (tool_calls always get results).
+    const replyCall = deps.replyTool
+      ? resolvedToolCalls?.find(
+          (tc) => tc.function?.name === deps.replyTool && replyTextOf(tc.function?.arguments) !== undefined
+        )
+      : undefined
+    const replyText = replyCall ? replyTextOf(replyCall.function?.arguments) : undefined
+    const callsToRun = replyCall
+      ? resolvedToolCalls?.filter((tc) => tc.function?.name !== deps.replyTool)
+      : resolvedToolCalls
+
     const assistantMsg: ChatMessage = {
       role: 'assistant',
-      content: cleanContent,
-      tool_calls: resolvedToolCalls,
+      content: replyText !== undefined && !callsToRun?.length ? replyText : cleanContent,
+      tool_calls: replyCall ? (callsToRun?.length ? callsToRun : undefined) : resolvedToolCalls,
       // Store reasoning for history reconstruction (populates thinkingBlocks)
       reasoning: fullReasoning || undefined,
       timestamp: Date.now()
     }
     messages.push(assistantMsg)
 
-    if (cleanContent) {
-      finalContent = cleanContent
-      deps.emit('chat.stream', { sessionKey, text: cleanContent })
+    if (assistantMsg.content) {
+      finalContent = assistantMsg.content
+      deps.emit('chat.stream', { sessionKey, text: assistantMsg.content })
     }
 
     const toolCalls = assistantMsg.tool_calls
@@ -298,6 +331,7 @@ export async function runToolLoop(
     // compatibility rather than gating on finish_reason.
     if (!toolCalls || toolCalls.length === 0) break
 
+    let stopAfterThisRound = false
     for (const toolCall of toolCalls) {
       toolCallCount++
       const fnName = toolCall.function?.name ?? ''
@@ -315,7 +349,17 @@ export async function runToolLoop(
         } as WorkItem
       })
 
-      const result: ToolResult = parseError ? { content: '', error: parseError } : await deps.executeTool(fnName, input)
+      let result: ToolResult
+      if (parseError) {
+        result = { content: '', error: parseError }
+      } else if (deps.replyTool && executedTools.has(fnName)) {
+        // A second ask in one turn is a loop, not progress: refuse it and end the turn.
+        result = { content: '', error: `${fnName} was already called this turn` }
+        stopAfterThisRound = true
+      } else {
+        executedTools.add(fnName)
+        result = await deps.executeTool(fnName, input)
+      }
       const outputText = result.error
         ? `Error: ${result.error}${result.content ? `\n${result.content}` : ''}`
         : result.content
@@ -340,6 +384,14 @@ export async function runToolLoop(
       })
     }
 
+    if (replyText !== undefined) {
+      messages.push({ role: 'assistant', content: replyText, timestamp: Date.now() })
+      finalContent = replyText
+      deps.emit('chat.stream', { sessionKey, text: replyText })
+      break
+    }
+    if (stopAfterThisRound) break
+
     // Between iterations: let the caller compact if context grew too large.
     // This prevents single-turn tool loops from blowing past the context
     // window without triggering compaction (which otherwise only fires
@@ -349,7 +401,7 @@ export async function runToolLoop(
     }
   }
 
-  if (iterations >= maxIter) {
+  if (iterations >= maxIter && !deps.replyTool) {
     // Force a synthesis turn — one final no-tools completion so the user
     // always gets an answer instead of silence when the loop hits its cap.
     // Best-effort: if the synthesis fails, the error still fires below.

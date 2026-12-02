@@ -40,6 +40,13 @@ export interface EndpointConfig {
 
 // ── Main config type ──────────────────────────────────────────────────────
 
+/** A tool profile: a plain tool name list, or the tools with a forced tool choice and a reply tool. */
+export interface ToolProfile {
+  tools: string[]
+  toolChoice?: 'auto' | 'required'
+  replyTool?: string
+}
+
 export interface LocalLlmConfig {
   /** Base URL for the OpenAI-compatible inference server (llama.cpp / ollama / vLLM). */
   baseUrl: string
@@ -84,7 +91,7 @@ export interface LocalLlmConfig {
    */
   endpoints: EndpointConfig[]
   /** Tool profiles (name → exact tool names). A thread on a profile gets those tools only. From config; no code default. */
-  toolProfiles?: Record<string, string[]>
+  toolProfiles?: Record<string, string[] | ToolProfile>
   /** System prompt per profile name. Replaces the general prompt for a thread on that profile. */
   profilePrompts?: Record<string, string>
 }
@@ -109,7 +116,7 @@ interface RawLocalLlmConfig {
   }
   toolCallFormat?: string
   modelsRegistry?: string
-  toolProfiles?: Record<string, string[]>
+  toolProfiles?: Record<string, string[] | ToolProfile>
   profilePrompts?: Record<string, string>
   sandbox?: {
     allowedCwds?: string[]

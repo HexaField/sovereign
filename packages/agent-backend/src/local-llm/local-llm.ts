@@ -69,6 +69,10 @@ const PROVIDER = 'local-llm'
 const SESSION_STATE_SCHEMA_VERSION = 1
 const HISTORY_LIMIT = 1000
 const DEFAULT_MAX_ITERATIONS = 20
+
+/** Completions of one turn on a profile with a reply tool: ask, then say, plus one spare. */
+const REPLY_PROFILE_MAX_ITERATIONS = 3
+
 /** Rough chars-per-token heuristic — no local tokenizer is bundled, so token
  *  counts reported by this backend (getSessionMeta/getContextBudget) are
  *  estimates, not exact. Good enough for a usage bar. */
@@ -938,8 +942,15 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
 
   /** The exact tools of a profile: its configured names that exist, as schemas and as a name set.
    *  A profile with no config entry has no tools. */
-  function profileToolSet(profile: string): { names: Set<string>; schemas: ToolSchema[] } {
-    const wanted = new Set(getConfig().toolProfiles?.[profile] ?? [])
+  function profileToolSet(profile: string): {
+    names: Set<string>
+    schemas: ToolSchema[]
+    toolChoice?: 'auto' | 'required'
+    replyTool?: string
+  } {
+    const entry = getConfig().toolProfiles?.[profile]
+    const spec = Array.isArray(entry) ? { tools: entry } : (entry ?? { tools: [] })
+    const wanted = new Set(spec.tools)
     const catalogue = [...coreSchemas, ...deferredSchemas, ...(deps.callTools ? CALL_TOOL_SCHEMAS : [])]
     const schemas = catalogue.filter((s) => wanted.has(s.function.name))
     for (const name of wanted) {
@@ -947,7 +958,14 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         console.warn(`[local-llm] tool profile "${profile}" names "${name}", which is not available; skipped`)
       }
     }
-    return { names: new Set(schemas.map((s) => s.function.name)), schemas }
+    const names = new Set(schemas.map((s) => s.function.name))
+    return {
+      names,
+      schemas,
+      toolChoice: spec.toolChoice,
+      // A reply tool the profile does not offer cannot end a turn.
+      replyTool: spec.replyTool && names.has(spec.replyTool) ? spec.replyTool : undefined
+    }
   }
 
   // ── The actual agentic turn ─────────────────────────────────────────────────────
@@ -1204,7 +1222,12 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       complete: (msgs, opts) =>
         _runQueued(
           state,
-          () => state.client.complete(toWireMessages(msgs), { tools: opts?.tools, signal: opts?.signal }),
+          () =>
+            state.client.complete(toWireMessages(msgs), {
+              tools: opts?.tools,
+              toolChoice: opts?.toolChoice,
+              signal: opts?.signal
+            }),
           // Subagent turns yield to interactive sessions within their tier.
           { signal: opts?.signal, priority: state.parentSessionKey ? 'low' : 'normal' }
         ),
@@ -1215,7 +1238,10 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       // any schemas the model has loaded via ToolSearch this session.
       getActiveSchemas: () =>
         profileTools ? profileTools.schemas : [...coreSchemas, ...toolSearchRegistry.getLoadedSchemas()],
-      maxIterations: DEFAULT_MAX_ITERATIONS,
+      // A profile turn with a reply tool is one lookup and one spoken line at most.
+      maxIterations: profileTools?.replyTool ? REPLY_PROFILE_MAX_ITERATIONS : DEFAULT_MAX_ITERATIONS,
+      toolChoice: profileTools?.toolChoice,
+      replyTool: profileTools?.replyTool,
       // Collect thinking blocks per-turn so the final chat.turn event carries them.
       onThinking: (content: string) => {
         turnThinkingBlocks.push(content)
@@ -1558,7 +1584,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     }
 
     const trimmed = finalContent.trim()
-    const hadActivity = trimmed.length > 0 || toolCallCount > 0
+    // A reply-tool turn that only looked something up says nothing: no placeholder to speak.
+    const hadActivity = trimmed.length > 0 || (toolCallCount > 0 && !profileTools?.replyTool)
     if (outcome === 'error' || hadActivity) {
       const content =
         outcome === 'error'

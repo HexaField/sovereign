@@ -7,6 +7,7 @@ import type { ToolResult } from './index.js'
 
 export const READ_PRESENCE = 'read_presence'
 export const ASK_PRESENCE = 'ask_presence'
+export const SAY = 'say'
 
 const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 50
@@ -24,12 +25,43 @@ export interface CallToolsDeps {
   currentThreadId(): string | undefined
 }
 
+// The descriptions say what each tool is for: an 8B model picked read_presence for
+// "what's open on PR 603?" when they only said what each tool does. `say` is the reply tool
+// of the call profile: the tool loop turns its `text` into the turn's assistant message.
 export const CALL_TOOL_SCHEMAS: ToolSchema[] = [
   {
     type: 'function',
     function: {
+      name: SAY,
+      description: 'Speak a short reply in the call.',
+      parameters: {
+        type: 'object',
+        required: ['text'],
+        properties: { text: { type: 'string', description: 'What to say: one or two short spoken sentences.' } },
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: ASK_PRESENCE,
+      description:
+        "Look up a fact not said in this call: pull requests, CI, releases, tasks, plans, code, dates, people's work. The answer arrives later.",
+      parameters: {
+        type: 'object',
+        required: ['question'],
+        properties: { question: { type: 'string', description: 'One short question.' } },
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: READ_PRESENCE,
-      description: 'Read the most recent messages of the presence thread (text only), oldest first.',
+      description:
+        'Read what the presence thread said recently. Only for "what have you been doing"; never for looking facts up.',
       parameters: {
         type: 'object',
         properties: {
@@ -40,20 +72,6 @@ export const CALL_TOOL_SCHEMAS: ToolSchema[] = [
             description: `Messages to return (default ${DEFAULT_LIMIT}).`
           }
         },
-        additionalProperties: false
-      }
-    }
-  },
-  {
-    type: 'function',
-    function: {
-      name: ASK_PRESENCE,
-      description:
-        'Ask the presence thread a short question you cannot answer yourself. Its answer arrives later as a new message in this call. Send only the question, never the transcript.',
-      parameters: {
-        type: 'object',
-        required: ['question'],
-        properties: { question: { type: 'string', description: 'One short question.' } },
         additionalProperties: false
       }
     }
@@ -73,6 +91,8 @@ export function createCallToolExecutor(deps: CallToolsDeps) {
   const fail = (error: string): ToolResult => ({ content: '', error })
 
   return async (toolName: string, input: Record<string, unknown>): Promise<ToolResult> => {
+    // The tool loop speaks `say` itself; it reaches here only with no text to speak.
+    if (toolName === SAY) return fail('say needs a text to speak')
     const presenceId = deps.presenceThreadId()
     if (!presenceId) return fail('no presence thread exists')
     try {
@@ -95,7 +115,10 @@ export function createCallToolExecutor(deps: CallToolsDeps) {
         const callId = deps.currentThreadId()
         if (!callId) return fail('no calling thread')
         await deps.send(presenceId, formatPresenceQuestion(callId, question.slice(0, MAX_QUESTION_CHARS)))
-        return { content: 'Asked. The answer arrives later as a new message; tell the caller you will check.' }
+        return {
+          content:
+            'Asked. The answer arrives later as a new message. Now call say with a short reply, such as that you will check.'
+        }
       }
       return fail(`Unknown tool: ${toolName}`)
     } catch (err) {

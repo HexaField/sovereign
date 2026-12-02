@@ -63,13 +63,18 @@ describe('Config Schema', () => {
 
     it('accepts localLlm tool profiles: the call profile is the default, junk is rejected', () => {
       const ll = defaults.agentBackend.localLlm
-      expect(ll.toolProfiles).toEqual({ call: ['read_presence', 'ask_presence'] })
+      expect(ll.toolProfiles).toEqual({
+        call: { tools: ['say', 'ask_presence', 'read_presence'], toolChoice: 'required', replyTool: 'say' }
+      })
       expect(ll.profilePrompts.call).toContain('ask_presence')
       const bad = (patch: Record<string, unknown>) =>
         invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm: { ...ll, ...patch } } })
       expect(bad({ toolProfiles: { call: [], other: ['Read'] } })).toEqual([])
       expect(bad({ toolProfiles: { call: 'read_presence' } })).not.toEqual([])
       expect(bad({ toolProfiles: ['call'] })).not.toEqual([])
+      expect(bad({ toolProfiles: { call: { tools: ['say'], toolChoice: 'required', replyTool: 'say' } } })).toEqual([])
+      expect(bad({ toolProfiles: { call: { tools: ['say'], toolChoice: 'sometimes' } } })).not.toEqual([])
+      expect(bad({ toolProfiles: { call: { toolChoice: 'required' } } })).not.toEqual([])
       expect(bad({ profilePrompts: { call: 3 } })).not.toEqual([])
     })
 

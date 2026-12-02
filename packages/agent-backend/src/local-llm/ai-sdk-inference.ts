@@ -226,7 +226,7 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
    *  and our parseToolCallsFromText in tool-loop.ts extracts valid calls). */
   async function complete(
     messages: ChatMessage[],
-    opts?: { tools?: ToolSchema[]; signal?: AbortSignal }
+    opts?: { tools?: ToolSchema[]; toolChoice?: 'auto' | 'required'; signal?: AbortSignal }
   ): Promise<CompletionResponse> {
     try {
       return await doStreamAndCollect(messages, opts)
@@ -241,7 +241,7 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
 
   async function doStreamAndCollect(
     messages: ChatMessage[],
-    opts?: { tools?: ToolSchema[]; signal?: AbortSignal }
+    opts?: { tools?: ToolSchema[]; toolChoice?: 'auto' | 'required'; signal?: AbortSignal }
   ): Promise<CompletionResponse> {
     const stream = startStream(messages, opts)
 
@@ -342,7 +342,10 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
     }
   }
 
-  function startStream(messages: ChatMessage[], opts?: { tools?: ToolSchema[]; signal?: AbortSignal }) {
+  function startStream(
+    messages: ChatMessage[],
+    opts?: { tools?: ToolSchema[]; toolChoice?: 'auto' | 'required'; signal?: AbortSignal }
+  ) {
     const { system, core } = toModelMessages(messages)
     const tools = opts?.tools?.length ? toAiSdkTools(opts.tools) : undefined
 
@@ -351,7 +354,7 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
       system: system || undefined,
       messages: core,
       tools,
-      toolChoice: tools ? 'auto' : undefined,
+      toolChoice: tools ? (opts?.toolChoice ?? 'auto') : undefined,
       // v7 default stopWhen is isStepCount(1) — single inference call.
       // Our tool loop handles iteration, so the default works perfectly.
       maxRetries: 0, // retries handled in custom fetch

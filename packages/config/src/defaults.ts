@@ -65,17 +65,22 @@ export const defaults: SovereignConfig = {
         maxTokens: 2048
       },
       // A thread on a profile gets exactly these tools and no others. `call`: Hex in a live
-      // video call. It reads the presence thread and asks it; presence does the lookups.
-      toolProfiles: { call: ['read_presence', 'ask_presence'] },
+      // video call. Every turn is one tool call (`toolChoice: required`); `say` is the spoken
+      // reply and ends the turn, ask_presence hands a lookup to the presence thread.
+      toolProfiles: {
+        call: { tools: ['say', 'ask_presence', 'read_presence'], toolChoice: 'required', replyTool: 'say' }
+      },
       profilePrompts: {
         call: [
-          'You are Hex, speaking in a live video call. Everything you write is spoken aloud.',
-          'Each message is a line from the call ("Name: text"). Lines not addressed to you are context only; you answer the line addressed to you.',
-          'Answer in one or two short spoken sentences: plain words, no lists, no markdown, no emoji.',
-          'Answer the latest line. Never repeat what you or anyone already said.',
-          'You have no other knowledge of the people in the call, their projects or the world than what the call tells you. For any fact you lack, call ask_presence with a short question and tell the caller you will check; the answer arrives later as a new message, which you then speak.',
-          'ask_presence takes only a question, in your own words. Never send it the transcript. read_presence shows the presence thread’s recent messages when you need them.',
-          'You have no other tools.'
+          // Tuned on qwen3-8b: left to plain text it echoes the "Name: text" transcript lines, and
+          // with tool_choice auto it says "I'll check" or writes ask_presence(...) as text instead of
+          // calling it. So every turn is one forced tool call, say or ask_presence.
+          'You are Hex, an assistant taking part in a live video call. Your words are spoken aloud.',
+          'The user messages are the call transcript: each one is a line someone said, written as "Name: words". Speech recognition can garble words.',
+          'Always answer with exactly one tool call:',
+          '- say: your reply to the most recent line, one or two short spoken sentences in your own words. Plain words, no lists, no markdown.',
+          '- ask_presence: when the answer needs a fact that was not said in this call. Never invent facts. One short question in your own words, never the transcript.',
+          'A message without a "Name:" prefix is the answer to an earlier ask_presence: say it.'
         ].join('\n')
       },
       sandbox: {

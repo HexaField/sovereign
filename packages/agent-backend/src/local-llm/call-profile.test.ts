@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createLocalLlmBackend, type LocalLlmBackend } from './local-llm.js'
-import type { LocalLlmConfig } from './config.js'
+import type { LocalLlmConfig, ToolProfile } from './config.js'
 import type { CompletionResponse, InferenceClient } from './inference.js'
 import { formatPresenceQuestion } from './tools/call.js'
 import type { SovereignToolsDeps } from './tools/sovereign.js'
@@ -26,7 +26,13 @@ afterEach(() => {
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
-function makeConfig(): LocalLlmConfig {
+const REPLY_PROFILE: ToolProfile = {
+  tools: ['say', 'ask_presence', 'read_presence'],
+  toolChoice: 'required',
+  replyTool: 'say'
+}
+
+function makeConfig(profile: string[] | ToolProfile = ['read_presence', 'ask_presence']): LocalLlmConfig {
   return {
     baseUrl: 'http://127.0.0.1:1',
     model: 'test-model',
@@ -39,7 +45,7 @@ function makeConfig(): LocalLlmConfig {
     modelsRegistry: null,
     sandbox: { allowedCwds: [tmpDir], bashTimeout: 5000 },
     endpoints: [],
-    toolProfiles: { call: ['read_presence', 'ask_presence'] },
+    toolProfiles: { call: profile },
     profilePrompts: { call: PROMPT }
   }
 }
@@ -90,7 +96,10 @@ function waitForIdle(backend: LocalLlmBackend): Promise<void> {
   })
 }
 
-function setup(responses: CompletionResponse[], opts: { ended?: () => boolean } = {}) {
+function setup(
+  responses: CompletionResponse[],
+  opts: { ended?: () => boolean; profile?: string[] | ToolProfile } = {}
+) {
   const { client, complete } = fakeClient(...responses)
   const send = vi.fn().mockResolvedValue(undefined)
   const history = vi.fn().mockResolvedValue([
@@ -102,7 +111,7 @@ function setup(responses: CompletionResponse[], opts: { ended?: () => boolean } 
   const sovereignTools = {
     sessions: { send: sovereignSend, history: vi.fn(), list: vi.fn() }
   } as unknown as SovereignToolsDeps
-  const backend = createLocalLlmBackend(makeConfig(), {
+  const backend = createLocalLlmBackend(makeConfig(opts.profile), {
     dataDir,
     inferenceClient: client,
     isThread: (key) => key === CALL_ID && !opts.ended?.(),
@@ -269,5 +278,164 @@ describe('call profile: an ended thread', () => {
     // History stays.
     const turns = await backend.getFullHistory(CALL_ID)
     expect(turns.some((t) => t.content === 'Alex: Hex, bye')).toBe(true)
+  })
+})
+
+describe('call profile: required tool choice and a reply tool', () => {
+  const say = (t: string, id = 'call_say') => toolCall('say', { text: t }, id)
+  const events = (backend: LocalLlmBackend) => {
+    const log: Array<[string, unknown]> = []
+    backend.on('chat.stream', (d) => log.push(['stream', (d as { text: string }).text]))
+    backend.on('chat.turn', (d) => log.push(['turn', (d as { turn: { content: string } }).turn.content]))
+    return log
+  }
+
+  it('sends tool_choice required and says first in the tool list', async () => {
+    const { backend, complete } = setup([say('Hi Alex.')], { profile: REPLY_PROFILE })
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, hello')
+    await idle
+    expect(complete.mock.calls[0][1]).toMatchObject({ toolChoice: 'required' })
+    expect(toolNames(complete)).toEqual(['say', 'ask_presence', 'read_presence'])
+  })
+
+  it('a profile without toolChoice sends none', async () => {
+    const { backend, complete } = setup([text('Hi.')])
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, hello')
+    await idle
+    expect(complete.mock.calls[0][1].toolChoice).toBeUndefined()
+  })
+
+  it('say becomes the assistant message, ends the turn, and leaves a plain assistant entry in history', async () => {
+    const { backend, complete } = setup([say('Hello Alex.')], { profile: REPLY_PROFILE })
+    const log = events(backend)
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, hello')
+    await idle
+    expect(complete).toHaveBeenCalledTimes(1)
+    expect(log).toEqual([
+      ['stream', 'Hello Alex.'],
+      ['turn', 'Hello Alex.']
+    ])
+    const turns = await backend.getFullHistory(CALL_ID)
+    expect(turns.map((t) => [t.role, t.content])).toEqual([
+      ['user', 'Alex: Hex, hello'],
+      ['assistant', 'Hello Alex.']
+    ])
+    // The next completion sees the reply as an ordinary assistant message.
+    const idle2 = waitForIdle(backend)
+    complete.mockResolvedValueOnce(say('Sure.'))
+    await backend.sendMessage(CALL_ID, 'Alex: and again')
+    await idle2
+    const wire = complete.mock.calls[1][0] as Array<{ role: string; content: string | null; tool_calls?: unknown }>
+    expect(wire.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user'])
+    expect(wire[2]).toMatchObject({ content: 'Hello Alex.' })
+    expect(wire[2].tool_calls).toBeUndefined()
+  })
+
+  it('say text loses think tags and a leading "say:" before it is spoken', async () => {
+    const { backend } = setup([say('say: Hi Alex. How can I help?</think>')], { profile: REPLY_PROFILE })
+    const log = events(backend)
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, hello')
+    await idle
+    expect(log).toEqual([
+      ['stream', 'Hi Alex. How can I help?'],
+      ['turn', 'Hi Alex. How can I help?']
+    ])
+  })
+
+  it('ask_presence then say: the question goes out, then the check is spoken, in order', async () => {
+    const { backend, complete, send } = setup(
+      [toolCall('ask_presence', { question: 'Status of PR 43?' }), say('Let me check.')],
+      { profile: REPLY_PROFILE }
+    )
+    const log = events(backend)
+    send.mockImplementation(async () => {
+      log.push(['presence', 'asked'])
+    })
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, "Alex: Hex, what's the status of PR 43?")
+    await idle
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenCalledWith(PRESENCE_ID, formatPresenceQuestion(CALL_ID, 'Status of PR 43?'))
+    expect(log).toEqual([
+      ['presence', 'asked'],
+      ['stream', 'Let me check.'],
+      ['turn', 'Let me check.']
+    ])
+    // The second completion carries the assistant tool call and its result.
+    const wire = complete.mock.calls[1][0] as Array<{ role: string }>
+    expect(wire.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool'])
+  })
+
+  it('a second ask_presence in one turn is refused and ends the turn without another completion', async () => {
+    const { backend, complete, send } = setup(
+      [toolCall('ask_presence', { question: 'One?' }, 'a1'), toolCall('ask_presence', { question: 'Two?' }, 'a2')],
+      { profile: REPLY_PROFILE }
+    )
+    const log = events(backend)
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, what is up?')
+    await idle
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(log).toEqual([])
+  })
+
+  it('ends a turn that never says after the iteration cap, with no summary completion', async () => {
+    const { backend, complete } = setup(
+      [
+        toolCall('read_presence', {}, 'r1'),
+        toolCall('ask_presence', { question: 'One?' }, 'a1'),
+        toolCall('read_presence', { limit: 2 }, 'r2'),
+        text('should never be asked')
+      ],
+      { profile: REPLY_PROFILE }
+    )
+    const log = events(backend)
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, what is up?')
+    await idle
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(log).toEqual([])
+  })
+
+  it('say called together with ask_presence keeps the tool call valid and speaks last', async () => {
+    const both: CompletionResponse = {
+      id: 'r',
+      model: 'test-model',
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              { id: 'c1', type: 'function', function: { name: 'say', arguments: '{"text":"Checking."}' } },
+              { id: 'c2', type: 'function', function: { name: 'ask_presence', arguments: '{"question":"PR?"}' } }
+            ]
+          },
+          finish_reason: 'tool_calls'
+        }
+      ]
+    }
+    const { backend, complete, send } = setup([both], { profile: REPLY_PROFILE })
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, PR status?')
+    await idle
+    expect(complete).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(1)
+    const turns = await backend.getFullHistory(CALL_ID)
+    expect(turns[turns.length - 1]).toMatchObject({ role: 'assistant', content: 'Checking.' })
   })
 })

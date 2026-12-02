@@ -90,7 +90,10 @@ export interface InferenceClientConfig {
 
 /** The inference client contract — every implementation must provide these. */
 export interface InferenceClient {
-  complete(messages: ChatMessage[], opts?: { tools?: ToolSchema[]; signal?: AbortSignal }): Promise<CompletionResponse>
+  complete(
+    messages: ChatMessage[],
+    opts?: { tools?: ToolSchema[]; toolChoice?: 'auto' | 'required'; signal?: AbortSignal }
+  ): Promise<CompletionResponse>
   healthCheck(): Promise<boolean>
   updateConfig(patch: Partial<InferenceClientConfig>): void
 }

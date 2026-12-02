@@ -123,4 +123,4 @@ Each file holds the sections named here. Where a section spans several packages,
 
 ## Config: local-llm tool profiles
 
-`agentBackend.localLlm.toolProfiles` (name → tool name list, default `call: [read_presence, ask_presence]`) and `profilePrompts` (name → system prompt) are defined in config `types.ts`/`defaults.ts`/`schema.ts`. A thread with `toolProfile` set gets only those tools. See `packages/agent-backend/AGENTS.md` (Call threads).
+`agentBackend.localLlm.toolProfiles` (name → a tool name list, or `{tools, toolChoice?: 'auto'|'required', replyTool?}`; default `call: {tools: [say, ask_presence, read_presence], toolChoice: 'required', replyTool: 'say'}`) and `profilePrompts` (name → system prompt) are defined in config `types.ts`/`defaults.ts`/`schema.ts`. A thread with `toolProfile` set gets only those tools. See `packages/agent-backend/AGENTS.md` (Call threads).

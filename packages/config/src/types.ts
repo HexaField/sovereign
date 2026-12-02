@@ -16,6 +16,16 @@ export interface ModelEndpoint {
   local: boolean
 }
 
+/** A local-llm tool profile. A plain name list is `{ tools }` with automatic tool choice. */
+export interface ToolProfileConfig {
+  /** The exact tool names a thread on the profile gets. */
+  tools: string[]
+  /** `required` sends `tool_choice: "required"`: every completion must call a tool. Default `auto`. */
+  toolChoice?: 'auto' | 'required'
+  /** A tool whose `text` argument is the turn's spoken reply: it becomes the assistant message and ends the turn. */
+  replyTool?: string
+}
+
 /** A named, ready-to-run harness for `agents_spawn`. */
 export interface HarnessProfile {
   /** 'claude' runs a Claude Code subagent; 'local-llm' the local backend's; the rest run through the harness runner. */
@@ -138,7 +148,7 @@ export interface SovereignConfig {
        * A thread whose `toolProfile` names one is limited to those tools, enforced in the
        * schemas sent to the model and in the executor. A name with no entry gets no tools.
        */
-      toolProfiles: Record<string, string[]>
+      toolProfiles: Record<string, string[] | ToolProfileConfig>
       /** System prompt of a thread on a tool profile, by profile name. Replaces the general prompt. */
       profilePrompts: Record<string, string>
       /** Sandbox restrictions for the Bash tool. */
