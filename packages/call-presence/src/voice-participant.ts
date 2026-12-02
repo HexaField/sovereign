@@ -221,7 +221,7 @@ async function followThread(id: string): Promise<void> {
       if (!event || !data) continue;
       const payload = JSON.parse(data);
       if (event === "stream" && !payload.replay) {
-        const text = String(payload.text ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/[*_#`]/g, "").trim();
+        const text = String(payload.text ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/[*_#`]/g, "").replace(/\p{Extended_Pictographic}/gu, "").trim();
         if (!text || text === lastSpoken) continue;
         lastSpoken = text;
         log(`Hex: ${text}`);
