@@ -1,6 +1,7 @@
 // The waker on the SDK's WakerSubscriptionManager: the subscription it opens
-// per neighbourhood, and what a mention puts on the bus. A fake
-// QuerySubscriptionProxy stands in for the executor's live query.
+// per neighbourhood, and what a mention puts on the bus. A fake perspective
+// client stands in for the executor: the SDK's LiveQuery runs over its
+// `subscribe` and `onQueryUpdate`.
 import { describe, it, expect, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -93,33 +94,60 @@ let stored: Record<string, string> & { fail?: string } = {}
 /** The records under the parent as the transcript query returns them, newest first; `fail` rejects it. */
 let siblings: { rows: any[]; fail?: string } = { rows: [] }
 let wakeConfig: any
+/** One live query as the fake executor holds it. */
 class FakeProxy {
-  callbacks: Array<(r: unknown) => void> = []
+  /** Set once the executor accepted the subscribe. */
+  live = false
   result: unknown
+  revision = 0
   constructor(
     public uuid: string,
     public query: string,
-    public client: unknown,
-    public className?: string
+    public className: string | undefined,
+    public subscriptionId: string
   ) {
     this.result = className === MENTIONING ? { instances: [] } : opening
     proxies.push(this)
   }
-  subscribe = async () => {
-    if (containsTimesOut && isContainsScan(this.className, this.query))
-      throw new Error('RPC error 504: query stopped: SPARQL deadline of 30s passed')
-  }
-  get initialized() {
-    return Promise.resolve(true)
-  }
-  onResult(cb: (r: unknown) => void) {
-    this.callbacks.push(cb)
-    return () => {}
-  }
-  dispose() {}
+  /** The executor sends a whole new result, as a `query-subscription-update`. */
   push(r: unknown) {
     this.result = r
-    for (const cb of this.callbacks) cb(r)
+    this.revision += 1
+    for (const cb of updateListeners) cb({ subscriptionId: this.subscriptionId, revision: this.revision, result: r })
+  }
+}
+const updateListeners = new Set<(u: unknown) => void>()
+let nextSubscriptionId = 0
+/** The part of the SDK's PerspectiveClient that LiveQuery and the manager call. */
+function fakePerspectiveClient(perspectives: unknown[], modelQuery: unknown) {
+  return {
+    all: vi.fn().mockResolvedValue(perspectives),
+    modelQuery,
+    subscribe: vi.fn(
+      async (
+        uuid: string,
+        q: { sparql: string } | { className: string | string[]; queryJson: string },
+        options?: { signal?: AbortSignal }
+      ) => {
+        const className = 'className' in q ? (q.className as string) : undefined
+        const query = 'sparql' in q ? q.sparql : q.queryJson
+        if (containsTimesOut && isContainsScan(className, query))
+          throw new Error('RPC error 504: query stopped: SPARQL deadline of 30s passed')
+        if (options?.signal?.aborted) throw new Error('aborted')
+        const proxy = new FakeProxy(uuid, query, className, `sub-${++nextSubscriptionId}`)
+        proxy.live = true
+        return { subscriptionId: proxy.subscriptionId, result: proxy.result, revision: proxy.revision }
+      }
+    ),
+    onQueryUpdate: (cb: (u: unknown) => void) => {
+      updateListeners.add(cb)
+      return () => updateListeners.delete(cb)
+    },
+    onReconnect: () => () => {},
+    disposeQuerySubscription: vi.fn(async (_uuid: string, id: string) => {
+      const i = proxies.findIndex((p) => p.subscriptionId === id)
+      if (i >= 0) proxies[i].live = false
+    })
   }
 }
 
@@ -154,7 +182,7 @@ function fixture(
     agent: {
       me: vi.fn().mockResolvedValue({ did: DID, perspective: { links: [] } })
     },
-    perspective: { all: vi.fn().mockResolvedValue(perspectives), modelQuery },
+    perspective: fakePerspectiveClient(perspectives, modelQuery),
     on: vi.fn(() => () => {})
   }
   // As createAd4mClientManager: the client exists before its first health check
@@ -177,8 +205,8 @@ function fixture(
     for (const cb of connectedCbs) cb()
   }
   proxies.length = 0
+  updateListeners.clear()
   const watcher = startWaker(manager as any, bus, watchedFile, 'Hex', {
-    QuerySubscriptionProxy: FakeProxy,
     debounceMs: 0,
     wake: () => wakeConfig
   })
@@ -346,7 +374,7 @@ describe('startWaker on the SDK waker', () => {
     await settle()
     // Nothing of the subscription is pending: the text query listens.
     expect(mentionsOf(emitted)).toHaveLength(0)
-    const live = proxies.filter((p) => p.className === 'ad4m://TextContent' && p.callbacks.length > 0)
+    const live = proxies.filter((p) => p.className === 'ad4m://TextContent' && p.live)
     expect(live).toHaveLength(1)
 
     // The newest records as the executor reports them: whole-word matching, the
