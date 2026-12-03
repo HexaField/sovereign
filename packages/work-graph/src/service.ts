@@ -152,6 +152,8 @@ export interface ForgeStatus {
   backfill: { done: boolean; pages: number; items: number }
   triage: ReturnType<EventLog['coverage']>
   events: number
+  /** Background cost since boot, all membranes: overlay passes run and work graphs built. */
+  work: { overlayRuns: number; graphBuilds: number }
 }
 
 /** A work stream with its members and related items, as the epics refine prompt lists them. */
@@ -261,6 +263,8 @@ interface MembraneState {
   lastError?: string
   repoErrors: Map<string, string>
   overlayJson?: string
+  /** The overlay's graph nodes and the inputs (as one string) they were built from. */
+  overlayGraph?: { inputs: string; nodes: WorkNode[] }
 }
 
 interface MembraneFile {
@@ -487,10 +491,10 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
   const identityOf = (scope: MembraneScope) =>
     scope.repos[0] ? identityFor(scope.repos[0]) : Promise.resolve(cfg().identities.github)
 
-  async function full(
-    membrane: string,
-    scope = state(membrane).scope ?? scopeOf(membrane)
-  ): Promise<{ graph: BuiltGraph; tasks: PortTask[] }> {
+  const work: ForgeStatus['work'] = { overlayRuns: 0, graphBuilds: 0 }
+
+  /** What a membrane's graph is built from besides the repo caches, read fresh. */
+  async function inputsOf(membrane: string, scope: MembraneScope) {
     const s = state(membrane)
     if (!s.plansScanned) rescanPlans(membrane, scope)
     const [tasks, related, categories] = await Promise.all([
@@ -498,9 +502,46 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       deps.tasks.listRelated(membrane),
       deps.tasks.listCategories(membrane)
     ])
+    return { plans: s.plans, tasks, related, categories }
+  }
+
+  function build(membrane: string, scope: MembraneScope, inputs: Awaited<ReturnType<typeof inputsOf>>): BuiltGraph {
+    work.graphBuilds++
     // The one place a membrane's graph reads the caches: only its trusted authors' items
-    const repos = [...caches(scope), ...trackedCaches(scope, tasks)].map(trustedFor(membrane))
-    return { graph: buildGraph({ repos, plans: s.plans, tasks, related, categories }), tasks }
+    const repos = [...caches(scope), ...trackedCaches(scope, inputs.tasks)].map(trustedFor(membrane))
+    return buildGraph({ repos, ...inputs })
+  }
+
+  async function full(
+    membrane: string,
+    scope = state(membrane).scope ?? scopeOf(membrane)
+  ): Promise<{ graph: BuiltGraph; tasks: PortTask[] }> {
+    const inputs = await inputsOf(membrane, scope)
+    return { graph: build(membrane, scope, inputs), tasks: inputs.tasks }
+  }
+
+  /**
+   * The overlay's nodes, built again only when something a graph is built from
+   * changed: a repo cache, the allow list, the plans, the tasks, the related
+   * edges or the categories. Building every membrane's graph on every overlay
+   * pass blocks the event loop.
+   */
+  async function overlayGraph(membrane: string): Promise<{ nodes: WorkNode[]; tasks: PortTask[] }> {
+    const scope = state(membrane).scope ?? scopeOf(membrane)
+    const read = await inputsOf(membrane, scope)
+    // No await from here to the build: the key and the nodes see the same caches.
+    const syncsRead = [...scope.repos.map(syncOf), ...trackedSyncs.values()]
+    const inputs = JSON.stringify([
+      allowListOf(membrane),
+      syncsRead.map((x) => x && [x.key, x.revision()]),
+      read.plans.map((p) => [p.id, p.hash]),
+      read.tasks,
+      read.related,
+      read.categories
+    ])
+    const s = state(membrane)
+    if (s.overlayGraph?.inputs !== inputs) s.overlayGraph = { inputs, nodes: build(membrane, scope, read).nodes }
+    return { nodes: s.overlayGraph.nodes, tasks: read.tasks }
   }
 
   /** Rescan plans; plan_changed events for files whose text changed (after the first scan). */
@@ -1001,28 +1042,40 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     }
   }
 
-  async function overlay(membrane: string): Promise<OverlayResult> {
-    const { graph, tasks } = await full(membrane)
+  /** What agents work on right now: the same for every membrane, so a pass reads it once. */
+  async function agentsNow() {
     const subagents = (await deps.subagents?.list().catch(() => [])) ?? []
     const checkouts = await resolveCheckouts(subagents, deps.branchOf ?? currentBranch)
-    return buildOverlay({
-      nodes: graph.nodes,
+    return { subagents, checkouts, prWatches: deps.prWatch?.list() ?? [] }
+  }
+
+  async function overlay(membrane: string, agents?: Awaited<ReturnType<typeof agentsNow>>): Promise<OverlayResult> {
+    const { nodes, tasks } = await overlayGraph(membrane)
+    const result = buildOverlay({
+      nodes,
       tasks,
       presence: (id) => deps.threads.presence(id),
-      subagents,
-      prWatches: deps.prWatch?.list() ?? [],
-      checkouts
+      ...(agents ?? (await agentsNow()))
     })
+    // buildOverlay sees this membrane's tasks; the item's task may be another membrane's, and owned there.
+    const held = await Promise.all(result.claims.map((c) => deps.tasks.findByKey(c.nodeId)))
+    return { ...result, claims: result.claims.filter((_, i) => !held[i]?.threadId) }
   }
+
+  /** Let timers and requests run between two stretches of synchronous work. */
+  const breathe = () => new Promise<void>((r) => setImmediate(r))
 
   let overlayBusy = false
   async function pushOverlays() {
     if (overlayBusy || !started || !cfg().enabled) return
     overlayBusy = true
+    work.overlayRuns++
     try {
+      const agents = await agentsNow()
       for (const m of membranes()) {
-        let o = await overlay(m)
-        if (await applyClaims(m, o.claims)) o = await overlay(m)
+        await breathe()
+        let o = await overlay(m, agents)
+        if (await applyClaims(m, o.claims)) o = await overlay(m, agents)
         const json = JSON.stringify(o.overlays)
         const s = state(m)
         if (json !== s.overlayJson) {
@@ -1043,6 +1096,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     let any = false
     for (const c of claims) {
       if (!deps.threads.presence(c.threadId)) continue
+      await breathe()
       try {
         await api.assign({ membrane, nodeId: c.nodeId, threadId: c.threadId })
         log(`auto-link ${c.nodeId} → ${c.threadId} (${c.by})`)
@@ -1114,18 +1168,19 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
   /**
    * Two-way assignee sync: an owner thread adds the membrane's forge
    * identity as assignee; unassigning removes it only when Forge added it.
-   * Returns the forge's error message, if the write failed.
+   * `wrote`: an assignee changed. `error`: the forge's message when the write
+   * failed.
    */
   async function writeAssignee(
     membrane: string | null,
     nodeId: string,
     kind: 'change' | 'issue',
     on: boolean
-  ): Promise<string | undefined> {
+  ): Promise<{ wrote: boolean; error?: string }> {
     const ref = parseRefKey(nodeId, kind)
-    if (!ref) return undefined
+    if (!ref) return { wrote: false }
     const forge = forgeOf(ref)
-    if (!forge?.capabilities.assignees) return undefined
+    if (!forge?.capabilities.assignees) return { wrote: false }
     const m = membrane ?? ''
     const scope =
       membrane && deps.scope.getMembrane(membrane) ? (state(membrane).scope ?? scopeOf(membrane)) : undefined
@@ -1133,7 +1188,8 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     try {
       if (on) {
         const identity = await identityFor(ref)
-        if (!identity || found?.item.assignees.some((a) => a.toLowerCase() === identity.toLowerCase())) return undefined
+        if (!identity || found?.item.assignees.some((a) => a.toLowerCase() === identity.toLowerCase()))
+          return { wrote: false }
         await forge.setAssignees(ref, [identity], [])
         if (found) {
           found.item.assignees = [...found.item.assignees, identity]
@@ -1142,7 +1198,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         updateFile(m, (f) => (f.assignedByForge[nodeId] = identity))
       } else {
         const login = readFile(m).assignedByForge[nodeId]
-        if (!login) return undefined
+        if (!login) return { wrote: false }
         await forge.setAssignees(ref, [], [login])
         if (found) {
           found.item.assignees = found.item.assignees.filter((a) => a !== login)
@@ -1150,10 +1206,10 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         }
         updateFile(m, (f) => delete f.assignedByForge[nodeId])
       }
-      return undefined
+      return { wrote: true }
     } catch (err) {
       log(`assignee ${nodeId}: ${(err as Error).message}`)
-      return (err as Error).message
+      return { wrote: false, error: (err as Error).message }
     }
   }
 
@@ -1424,14 +1480,17 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     async assign(input) {
       const membrane = await membraneOfNode(input.nodeId, input.membrane)
       const { node } = await nodeIn(membrane, input.nodeId)
+      const prior = node.taskId ? await deps.tasks.get(node.taskId) : await deps.tasks.findByKey(node.id)
       const task = await taskFor(membrane, node)
       const forgeItem = node.kind === 'change' || node.kind === 'issue' ? node.kind : undefined
+      // A task made, or one that joins this membrane, changes the graph by itself.
+      const joined = !prior || prior.membrane !== task.membrane
 
       if (input.threadId === null) {
         await deps.tasks.setThread(task.id, null)
-        const forgeError = forgeItem ? await writeAssignee(membrane, node.id, forgeItem, false) : undefined
-        emit('forge.updated', { membrane })
-        return { taskId: task.id, threadId: null, ...(forgeError ? { forgeError } : {}) }
+        const assignee = forgeItem ? await writeAssignee(membrane, node.id, forgeItem, false) : undefined
+        if (joined || task.threadId || assignee?.wrote) emit('forge.updated', { membrane })
+        return { taskId: task.id, threadId: null, ...(assignee?.error ? { forgeError: assignee.error } : {}) }
       }
 
       let threadId = input.threadId ?? undefined
@@ -1441,13 +1500,14 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       if (!threadId) throw new ForgeError('threadId or newThread is required', 400)
       await deps.tasks.setThread(task.id, threadId)
       // An epic's status is the user's: a thread on its plan node does not make it active.
-      if (task.state === 'pending' && !task.isStream) await deps.tasks.setState(task.id, 'in_progress')
-      const forgeError = forgeItem ? await writeAssignee(membrane, node.id, forgeItem, true) : undefined
+      const begins = task.state === 'pending' && !task.isStream
+      if (begins) await deps.tasks.setState(task.id, 'in_progress')
+      const assignee = forgeItem ? await writeAssignee(membrane, node.id, forgeItem, true) : undefined
       const prompt = input.prompt?.trim() || (input.newThread ? defaultWorkPrompt(node) : undefined)
       if (prompt) await deps.threads.sendToThread(threadId, prompt)
       watchedIds.add(node.id)
-      emit('forge.updated', { membrane })
-      return { taskId: task.id, threadId, ...(forgeError ? { forgeError } : {}) }
+      if (joined || task.threadId !== threadId || begins || assignee?.wrote) emit('forge.updated', { membrane })
+      return { taskId: task.id, threadId, ...(assignee?.error ? { forgeError: assignee.error } : {}) }
     },
 
     pollTask,
@@ -1703,7 +1763,8 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
           items: repos.reduce((a, r) => a + r.backfill.changes.items + r.backfill.issues.items, 0)
         },
         triage: s.log.coverage(),
-        events: s.log.count()
+        events: s.log.count(),
+        work: { ...work }
       }
     }
   }
