@@ -1010,3 +1010,74 @@ describe('§2.4 Chat Module (Server)', () => {
     })
   })
 })
+
+describe('call threads: context-only sends and ended ephemeral threads', () => {
+  let backend: ReturnType<typeof createMockBackend>
+  let threadManager: ThreadManager
+  let chatModule: ChatModule
+  let dataDir: string
+  let appendContext: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    backend = createMockBackend()
+    appendContext = vi.fn(async () => {})
+    backend.appendContext = appendContext as unknown as AgentBackend['appendContext']
+    threadManager = createMockThreadManager()
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-call-test-'))
+    chatModule = createChatModule(createMockBus(), backend, threadManager, {
+      dataDir,
+      wsHandler: createMockWsHandler()
+    })
+  })
+  afterEach(() => {
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  })
+
+  it('contextOnly appends to the backend transcript and starts no turn', async () => {
+    const thread = threadManager.create({ label: 'call' })
+    await chatModule.handleSend(thread.id, 'Alex: so', undefined, { contextOnly: true })
+    await chatModule.handleSend(thread.id, 'Alex: so', undefined, { contextOnly: true }) // a repeat is not deduped
+    expect(appendContext).toHaveBeenCalledTimes(2)
+    expect(appendContext).toHaveBeenCalledWith(chatModule.resolveSessionKey(thread.id), 'Alex: so')
+    expect(backend.sendMessage).not.toHaveBeenCalled()
+    expect(chatModule.getQueueSnapshot(thread.id)).toEqual([])
+  })
+
+  it('a normal send after context lines still starts a turn', async () => {
+    const thread = threadManager.create({ label: 'call' })
+    await chatModule.handleSend(thread.id, 'Alex: so', undefined, { contextOnly: true })
+    await chatModule.handleSend(thread.id, 'Alex: Hex?')
+    expect(backend.sendMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses contextOnly when the backend cannot take it', async () => {
+    delete (backend as { appendContext?: unknown }).appendContext
+    const thread = threadManager.create({ label: 'call' })
+    await expect(chatModule.handleSend(thread.id, 'x', undefined, { contextOnly: true })).rejects.toThrow(
+      /context-only/
+    )
+  })
+
+  it('an ended ephemeral thread takes no message of either kind', async () => {
+    const thread = threadManager.create({ label: 'call' }) as unknown as {
+      id: string
+      ephemeral?: boolean
+      archived: boolean
+    }
+    thread.ephemeral = true
+    thread.archived = true
+    await expect(chatModule.handleSend(thread.id, 'Alex: Hex?')).rejects.toThrow(/has ended/)
+    await expect(chatModule.handleSend(thread.id, 'Alex: x', undefined, { contextOnly: true })).rejects.toThrow(
+      /has ended/
+    )
+    expect(backend.sendMessage).not.toHaveBeenCalled()
+    expect(appendContext).not.toHaveBeenCalled()
+  })
+
+  it('an archived ordinary thread still takes messages (only ephemeral ones end)', async () => {
+    const thread = threadManager.create({ label: 'old' }) as unknown as { id: string; archived: boolean }
+    thread.archived = true
+    await chatModule.handleSend(thread.id, 'hello')
+    expect(backend.sendMessage).toHaveBeenCalledTimes(1)
+  })
+})

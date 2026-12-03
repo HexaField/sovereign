@@ -39,6 +39,7 @@ import type {
 import type {
   AgentBackend,
   AgentBackendKind,
+  Attachment,
   BackendConnectionStatus,
   ContextBudget,
   ContextManagementStatus,
@@ -203,6 +204,13 @@ export interface ClaudeCodeBackend extends AgentBackend {
 export interface ClaudeCodeBackendDeps {
   /** Sovereign-native MCP server registered into every session. Optional for tests. */
   sovereignMcpServer?: McpSdkServerConfigWithInstance
+  /** This server's own origin (`serverOrigin`), read per session: its MCP
+   *  endpoints are the sessions' `sovereign` server. Unset: they have none. */
+  sovereignOrigin?: () => string
+  /** The restrictions of a session whose thread has a tool profile (a call):
+   *  no built-in tools, no skills, only the call tools of the `sovereign`
+   *  server, and its own system prompt. */
+  callSession?: (sessionKey: string) => import('../call-session.js').CallSession | undefined
   /** Whether `key` is a thread the UI shows. When set, a session with no
    *  parent runs only under a thread key: nothing can start or resume a
    *  session no one can see. Unset (tests): no check. */
@@ -331,7 +339,8 @@ export function createClaudeCodeBackend(
 
   /** Build the MCP server map from the latest config + deps.  Called per
    *  session creation so a refreshed AD4M token takes effect immediately.
-   *  Subagents get a fixed set (see `selectSubagentMcpServers`).
+   *  Subagents get a fixed set (see `selectSubagentMcpServers`), a call
+   *  session this server's `sovereign` endpoint alone.
    *  When `sessionKey` is provided, it is embedded in the MCP URL as a query
    *  parameter so the Sovereign HTTP endpoint can attribute tool calls to the
    *  correct thread — eliminating the race-prone global activeSessionKey. */
@@ -340,25 +349,25 @@ export function createClaudeCodeBackend(
   ): Record<string, any> {
     const { isSubagent = false, sessionKey, cwd } = opts
     const cfg = getConfig()
+    const origin = deps.sovereignOrigin?.()
     // Subagents get a fixed set (codegraph, semble, code, narrow sovereign).
     // Their settingSources skip ~/.claude.json, so its user-scope servers
     // are merged in there.
     if (isSubagent) {
-      return subagentMcpServers(cfg.mcpServers ?? {}, { cwd, claudeJsonPath: path.join(home, '.claude.json') })
+      const claudeJsonPath = path.join(home, '.claude.json')
+      return subagentMcpServers(cfg.mcpServers ?? {}, { cwd, claudeJsonPath, origin })
     }
-    const servers: Record<string, any> = { ...cfg.mcpServers }
+    const isCall = !!sessionKey && !!deps.callSession?.(sessionKey)
+    const servers: Record<string, any> = isCall ? {} : { ...cfg.mcpServers }
     // The symbol editor may also write in the session's own cwd.
     if (cwd && servers.code) servers.code = withEditRoot(servers.code, cwd)
-    // Sovereign tools: the full /api/mcp endpoint, with ?session= for
-    // per-session attribution.
+    // Sovereign tools: the /api/mcp endpoint, with ?session= for per-session
+    // attribution (and, for a call session, the server's own tool filter).
     // alwaysLoad: true keeps sovereign tools in context at turn 1 (no ToolSearch).
-    const mcpUrl = sessionKey
-      ? `http://localhost:5801/api/mcp?session=${encodeURIComponent(sessionKey)}`
-      : 'http://localhost:5801/api/mcp'
-    servers.sovereign = {
-      type: 'http' as const,
-      url: mcpUrl,
-      alwaysLoad: true
+    delete servers.sovereign
+    if (origin) {
+      const query = sessionKey ? `?session=${encodeURIComponent(sessionKey)}` : ''
+      servers.sovereign = { type: 'http' as const, url: `${origin}/api/mcp${query}`, alwaysLoad: true }
     }
     return servers
   }
@@ -1179,7 +1188,8 @@ export function createClaudeCodeBackend(
   // `setModel()`. We feed user messages into the input async-iterable as
   // they arrive.
   interface InputPump {
-    push(text: string, attachments?: import('@sovereign/core').Attachment[]): void
+    /** `shouldQuery: false` adds the message to the transcript and starts no turn. */
+    push(text: string, attachments?: Attachment[], opts?: { shouldQuery: false }): void
     end(): void
     iterable: AsyncIterable<SDKUserMessage>
   }
@@ -1217,7 +1227,7 @@ export function createClaudeCodeBackend(
     }
 
     return {
-      push(text, attachments) {
+      push(text, attachments, opts) {
         const content: any =
           attachments && attachments.length > 0
             ? [{ type: 'text', text }, ...attachments.map(attachmentToContentBlock)]
@@ -1226,7 +1236,8 @@ export function createClaudeCodeBackend(
           type: 'user',
           message: { role: 'user', content },
           parent_tool_use_id: null,
-          session_id: sessionId
+          session_id: sessionId,
+          ...opts
         } as SDKUserMessage)
       },
       end() {
@@ -1316,11 +1327,16 @@ export function createClaudeCodeBackend(
     const cfgAgentDir = cfgAtStart.agentDir ?? defaultAgentDir(home)
     const isNonClaudeModel = state.model != null && familyForModel(state.model) === null
     const isSubagent = !!state.parentSessionKey
-    const combinedAppend = isSubagent
-      ? buildSubagentSystemPrompt({ configDir: cfgAtStart.configDir, cwd: state.cwd, home })
-      : [readGlobalPersonality(cfgAgentDir), deps?.resolveAppendSystemPrompt?.(state.sessionKey)]
-          .filter(Boolean)
-          .join('\n\n')
+    // A call session may only speak and use its call tools: its own prompt, no
+    // personality, membrane, skills, settings or files.
+    const call = isSubagent ? undefined : deps.callSession?.(state.sessionKey)
+    const combinedAppend = call
+      ? call.prompt
+      : isSubagent
+        ? buildSubagentSystemPrompt({ configDir: cfgAtStart.configDir, cwd: state.cwd, home })
+        : [readGlobalPersonality(cfgAgentDir), deps.resolveAppendSystemPrompt?.(state.sessionKey)]
+            .filter(Boolean)
+            .join('\n\n')
     if (isSubagent)
       console.log(`[claude-code] subagent ${state.sessionKey}: system prompt ${combinedAppend.length} chars`)
     const effectiveContextWindow = state.contextWindow ?? contextWindowFor(state.model)
@@ -1377,6 +1393,15 @@ export function createClaudeCodeBackend(
             ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
             CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(THREAD_AUTO_COMPACT_WINDOW)
           }),
+      // Speech and typed text reach a call's model as written: no `@file`
+      // attachments. No project memory, and every tool's schema up front.
+      ...(call
+        ? {
+            CLAUDE_CODE_DISABLE_ATTACHMENTS: '1',
+            CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+            ENABLE_TOOL_SEARCH: 'false'
+          }
+        : {}),
       ...(useLiteLlm
         ? {
             ANTHROPIC_BASE_URL: cfgAtStart.litellm!.url,
@@ -1407,7 +1432,7 @@ export function createClaudeCodeBackend(
       // No Agent in the list: subagents never spawn subagents. Threads lose
       // the configured tools (Agent among them: they delegate via
       // agents_spawn) and list only the configured skills.
-      ...(isSubagent ? { tools: SUBAGENT_BUILTIN_TOOLS } : threadSurface(cfgAtStart)),
+      ...(isSubagent ? { tools: SUBAGENT_BUILTIN_TOOLS } : call ? {} : threadSurface(cfgAtStart)),
       mcpServers: sessionMcpServers,
       hooks: buildHooks(),
       // Settings sources:
@@ -1421,6 +1446,20 @@ export function createClaudeCodeBackend(
       permissionMode: 'bypassPermissions',
       allowDangerouslySkipPermissions: true,
       includePartialMessages: false,
+      // Overrides the options above for a call session: no built-in tools, no
+      // skills, no settings or MCP servers beyond the one passed here, and
+      // every tool outside the call tools denied.
+      ...(call
+        ? {
+            tools: [],
+            allowedTools: call.tools.map((t) => `mcp__sovereign__${t}`),
+            skills: [],
+            settingSources: [],
+            strictMcpConfig: true,
+            permissionMode: 'dontAsk',
+            allowDangerouslySkipPermissions: false
+          }
+        : {}),
       // The whole system prompt, never the SDK's `claude_code` preset: threads
       // get the personality + membrane, subagents SUBAGENT.md + repo context.
       // The SDK still adds its environment block, skills and MCP instructions.
@@ -1448,7 +1487,7 @@ export function createClaudeCodeBackend(
       return pump
     }
 
-    state.pushUserMessage = (text, attachments) => pump.push(text, attachments)
+    state.pushUserMessage = (text, attachments, opts) => pump.push(text, attachments, opts)
     state.endInput = () => pump.end()
     state.liveQuery = q
 
@@ -1700,6 +1739,13 @@ export function createClaudeCodeBackend(
     emitter.emit('chat.status', { sessionKey, status: 'working' })
     persistState(state)
     state.pushUserMessage?.(text, attachments)
+  }
+
+  /** A line the model reads with its next turn; it starts none. */
+  async function appendContext(sessionKey: string, text: string) {
+    const state = sessionStateFor(sessionKey)
+    getOrStartSession(state)
+    state.pushUserMessage?.(text, undefined, { shouldQuery: false })
   }
 
   async function abort(sessionKey: string) {
@@ -2418,6 +2464,7 @@ export function createClaudeCodeBackend(
     disconnect,
     status,
     sendMessage,
+    appendContext,
     abort,
     createSession,
     getHistory,

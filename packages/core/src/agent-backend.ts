@@ -72,6 +72,18 @@ export function threadBackendKindFor(profile: { adapter: string } | null | undef
 }
 
 /**
+ * Why a thread with a tool profile (a call thread) cannot run on `kind`, or
+ * undefined when it can. Such a thread may use only its profile's tools, and the
+ * backend has to enforce that: local-llm and claude-code do. No ACP agent can:
+ * Devin, the one ACP thread adapter, offers only a deny list, so its shell and
+ * file tools cannot be ruled out.
+ */
+export function toolProfileKindError(kind: AgentBackendKind): string | undefined {
+  if (kind === 'claude-code' || kind === 'local-llm') return undefined
+  return `A call thread cannot run on the "${kind}" backend: it cannot be limited to the call tools (no shell, no file access). Use a claude or local-llm harness.`
+}
+
+/**
  * The adapter id that serves a thread backend kind — the inverse of
  * `threadBackendKindFor`. 'acp' has no fixed adapter: it maps back through
  * the session's stored profile (`harnessNameForBackendKind` handles that).
@@ -468,6 +480,12 @@ export interface AgentBackend {
   status(): BackendConnectionStatus
   /** Send a chat message to a session */
   sendMessage(sessionKey: string, text: string, attachments?: Attachment[]): Promise<void>
+  /**
+   * OPTIONAL — add a user message to a session's transcript without starting a turn.
+   * The session's next turn sees it. Only backends that can do it implement it
+   * (local-llm, claude-code).
+   */
+  appendContext?(sessionKey: string, text: string): Promise<void>
   /** Abort in-progress generation for a session */
   abort(sessionKey: string): Promise<void>
   /**

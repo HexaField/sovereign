@@ -53,7 +53,7 @@ import { createPlanningService } from '@sovereign/planning'
 import { createPlanningRouter } from '@sovereign/planning'
 import { createDraftStore } from '@sovereign/drafts'
 import { createDraftRouter } from '@sovereign/drafts'
-import { wireAgentBackend } from '@sovereign/agent-backend'
+import { serverOrigin, wireAgentBackend } from '@sovereign/agent-backend'
 import { harnessCwdError } from '@sovereign/agent-backend'
 import { createPersonalityCompiler } from '@sovereign/agent-backend'
 import { resumeActiveSessions } from '@sovereign/agent-backend'
@@ -65,6 +65,7 @@ import { createChatModule } from '@sovereign/chat'
 import { createChatRoutes } from '@sovereign/chat'
 import { registerChatWs } from '@sovereign/chat'
 import { createThreadRoutes } from '@sovereign/threads'
+import { createCallInput } from './call-input.js'
 import { registerThreadsWs } from '@sovereign/threads'
 import { createForwardHandler } from '@sovereign/threads'
 import { createVoiceModule, createVoiceResponse, createSpeakRoute, spokenSummaryMessages } from '@sovereign/voice'
@@ -414,6 +415,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   }
   app.use(createExportRoutes(browserService))
 
+  let teardownCallInput: () => void = () => {}
   // AD4M integration (optional — only if host configured)
   const ad4mService = cfg.ad4m.host
     ? createAd4mService(
@@ -618,6 +620,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     bus,
     dataDir,
     configDir,
+    // The listening port, so an instance on another port reaches its own MCP endpoints.
+    sovereignOrigin: () => serverOrigin(server, () => configStore.get<number>('server.port')),
     configStore,
     scheduler,
     orgManager,
@@ -1491,8 +1495,24 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   })
   app.use('/api/scm', createScmRoutes(scmService))
   const scmChannel = registerScmChannel({ ws: wsHandler, scm: scmService, bus, coveredRoots: watchRoots })
+  // A call thread's waker input: lines of the call record in AD4M become thread messages.
+  const callsConfig = () => ({ ...cfg.calls, ...configStore.get<SovereignConfig['calls']>('calls') })
+  const callInput = createCallInput({
+    ad4m: ad4mService,
+    calls: callsConfig,
+    send: (threadId, text, contextOnly) => chatModule.handleSend(threadId, text, undefined, { contextOnly }),
+    report: (threadId, error) => {
+      console.warn(`[calls] ${threadId}: ${error}`)
+      const data = { threadId, error, retryAfterMs: 0 }
+      wsHandler.broadcastToChannel('chat', { type: 'chat.error', ...data })
+      chatModule.chatEvents.emit('chat.error', data)
+    }
+  })
+  teardownCallInput = () => callInput.stopAll()
   app.use(
     createThreadRoutes(threadManager, createForwardHandler(bus, threadManager), {
+      callInput,
+      callDefaults: callsConfig,
       chatModule,
       backend: routingBackend,
       cronService,
@@ -1747,6 +1767,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       stopRethinkSchedule()
       forgeRethink.stop()
       hazards.stop()
+      teardownCallInput()
       ad4mService?.close()
       scmChannel.stop()
       fileWatcher.stop()

@@ -66,6 +66,9 @@ export interface SendOptions {
    *  other origin → user; without an origin, `synthRole: 'system'` → system,
    *  else user. */
   via?: TurnOrigin
+  /** Add the text to the thread's transcript as a user message without starting a turn
+   *  (and without queueing): context for the next turn. The backend must support it. */
+  contextOnly?: boolean
 }
 
 /** A send's turn origin, from its options. */
@@ -1065,6 +1068,18 @@ export function createChatModule(
     if (!threadIdOrLabel) return // No thread — don't send
     // Accept a bare UUID or a (legacy/bookmarked) label; route by canonical id.
     const threadId = threadManager.resolve(threadIdOrLabel)?.id ?? threadIdOrLabel
+
+    // An ended ephemeral thread (a finished call) takes nothing more and starts no turn.
+    const target = threadManager.get(threadId)
+    if (target?.ephemeral && target.archived) throw new Error(`thread ${threadId} has ended`)
+
+    // Context only: no queue, no dedup (a repeated line is a repeated line), no turn.
+    if (opts?.contextOnly) {
+      if (!backend.appendContext) throw new Error("this thread's backend cannot take context-only messages")
+      if (!threadToSession.get(threadId)) setMapping(threadId, deriveSessionKey(threadId))
+      await backend.appendContext(threadToSession.get(threadId)!, text)
+      return
+    }
 
     // Server-side rapid dedup (pre-queue) to prevent accidental duplicate inbound sends
     // (e.g. user double-clicks; client retries an HTTP that already succeeded).

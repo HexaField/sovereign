@@ -101,6 +101,25 @@ export const schema = {
               additionalProperties: false
             },
             modelsRegistry: { type: 'string' },
+            toolProfiles: {
+              type: 'object',
+              additionalProperties: {
+                anyOf: [
+                  { type: 'array', items: { type: 'string' } },
+                  {
+                    type: 'object',
+                    properties: {
+                      tools: { type: 'array', items: { type: 'string' } },
+                      toolChoice: { enum: ['auto', 'required', 'schema'] },
+                      replyTool: { type: 'string' }
+                    },
+                    required: ['tools'],
+                    additionalProperties: false
+                  }
+                ]
+              }
+            },
+            profilePrompts: { type: 'object', additionalProperties: { type: 'string' } },
             sandbox: {
               type: 'object',
               properties: {
@@ -294,6 +313,17 @@ export const schema = {
           },
           additionalProperties: false
         }
+      },
+      additionalProperties: false
+    },
+    calls: {
+      type: 'object',
+      properties: {
+        defaultInput: { enum: ['stt', 'waker'] },
+        addressNames: { type: 'array', items: { type: 'string' } },
+        followUpMs: { type: 'integer', minimum: 0 },
+        harness: { type: 'string' },
+        model: { type: 'string' }
       },
       additionalProperties: false
     },

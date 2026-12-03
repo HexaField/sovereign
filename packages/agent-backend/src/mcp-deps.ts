@@ -24,6 +24,7 @@ import type { AgentRoute, EventBus } from '@sovereign/core'
 import { harnessNameForBackendKind, threadBackendKindFor, unwrapThreadId } from '@sovereign/core'
 import type { ThreadManager } from '@sovereign/threads'
 import { sessionKeyToThreadKey } from './wiring.js'
+import { tileOfThread } from './call-session.js'
 import type { HarnessProfile } from '@sovereign/config'
 import { MAX_SUBAGENTS_PER_PARENT } from './claude-code/subagent-runner.js'
 import type { HarnessRunner } from './harness/runner.js'
@@ -154,6 +155,7 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
   }
 
   return {
+    callTiles: { tileOf: (id) => tileOfThread(input.threadManager, id) },
     cron: {
       createUserMessageCron: async (o) => cronService.createUserMessageCron(o),
       list: async (d) => cronService.list(d),

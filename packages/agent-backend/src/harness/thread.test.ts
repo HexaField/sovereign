@@ -288,6 +288,20 @@ describe('AcpBackend', () => {
     expect(meta).toMatchObject({ backendKind: 'acp', backendSessionId: 's1', model: null })
   })
 
+  it('never runs a thread with a tool profile (a call): no process, no prompt', async () => {
+    let profile: string | undefined = 'call'
+    const b = make({ toolProfileOf: () => profile })
+    await expect(b.createSession('call', { threadKey: 'th-1', harness: 'fake', cwd: work })).rejects.toThrow(
+      /call thread cannot run on the "acp" backend/
+    )
+    // A thread whose harness profile changed under it after the session was made.
+    profile = undefined
+    const key = await b.createSession('chat', { threadKey: 'th-2', harness: 'fake', cwd: work })
+    profile = 'call'
+    await expect(b.sendMessage(key, 'hi')).rejects.toThrow(/call thread/)
+    expect(acpLog()).toEqual([])
+  })
+
   it('appends the user turn and finished assistant turns to the history log', async () => {
     const b = make()
     const key = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake', cwd: work })

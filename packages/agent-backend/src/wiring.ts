@@ -13,6 +13,7 @@ import {
   createClaudeCodeBackend,
   claudeCodeConfigGetter,
   createSovereignMcpServer,
+  createCallMcpServer,
   createForgeMcpServer,
   SUBAGENT_SOVEREIGN_TOOLS,
   createAskUserQuestionStore,
@@ -30,6 +31,7 @@ import { createAgentRoutes, type AgentRoutes, type AgentRoutesConfig } from './h
 import { createAcpThreadBackend } from './harness/thread.js'
 import { harnessMcpServers } from './harness/mcp.js'
 import { forgeRethinkShape } from './harness/forge-rethink.js'
+import { callSessionOf, tileOfThread } from './call-session.js'
 import { createCronService, type CronService } from '@sovereign/scheduler'
 import type { Scheduler } from '@sovereign/scheduler'
 import type { OrgManager } from '@sovereign/orgs'
@@ -67,6 +69,8 @@ export interface AgentBackendWiringInput {
   meetingsService: MeetingsService
   notificationsModule: Notifications
   browserService: BrowserService
+  /** This server's own origin: the MCP endpoints agent sessions connect back to (`serverOrigin`). */
+  sovereignOrigin: () => string
   /** Presence-thread integration. When set, the seven presence_* MCP tools
    *  are registered. Sourced from `@sovereign/presence`. */
   presence?: import('./claude-code/mcp-server.js').PresenceMcpDeps
@@ -346,7 +350,13 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
   // refuse any other key, so nothing can start or resume a hidden session.
   // Without a thread manager (tests, embedded uses) there is nothing to check against.
   const threadManagerForGuard = input.threadManager
-  const isThread = threadManagerForGuard ? (key: string) => !!threadManagerForGuard.get(key) : undefined
+  // An ended ephemeral thread (a finished call) is no thread: its session takes no more turns.
+  const isThread = threadManagerForGuard
+    ? (key: string) => {
+        const t = threadManagerForGuard.get(key)
+        return !!t && !(t.ephemeral && t.archived)
+      }
+    : undefined
 
   const harnessProfiles = () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
   const harnessClaudeConfig = claudeCodeConfigGetter(configStore, dataDir, input.configDir)
@@ -366,7 +376,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     mcpServers: (cwd) =>
       harnessMcpServers(harnessClaudeConfig().mcpServers ?? {}, {
         cwd,
-        claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`
+        claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`,
+        origin: input.sovereignOrigin()
       }),
     activeSessions,
     slots: harnessSlots
@@ -407,6 +418,21 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     ...(input.decisions ? { decisions: input.decisions } : {})
   })
   const sovereignMcpServer = createSovereignMcpServer(sharedMcpDeps)
+
+  // Call threads: the call tools, and what a claude session on one is limited to.
+  // The presence thread is the gateway thread, as in presence's reply tools.
+  const callTools = {
+    presenceThreadId: () => input.presence?.gatewayThreadId() ?? null,
+    history: (threadId: string, limit: number) => sharedMcpDeps.sessions.history(threadId, limit),
+    send: (threadId: string, text: string) => sharedMcpDeps.sessions.send(threadId, text),
+    tileOf: (threadId: string) => tileOfThread(threadManager, threadId)
+  }
+  const callSession = (sessionKey: string) =>
+    callSessionOf(sessionKey, {
+      threads: threadManager,
+      toolProfiles: () => configStore.get('agentBackend.localLlm.toolProfiles'),
+      profilePrompts: () => configStore.get('agentBackend.localLlm.profilePrompts')
+    })
 
   // Global personality — ~/.claude/CLAUDE.md, compiled by the personality
   // compiler. Claude Code reads this via its SDK; local-llm reads it via
@@ -453,6 +479,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
         const orgRoots = () => orgManager.listOrgs().map((o) => o.path)
         const cc = createClaudeCodeBackend(claudeCodeConfigGetter(configStore, dataDir, input.configDir, orgRoots), {
           sovereignMcpServer,
+          sovereignOrigin: input.sovereignOrigin,
+          callSession,
           isThread,
           registry: {
             upsertSession(record) {
@@ -528,7 +556,9 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
           subagentPromptFile: input.configDir ? `${input.configDir}/SUBAGENT.md` : undefined,
           globalPersonalityFile: globalPersonalityPath,
           sovereignTools: sharedMcpDeps,
-          mcpBridges
+          mcpBridges,
+          threadToolProfile: (sessionKey) => threadManager?.get(sessionKey)?.toolProfile,
+          callTools
         })
       },
       // One ACP thread backend serves every ACP-capable harness profile — the
@@ -545,13 +575,15 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
           mcpServers: (cwd) =>
             harnessMcpServers(harnessClaudeConfig().mcpServers ?? {}, {
               cwd,
-              claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`
+              claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`,
+              origin: input.sovereignOrigin()
             }),
           defaultCwd: () => harnessClaudeConfig().cwd || undefined,
           threadHarness: (sessionKey) => threadManager?.get(sessionKey)?.harness,
+          toolProfileOf: (sessionKey) => threadManager?.get(sessionKey)?.toolProfile,
           // A Forge rethink thread: own rules, the forge tools only, a CLI-enforced deny list.
           threadShape: (sessionKey) =>
-            input.forge?.membraneOf?.(sessionKey) ? forgeRethinkShape(sessionKey) : undefined,
+            input.forge?.membraneOf?.(sessionKey) ? forgeRethinkShape(sessionKey, input.sovereignOrigin()) : undefined,
           registry: {
             upsertSession(record) {
               sessionsRegistry.upsert({ ...record, backendKind: 'acp' })
@@ -672,6 +704,12 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     activeSessions,
     sovereignMcpServer,
     createSovereignMcpInstance: (callerSessionKey?: string) => {
+      // A call session gets a server with its call tools and nothing else.
+      const call = callerSessionKey ? callSession(callerSessionKey) : undefined
+      if (call) {
+        const currentThreadId = () => sessionKeyToThreadKey(callerSessionKey!)
+        return createCallMcpServer({ ...callTools, currentThreadId }, call.tools).instance
+      }
       // When a session key arrives (from ?session= on the HTTP URL), override
       // currentSessionKey so every tool call in this MCP instance sees the
       // correct thread — no global variable, no race.

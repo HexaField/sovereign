@@ -6,6 +6,9 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk'
 import { decisionTools, type DecisionMcpDeps } from './decision-tools.js'
+import { CALL_TILE, TILE_ACTIONS, callTile } from '../call-tile.js'
+import { CALL_TOOL_SCHEMAS, createCallToolExecutor, type CallToolsDeps } from '../local-llm/tools/call.js'
+import type { ToolResult } from '../local-llm/tools/index.js'
 import { forgeTools, type ForgeMcpDeps } from './forge-tools.js'
 import { FORGE_TOOLS, PR_WATCH_EVENTS, prWatchCiOnly, type PrWatchEvent } from '@sovereign/core'
 
@@ -125,6 +128,8 @@ export interface SovereignToolDeps {
   forge?: ForgeMcpDeps
   /** Forge decisions. When bound, registers decision_open / decision_close in every thread. */
   decisions?: DecisionMcpDeps
+  /** Video tiles of call threads. When bound, registers `call_tile`. */
+  callTiles?: { tileOf(threadId: string): string | undefined }
 }
 
 /** What a PR watch can tell a thread about: the fine kinds, plus the `ci` and `reviews` aliases (@sovereign/core). */
@@ -334,6 +339,37 @@ export const SUBAGENT_SOVEREIGN_TOOLS = [
   'embeddings_search',
   'embeddings_index'
 ] as const
+
+const CALL_TILE_SHAPE = {
+  action: z.enum(TILE_ACTIONS).describe('get the HTML, set the whole screen, patch one element, or reset.'),
+  id: z.string().optional().describe('patch: the id of the element, such as "card".'),
+  html: z.string().optional().describe('HTML for set (the whole screen) or patch (that element).')
+}
+
+const fromToolResult = (r: ToolResult) => (r.error ? { ...okText(r.error), isError: true } : okText(r.content))
+
+/**
+ * The whole MCP server of a call session (claude-code): the call tools in `tools`, run by the
+ * same executor as the local-llm call profile. Any other tool name is unknown to it.
+ */
+export function createCallMcpServer(deps: CallToolsDeps, tools: readonly string[]): McpSdkServerConfigWithInstance {
+  const execute = createCallToolExecutor(deps)
+  const shapes: Record<string, z.ZodRawShape> = {
+    ask_presence: { question: z.string().describe('One short question.') },
+    read_presence: { limit: z.number().int().optional().describe('Messages to return.') },
+    [CALL_TILE]: CALL_TILE_SHAPE
+  }
+  return createSdkMcpServer({
+    name: 'sovereign',
+    version: '1.0.0',
+    tools: CALL_TOOL_SCHEMAS.map((s) => s.function)
+      .filter((f) => tools.includes(f.name) && f.name in shapes)
+      .map((f) =>
+        tool(f.name, f.description, shapes[f.name], async (args) => fromToolResult(await execute(f.name, args)))
+      ),
+    alwaysLoad: true
+  })
+}
 
 export function createSovereignMcpServer(
   deps: SovereignToolDeps,
@@ -1051,6 +1087,23 @@ export function createSovereignMcpServer(
       ),
       tool('pr_unwatch', 'Stop a PR watch by id.', { id: z.string() }, async (args) =>
         unwatch(args.id) ? okText(`Stopped PR watch ${args.id}.`) : okText(`No PR watch ${args.id}.`)
+      )
+    )
+  }
+
+  // ── Call video tiles ──────────────────────────────────────────────────
+  const { callTiles } = deps
+  if (callTiles) {
+    tools.push(
+      tool(
+        CALL_TILE,
+        'Show, draw, list or change something on the video tile of a live call. `threadId` is the call thread (a "[Call thread <id> asks]" message names it). The tile is a 640x360 HTML page; the element "card" is a side panel, shown with class "card on".',
+        { threadId: z.string().describe('The call thread.'), ...CALL_TILE_SHAPE },
+        async ({ threadId, ...input }) => {
+          const tile = callTiles.tileOf(threadId)
+          if (!tile) return fromToolResult({ content: '', error: `Thread ${threadId} has no video tile` })
+          return fromToolResult(await callTile(tile, input))
+        }
       )
     )
   }

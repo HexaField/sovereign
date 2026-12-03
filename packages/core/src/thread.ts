@@ -31,6 +31,15 @@ export interface OpenFiles {
   active: string | null
 }
 
+/** The input mode of a call thread. */
+export interface CallListen {
+  mode: 'stt' | 'waker'
+  /** waker: the perspective UUID on the agent's AD4M executor. */
+  perspective?: string
+  /** waker: the call record's IRI (`ad4m://obj/…`). */
+  record?: string
+}
+
 export interface ThreadInfo {
   /**
    * Opaque, immutable UUID — primary key everywhere in the codebase.
@@ -104,6 +113,25 @@ export interface ThreadInfo {
    * Format: bare model id (e.g. `'qwen3.8-27b-rocmfp4'`).
    */
   model?: string
+  /**
+   * Tool profile of a local-llm thread (a key of `agentBackend.localLlm.toolProfiles`):
+   * the thread gets exactly those tools. Set at creation only. Unset = the general tool set.
+   */
+  toolProfile?: string
+  /**
+   * How a call thread (`toolProfile: 'call'`) gets its lines. `stt`: a participant process posts them.
+   * `waker`: Sovereign reads the call record `record` in AD4M perspective `perspective` and feeds the
+   * lines in itself. Set at creation only.
+   */
+  listen?: CallListen
+  /** Base URL of the tile edit API of a call thread's video tile (loopback http). Set at creation only. */
+  tile?: string
+  /**
+   * An ephemeral thread (a live call): it starts with no memory and ends with its work.
+   * Once archived it takes no more messages and starts no more turns; its history stays.
+   * Set at creation only.
+   */
+  ephemeral?: boolean
   /**
    * The thread's agent route (harness, provider, model, version), set in the
    * thread settings. `harness` and `model` above follow it; unset = the route

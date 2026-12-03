@@ -130,22 +130,23 @@ export function selectSubagentMcpServers(configured: Record<string, any>, claude
   return out
 }
 
-/** Sovereign's narrow MCP endpoint for subagents (browser + embeddings). */
-export const SUBAGENT_SOVEREIGN_MCP_URL = 'http://localhost:5801/api/mcp/subagent'
-
 /**
  * A child's MCP servers from the configured ones: the code server may also
- * edit in `cwd`, `sovereign` is the narrow subagent endpoint, and the set is
+ * edit in `cwd`, `sovereign` is the narrow subagent endpoint (browser +
+ * embeddings) of the server at `origin`, and the set is
  * {@link selectSubagentMcpServers}'. Claude subagents and every other
  * harness (`harness/mcp.ts`) start from this.
  */
 export function subagentMcpServers(
   configured: Record<string, any>,
-  opts: { cwd?: string; claudeJsonPath: string }
+  opts: { cwd?: string; claudeJsonPath: string; origin?: string }
 ): Record<string, any> {
   const servers: Record<string, any> = { ...configured }
   if (opts.cwd && servers.code) servers.code = withEditRoot(servers.code, opts.cwd)
+  // Never a configured `sovereign` entry: it is this server's own, or none.
+  delete servers.sovereign
   // alwaysLoad: true keeps sovereign tools in context at turn 1 (no ToolSearch).
-  servers.sovereign = { type: 'http' as const, url: SUBAGENT_SOVEREIGN_MCP_URL, alwaysLoad: true }
+  if (opts.origin)
+    servers.sovereign = { type: 'http' as const, url: `${opts.origin}/api/mcp/subagent`, alwaysLoad: true }
   return selectSubagentMcpServers(servers, opts.claudeJsonPath)
 }

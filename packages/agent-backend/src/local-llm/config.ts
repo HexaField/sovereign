@@ -6,7 +6,7 @@
 
 import path from 'node:path'
 import type { ConfigStore } from '@sovereign/config'
-import type { ReasoningConfig } from './inference.js'
+import type { ReasoningConfig, ToolChoice } from './inference.js'
 
 export type { ReasoningConfig }
 
@@ -39,6 +39,13 @@ export interface EndpointConfig {
 }
 
 // ── Main config type ──────────────────────────────────────────────────────
+
+/** A tool profile: a plain tool name list, or the tools with a forced tool choice and a reply tool. */
+export interface ToolProfile {
+  tools: string[]
+  toolChoice?: ToolChoice
+  replyTool?: string
+}
 
 export interface LocalLlmConfig {
   /** Base URL for the OpenAI-compatible inference server (llama.cpp / ollama / vLLM). */
@@ -83,6 +90,10 @@ export interface LocalLlmConfig {
    * `models` array contains it.
    */
   endpoints: EndpointConfig[]
+  /** Tool profiles (name → exact tool names). A thread on a profile gets those tools only. From config; no code default. */
+  toolProfiles?: Record<string, string[] | ToolProfile>
+  /** System prompt per profile name. Replaces the general prompt for a thread on that profile. */
+  profilePrompts?: Record<string, string>
 }
 
 // ── Raw (un-normalised) config from the store ─────────────────────────────
@@ -105,6 +116,8 @@ interface RawLocalLlmConfig {
   }
   toolCallFormat?: string
   modelsRegistry?: string
+  toolProfiles?: Record<string, string[] | ToolProfile>
+  profilePrompts?: Record<string, string>
   sandbox?: {
     allowedCwds?: string[]
     bashTimeout?: number
@@ -197,7 +210,9 @@ export function localLlmConfigFromStore(configStore: ConfigStore, dataDir: strin
       allowedCwds: cfg.sandbox?.allowedCwds ?? (home ? [path.join(home, 'workspaces')] : []),
       bashTimeout: cfg.sandbox?.bashTimeout ?? 120000
     },
-    endpoints: resolveEndpoints(cfg.endpoints)
+    endpoints: resolveEndpoints(cfg.endpoints),
+    toolProfiles: cfg.toolProfiles ?? {},
+    profilePrompts: cfg.profilePrompts ?? {}
   }
 }
 

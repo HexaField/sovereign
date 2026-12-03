@@ -16,6 +16,18 @@ export interface ModelEndpoint {
   local: boolean
 }
 
+/** A local-llm tool profile. A plain name list is `{ tools }` with automatic tool choice. */
+export interface ToolProfileConfig {
+  /** The exact tool names a thread on the profile gets. */
+  tools: string[]
+  /** `required` sends `tool_choice: "required"`: every completion must call a tool. `schema` forces one
+   *  call through a JSON `response_format` whose first field names the tool (the prompt must describe
+   *  the tools). Default `auto`. */
+  toolChoice?: 'auto' | 'required' | 'schema'
+  /** A tool whose `text` argument is the turn's spoken reply: it becomes the assistant message and ends the turn. */
+  replyTool?: string
+}
+
 /** A named, ready-to-run harness for `agents_spawn`. */
 export interface HarnessProfile {
   /** 'claude' runs a Claude Code subagent; 'local-llm' the local backend's; the rest run through the harness runner. */
@@ -133,6 +145,14 @@ export interface SovereignConfig {
       }
       /** Path to a llama.cpp models.json registry supplementing endpoint model lists. */
       modelsRegistry?: string
+      /**
+       * Tool profiles: profile name → the exact tool names a thread on that profile gets.
+       * A thread whose `toolProfile` names one is limited to those tools, enforced in the
+       * schemas sent to the model and in the executor. A name with no entry gets no tools.
+       */
+      toolProfiles: Record<string, string[] | ToolProfileConfig>
+      /** System prompt of a thread on a tool profile, by profile name. Replaces the general prompt. */
+      profilePrompts: Record<string, string>
       /** Sandbox restrictions for the Bash tool. */
       sandbox: {
         /** Directories where Bash commands may execute. */
@@ -195,6 +215,19 @@ export interface SovereignConfig {
     mcpUrl: string
     /** The text of a mention wake and its preceding messages; read at every wake. */
     wake: Ad4mWakeConfig
+  }
+  /** Call threads (`toolProfile: 'call'`): how lines reach them and when Hex answers. */
+  calls: {
+    /** Input mode of a call thread created without `listen.mode`: `stt` (a participant posts every line) or `waker` (Sovereign reads the call record in AD4M). Default `stt`. */
+    defaultInput: 'stt' | 'waker'
+    /** Names that address the agent: a line holding one as a whole word (any case) starts a turn. Default `['Hex']`. */
+    addressNames: string[]
+    /** Milliseconds after an addressed line in which every line starts a turn. 0 = off. Hex's own replies do not renew it. */
+    followUpMs: number
+    /** Harness profile (`agentBackend.harnesses`) of a call thread created without `harness`. Default `local`. */
+    harness: string
+    /** Model of a call thread on `calls.harness` created without `model`. Default `qwen3-8b`. */
+    model: string
   }
   voice: {
     transcribeUrl: string

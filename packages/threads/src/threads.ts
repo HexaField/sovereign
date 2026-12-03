@@ -107,6 +107,17 @@ function projectToV2(raw: any, orgToMembrane: Map<string, string>): ThreadInfo {
     subagentHarness: typeof raw.subagentHarness === 'string' ? raw.subagentHarness : undefined,
     subagentModel: typeof raw.subagentModel === 'string' ? raw.subagentModel : undefined,
     model: typeof raw.model === 'string' ? raw.model : undefined,
+    toolProfile: typeof raw.toolProfile === 'string' && raw.toolProfile ? raw.toolProfile : undefined,
+    listen:
+      raw.listen && (raw.listen.mode === 'stt' || raw.listen.mode === 'waker')
+        ? {
+            mode: raw.listen.mode,
+            ...(typeof raw.listen.perspective === 'string' ? { perspective: raw.listen.perspective } : {}),
+            ...(typeof raw.listen.record === 'string' ? { record: raw.listen.record } : {})
+          }
+        : undefined,
+    tile: typeof raw.tile === 'string' && raw.tile ? raw.tile : undefined,
+    ephemeral: raw.ephemeral === true ? true : undefined,
     route: storedRoute(raw.route),
     subagentRoute: storedRoute(raw.subagentRoute),
     pinnedRepoPath: typeof raw.pinnedRepoPath === 'string' ? raw.pinnedRepoPath : undefined,
@@ -233,6 +244,10 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     subagentHarness?: string
     subagentModel?: string
     model?: string
+    toolProfile?: string
+    listen?: import('@sovereign/core').CallListen
+    tile?: string
+    ephemeral?: boolean
   }): ThreadInfo {
     if (!opts.label?.trim()) {
       throw new Error('ThreadManager.create: label is required (UUID model — labels carry the display name)')
@@ -263,6 +278,10 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       subagentHarness: opts.subagentHarness,
       subagentModel: opts.subagentModel,
       ...(opts.model ? { model: opts.model } : {}),
+      ...(opts.toolProfile ? { toolProfile: opts.toolProfile } : {}),
+      ...(opts.listen ? { listen: opts.listen } : {}),
+      ...(opts.tile ? { tile: opts.tile } : {}),
+      ...(opts.ephemeral ? { ephemeral: true } : {}),
       lastActivity: now,
       unreadCount: 0,
       agentStatus: 'idle',

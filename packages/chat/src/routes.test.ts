@@ -35,3 +35,50 @@ describe('GET /api/threads/:threadId/history — response cache', () => {
     expect(await read()).toHaveLength(2)
   })
 })
+
+describe('POST /api/chat/send — contextOnly', () => {
+  let server: Server | undefined
+  afterEach(() => {
+    server?.close()
+  })
+
+  async function post(body: unknown) {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sov-chat-routes-'))
+    const calls: unknown[][] = []
+    const chatModule = {
+      chatEvents: new EventEmitter(),
+      handleSend: async (...args: unknown[]) => {
+        calls.push(args)
+      },
+      getQueueSnapshot: () => []
+    } as any
+    const app = express()
+    app.use(express.json())
+    app.use(createChatRoutes(chatModule, {} as any, dataDir))
+    server = app.listen(0)
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/chat/send`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+    return { status: res.status, calls }
+  }
+
+  it('passes contextOnly through to handleSend', async () => {
+    const { status, calls } = await post({ threadId: 't1', message: 'Alex: hi', contextOnly: true })
+    expect(status).toBe(200)
+    expect(calls[0][0]).toBe('t1')
+    expect(calls[0][3]).toEqual({ contextOnly: true })
+  })
+
+  it('a plain send carries no contextOnly', async () => {
+    const { calls } = await post({ threadId: 't1', message: 'Alex: Hex?' })
+    expect(calls[0][3]).toBeUndefined()
+  })
+
+  it('contextOnly needs a message', async () => {
+    const { status, calls } = await post({ threadId: 't1', contextOnly: true })
+    expect(status).toBe(400)
+    expect(calls).toHaveLength(0)
+  })
+})

@@ -4,6 +4,16 @@ import { WakerSubscriptionManager } from '@coasys/ad4m'
 import type { WakerSubscription } from '@coasys/ad4m'
 import type { EventBus } from '@sovereign/core'
 import type { Ad4mClientManager, Ad4mTypedClient } from './client.js'
+import { parseLiteralTarget } from './literal.js'
+import {
+  callSubscription,
+  diffChildren,
+  displayName,
+  readChildren,
+  readLines,
+  type CallLine,
+  type CallSpec
+} from './call-feed.js'
 import { resolveWake, wakeText, type PreviousMessage } from './wake-text.js'
 
 // The mention waker: one SDK WakerSubscriptionManager per executor connection
@@ -28,7 +38,39 @@ export interface WatcherController {
   watchPerspective(uuid: string, threadKey: string, label?: string): void
   unwatchPerspective(uuid: string): void
   getWatched(): WatchEntry[]
+  /**
+   * Listen to one call record (a second subscription kind beside the mentions, on the same
+   * manager and connection). New spoken lines of other people reach `handlers.onLines`; a
+   * subscription that fails reaches `handlers.onError` (the manager keeps re-attempting).
+   */
+  watchCall(spec: CallSpec, handlers: CallHandlers): void
+  /** Stop listening to a call record and drop what was kept of it. */
+  unwatchCall(id: string): void
 }
+
+export interface CallHandlers {
+  onLines(lines: CallLine[]): void
+  onError(message: string): void
+}
+
+/** What one watched call keeps: the children already delivered, and its handlers. */
+interface ActiveCall {
+  spec: CallSpec
+  handlers: CallHandlers
+  /** null until seeded with the children that exist at subscribe time. */
+  seen: Set<string> | null
+  /** Subscribed on the current manager. */
+  opened: boolean
+  /** Reads run one after another. */
+  chain: Promise<void>
+  /** Times a child's links were not all there yet. */
+  unreadTries: Map<string, number>
+  retry?: ReturnType<typeof setTimeout>
+}
+
+/** Reads of a child whose links are still arriving, and the wait between them. */
+const CALL_UNREAD_TRIES = 6
+const CALL_UNREAD_WAIT_MS = 2000
 
 interface AgentIdentity {
   did: string
@@ -36,34 +78,7 @@ interface AgentIdentity {
   names: string[]
 }
 
-// ── Literal target parser ──────────────────────────────────────────────────────
-
-/**
- * Decode an AD4M literal: target to its plain string value.
- *   literal:string:URL_ENCODED_VALUE  → decodeURIComponent(value)
- *   literal:json:URL_ENCODED_JSON     → decodeURIComponent → JSON.parse → .data
- */
-export function parseLiteralTarget(target: string): string | null {
-  let rest: string | null = null
-  let isJson = false
-  if (target.startsWith('literal:json:')) {
-    rest = target.slice('literal:json:'.length)
-    isJson = true
-  } else if (target.startsWith('literal:string:')) {
-    rest = target.slice('literal:string:'.length)
-  }
-  if (rest === null) return null
-  try {
-    const decoded = decodeURIComponent(rest)
-    if (!isJson) return decoded.trim()
-    const data = JSON.parse(decoded)?.data
-    if (typeof data === 'string') return data.trim()
-    if (typeof data === 'object' && data !== null) return JSON.stringify(data)
-    return null
-  } catch {
-    return null
-  }
-}
+export { parseLiteralTarget }
 
 /** The agent's DID, and the profile names on its public perspective unless a configured name replaces them. */
 async function resolveAgentIdentity(client: Ad4mTypedClient, configuredName?: string): Promise<AgentIdentity | null> {
@@ -304,6 +319,8 @@ export function startWaker(
   let requested = new Set<string>()
   let lastClient: Ad4mTypedClient | null = null
   let identity: AgentIdentity | null = null
+  const calls = new Map<string, ActiveCall>()
+  const callNames = new Map<string, string>()
 
   function persistState() {
     if (!watchedFile) return
@@ -330,6 +347,11 @@ export function startWaker(
         persistState()
       },
       onWake: async (sub, result, mentions) => {
+        if (sub.type === 'channel-messages') {
+          const call = calls.get(sub.id)
+          if (call) wakeCall(call, client)
+          return true
+        }
         const wake = resolveWake(opts.wake?.())
         const entry = entryOf(sub.perspective)
         if (!entry || !mentions?.length) return true
@@ -362,6 +384,70 @@ export function startWaker(
     if (textHistoryRead.has(sub.id)) sub.textHistoryRead = true
     requested.add(uuid)
     manager.subscribe(sub).catch((e) => logger.warn(`waker: ${e?.message ?? e}`))
+  }
+
+  // ── Call records ──────────────────────────────────────────────────────────────
+
+  /** Read the record's children, deliver the new spoken lines. Queued behind the call's earlier reads. */
+  function wakeCall(call: ActiveCall, client: Ad4mTypedClient) {
+    call.chain = call.chain.then(async () => {
+      if (calls.get(call.spec.id) !== call || !call.seen || !identity) return
+      const { perspective, record } = call.spec
+      try {
+        const current = await readChildren(client, perspective, record)
+        if (calls.get(call.spec.id) !== call) return
+        const { fresh, seen: next } = diffChildren(call.seen, current)
+        const unread = fresh.filter((c) => (call.unreadTries.get(c.address) ?? 0) < CALL_UNREAD_TRIES)
+        const nameOf = async (did: string) => {
+          const known = callNames.get(did)
+          if (known) return known
+          const name = await displayName(client, did)
+          callNames.set(did, name)
+          return name
+        }
+        const { lines, pending } = await readLines(client, perspective, unread, identity.did, nameOf)
+        if (calls.get(call.spec.id) !== call) return
+        call.seen = next
+        for (const address of pending) {
+          call.seen.delete(address)
+          call.unreadTries.set(address, (call.unreadTries.get(address) ?? 0) + 1)
+        }
+        if (pending.length) {
+          if (call.retry) clearTimeout(call.retry)
+          call.retry = setTimeout(() => wakeCall(call, client), CALL_UNREAD_WAIT_MS)
+          call.retry.unref?.()
+        }
+        if (lines.length) call.handlers.onLines(lines)
+      } catch (e) {
+        logger.warn(`waker: call ${call.spec.id}: ${(e as Error)?.message ?? e}`)
+      }
+    })
+  }
+
+  /** Seed the seen set with the children that exist now (old lines are not replayed), then subscribe. */
+  async function openCall(call: ActiveCall) {
+    const client = lastClient
+    if (!manager || !identity || !client || call.opened) return
+    call.opened = true
+    const current = manager
+    try {
+      if (!call.seen) {
+        const children = await readChildren(client, call.spec.perspective, call.spec.record)
+        if (calls.get(call.spec.id) !== call) return
+        call.seen = new Set(children.map((c) => c.address))
+      }
+      await current.subscribe(callSubscription(call.spec))
+    } catch (e) {
+      if (calls.get(call.spec.id) !== call) return
+      const message = (e as Error)?.message ?? String(e)
+      logger.warn(`waker: call ${call.spec.id}: ${message}`)
+      if (!call.seen) {
+        // The seed read failed: nothing is subscribed, so try the whole open again later.
+        call.opened = false
+        retryLater()
+      }
+      call.handlers.onError(message)
+    }
   }
 
   const discoveryTimeoutMs = opts.discoveryTimeoutMs ?? 30_000
@@ -404,6 +490,7 @@ export function startWaker(
       identity = null
       manager = managerFor(client)
       requested = new Set()
+      for (const call of calls.values()) call.opened = false
     }
     if (!identity) {
       try {
@@ -424,6 +511,7 @@ export function startWaker(
       logger.info(`waker: agent ...${identity.did.slice(-12)}, names [${identity.names.join(', ') || 'none'}]`)
     }
     for (const uuid of userWatches.keys()) if (!requested.has(uuid)) subscribe(uuid)
+    for (const call of calls.values()) void openCall(call)
     try {
       const all = await bounded(client.perspective.all(), 'perspective list')
       if (client !== lastClient) return
@@ -489,6 +577,29 @@ export function startWaker(
     },
     getWatched() {
       return [...userWatches.values(), ...autoWatches.values()]
+    },
+    watchCall(spec, handlers) {
+      const call: ActiveCall = {
+        spec,
+        handlers,
+        seen: null,
+        opened: false,
+        chain: Promise.resolve(),
+        unreadTries: new Map()
+      }
+      calls.get(spec.id)?.retry && clearTimeout(calls.get(spec.id)!.retry)
+      calls.set(spec.id, call)
+      logger.info(`waker: listening to call record ${spec.record} (${spec.id})`)
+      // Before the first connect or identity, onConnected opens it once they are there.
+      if (manager && identity) void openCall(call)
+    },
+    unwatchCall(id) {
+      const call = calls.get(id)
+      if (!call) return
+      if (call.retry) clearTimeout(call.retry)
+      calls.delete(id)
+      manager?.dispose(id)
+      logger.info(`waker: stopped listening to call ${id}`)
     }
   }
 }

@@ -61,11 +61,12 @@ describe('harnessMcpServers', () => {
       code: { type: 'stdio', command: 'node', args: ['mcp.js', '--edit-roots', '/cfg:/orgs'], alwaysLoad: true },
       ad4m: { type: 'http', url: 'http://ad4m' }
     }
-    const out = harnessMcpServers(configured, { cwd: '/w/repo', claudeJsonPath: path.join(tmp, 'none.json') })
+    const claudeJsonPath = path.join(tmp, 'none.json')
+    const out = harnessMcpServers(configured, { cwd: '/w/repo', claudeJsonPath, origin: 'http://localhost:4100' })
     expect(out).toEqual({
       codegraph: { type: 'stdio', command: 'codegraph', args: ['serve', '--mcp'], env: {} },
       code: { type: 'stdio', command: 'node', args: ['mcp.js', '--edit-roots', '/w/repo'], env: {} },
-      sovereign: { type: 'http', url: 'http://localhost:5801/api/mcp/subagent' }
+      sovereign: { type: 'http', url: 'http://localhost:4100/api/mcp/subagent' }
     })
   })
 

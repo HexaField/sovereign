@@ -714,3 +714,123 @@ describe('Thread Routes — rename and delete', () => {
     expect((await request(app).delete('/api/threads/nope')).status).toBe(404)
   })
 })
+
+describe('Thread Routes — call threads (toolProfile, ephemeral)', () => {
+  let app: ReturnType<typeof express>
+  let tm: ThreadManager
+  let aborted: string[]
+  let created: Array<{ threadKey?: string; model?: { model: string } }>
+
+  beforeEach(() => {
+    const dataDir = makeTmpDir()
+    tm = createThreadManager(createEventBus(dataDir), dataDir)
+    aborted = []
+    created = []
+    const backend = createStubBackend()
+    backend.abort = async (key) => {
+      aborted.push(key)
+    }
+    const bound = {
+      ...backend,
+      createSession: async (_label: string | undefined, o: any) => {
+        created.push(o)
+        return o.threadKey
+      }
+    }
+    const routing = {
+      ...backend,
+      forKind: () => bound,
+      forSession: () => backend,
+      default: () => backend,
+      all: () => [{ kind: 'local-llm', backend }]
+    }
+    app = express()
+    app.use(express.json())
+    app.use(createThreadRoutes(tm, forwardHandler as any, { backend: routing as any }))
+  })
+
+  it('creates a call thread: local-llm, qwen3-8b, profile call, ephemeral', async () => {
+    const res = await request(app)
+      .post('/api/threads')
+      .send({ label: 'Call: standup', backend: 'local-llm', model: 'qwen3-8b', toolProfile: 'call', ephemeral: true })
+    expect(res.status).toBe(201)
+    expect(res.body.thread).toMatchObject({ toolProfile: 'call', ephemeral: true, model: 'qwen3-8b' })
+    expect(tm.get(res.body.thread.id)).toMatchObject({ toolProfile: 'call', ephemeral: true })
+    expect(created[0]).toMatchObject({ threadKey: res.body.thread.id, model: { model: 'qwen3-8b' } })
+  })
+
+  it('an ordinary thread has neither field', async () => {
+    const res = await request(app).post('/api/threads').send({ label: 'plain' })
+    expect(res.body.thread.toolProfile).toBeUndefined()
+    expect(res.body.thread.ephemeral).toBeUndefined()
+  })
+
+  it('DELETE ends an idle ephemeral thread: archived and its agent aborted', async () => {
+    const res = await request(app).post('/api/threads').send({ label: 'call', ephemeral: true, toolProfile: 'call' })
+    const id = res.body.thread.id
+    const del = await request(app).delete(`/api/threads/${id}`)
+    expect(del.status).toBe(200)
+    expect(tm.get(id)?.archived).toBe(true)
+    expect(aborted).toContain(id)
+  })
+
+  describe('listen (call input)', () => {
+    let calls: string[]
+    beforeEach(() => {
+      calls = []
+      const dataDir = makeTmpDir()
+      tm = createThreadManager(createEventBus(dataDir), dataDir)
+      const callInput = {
+        check: (profile: unknown, listen: any) =>
+          listen?.mode === 'waker' && !listen.record
+            ? { ok: false as const, status: 400 as const, error: 'record needed' }
+            : listen?.mode === 'waker' && listen.record === 'offline'
+              ? { ok: false as const, status: 409 as const, error: 'AD4M is not connected' }
+              : { ok: true as const, listen: profile === 'call' ? (listen ?? { mode: 'stt' }) : undefined },
+        start: (t: any) => calls.push(`start ${t.id}`),
+        stop: (id: string) => calls.push(`stop ${id}`)
+      }
+      app = express()
+      app.use(express.json())
+      app.use(createThreadRoutes(tm, forwardHandler as any, { callInput }))
+    })
+
+    it('stores listen on the thread, GET shows it, and the input starts', async () => {
+      const listen = { mode: 'waker', perspective: 'p-1', record: 'ad4m://obj/abcdefghijklmnopqrstuvwx' }
+      const res = await request(app)
+        .post('/api/threads')
+        .send({ label: 'c', toolProfile: 'call', ephemeral: true, listen })
+      expect(res.status).toBe(201)
+      expect(res.body.thread.listen).toEqual(listen)
+      expect(tm.get(res.body.thread.id)?.listen).toEqual(listen)
+      expect(calls).toEqual([`start ${res.body.thread.id}`])
+      const got = await request(app).get(`/api/threads/${res.body.thread.id}`)
+      expect(got.body.listen ?? got.body.thread?.listen).toEqual(listen)
+    })
+
+    it('a refused listen creates no thread: 400 and 409 pass through', async () => {
+      const bad = await request(app)
+        .post('/api/threads')
+        .send({ label: 'c', toolProfile: 'call', listen: { mode: 'waker' } })
+      expect(bad.status).toBe(400)
+      const off = await request(app)
+        .post('/api/threads')
+        .send({ label: 'c', toolProfile: 'call', listen: { mode: 'waker', perspective: 'p', record: 'offline' } })
+      expect(off.status).toBe(409)
+      expect(tm.list().filter((t) => t.toolProfile === 'call')).toEqual([])
+      expect(calls).toEqual([])
+    })
+
+    it('DELETE stops the input', async () => {
+      const res = await request(app).post('/api/threads').send({ label: 'c', toolProfile: 'call', ephemeral: true })
+      await request(app).delete(`/api/threads/${res.body.thread.id}`)
+      expect(calls).toEqual([`start ${res.body.thread.id}`, `stop ${res.body.thread.id}`])
+    })
+  })
+
+  it('DELETE of an idle ordinary thread aborts nothing', async () => {
+    const res = await request(app).post('/api/threads').send({ label: 'plain' })
+    await request(app).delete(`/api/threads/${res.body.thread.id}`)
+    expect(aborted).toEqual([])
+  })
+})
