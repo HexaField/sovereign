@@ -455,7 +455,7 @@ export function startWaker(
   let retryTimer: ReturnType<typeof setTimeout> | null = null
 
   /** An executor that is slow or wedged leaves a call pending for ever: bound it. */
-  function bounded<T>(work: Promise<T>, what: string): Promise<T> {
+  function bounded<T>(work: PromiseLike<T>, what: string): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const limit = new Promise<never>((_, reject) => {
       timer = setTimeout(
