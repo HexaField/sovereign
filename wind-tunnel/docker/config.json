@@ -43,7 +43,14 @@
   "forge": {
     "enabled": true,
     "identities": { "github": "hex-agent" },
-    "repos": { "forge-wt": ["acme-labs/widget", "acme-labs/gadget"] },
+    "repos": {
+      "forge-wt": ["acme-labs/widget", "acme-labs/gadget"],
+      "s56-all": ["s56-labs/core", "s56-labs/app", "s56-labs/kit", "s56-labs/docs"],
+      "s56-front": ["s56-labs/core", "s56-labs/app"],
+      "s56-tools": ["s56-labs/app", "s56-labs/kit"],
+      "s56-site": ["s56-labs/kit", "s56-labs/docs"],
+      "s56-core": ["s56-labs/core"]
+    },
     "githubApiUrl": "http://mock-github:8910",
     "githubToken": "wind-tunnel",
     "pollOpenMs": 600000,

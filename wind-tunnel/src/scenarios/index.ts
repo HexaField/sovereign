@@ -50,6 +50,7 @@ import { s50SpeechQueue } from './s50-speech-queue.js'
 import { s51DeviceVoice } from './s51-device-voice.js'
 import { s52SpokenNotifications } from './s52-spoken-notifications.js'
 import { s53ThreadOverview } from './s53-thread-overview.js'
+import { s56ForgeOverlay } from './s56-forge-overlay.js'
 
 export const ALL_SCENARIOS: Scenario[] = [
   s1ColdStart,
@@ -167,5 +168,7 @@ export const ALL_SCENARIOS: Scenario[] = [
   s52SpokenNotifications,
   // The thread list: real activity only (also across a restart), live working and subagent state.
   // Restarts the Sovereign container.
-  s53ThreadOverview
+  s53ThreadOverview,
+  // Idle Forge cost with overlapping membranes, subagents and PR watches. Restarts the Sovereign container.
+  s56ForgeOverlay
 ]

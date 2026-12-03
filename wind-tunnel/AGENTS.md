@@ -19,7 +19,7 @@ The wind tunnel runs **only inside Docker containers**. No `--native` mode exist
 SWT_BENCHMARK_PROMPT="your prompt" ./wind-tunnel/run.sh --scenario s18
 ```
 
-To judge a dependency or refactor, run the suite on the change **and** on its parent commit (a `git worktree add --detach` checkout; fill the ad4m submodule with `git submodule update --init --reference <main checkout>/vendor/coasys/ad4m vendor/coasys/ad4m`). Only a failure absent from the parent counts as a regression. Remove the worktree with `git worktree remove --force` (submodules block a plain remove). `--no-build` reuses whichever checkout built the image last, so rebuild before trusting it.
+To judge a dependency or refactor, run the suite on the change **and** on its parent commit (a `git worktree add --detach` checkout; fill the ad4m submodule with `git submodule update --init --reference <main checkout>/vendor/coasys/ad4m vendor/coasys/ad4m`). Only a failure absent from the parent counts as a regression. Remove the worktree with `git worktree remove --force` (submodules block a plain remove). `--no-build` reuses whichever checkout built the image last, so rebuild before trusting it. Only one stack runs on a host at a time (fixed ports and subnet), and the compose project is named after the `docker/` directory, so every checkout shares it: check `docker ps` first, and set a `COMPOSE_PROJECT_NAME` of your own to keep your images. If `up` fails, a runner started by hand still reaches whatever answers on those ports.
 
 ## Writing scenarios — traps
 
@@ -73,6 +73,8 @@ The mock also stands in for the voice models: the OpenAI endpoint (`/v1/chat/com
 **s52** (`s52-spoken-notifications.ts`) turns "Speak every reply" on for a thread and plays its voice node. A typed message's reply is spoken; the replies to a cron fired with `POST /api/crons/:id/run` and to another thread's `sessions_send` are not. Scripted `mcp__sovereign__notifications_send` calls from cron runs check `notification.new`, the spoken `notify` clip, the read round trip, and silence while muted. The node sends `ws.active`: a notification is spoken on the device name last active.
 
 **s53** (`s53-thread-overview.ts`) checks what the thread list says about each thread (`packages/threads/AGENTS.md`, "Thread overview"). It restarts the Sovereign container while one thread is mid-turn, so, like s9 and s10, it needs the compose stack the runner can reach with `docker compose restart`.
+
+**s56** (`s56-forge-overlay.ts`) measures what the Forge costs while nothing happens: five membranes over the same four mock repos (640 items), twelve working subagents on checkouts of PR branches and six PR watches. It waits for the history backfill (each page saves a cache, so graphs rightly rebuild until it ends), then watches 60 s: no auto-link assigns, no `forge.updated`, and no graph builds. It also probes `/health` every 100 ms and prints the wait, but does not assert it: on a container disk, synchronous writes outside the Forge (thread persistence, the bus logger) still stall the server, and a loaded host adds more. It prints the table, then checks that a new assignment still reaches `forge.overlay`. It stops the container twice to write and clear the PR watch file (`pr_watch` needs a real GitHub).
 
 ## Mock GitHub (`wind-tunnel/mock-github/`)
 

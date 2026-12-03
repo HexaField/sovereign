@@ -59,6 +59,8 @@ export interface RepoSync {
   backfillDone(): boolean
   /** Persist the cache after an outside edit (an assignee Forge wrote). */
   save(): void
+  /** Moves whenever the cache may have changed: after every job (failed ones too) and every save. */
+  revision(): number
   /** The author of an item `trusted` refused since this process started (by node id). */
   refused(nodeId: string): string | undefined
 }
@@ -74,6 +76,7 @@ export function createRepoSync(
   const staleMs = (deps.staleDays ?? 14) * 86_400_000
   const cache = deps.store.load(target.forge, target.host, target.repo)
   let chain: Promise<unknown> = Promise.resolve()
+  let revision = 0
   const iso = (t: number) => new Date(t).toISOString()
   let trusted: (login: string, nodeId: string) => boolean = () => true
   const refused = new Map<string, string>()
@@ -119,7 +122,10 @@ export function createRepoSync(
   /** Run one job at a time per repo. */
   function serial<T>(job: () => Promise<T>): Promise<T> {
     const run = chain.then(job, job)
-    chain = run.catch(() => undefined)
+    chain = run.then(
+      () => revision++,
+      () => revision++
+    )
     return run
   }
 
@@ -460,7 +466,11 @@ export function createRepoSync(
       }),
     refused: (nodeId) => refused.get(nodeId),
     backfillDone: () => cache.backfill.changes.done && cache.backfill.issues.done,
-    save: () => deps.store.save(cache)
+    save: () => {
+      revision++
+      deps.store.save(cache)
+    },
+    revision: () => revision
   }
 }
 
