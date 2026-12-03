@@ -190,7 +190,7 @@ export function createAd4mRoutes(
       await new Promise((r) => setTimeout(r, 500))
       const newClient = clientManager.getClient()
       if (newClient) {
-        const status = await newClient.agent.status().catch(() => null)
+        const status = await Promise.resolve(newClient.agent.status()).catch(() => null)
         res.json({ ok: true, did: status?.did ?? 'unknown', message: 'Token saved. AD4M connected.' })
         return
       }

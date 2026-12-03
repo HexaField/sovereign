@@ -1,3 +1,8 @@
 packages:
   - 'packages/*'
   - 'vendor/coasys/ad4m/core'
+
+# The SDK's own `pnpm.overrides` that its build needs: pnpm ignores them
+# outside the workspace root. See "To move the pin" in AGENTS.md.
+overrides:
+  '@coasys/ad4m>@types/node': 18.11.10
