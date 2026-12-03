@@ -115,11 +115,19 @@ describe('claude-code/subagent-runner', () => {
       const code = { type: 'stdio', command: 'node', args: ['mcp.js', '--edit-roots', '/w'] }
       const out = subagentMcpServers(
         { code, ad4m: { type: 'http', url: 'a' }, codegraph: { type: 'stdio', command: 'codegraph', args: [] } },
-        { cwd: '/tmp/repo', claudeJsonPath: join(root, 'missing.json') }
+        { cwd: '/tmp/repo', claudeJsonPath: join(root, 'missing.json'), origin: 'http://localhost:4100' }
       )
       expect(Object.keys(out)).toEqual(['codegraph', 'code', 'sovereign'])
       expect(out.code.args).toEqual(['mcp.js', '--edit-roots', ['/w', '/tmp/repo'].join(delimiter)])
-      expect(out.sovereign).toEqual({ type: 'http', url: 'http://localhost:5801/api/mcp/subagent', alwaysLoad: true })
+      expect(out.sovereign).toEqual({ type: 'http', url: 'http://localhost:4100/api/mcp/subagent', alwaysLoad: true })
+    })
+
+    it('has no sovereign server without an origin, not even a configured one', () => {
+      const out = subagentMcpServers(
+        { sovereign: { type: 'http', url: 'elsewhere' } },
+        { claudeJsonPath: join(root, 'missing.json') }
+      )
+      expect(out).toEqual({})
     })
   })
 })

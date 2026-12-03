@@ -46,6 +46,7 @@ import { createMcpBridge } from './tools/mcp-bridge.js'
 import type { McpBridge, McpBridgeConfig } from './tools/mcp-bridge.js'
 import { toolSearchSchema, createToolSearchRegistry } from './tools/tool-search.js'
 import { CALL_TOOL_SCHEMAS, createCallToolExecutor } from './tools/call.js'
+import { CALL_TILE } from '../call-tile.js'
 import type { CallToolsDeps } from './tools/call.js'
 import type { ToolSearchRegistry } from './tools/tool-search.js'
 import { runToolLoop } from './tool-loop.js'
@@ -941,8 +942,11 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
   }
 
   /** The exact tools of a profile: its configured names that exist, as schemas and as a name set.
-   *  A profile with no config entry has no tools. */
-  function profileToolSet(profile: string): {
+   *  A profile with no config entry has no tools; a thread with no tile has no `call_tile`. */
+  function profileToolSet(
+    profile: string,
+    sessionKey: string
+  ): {
     names: Set<string>
     schemas: ToolSchema[]
     toolChoice?: ToolChoice
@@ -952,6 +956,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     const spec = Array.isArray(entry) ? { tools: entry } : (entry ?? { tools: [] })
     const wanted = new Set(spec.tools)
     const catalogue = [...coreSchemas, ...deferredSchemas, ...(deps.callTools ? CALL_TOOL_SCHEMAS : [])]
+    if (!deps.callTools?.tileOf(sessionKey)) wanted.delete(CALL_TILE)
     const schemas = catalogue.filter((s) => wanted.has(s.function.name))
     for (const name of wanted) {
       if (!schemas.some((s) => s.function.name === name)) {
@@ -1023,7 +1028,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // A thread on a tool profile gets the profile's prompt alone and exactly the
     // profile's tools; the general prompt, personality and membrane stay out.
     const profileName = deps.threadToolProfile?.(state.sessionKey)
-    const profileTools = profileName !== undefined ? profileToolSet(profileName) : undefined
+    const profileTools = profileName !== undefined ? profileToolSet(profileName, state.sessionKey) : undefined
     if (profileName !== undefined) {
       state.systemPrompt = getConfig().profilePrompts?.[profileName] ?? ''
     } else if (!state.parentSessionKey) {
@@ -1147,7 +1152,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     //   3. MCP bridge prefix match → MCP bridge proxy
     //   4. everything else → core tool executor (Read/Write/Edit/Bash/Grep/Glob/LS)
     const callExecutor = deps.callTools
-      ? createCallToolExecutor({ ...deps.callTools, currentThreadId: () => state.sessionKey })
+      ? createCallToolExecutor({ ...deps.callTools, currentThreadId: () => state.sessionKey }, profileTools?.replyTool)
       : null
     const executeTool = async (name: string, input: Record<string, unknown>): Promise<ToolResult> => {
       // A tool profile is enforced here as well as in the schemas the model is sent:

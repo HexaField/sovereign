@@ -62,22 +62,37 @@ describe('Config Schema', () => {
     })
 
     it('accepts calls settings: waker or stt input, address names, a follow-up window; junk is rejected', () => {
-      expect(defaults.calls).toEqual({ defaultInput: 'stt', addressNames: ['Hex'], followUpMs: 0 })
+      expect(defaults.calls).toEqual({
+        defaultInput: 'stt',
+        addressNames: ['Hex'],
+        followUpMs: 0,
+        harness: 'local',
+        model: 'qwen3-8b'
+      })
+      // The default harness of a call is a profile the defaults define.
+      expect(Object.keys(defaults.agentBackend.harnesses)).toContain(defaults.calls.harness)
       const check = (calls: unknown) => validate({ ...structuredClone(defaults), calls }).valid
       expect(check(defaults.calls)).toBe(true)
       expect(check({ defaultInput: 'waker', addressNames: ['Hex', 'Hexa'], followUpMs: 8000 })).toBe(true)
       expect(check({ defaultInput: 'mic' })).toBe(false)
       expect(check({ followUpMs: -1 })).toBe(false)
       expect(check({ addressNames: 'Hex' })).toBe(false)
+      expect(check({ harness: 'claude', model: 'claude-haiku-4-5' })).toBe(true)
+      expect(check({ harness: 3 })).toBe(false)
+      expect(check({ model: 3 })).toBe(false)
       expect(check({ other: 1 })).toBe(false)
     })
 
     it('accepts localLlm tool profiles: the call profile is the default, junk is rejected', () => {
       const ll = defaults.agentBackend.localLlm
       expect(ll.toolProfiles).toEqual({
-        call: { tools: ['say', 'ask_presence'], toolChoice: 'schema', replyTool: 'say' }
+        call: { tools: ['say', 'ask_presence', 'call_tile'], toolChoice: 'schema', replyTool: 'say' }
       })
       expect(ll.profilePrompts.call).toContain('ask_presence')
+      expect(ll.profilePrompts.call).toContain('call_tile')
+      // A text-reply harness has no `say`: its prompt must not ask for it.
+      expect(ll.profilePrompts['call:text']).toContain('call_tile')
+      expect(ll.profilePrompts['call:text']).not.toMatch(/\bsay:|tool call/)
       const bad = (patch: Record<string, unknown>) =>
         invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm: { ...ll, ...patch } } })
       expect(bad({ toolProfiles: { call: [], other: ['Read'] } })).toEqual([])

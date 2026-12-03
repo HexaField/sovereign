@@ -4,6 +4,7 @@
 
 import type { ToolSchema } from '../inference.js'
 import type { ToolResult } from './index.js'
+import { CALL_TILE, TILE_ACTIONS, callTile } from '../../call-tile.js'
 
 export const READ_PRESENCE = 'read_presence'
 export const ASK_PRESENCE = 'ask_presence'
@@ -23,6 +24,8 @@ export interface CallToolsDeps {
   send(threadId: string, text: string): Promise<void>
   /** The calling thread's id. */
   currentThreadId(): string | undefined
+  /** The tile edit API of a thread (its `tile`), or undefined when it has no tile. */
+  tileOf(threadId: string): string | undefined
 }
 
 // The descriptions say what each tool is for: an 8B model picked read_presence for
@@ -59,6 +62,23 @@ export const CALL_TOOL_SCHEMAS: ToolSchema[] = [
   {
     type: 'function',
     function: {
+      name: CALL_TILE,
+      description: 'Show, draw, list or change something on your video tile (your screen).',
+      parameters: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: [...TILE_ACTIONS] },
+          id: { type: 'string', description: 'The element to patch, such as "card".' },
+          html: { type: 'string', description: 'HTML for set (the whole screen) or patch (that element).' }
+        },
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: READ_PRESENCE,
       description:
         'Read what the presence thread said recently. Only for "what have you been doing"; never for looking facts up.',
@@ -87,12 +107,18 @@ export function formatPresenceQuestion(callThreadId: string, question: string): 
   ].join('\n')
 }
 
-export function createCallToolExecutor(deps: CallToolsDeps) {
+/** `replyTool`: the tool that speaks, on a backend that has one; unset where the plain reply is spoken. */
+export function createCallToolExecutor(deps: CallToolsDeps, replyTool?: string) {
   const fail = (error: string): ToolResult => ({ content: '', error })
 
   return async (toolName: string, input: Record<string, unknown>): Promise<ToolResult> => {
     // The tool loop speaks `say` itself; it reaches here only with no text to speak.
     if (toolName === SAY) return fail('say needs a text to speak')
+    if (toolName === CALL_TILE) {
+      const callId = deps.currentThreadId()
+      const tile = callId ? deps.tileOf(callId) : undefined
+      return tile ? callTile(tile, input) : fail('this thread has no video tile')
+    }
     const presenceId = deps.presenceThreadId()
     if (!presenceId) return fail('no presence thread exists')
     try {
@@ -115,9 +141,9 @@ export function createCallToolExecutor(deps: CallToolsDeps) {
         const callId = deps.currentThreadId()
         if (!callId) return fail('no calling thread')
         await deps.send(presenceId, formatPresenceQuestion(callId, question.slice(0, MAX_QUESTION_CHARS)))
+        const reply = replyTool ? `call ${replyTool} with a short reply` : 'reply with a short sentence'
         return {
-          content:
-            'Asked. The answer arrives later as a new message. Now call say with a short reply, such as that you will check.'
+          content: `Asked. The answer arrives later as a new message. Now ${reply}, such as that you will check.`
         }
       }
       return fail(`Unknown tool: ${toolName}`)

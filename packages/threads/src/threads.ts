@@ -116,6 +116,7 @@ function projectToV2(raw: any, orgToMembrane: Map<string, string>): ThreadInfo {
             ...(typeof raw.listen.record === 'string' ? { record: raw.listen.record } : {})
           }
         : undefined,
+    tile: typeof raw.tile === 'string' && raw.tile ? raw.tile : undefined,
     ephemeral: raw.ephemeral === true ? true : undefined,
     route: storedRoute(raw.route),
     subagentRoute: storedRoute(raw.subagentRoute),
@@ -245,6 +246,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     model?: string
     toolProfile?: string
     listen?: import('@sovereign/core').CallListen
+    tile?: string
     ephemeral?: boolean
   }): ThreadInfo {
     if (!opts.label?.trim()) {
@@ -278,6 +280,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.toolProfile ? { toolProfile: opts.toolProfile } : {}),
       ...(opts.listen ? { listen: opts.listen } : {}),
+      ...(opts.tile ? { tile: opts.tile } : {}),
       ...(opts.ephemeral ? { ephemeral: true } : {}),
       lastActivity: now,
       unreadCount: 0,

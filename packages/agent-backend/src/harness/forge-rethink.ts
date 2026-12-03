@@ -6,9 +6,6 @@
 
 import type { AcpThreadShape } from './thread.js'
 
-/** The forge_* tools of the calling thread: `?session=<thread id>` names it. */
-export const FORGE_MCP_URL = 'http://localhost:5801/api/mcp/forge'
-
 /**
  * Devin tool names a rethink run must not use: edits, shell, web, skills and scope changes.
  * Kept: read, grep, find_file_by_name (the membrane's checkouts), the MCP tools (only the forge
@@ -45,11 +42,13 @@ export function buildForgeRethinkRules(): string {
   ].join('\n')
 }
 
-/** The shape a rethink thread's ACP session gets; `sessionKey` is the thread id. */
-export function forgeRethinkShape(sessionKey: string): AcpThreadShape {
+/** The shape a rethink thread's ACP session gets; `sessionKey` is the thread id, `origin` this server's. */
+export function forgeRethinkShape(sessionKey: string, origin: string): AcpThreadShape {
+  // The forge_* tools of the calling thread: `?session=` names it.
+  const url = `${origin}/api/mcp/forge?session=${encodeURIComponent(sessionKey)}`
   return {
     rules: buildForgeRethinkRules(),
-    mcpServers: { forge: { type: 'http', url: `${FORGE_MCP_URL}?session=${encodeURIComponent(sessionKey)}` } },
+    mcpServers: { forge: { type: 'http', url } },
     deny: [...RETHINK_DENY],
     releaseWhenIdle: true
   }

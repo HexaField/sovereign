@@ -64,6 +64,7 @@ export interface ThreadManager {
     model?: string
     toolProfile?: string
     listen?: import('@sovereign/core').CallListen
+    tile?: string
     ephemeral?: boolean
   }): ThreadInfo
   /** Get by UUID. */

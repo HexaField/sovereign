@@ -224,6 +224,10 @@ export interface SovereignConfig {
     addressNames: string[]
     /** Milliseconds after an addressed line in which every line starts a turn. 0 = off. Hex's own replies do not renew it. */
     followUpMs: number
+    /** Harness profile (`agentBackend.harnesses`) of a call thread created without `harness`. Default `local`. */
+    harness: string
+    /** Model of a call thread on `calls.harness` created without `model`. Default `qwen3-8b`. */
+    model: string
   }
   voice: {
     transcribeUrl: string

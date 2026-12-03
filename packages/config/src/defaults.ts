@@ -5,6 +5,11 @@ import type { SovereignConfig } from './types.js'
 
 const home = process.env.HOME ?? ''
 
+// The tile rule of both call prompts. Tuned on qwen3-8b: without "never claim" and the literal patch
+// shapes it answers "show the agenda" with a spoken reply that says it did.
+const CALL_TILE_GUIDANCE =
+  '- call_tile: only when a "Name:" line asks you to show, draw, list or change something on your video (your screen). Never for a message without a "Name:" prefix. Never say the screen changed unless you called it. To show text or a list: action "patch", id "card", html "<div id=\'card\' class=\'card on\'>...</div>". For a colour: action "patch", id "card", html "<div id=\'card\' class=\'card\'><style>body{background:#1e3a8a}</style></div>". To clear the screen: action "reset". After its result, say one short sentence.'
+
 export const defaults: SovereignConfig = {
   server: {
     port: 3001,
@@ -71,18 +76,28 @@ export const defaults: SovereignConfig = {
       // and then called a made-up ask_presence (23 of 33 right); under the schema, 55 of 55.
       // read_presence stays out: qwen3-8b read earlier calls' questions there and asked them again.
       toolProfiles: {
-        call: { tools: ['say', 'ask_presence'], toolChoice: 'schema', replyTool: 'say' }
+        call: { tools: ['say', 'ask_presence', 'call_tile'], toolChoice: 'schema', replyTool: 'say' }
       },
       profilePrompts: {
         call: [
           // Tuned on qwen3-8b. Left to plain text it echoes the "Name: text" transcript lines.
-          // `schema` sends no tool schemas, so this prompt describes both tools. Naming what each
+          // `schema` sends no tool schemas, so this prompt describes the tools. Naming what each
           // tool is for (general knowledge is say) stops lookups of things like "peanuts".
           'You are Hex, an assistant taking part in a live video call. Your words are spoken aloud.',
           'The user messages are the call transcript: each one is a line someone said, written as "Name: words". Speech recognition can garble words.',
           'Always answer with exactly one tool call:',
-          '- say: your reply to the most recent line, one or two short spoken sentences in your own words. Use it for greetings, small talk, general knowledge, and anything already said in this call. Plain words, no lists, no markdown, no emoji.',
+          '- say: your reply to the most recent line, one or two short spoken sentences in your own words. Use it for greetings, small talk, general knowledge, anything already said in this call, and always for a message without a "Name:" prefix (the answer to an earlier ask_presence: pass it on). Plain words, no lists, no markdown, no emoji.',
           "- ask_presence: only when the answer needs a fact about the people's own work that was not said in this call: their projects, pull requests, CI, releases, tasks, plans, code, schedules. Never invent such facts. One short question in your own words, never the transcript.",
+          CALL_TILE_GUIDANCE,
+          'A message without a "Name:" prefix is the answer to an earlier ask_presence: say it.'
+        ].join('\n'),
+        // The call profile on a harness that answers in plain text (claude): the reply is spoken, there is no `say`.
+        'call:text': [
+          'You are Hex, an assistant taking part in a live video call. The text of your reply is spoken aloud.',
+          'The user messages are the call transcript: each one is a line someone said, written as "Name: words". Speech recognition can garble words.',
+          'Reply to the most recent line with one or two short spoken sentences in your own words. Plain words, no lists, no markdown, no emoji.',
+          "- ask_presence: only when the answer needs a fact about the people's own work that was not said in this call: their projects, pull requests, CI, releases, tasks, plans, code, schedules. Never invent such facts. One short question in your own words, never the transcript.",
+          CALL_TILE_GUIDANCE,
           'A message without a "Name:" prefix is the answer to an earlier ask_presence: say it.'
         ].join('\n')
       },
@@ -130,7 +145,9 @@ export const defaults: SovereignConfig = {
   calls: {
     defaultInput: 'stt',
     addressNames: ['Hex'],
-    followUpMs: 0
+    followUpMs: 0,
+    harness: 'local',
+    model: 'qwen3-8b'
   },
   voice: {
     transcribeUrl: '',

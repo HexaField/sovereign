@@ -39,6 +39,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { HarnessProfile } from '@sovereign/config'
+import { toolProfileKindError } from '@sovereign/core'
 import type {
   AgentBackend,
   ContextBudget,
@@ -164,6 +165,9 @@ export interface AcpThreadBackendOptions extends Omit<HarnessSpawnContext, 'env'
   idleMs?: number
   /** Schedule a rate-limit continuation (tests); default a real timer. */
   scheduleWait?: (seconds: number, resume: () => void) => () => void
+  /** The thread's tool profile. A thread with one (a call) never runs here: no ACP CLI can be
+   *  limited to the call tools (`toolProfileKindError`). */
+  toolProfileOf?: (sessionKey: string) => string | undefined
   /** A thread with a fixed shape (rules, MCP set, deny list), read at each process start; undefined: a chat thread. */
   threadShape?: (sessionKey: string) => AcpThreadShape | undefined
 }
@@ -293,6 +297,7 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
   }
 
   function profileOf(sess: Session): { profile: HarnessProfile; adapter: HarnessAdapter } {
+    if (opts.toolProfileOf?.(sess.key)) throw new Error(`acp thread ${sess.key}: ${toolProfileKindError('acp')}`)
     const profile = opts.profiles()[sess.record.harness]
     if (!profile)
       throw new Error(`acp thread ${sess.key}: unknown harness ${sess.record.harness} (no profile with that name)`)

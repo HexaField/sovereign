@@ -53,7 +53,7 @@ import { createPlanningService } from '@sovereign/planning'
 import { createPlanningRouter } from '@sovereign/planning'
 import { createDraftStore } from '@sovereign/drafts'
 import { createDraftRouter } from '@sovereign/drafts'
-import { wireAgentBackend } from '@sovereign/agent-backend'
+import { serverOrigin, wireAgentBackend } from '@sovereign/agent-backend'
 import { harnessCwdError } from '@sovereign/agent-backend'
 import { createPersonalityCompiler } from '@sovereign/agent-backend'
 import { resumeActiveSessions } from '@sovereign/agent-backend'
@@ -620,6 +620,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     bus,
     dataDir,
     configDir,
+    // The listening port, so an instance on another port reaches its own MCP endpoints.
+    sovereignOrigin: () => serverOrigin(server, () => configStore.get<number>('server.port')),
     configStore,
     scheduler,
     orgManager,
@@ -1494,9 +1496,10 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use('/api/scm', createScmRoutes(scmService))
   const scmChannel = registerScmChannel({ ws: wsHandler, scm: scmService, bus, coveredRoots: watchRoots })
   // A call thread's waker input: lines of the call record in AD4M become thread messages.
+  const callsConfig = () => ({ ...cfg.calls, ...configStore.get<SovereignConfig['calls']>('calls') })
   const callInput = createCallInput({
     ad4m: ad4mService,
-    calls: () => ({ ...cfg.calls, ...configStore.get<SovereignConfig['calls']>('calls') }),
+    calls: callsConfig,
     send: (threadId, text, contextOnly) => chatModule.handleSend(threadId, text, undefined, { contextOnly }),
     report: (threadId, error) => {
       console.warn(`[calls] ${threadId}: ${error}`)
@@ -1509,6 +1512,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use(
     createThreadRoutes(threadManager, createForwardHandler(bus, threadManager), {
       callInput,
+      callDefaults: callsConfig,
       chatModule,
       backend: routingBackend,
       cronService,

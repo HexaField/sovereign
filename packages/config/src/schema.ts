@@ -321,7 +321,9 @@ export const schema = {
       properties: {
         defaultInput: { enum: ['stt', 'waker'] },
         addressNames: { type: 'array', items: { type: 'string' } },
-        followUpMs: { type: 'integer', minimum: 0 }
+        followUpMs: { type: 'integer', minimum: 0 },
+        harness: { type: 'string' },
+        model: { type: 'string' }
       },
       additionalProperties: false
     },

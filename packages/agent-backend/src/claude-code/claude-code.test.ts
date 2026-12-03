@@ -2027,7 +2027,7 @@ describe('claude-code/spawnSubagent — agents_spawn runner', () => {
     const stub = runnerSdkQuery(child, opts.backgroundTasks)
     const backend = createClaudeCodeBackend(
       { dataDir, cwd: dataDir, agentDir: join(dataDir, 'agent'), configDir, mcpServers: opts.mcpServers },
-      { sdkQuery: stub }
+      { sdkQuery: stub, sovereignOrigin: () => 'http://localhost:4100' }
     )
     const events: Array<{ type: string; data: any }> = []
     for (const type of ['subagent.spawned', 'subagent.completed', 'subagent.failed'] as const) {
@@ -2057,7 +2057,11 @@ describe('claude-code/spawnSubagent — agents_spawn runner', () => {
     expect(opts.systemPrompt).not.toContain('claude_code')
     expect(opts.tools).toEqual(['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'WebFetch', 'WebSearch'])
     expect(opts.settingSources).toEqual(['local'])
-    expect(opts.mcpServers.sovereign.url).toBe('http://localhost:5801/api/mcp/subagent')
+    expect(opts.mcpServers.sovereign.url).toBe('http://localhost:4100/api/mcp/subagent')
+    await backend.sendMessage('parent', 'hi')
+    await tick()
+    const parent = stub.calls.find((o: any) => o.sessionId !== childKey)
+    expect(parent.mcpServers.sovereign.url).toBe('http://localhost:4100/api/mcp?session=parent')
     expect(opts.mcpServers.code.args).toEqual(['--edit-roots', `/elsewhere${delimiter}${repo}`])
     expect(opts.mcpServers.ad4m).toBeUndefined()
     expect(opts.env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false')

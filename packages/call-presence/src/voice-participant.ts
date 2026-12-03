@@ -1,18 +1,23 @@
 /**
- * Hex in a call, with ears and a voice. Every stage runs on this machine:
- * per-speaker speech-to-text (Parakeet), the reply (the local voice LLM) and
- * text-to-speech (the local TTS service). No call audio or text leaves the host.
+ * An assistant (Hex) in a call, with ears and a voice. Speech-to-text (Parakeet), text-to-speech
+ * and, without --sovereign, the reply model (the local voice LLM) run on this machine. With
+ * --sovereign the reply comes from a Sovereign call thread, on whatever harness and model that has.
  *
  * Each remote audio track is one person, so each utterance has a speaker.
- * An energy gate cuts utterances; one that names Hex (or follows Hex's reply
+ * An energy gate cuts utterances; one that names the assistant (or follows its reply
  * within FOLLOW_UP_MS from the same person) gets a short spoken answer.
+ * With waker input Sovereign reads the call record itself, so nothing is transcribed here.
  * The tile shows the face, a status word and the last captions.
  *
- *   tsx src/voice-participant.ts --world <file> --room <call room> --core <ad4m core dir> [--seconds 3600] [--record <jsonl>] [--tile-port 5830]
+ *   tsx src/voice-participant.ts --world <file> --room <call room> --core <ad4m core dir>
+ *     [--seconds 3600] [--log <jsonl>] [--tile-port 5830] [--name Hex] [--owner <name>]
+ *     [--sovereign <url> [--harness <profile>] [--model <id>]
+ *       [--input stt|waker [--perspective <uuid>] [--record <call record IRI>]]]
  */
 
 import { appendFileSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
+import { addressPattern, participantOptions, phrases, threadCreateBody } from './call-options.ts'
 import { FRAME_HEIGHT, FRAME_WIDTH } from './frame-id.ts'
 import { HtmlTile } from './tile-renderer.ts'
 import { createTileServer, listen } from './tile-server.ts'
@@ -24,6 +29,9 @@ const arg = (name: string, fallback?: string): string => {
   if (v === undefined) throw new Error(`--${name} is required`)
   return v
 }
+const options = participantOptions(process.argv.slice(2))
+const NAME = options.name
+const said = phrases(options)
 const world = JSON.parse(readFileSync(arg('world'), 'utf8')) as {
   url: string
   executor: string
@@ -32,12 +40,12 @@ const world = JSON.parse(readFileSync(arg('world'), 'utf8')) as {
 const room = arg('room')
 const core = arg('core')
 const seconds = Number(arg('seconds', '3600'))
-const recordFile = arg('record', '/tmp/hex-call-record.jsonl')
+const logFile = arg('log', '/tmp/hex-call-record.jsonl')
 const STT_URL = process.env.STT_URL ?? 'http://127.0.0.1:9877/transcribe'
 const LLM_URL = process.env.LLM_URL ?? 'http://127.0.0.1:9091/v1/chat/completions'
 const TTS_URL = process.env.TTS_URL ?? 'http://127.0.0.1:5813/synthesize'
 /** With --sovereign, the call's brain is a Sovereign call thread (tool profile `call`); without it, the LLM directly. */
-const SOVEREIGN = process.argv.includes('--sovereign') ? arg('sovereign') : null
+const SOVEREIGN = options.sovereign ?? null
 
 /** The tile edit API (GET/PUT /tile, PATCH /tile/:id, POST /tile/reset), on 127.0.0.1. */
 const TILE_PORT = Number(arg('tile-port', '5830'))
@@ -50,12 +58,13 @@ const END_SILENCE_MS = 700
 const MIN_UTTERANCE_MS = 400
 const MAX_UTTERANCE_MS = 20_000
 const FOLLOW_UP_MS = 20_000
-const ADDRESSED = /\b(hex|hexe?s|hecks|heks)\b/i
+const ADDRESSED = addressPattern(NAME)
 
-const me = world.users.Hex
+const me = world.users[NAME]
+if (!me) throw new Error(`the world file has no user "${NAME}"`)
 const log = (s: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${s}`)
 const record = (entry: Record<string, unknown>) =>
-  appendFileSync(recordFile, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`)
+  appendFileSync(logFile, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`)
 
 installWebRtc()
 const audioSource = new wrtc.nonstandard.RTCAudioSource()
@@ -63,7 +72,7 @@ const videoSource = new wrtc.nonstandard.RTCVideoSource()
 const audioTrack = audioSource.createTrack()
 const videoTrack = videoSource.createTrack()
 
-// ---- what Hex says ---------------------------------------------------------
+// ---- what is said ----------------------------------------------------------
 
 /** 48 kHz mono int16 waiting to go out, 10 ms at a time. */
 let outQueue: Int16Array[] = []
@@ -157,12 +166,14 @@ function startAudioPump(): void {
 
 /** The tile is a headless Chromium page (see tile-renderer.ts); the loop feeds it the live signals and sends what it paints. */
 let tile: HtmlTile | null = null
+/** The base URL of the tile edit API, given to the call thread. */
+let tileUrl = ''
 async function startVideo(): Promise<void> {
   tile = await HtmlTile.launch()
   const live = tile
   const server = createTileServer(live)
-  await listen(server, TILE_PORT)
-  log(`tile edit API on http://127.0.0.1:${TILE_PORT}/tile`)
+  tileUrl = `http://127.0.0.1:${await listen(server, TILE_PORT)}`
+  log(`tile edit API on ${tileUrl}/tile`)
   let last = ''
   setInterval(() => {
     const loud = Math.round(outLoudness * 1000) / 1000
@@ -181,7 +192,7 @@ async function startVideo(): Promise<void> {
   process.on('exit', () => server.close())
 }
 
-// ---- what Hex hears --------------------------------------------------------
+// ---- what is heard ---------------------------------------------------------
 
 const transcript: { speaker: string; text: string }[] = []
 const lastAnswered = new Map<string, number>()
@@ -214,12 +225,12 @@ async function transcribe(pcm: Int16Array, rate: number): Promise<string> {
 }
 
 async function reply(): Promise<string> {
-  // The call as chat turns: Hex's lines are the assistant's, everyone else's are user turns named by
+  // The call as chat turns: the assistant's lines are the assistant's, everyone else's are user turns named by
   // speaker, and the newest line is last. One block with "reply to X" made the model repeat its
   // first answer to every later line.
   const turns: { role: 'user' | 'assistant'; content: string }[] = []
   for (const t of transcript.slice(-12)) {
-    const role = t.speaker === 'Hex' ? 'assistant' : 'user'
+    const role = t.speaker === NAME ? 'assistant' : 'user'
     const content = role === 'user' ? `${t.speaker}: ${t.text}` : t.text
     const prev = turns[turns.length - 1]
     if (prev?.role === role) prev.content += `\n${content}`
@@ -234,14 +245,7 @@ async function reply(): Promise<string> {
       temperature: 0.6,
       max_tokens: 160,
       chat_template_kwargs: { enable_thinking: false },
-      messages: [
-        {
-          role: 'system',
-          content:
-            "You are Hex, Josh's assistant, present in a video call as a participant. Everything about you in this call runs locally on Josh's machine: speech recognition, this model, and speech synthesis. User turns are what people in the call said, prefixed by their name; speech recognition can garble words. Answer the most recent line, building on what was said before, in one or two short spoken sentences. Never repeat an earlier answer. Plain words, no lists, no markdown, no emoji. If you do not know, say so briefly."
-        },
-        ...turns
-      ]
+      messages: [{ role: 'system', content: said.system }, ...turns]
     })
   })
   if (!res.ok) throw new Error(`LLM ${res.status}`)
@@ -291,10 +295,10 @@ async function followThread(id: string): Promise<void> {
           .trim()
         if (!text || text === lastSpoken) continue
         lastSpoken = text
-        log(`Hex: ${text}`)
+        log(`${NAME}: ${text}`)
         record({ kind: 'said', text })
-        caption(`Hex: ${text}`)
-        transcript.push({ speaker: 'Hex', text })
+        caption(`${NAME}: ${text}`)
+        transcript.push({ speaker: NAME, text })
         speak(text).catch((e) => log(`speak failed: ${(e as Error).message}`))
         for (const k of lastAnswered.keys()) lastAnswered.set(k, Date.now() + 5000)
       } else if (event === 'status' && payload.status === 'working' && status !== 'speaking') {
@@ -307,14 +311,9 @@ async function followThread(id: string): Promise<void> {
   }
 }
 
-async function startCallThread(): Promise<void> {
-  const created = await api('POST', '/api/threads', {
-    label: `Call: ${room.slice(-12)}`,
-    backend: 'local-llm',
-    model: 'qwen3-8b',
-    toolProfile: 'call',
-    ephemeral: true
-  })
+/** Create the call thread and speak what it says. Returns the harness and input the server gave it. */
+async function startCallThread(): Promise<{ harness?: string; listen?: { mode: string } }> {
+  const created = await api('POST', '/api/threads', threadCreateBody(options, room, tileUrl))
   callThread = created.thread.id as string
   log(`call thread ${callThread}`)
   record({ kind: 'thread', id: callThread })
@@ -325,6 +324,7 @@ async function startCallThread(): Promise<void> {
         if (callThread) setTimeout(loop, 1000)
       })
   loop()
+  return created.thread
 }
 
 async function endCallThread(): Promise<void> {
@@ -363,10 +363,10 @@ async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Prom
   status = 'thinking'
   try {
     const answer = await reply()
-    log(`Hex: ${answer}`)
-    transcript.push({ speaker: 'Hex', text: answer })
+    log(`${NAME}: ${answer}`)
+    transcript.push({ speaker: NAME, text: answer })
     record({ kind: 'said', text: answer })
-    caption(`Hex: ${answer}`)
+    caption(`${NAME}: ${answer}`)
     await speak(answer)
     lastAnswered.set(speaker, Date.now() + outQueue.length * 10)
   } catch (e) {
@@ -390,7 +390,7 @@ function listener(speaker: string) {
       mono = new Int16Array(samples.length / channelCount)
       for (let i = 0; i < mono.length; i++) mono[i] = samples[i * channelCount]
     }
-    // Hex does not listen while it speaks: the far end's echo cancellation is not ours to trust.
+    // It does not listen while it speaks: the far end's echo cancellation is not ours to trust.
     if (status === 'speaking') {
       buf = []
       speechMs = 0
@@ -447,7 +447,7 @@ async function nameOf(did: string): Promise<string> {
 }
 
 const perspective = (await client.perspective.all()).find((p: any) => p.sharedUrl === world.url)
-if (!perspective) throw new Error('Hex is not in this space')
+if (!perspective) throw new Error(`${NAME} is not in this space`)
 const proxy = perspective.getNeighbourhoodProxy()
 const sfuConfig = await proxy.sfuConfig(world.url)
 const session = await proxy.createSession(room, {
@@ -457,7 +457,11 @@ const session = await proxy.createSession(room, {
 })
 const sinks = new Map<string, any>()
 
+/** Waker input: Sovereign reads the call record, so no audio is taken here. */
+let transcribeHere = true
+
 async function attach(): Promise<void> {
+  if (!transcribeHere) return
   // Every audio track of every person: a stale session's track sends nothing, and the same words
   // heard twice (one person, two live tracks) are dropped in onUtterance.
   const live = new Set<string>()
@@ -484,13 +488,15 @@ for (const ev of ['participant-joined', 'participant-updated', 'stream-added', '
 
 startAudioPump()
 await startVideo()
-if (SOVEREIGN) await startCallThread()
+const thread = SOVEREIGN ? await startCallThread() : null
+transcribeHere = thread?.listen?.mode !== 'waker'
 await session.join(new wrtc.MediaStream([audioTrack, videoTrack]))
 await attach()
 log(`joined ${room}`)
 record({ kind: 'joined', room })
-caption('Say "Hex" to talk to me.')
-setTimeout(() => void speak("Hi, Hex here. Everything I hear and say in this call stays on Josh's machine."), 2000)
+caption(`Say "${NAME}" to talk to me.`)
+const allLocal = transcribeHere && (!thread || thread.harness === 'local')
+setTimeout(() => void speak(said.greeting(allLocal)), 2000)
 
 const leave = async () => {
   record({ kind: 'left' })

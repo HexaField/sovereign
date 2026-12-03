@@ -1,5 +1,5 @@
 /**
- * Orchestrator for the spike: forks one participant process per world user,
+ * Measurement run of the call media path (not part of the product): forks one participant process per world user,
  * waits until all joined, starts them on a common epoch-aligned start, then
  * collects their reports, writes raw JSON and prints the summary table.
  *
@@ -26,7 +26,8 @@ const hintsMode = arg('hints', 'first') // first: only the first participant set
 const tileMode = arg('tile', 'pattern')
 const tilePort = Number(arg('tile-port', '5831'))
 const room = arg('room', 'call-presence-spike')
-const ad4mCore = arg('ad4m-core', process.env.AD4M_CORE ?? `${process.env.HOME}/workspaces/coasys/ad4m-sfu-hold/core`)
+const vendored = fileURLToPath(new URL('../../../vendor/coasys/ad4m/core', import.meta.url))
+const ad4mCore = arg('ad4m-core', process.env.AD4M_CORE ?? vendored)
 mkdirSync(outDir, { recursive: true })
 
 const world = JSON.parse(readFileSync(worldFile, 'utf8')) as {

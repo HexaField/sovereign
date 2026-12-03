@@ -208,6 +208,11 @@ function replyTextOf(rawArgs: unknown): string | undefined {
   return typeof raw === 'string' ? spokenText(raw) : undefined
 }
 
+/** What counts as the same call again: the tool, and its `action` where it has one (`call_tile` get then patch). */
+function callKey(name: string, input: Record<string, unknown>): string {
+  return typeof input.action === 'string' ? `${name}:${input.action}` : name
+}
+
 export async function runToolLoop(
   sessionKey: string,
   messages: ChatMessage[],
@@ -365,12 +370,12 @@ export async function runToolLoop(
       let result: ToolResult
       if (parseError) {
         result = { content: '', error: parseError }
-      } else if (deps.replyTool && executedTools.has(fnName)) {
+      } else if (deps.replyTool && executedTools.has(callKey(fnName, input))) {
         // A second ask in one turn is a loop, not progress: refuse it and end the turn.
         result = { content: '', error: `${fnName} was already called this turn` }
         stopAfterThisRound = true
       } else {
-        executedTools.add(fnName)
+        executedTools.add(callKey(fnName, input))
         result = await deps.executeTool(fnName, input)
       }
       const outputText = result.error

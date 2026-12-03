@@ -76,7 +76,12 @@ describe('call threads, end to end through the routes', () => {
         return !!t && !(t.ephemeral && t.archived)
       },
       threadToolProfile: (key) => threads.get(key)?.toolProfile,
-      callTools: { presenceThreadId: () => null, history: vi.fn(), send: vi.fn() },
+      callTools: {
+        presenceThreadId: () => null,
+        history: vi.fn(),
+        send: vi.fn(),
+        tileOf: (id) => threads.get(id)?.tile
+      },
       enableSemble: false
     })
     const chat = createChatModule(bus, backend, threads, { dataDir: dir })
@@ -100,7 +105,7 @@ describe('call threads, end to end through the routes', () => {
     const id = ((await created.json()) as { thread: { id: string } }).thread.id
 
     // 2. Context-only lines: stored, no turn.
-    for (const line of ['Josh: the deploy is red', 'Sam: since this morning']) {
+    for (const line of ['Alex: the deploy is red', 'Sam: since this morning']) {
       expect((await json('POST', '/api/chat/send', { threadId: id, message: line, contextOnly: true })).status).toBe(
         200
       )
@@ -109,30 +114,30 @@ describe('call threads, end to end through the routes', () => {
 
     // 3. An addressed line starts a turn; the model saw the context and only the call tools.
     const answered = new Promise<void>((resolve) => chat.chatEvents.on('chat.turn', () => resolve()))
-    expect((await json('POST', '/api/chat/send', { threadId: id, message: 'Josh: Hex, thoughts?' })).status).toBe(200)
+    expect((await json('POST', '/api/chat/send', { threadId: id, message: 'Alex: Hex, thoughts?' })).status).toBe(200)
     await answered
     expect(complete).toHaveBeenCalledTimes(1)
     const [wire, opts] = complete.mock.calls[0] as [Array<{ role: string; content: string }>, { tools: any[] }]
     expect(wire.filter((m) => m.role === 'user').map((m) => m.content)).toEqual([
-      'Josh: the deploy is red',
+      'Alex: the deploy is red',
       'Sam: since this morning',
-      'Josh: Hex, thoughts?'
+      'Alex: Hex, thoughts?'
     ])
     expect(opts.tools.map((t) => t.function.name).sort()).toEqual(['ask_presence', 'read_presence'])
 
     // 4. End: archived, and nothing more reaches the model.
     expect((await json('DELETE', `/api/threads/${id}`)).status).toBe(200)
     expect(threads.get(id)?.archived).toBe(true)
-    expect((await json('POST', '/api/chat/send', { threadId: id, message: 'Josh: Hex?' })).status).toBe(500)
+    expect((await json('POST', '/api/chat/send', { threadId: id, message: 'Alex: Hex?' })).status).toBe(500)
     expect(
-      (await json('POST', '/api/chat/send', { threadId: id, message: 'Josh: more', contextOnly: true })).status
+      (await json('POST', '/api/chat/send', { threadId: id, message: 'Alex: more', contextOnly: true })).status
     ).toBe(500)
     expect(complete).toHaveBeenCalledTimes(1)
 
     // History stays: the transcript is still readable.
     const turns = await backend.getFullHistory(id)
     expect(turns.map((t) => t.content)).toEqual(
-      expect.arrayContaining(['Josh: the deploy is red', 'Josh: Hex, thoughts?', 'Sure.'])
+      expect.arrayContaining(['Alex: the deploy is red', 'Alex: Hex, thoughts?', 'Sure.'])
     )
   })
 })

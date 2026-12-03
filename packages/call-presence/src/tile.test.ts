@@ -145,7 +145,7 @@ describe('html tile', () => {
       status: document.getElementById('status')!.textContent,
       caps: [...document.querySelectorAll('#captions .cap')].map((e) => e.textContent)
     }))
-    expect(seen).toEqual({ loud: '0.900', state: 'speaking', status: 'Hex - speaking', caps: ['one', 'line 299'] })
+    expect(seen).toEqual({ loud: '0.900', state: 'speaking', status: 'speaking', caps: ['one', 'line 299'] })
   })
 
   it('loads only local content: the CSP stops remote images and fetches, the route guard aborts anything else', async () => {

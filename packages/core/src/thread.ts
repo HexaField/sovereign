@@ -124,6 +124,8 @@ export interface ThreadInfo {
    * lines in itself. Set at creation only.
    */
   listen?: CallListen
+  /** Base URL of the tile edit API of a call thread's video tile (loopback http). Set at creation only. */
+  tile?: string
   /**
    * An ephemeral thread (a live call): it starts with no memory and ends with its work.
    * Once archived it takes no more messages and starts no more turns; its history stays.

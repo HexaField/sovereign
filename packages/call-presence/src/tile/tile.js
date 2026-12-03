@@ -1,7 +1,6 @@
 // The tile's only script. Live signals and edits both arrive through `window.tile` (the host calls it
 // over the DevTools protocol), so the page needs no network, not even a local socket.
 ;(() => {
-  const LABELS = { speaking: 'Hex - speaking', thinking: 'Hex - thinking', listening: 'Hex - listening (local only)' }
   const root = document.documentElement
   const signal = { loud: 0, state: 'listening', captions: [] }
   let defaultBody = ''
@@ -10,8 +9,7 @@
   // an element keeps its state, and a steady signal does not touch the DOM.
   function bind() {
     for (const el of document.querySelectorAll('[data-bind="status"]')) {
-      const label = LABELS[signal.state] ?? signal.state
-      if (el.textContent !== label) el.textContent = label
+      if (el.textContent !== signal.state) el.textContent = signal.state
     }
     const lines = signal.captions.slice(-2).map((l) => (l.length > 62 ? `${l.slice(0, 59)}...` : l))
     const key = JSON.stringify(lines)

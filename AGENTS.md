@@ -123,8 +123,10 @@ Each file holds the sections named here. Where a section spans several packages,
 - `services/voice-node/AGENTS.md` — voice node push-to-talk.
 - `wind-tunnel/AGENTS.md` — wind tunnel: quick start, scenario traps, ad4m and UI lanes, mock GitHub, API shapes, Docker config.
 
-## Config: local-llm tool profiles
+## Config: call threads and tool profiles
 
-`agentBackend.localLlm.toolProfiles` (name → a tool name list, or `{tools, toolChoice?: 'auto'|'required'|'schema', replyTool?}`; default `call: {tools: [say, ask_presence], toolChoice: 'schema', replyTool: 'say'}`) and `profilePrompts` (name → system prompt) are defined in config `types.ts`/`defaults.ts`/`schema.ts`. A thread with `toolProfile` set gets only those tools. See `packages/agent-backend/AGENTS.md` (Call threads).
+A call thread may only speak, ask the presence thread, and edit its video tile, on every harness (`packages/agent-backend/AGENTS.md`, Call threads). `packages/call-presence` is the process that joins the call: the participant, its HTML tile and the tile edit API that `call_tile` writes to.
+
+`agentBackend.localLlm.toolProfiles` (name → a tool name list, or `{tools, toolChoice?: 'auto'|'required'|'schema', replyTool?}`; default `call: {tools: [say, ask_presence, call_tile], toolChoice: 'schema', replyTool: 'say'}`) and `profilePrompts` (name → system prompt; `<name>:text` is the prompt of a claude call session, which has no `say`) are defined in config `types.ts`/`defaults.ts`/`schema.ts`. A thread with `toolProfile` set gets only those tools. `calls.harness` (default `local`) and `calls.model` (default `qwen3-8b`) are the harness profile and model of a call that names none.
 
 `calls` config (`defaultInput` `stt`|`waker`, `addressNames` default `['Hex']`, `followUpMs` default 0) sets how call threads get lines and when Hex answers; see `packages/threads/AGENTS.md` (`listen`, the gate) and `packages/ad4m/AGENTS.md` (Call record feed). Like the tool profiles it is in `types.ts`, `defaults.ts` and `schema.ts`, or the whole config is rejected.

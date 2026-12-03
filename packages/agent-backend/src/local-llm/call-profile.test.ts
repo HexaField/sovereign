@@ -9,6 +9,7 @@ import { createLocalLlmBackend, type LocalLlmBackend } from './local-llm.js'
 import type { LocalLlmConfig, ToolProfile } from './config.js'
 import type { CompletionResponse, InferenceClient } from './inference.js'
 import { formatPresenceQuestion } from './tools/call.js'
+import { createTileServer, listen, type TileTarget } from '../../../call-presence/src/tile-server.js'
 import type { SovereignToolsDeps } from './tools/sovereign.js'
 
 const PROMPT = 'You are Hex in a live call.'
@@ -98,7 +99,7 @@ function waitForIdle(backend: LocalLlmBackend): Promise<void> {
 
 function setup(
   responses: CompletionResponse[],
-  opts: { ended?: () => boolean; profile?: string[] | ToolProfile } = {}
+  opts: { ended?: () => boolean; profile?: string[] | ToolProfile; tile?: string; presence?: string | null } = {}
 ) {
   const { client, complete } = fakeClient(...responses)
   const send = vi.fn().mockResolvedValue(undefined)
@@ -116,7 +117,12 @@ function setup(
     inferenceClient: client,
     isThread: (key) => key === CALL_ID && !opts.ended?.(),
     threadToolProfile: (key) => (key === CALL_ID ? 'call' : undefined),
-    callTools: { presenceThreadId: () => PRESENCE_ID, history, send },
+    callTools: {
+      presenceThreadId: () => (opts.presence === undefined ? PRESENCE_ID : opts.presence),
+      history,
+      send,
+      tileOf: (id) => (id === CALL_ID ? opts.tile : undefined)
+    },
     sovereignTools,
     enableSemble: false
   })
@@ -144,7 +150,7 @@ describe('call profile: exact tools', () => {
       dataDir,
       inferenceClient: client,
       threadToolProfile: () => 'unknown-profile',
-      callTools: { presenceThreadId: () => null, history: vi.fn(), send: vi.fn() },
+      callTools: { presenceThreadId: () => null, history: vi.fn(), send: vi.fn(), tileOf: () => undefined },
       enableSemble: false
     })
     await backend.createSession('x', { threadKey: 't' })
@@ -240,7 +246,7 @@ describe('call profile: context-only lines', () => {
       dataDir,
       inferenceClient: client,
       threadToolProfile: () => 'call',
-      callTools: { presenceThreadId: () => PRESENCE_ID, history: vi.fn(), send: vi.fn() },
+      callTools: { presenceThreadId: () => PRESENCE_ID, history: vi.fn(), send: vi.fn(), tileOf: () => undefined },
       enableSemble: false
     })
     await backend.createSession('call', { threadKey: CALL_ID })
@@ -477,5 +483,86 @@ describe('call profile: required tool choice and a reply tool', () => {
     expect(send).toHaveBeenCalledTimes(1)
     const turns = await backend.getFullHistory(CALL_ID)
     expect(turns[turns.length - 1]).toMatchObject({ role: 'assistant', content: 'Checking.' })
+  })
+})
+
+describe('call profile: call_tile', () => {
+  const PROFILE: ToolProfile = {
+    tools: ['say', 'ask_presence', 'call_tile'],
+    toolChoice: 'required',
+    replyTool: 'say'
+  }
+  const say = (t: string) => toolCall('say', { text: t }, 'call_say')
+  const patch = toolCall('call_tile', { action: 'patch', id: 'card', html: '<div id="card">Agenda</div>' }, 'call_p')
+  let body: string
+  let patched: string[]
+  let server: ReturnType<typeof createTileServer>
+  let tile: string
+
+  beforeEach(async () => {
+    body = '<div id="card"></div>'
+    patched = []
+    const target: TileTarget = {
+      html: async () => body,
+      setBody: async (h) => void (body = h),
+      patch: async (_id, h) => (patched.push(h), true),
+      reset: async () => void (body = '')
+    }
+    server = createTileServer(target)
+    tile = `http://127.0.0.1:${await listen(server, 0)}`
+  })
+  afterEach(() => void server.close())
+
+  async function turn(responses: CompletionResponse[], opts: Parameters<typeof setup>[1]) {
+    const s = setup(responses, { profile: PROFILE, ...opts })
+    const spoken: string[] = []
+    s.backend.on('chat.stream', (d) => spoken.push((d as { text: string }).text))
+    await s.backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(s.backend)
+    await s.backend.sendMessage(CALL_ID, 'Alex: Hex, show the agenda')
+    await idle
+    const results = (n: number) =>
+      (s.complete.mock.calls[n][0] as Array<{ role: string; content: string }>)
+        .filter((m) => m.role === 'tool')
+        .map((m) => m.content)
+    return { ...s, spoken, results }
+  }
+
+  it('a thread with no tile does not get call_tile, and cannot call it', async () => {
+    const t = await turn([patch, say('Sorry.')], {})
+    expect(toolNames(t.complete)).toEqual(['say', 'ask_presence'])
+    expect(t.results(1)[0]).toContain('not available to this thread')
+    expect(patched).toEqual([])
+  })
+
+  it('patches the tile of the thread, then speaks', async () => {
+    const t = await turn([patch, say('It is on screen.')], { tile })
+    expect(toolNames(t.complete)).toEqual(['say', 'ask_presence', 'call_tile'])
+    expect(patched).toEqual(['<div id="card">Agenda</div>'])
+    expect(t.spoken).toEqual(['It is on screen.'])
+  })
+
+  it('needs no presence thread', async () => {
+    await turn([patch, say('Done.')], { tile, presence: null })
+    expect(patched).toHaveLength(1)
+  })
+
+  it('can read the tile and then change it in one turn', async () => {
+    const t = await turn([toolCall('call_tile', { action: 'get' }, 'call_g'), patch, say('Done.')], { tile })
+    expect(t.results(1)).toEqual(['<div id="card"></div>'])
+    expect(patched).toHaveLength(1)
+    expect(t.spoken).toEqual(['Done.'])
+  })
+
+  it('still ends a turn that repeats the same tile action', async () => {
+    const t = await turn([patch, patch, say('never')], { tile })
+    expect(patched).toHaveLength(1)
+    expect(t.complete).toHaveBeenCalledTimes(2)
+  })
+
+  it('hands a tile failure to the model as a tool result', async () => {
+    const t = await turn([patch, say('The screen is not answering.')], { tile: 'http://127.0.0.1:1' })
+    expect(t.results(1)[0]).toMatch(/^Error: tile request failed/)
+    expect(t.spoken).toEqual(['The screen is not answering.'])
   })
 })

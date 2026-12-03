@@ -8,6 +8,7 @@
 export { createBackend } from './factory.js'
 export type { RoutingBackend, MultiBackendConfig, BackendInstance } from './factory.js'
 export { routingAsBackend } from './routing-as-backend.js'
+export { serverOrigin } from './server-origin.js'
 export { wireAgentBackend } from './wiring.js'
 export type { AgentBackendWiringInput, AgentBackendWiringResult } from './wiring.js'
 export { buildSovereignMcpDeps } from './mcp-deps.js'

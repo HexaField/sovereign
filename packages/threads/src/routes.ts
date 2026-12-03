@@ -8,6 +8,7 @@ import {
   deriveSessionKey,
   harnessNameForBackendKind,
   threadBackendKindFor,
+  toolProfileKindError,
   type AgentBackend,
   type AgentBackendKind,
   type CallListen,
@@ -146,6 +147,18 @@ export interface CallInputHooks {
   stop(threadId: string): void
 }
 
+/**
+ * The `tile` of a create body as a base URL, or null when it is not one. Only a
+ * loopback http origin passes: the server sends requests to it on the agent's behalf.
+ */
+function tileOrigin(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !URL.canParse(raw)) return null
+  const url = new URL(raw)
+  const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  const bare = url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password
+  return url.protocol === 'http:' && loopback && bare ? url.origin : null
+}
+
 export function createThreadRoutes(
   threadManager: ThreadManager,
   forwardHandler: ForwardHandler,
@@ -162,6 +175,8 @@ export function createThreadRoutes(
     agentRoutes?: AgentRoutesService
     /** A call thread's input (`listen`): validates the body, starts and stops the waker input. */
     callInput?: CallInputHooks
+    /** Harness and model of a `toolProfile: 'call'` thread that names none (`calls.*`), read at every create. */
+    callDefaults?: () => { harness: string; model: string }
   }
 ): Router {
   const router = Router()
@@ -408,35 +423,59 @@ export function createThreadRoutes(
       toolProfile: bodyToolProfile,
       ephemeral: bodyEphemeral,
       listen: bodyListen,
+      tile: bodyTile,
       cwd
     } = req.body ?? {}
     const workspaceIds = bodyWorkspaceIds ?? (legacyOrgId && legacyOrgId !== '_global' ? [legacyOrgId] : undefined)
     const contextWindow = typeof bodyContextWindow === 'number' && bodyContextWindow > 0 ? bodyContextWindow : undefined
     const presenceRole = bodyPresence === 'internal' || bodyPresence === 'gateway' ? bodyPresence : undefined
-    // Normalise model: strip a provider prefix if the caller sent "provider/model".
-    const bodyModelSlash =
-      typeof bodyModelRaw === 'string' && bodyModelRaw.includes('/')
-        ? bodyModelRaw.slice(bodyModelRaw.indexOf('/') + 1)
-        : typeof bodyModelRaw === 'string' && bodyModelRaw
-          ? bodyModelRaw
-          : undefined
+    const toolProfile = typeof bodyToolProfile === 'string' && bodyToolProfile ? bodyToolProfile : undefined
+    const callDefaults = toolProfile === 'call' && opts?.harnesses ? opts.callDefaults?.() : undefined
     // The harness profile is the one selector — a `harness` name maps to the
     // backend kind its adapter serves. `backend` stays for compatibility.
     let backendKind = backendKindRaw as AgentBackendKind | undefined
-    if (typeof bodyHarness === 'string' && bodyHarness) {
-      const profile = opts?.harnesses?.profiles()[bodyHarness]
-      if (!profile) return res.status(400).json({ error: `Unknown harness profile "${bodyHarness}"` })
+    let harness = typeof bodyHarness === 'string' && bodyHarness ? bodyHarness : undefined
+    if (!harness && backendKind === undefined) harness = callDefaults?.harness
+    if (harness) {
+      const profile = opts?.harnesses?.profiles()[harness]
+      if (!profile) return res.status(400).json({ error: `Unknown harness profile "${harness}"` })
       const kind = threadBackendKindFor(profile)
-      if (!kind) return res.status(400).json({ error: `Harness "${bodyHarness}" cannot run a thread` })
+      if (!kind) return res.status(400).json({ error: `Harness "${harness}" cannot run a thread` })
       // The ACP backend refuses a bad cwd on send; refuse the bind here too.
       if (kind === 'acp' && typeof cwd === 'string' && cwd) {
-        const err = opts?.harnesses?.checkHarnessCwd?.(bodyHarness, cwd)
+        const err = opts?.harnesses?.checkHarnessCwd?.(harness, cwd)
         if (err) return res.status(400).json({ error: err })
       }
       backendKind = kind
     } else if (backendKind === undefined && opts?.harnesses) {
       const name = opts.harnesses.defaultName?.() ?? 'claude'
       backendKind = threadBackendKindFor(opts.harnesses.profiles()[name]) ?? undefined
+    }
+    if (toolProfile && backendKind) {
+      const refusal = toolProfileKindError(backendKind)
+      if (refusal) return res.status(400).json({ error: refusal })
+      // A backend that is not enabled would leave the thread on the default one.
+      const routing = routingBackend()
+      if (routing && !routing.forKind(backendKind)) {
+        return res.status(400).json({ error: `Backend "${backendKind}" is not enabled` })
+      }
+    }
+    // `calls.model` belongs to `calls.harness`: another harness keeps its own default model.
+    const usesDefaultHarness =
+      !!callDefaults &&
+      (harness
+        ? harness === callDefaults.harness
+        : backendKind === threadBackendKindFor(opts?.harnesses?.profiles()[callDefaults.harness]))
+    const rawModel = bodyModelRaw || (usesDefaultHarness ? callDefaults.model : undefined)
+    // Normalise model: strip a provider prefix if the caller sent "provider/model".
+    const model =
+      typeof rawModel === 'string' && rawModel ? rawModel.slice(rawModel.indexOf('/') + 1) || undefined : undefined
+    const tile = bodyTile === undefined ? undefined : tileOrigin(bodyTile)
+    if (tile === null) {
+      return res.status(400).json({ error: 'tile must be an http URL on 127.0.0.1, [::1] or localhost, with no path' })
+    }
+    if (tile && toolProfile !== 'call') {
+      return res.status(400).json({ error: 'tile is only for a call thread (toolProfile "call")' })
     }
     if (
       typeof bodySubagentHarness === 'string' &&
@@ -457,14 +496,15 @@ export function createThreadRoutes(
         membraneId: bodyMembraneId,
         contextWindow,
         ...(presenceRole ? { presence: presenceRole } : {}),
-        ...(typeof bodyHarness === 'string' && bodyHarness ? { harness: bodyHarness } : {}),
+        ...(harness ? { harness } : {}),
         ...(typeof bodySubagentBackend === 'string' ? { subagentBackend: bodySubagentBackend } : {}),
         ...(typeof bodySubagentHarness === 'string' && bodySubagentHarness
           ? { subagentHarness: bodySubagentHarness }
           : {}),
         ...(typeof bodySubagentModel === 'string' ? { subagentModel: bodySubagentModel } : {}),
-        ...(bodyModelSlash ? { model: bodyModelSlash } : {}),
-        ...(typeof bodyToolProfile === 'string' && bodyToolProfile ? { toolProfile: bodyToolProfile } : {}),
+        ...(model ? { model } : {}),
+        ...(toolProfile ? { toolProfile } : {}),
+        ...(tile ? { tile } : {}),
         ...(bodyEphemeral === true ? { ephemeral: true } : {}),
         ...(listen ? { listen } : {})
       })
@@ -488,8 +528,8 @@ export function createThreadRoutes(
             ...(typeof cwd === 'string' && cwd ? { cwd } : {}),
             ...(sessionOrgId ? { orgId: sessionOrgId } : {}),
             ...(contextWindow ? { contextWindow } : {}),
-            ...(typeof bodyHarness === 'string' && bodyHarness ? { harness: bodyHarness } : {}),
-            ...(bodyModelSlash ? { model: { provider: 'anthropic', model: bodyModelSlash } } : {})
+            ...(harness ? { harness } : {}),
+            ...(model ? { model: { provider: 'anthropic', model } } : {})
           })
         } catch (err: any) {
           console.error(`[threads] failed to bind thread "${thread.id}" to backend "${backendKind}":`, err.message)
@@ -581,6 +621,8 @@ export function createThreadRoutes(
       if (profile && !kind) {
         return res.status(400).json({ error: `Harness "${bodyHarness}" cannot run a thread` })
       }
+      const refusal = kind && threadManager.get(req.params.key)?.toolProfile ? toolProfileKindError(kind) : undefined
+      if (refusal) return res.status(400).json({ error: refusal })
       // An ACP thread refuses a cwd outside the profile's allowedRoots or in a
       // private directory — refuse the switch up front (the backend guards
       // sendMessage too).
@@ -682,6 +724,8 @@ export function createThreadRoutes(
   ): Promise<true | { status: number; body: unknown }> {
     const routing = routingBackend()
     if (!routing) return { status: 500, body: { error: 'No routing backend available' } }
+    const refusal = thread.toolProfile ? toolProfileKindError(newKind) : undefined
+    if (refusal) return { status: 400, body: { error: refusal } }
     const targetBackend = routing.forKind(newKind)
     if (!targetBackend) return { status: 400, body: { error: `Backend "${newKind}" not enabled` } }
 
@@ -1232,9 +1276,14 @@ export function createThreadRoutes(
       if (!route) return res.status(400).json({ error: 'A route needs harness, provider, model and version', role })
       const verdict = routeAvailability(route, routes.context(role, cwd))
       if (!verdict.ok) return res.status(400).json({ error: verdict.reason, level: verdict.level, role })
-      if (!routes.run(route)) {
+      const run = routes.run(route)
+      if (!run) {
         return res.status(400).json({ error: `No harness profile runs ${route.harness}`, level: 'harness', role })
       }
+      // Refused here, before anything is saved.
+      const kind = threadBackendKindFor(opts?.harnesses?.profiles()[run.profile] ?? { adapter: route.harness })
+      const refusal = role === 'thread' && thread.toolProfile && kind ? toolProfileKindError(kind) : undefined
+      if (refusal) return res.status(400).json({ error: refusal, level: 'harness', role })
       checked.push({ role, route })
     }
 
