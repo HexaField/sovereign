@@ -12,6 +12,7 @@ export {
   foldSystemEventsIntoWork,
   absorbFoldableTurn,
   foldableToWorkItem,
+  isFoldableTurn,
   isSessionResumedMarker
 } from './fold-system-events.js'
 export * from './ask-user-question.js'

@@ -923,6 +923,101 @@ describe('forge service', () => {
     ).toEqual(['50', '51'])
   })
 
+  /** Two membranes that both sync GADGET. */
+  function twoOverGadget(extra: Partial<ForgeServiceDeps> = {}) {
+    const ms = [
+      { id: 'acme', workspaceIds: ['acme-org'] },
+      { id: 'beta', workspaceIds: [] }
+    ]
+    scope = { ...scope, getMembrane: (id) => ms.find((m) => m.id === id), listMembranes: () => ms }
+    config = { ...config, repos: { acme: [GADGET], beta: [GADGET] } }
+    service = make(extra)
+  }
+  const watching = (threadKey: string): Partial<ForgeServiceDeps> => ({
+    prWatch: {
+      list: () => [
+        { threadKey, repo: GADGET, target: { kind: 'pr', number: 9 }, createdAt: 1, events: ['ci'], ciWaiting: false }
+      ]
+    }
+  })
+  const updated = () => busEvents.filter((e) => e.type === 'forge.updated').length
+  const assigneeWrites = () => forge.calls.filter((c) => c.op === 'setAssignees').length
+
+  it('never claims an item whose task another membrane holds with an owner: one auto-link, then quiet', async () => {
+    const linked: string[] = []
+    twoOverGadget({ ...watching('th-ci'), overlayPollMs: 20, log: (m) => m.startsWith('auto-link') && linked.push(m) })
+    await service.sync('acme')
+    await service.sync('beta')
+    service.start()
+    expect(await until(() => linked.length > 0)).toBe(true)
+    const passes = async () => (await service.status('acme')).work.overlayRuns
+    const morePasses = async (n: number) => {
+      const end = (await passes()) + n
+      while ((await passes()) < end) await new Promise((r) => setTimeout(r, 10))
+    }
+    await morePasses(2)
+    const events = updated()
+    await morePasses(4)
+    expect(linked).toHaveLength(1)
+    expect(updated()).toBe(events)
+    expect(assigneeWrites()).toBe(1)
+    // The task is in one membrane; the other must not claim it either.
+    for (const m of ['acme', 'beta']) expect((await service.overlay(m)).claims).toEqual([])
+  })
+
+  it('an assign that changes nothing writes nothing and emits nothing', async () => {
+    await service.sync('acme')
+    const nodeId = nid(WIDGET, 50)
+    const taskEvents: BusEvent[] = []
+    bus.on('task.*', (e) => {
+      taskEvents.push(e)
+    })
+    const file = path.join(tmp, 'data', 'forge', 'acme', 'state.json')
+    const stamp = () => fs.statSync(file, { bigint: true }).mtimeNs
+    const counts = () => [updated(), assigneeWrites(), taskEvents.length, stamp()]
+    for (const threadId of ['owner', null]) {
+      const before = updated()
+      await service.assign({ membrane: 'acme', nodeId, threadId })
+      expect(updated()).toBe(before + 1)
+      const settled = counts()
+      await service.assign({ membrane: 'acme', nodeId, threadId })
+      expect(counts()).toEqual(settled)
+    }
+  })
+
+  it('rebuilds the overlay graph when its inputs change, and only then', async () => {
+    await service.sync('acme')
+    const builds = async () => (await service.status('acme')).work.graphBuilds
+    const overlayBuilds = async () => {
+      const before = await builds()
+      const o = await service.overlay('acme')
+      return { built: (await builds()) - before, o }
+    }
+    expect((await overlayBuilds()).built).toBe(1)
+    expect((await overlayBuilds()).built).toBe(0)
+
+    // A task change: the new owner shows.
+    const t = await port.ensureTask(nid(WIDGET, 7), { name: 'Issue 7', membrane: 'acme', kind: 'issue' })
+    await port.setThread(t.id, 'owner')
+    const owned = await overlayBuilds()
+    expect(owned.built).toBe(1)
+    expect(owned.o.overlays.map((x) => x.nodeId)).toEqual([nid(WIDGET, 7)])
+    expect((await overlayBuilds()).built).toBe(0)
+
+    // A repo sync.
+    now += 120_000
+    forge.put(change(WIDGET, 52, { updatedAt: new Date(now).toISOString() }))
+    await service.sync('acme')
+    expect((await overlayBuilds()).built).toBe(1)
+    expect((await overlayBuilds()).built).toBe(0)
+
+    // The trusted author list: the issue's author leaves it, and its node goes.
+    config = { ...config, trustedAuthors: { acme: ['alex-dev'] } }
+    const narrowed = await overlayBuilds()
+    expect(narrowed.built).toBe(1)
+    expect(narrowed.o.overlays).toEqual([])
+  })
+
   it('a repo two membranes sync: each logs its events and tells its own owner threads', async () => {
     const ms = [
       { id: 'acme', workspaceIds: ['acme-org'] },

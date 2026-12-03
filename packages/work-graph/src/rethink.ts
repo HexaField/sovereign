@@ -543,7 +543,7 @@ export interface RethinkRunnerDeps {
   /** The org + project whose checkout is this repo (so the draft publishes there). */
   projectOf?(membrane: string, repo: string): { orgId: string; projectId: string } | undefined
   /** Usage of the thread's turns since a time; undefined when the backend does not report it. */
-  usage?(threadId: string, sinceMs: number): RethinkUsage | undefined
+  usage?(threadId: string, sinceMs: number): Promise<RethinkUsage | undefined>
   bus?: Pick<EventBus, 'emit'>
   now?: () => number
   log?: (msg: string) => void
@@ -639,7 +639,13 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
     return p
   }
 
-  function finish(m: string, status: Exclude<RethinkRun['status'], 'running'>, error?: string) {
+  /** `readUsage: false` ends the run at once, for a server that is stopping. */
+  function finish(
+    m: string,
+    status: Exclude<RethinkRun['status'], 'running'>,
+    error?: string,
+    { readUsage = true } = {}
+  ) {
     const a = active.get(m)
     if (!a) return
     active.delete(m)
@@ -649,25 +655,35 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
     run.status = status
     run.endedAt = iso()
     if (error) run.error = error
-    const usage = deps.usage?.(run.threadId, Date.parse(run.startedAt))
-    if (usage) {
-      run.usage = usage
-      if (usage.tokens > run.limits.tokenBudget && !run.limitsHit.some((l) => l.startsWith('token budget'))) {
-        run.limitsHit.push(`token budget: ${fmt(usage.tokens)} of ${fmt(run.limits.tokenBudget)} tokens added`)
-      }
+    const announce = () => {
+      writeRun(run)
+      log(`${m} ${run.id}: ${status}, ${run.actions.length} action(s)`)
+      emit('forge.rethink', {
+        membrane: m,
+        runId: run.id,
+        status,
+        trigger: run.trigger,
+        threadId: run.threadId,
+        events: run.digest.events,
+        actions: run.actions.filter((x) => x.kind !== 'refused').length,
+        ...(error ? { error } : {})
+      })
     }
+    if (!readUsage || !deps.usage) return announce()
+    // The end is on disk before the read; the event waits, so its readers find the tokens.
     writeRun(run)
-    log(`${m} ${run.id}: ${status}, ${run.actions.length} action(s)`)
-    emit('forge.rethink', {
-      membrane: m,
-      runId: run.id,
-      status,
-      trigger: run.trigger,
-      threadId: run.threadId,
-      events: run.digest.events,
-      actions: run.actions.filter((x) => x.kind !== 'refused').length,
-      ...(error ? { error } : {})
-    })
+    void deps
+      .usage(run.threadId, Date.parse(run.startedAt))
+      .then((usage) => {
+        if (!usage) return
+        run.usage = usage
+        if (usage.tokens > run.limits.tokenBudget && !run.limitsHit.some((l) => l.startsWith('token budget'))) {
+          run.limitsHit.push(`token budget: ${fmt(usage.tokens)} of ${fmt(run.limits.tokenBudget)} tokens added`)
+        }
+      })
+      .catch((err) => log(`${m} ${run.id}: usage read failed: ${(err as Error).message}`))
+      .then(announce)
+      .catch((err) => log(`${m} ${run.id}: end not recorded: ${(err as Error).message}`))
   }
 
   function open(m: string, threadId: string, trigger: RethinkTrigger, digest: ForgeDigest): RethinkRun {
@@ -865,11 +881,12 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
         const explicit = str(args, 'threadId', false)
         const c = svc.config().rethink
         const f = inFlight(run)
+        // Read first: nothing may await between counting the jobs and holding a slot.
+        const usage = await deps.usage?.(run.threadId, Date.parse(run.startedAt))
+        if (usage) run.usage = usage
         const used = run.actions.filter((a) => a.kind === 'dispatch').length + f.dispatches
         if (used >= c.maxJobs)
           return refuse(m, run, name, `job limit: ${c.maxJobs} dispatch${c.maxJobs === 1 ? '' : 'es'} per run`, true)
-        const usage = deps.usage?.(run.threadId, Date.parse(run.startedAt))
-        if (usage) run.usage = usage
         if (usage && usage.tokens >= c.tokenBudget) {
           return refuse(
             m,
@@ -1201,7 +1218,7 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
     },
     active: (m) => active.get(m)?.run,
     stop() {
-      for (const m of active.keys()) finish(m, 'failed', 'server stopped')
+      for (const m of active.keys()) finish(m, 'failed', 'server stopped', { readUsage: false })
     }
   }
 }

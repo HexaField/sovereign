@@ -1,12 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import fs, { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   normalizeClaudeCodeEntry,
   parseClaudeCodeTurns,
-  readAllClaudeCodeMessages,
-  computeUsageFromFile,
+  readRecentClaudeCodeMessages,
   latestUsageFromFile,
   usageSinceFromFile
 } from './history.js'
@@ -155,7 +154,7 @@ describe('claude-code/history', () => {
     })
   })
 
-  describe('readAllClaudeCodeMessages + computeUsageFromFile', () => {
+  describe('readRecentClaudeCodeMessages + latestUsageFromFile', () => {
     let dir: string
     let file: string
 
@@ -168,7 +167,7 @@ describe('claude-code/history', () => {
       rmSync(dir, { recursive: true, force: true })
     })
 
-    it('reads valid lines and skips malformed ones', () => {
+    it('reads valid lines and skips malformed ones', async () => {
       writeFileSync(
         file,
         [
@@ -180,47 +179,11 @@ describe('claude-code/history', () => {
           })
         ].join('\n') + '\n'
       )
-      const msgs = readAllClaudeCodeMessages(file)
+      const { messages: msgs } = await readRecentClaudeCodeMessages(file, Infinity)
       expect(msgs.map((m) => m.role)).toEqual(['user', 'assistant'])
     })
 
-    it('aggregates usage from result entries', () => {
-      writeFileSync(
-        file,
-        [
-          JSON.stringify({
-            type: 'assistant',
-            message: {
-              role: 'assistant',
-              content: [{ type: 'text', text: 'x' }],
-              usage: {
-                input_tokens: 10,
-                output_tokens: 5,
-                cache_read_input_tokens: 100,
-                cache_creation_input_tokens: 2
-              }
-            },
-            total_cost_usd: 0.01
-          }),
-          JSON.stringify({
-            type: 'assistant',
-            message: {
-              role: 'assistant',
-              content: [{ type: 'text', text: 'y' }],
-              usage: { input_tokens: 3, output_tokens: 7 }
-            }
-          })
-        ].join('\n') + '\n'
-      )
-      const usage = computeUsageFromFile(file)
-      expect(usage.inputTokens).toBe(13)
-      expect(usage.outputTokens).toBe(12)
-      expect(usage.cacheRead).toBe(100)
-      expect(usage.cacheWrite).toBe(2)
-      expect(usage.costUsd).toBeCloseTo(0.01)
-    })
-
-    it('latestUsageFromFile returns only the last turn (not cumulative)', () => {
+    it('latestUsageFromFile returns only the last turn (not cumulative)', async () => {
       writeFileSync(
         file,
         [
@@ -254,30 +217,23 @@ describe('claude-code/history', () => {
           })
         ].join('\n') + '\n'
       )
-      const latest = latestUsageFromFile(file)
+      const latest = await latestUsageFromFile(file)
       // Must equal the LAST entry, not the sum.
       expect(latest.inputTokens).toBe(2000)
       expect(latest.outputTokens).toBe(80)
       expect(latest.cacheRead).toBe(800)
       expect(latest.cacheWrite).toBe(100)
-      expect(latest.costUsd).toBeCloseTo(0.05)
-
-      // Compare against computeUsageFromFile (cumulative) to prove they differ.
-      const cumulative = computeUsageFromFile(file)
-      expect(cumulative.inputTokens).toBe(3000)
-      expect(cumulative.inputTokens).toBeGreaterThan(latest.inputTokens)
     })
 
-    it('latestUsageFromFile returns zeros for a missing file', () => {
-      const latest = latestUsageFromFile('/nonexistent/session.jsonl')
+    it('latestUsageFromFile returns zeros for a missing file', async () => {
+      const latest = await latestUsageFromFile('/nonexistent/session.jsonl')
       expect(latest.inputTokens).toBe(0)
       expect(latest.outputTokens).toBe(0)
       expect(latest.cacheRead).toBe(0)
       expect(latest.cacheWrite).toBe(0)
-      expect(latest.costUsd).toBe(0)
     })
 
-    it('latestUsageFromFile skips entries without usage (user messages)', () => {
+    it('latestUsageFromFile skips entries without usage (user messages)', async () => {
       writeFileSync(
         file,
         [
@@ -295,7 +251,7 @@ describe('claude-code/history', () => {
           })
         ].join('\n') + '\n'
       )
-      const latest = latestUsageFromFile(file)
+      const latest = await latestUsageFromFile(file)
       // User entries have no usage — latest stays at the assistant entry.
       expect(latest.inputTokens).toBe(5000)
       expect(latest.outputTokens).toBe(100)
@@ -310,7 +266,7 @@ describe('usageSinceFromFile', () => {
   })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-  it('sums API calls since a time, once per message id', () => {
+  it('sums API calls since a time, once per message id', async () => {
     const file = join(dir, 's.jsonl')
     const line = (ts: string, id: string, usage: Record<string, number>) =>
       JSON.stringify({ type: 'assistant', timestamp: ts, message: { id, role: 'assistant', content: [], usage } })
@@ -340,7 +296,7 @@ describe('usageSinceFromFile', () => {
         'not json'
       ].join('\n') + '\n'
     )
-    expect(usageSinceFromFile(file, Date.parse('2026-10-16T08:30:00.000Z'))).toEqual({
+    expect(await usageSinceFromFile(file, Date.parse('2026-10-16T08:30:00.000Z'))).toEqual({
       inputTokens: 13,
       outputTokens: 45,
       cacheRead: 220,
@@ -349,13 +305,13 @@ describe('usageSinceFromFile', () => {
       // m0 is before the run and never the baseline. m1, the run's first call: its output, 5; m2: 163 − 135.
       added: 33
     })
-    expect(usageSinceFromFile(join(dir, 'missing.jsonl'), 0).calls).toBe(0)
+    expect((await usageSinceFromFile(join(dir, 'missing.jsonl'), 0)).calls).toBe(0)
   })
 
   const call = (ts: string, id: string, usage: Record<string, number>) =>
     JSON.stringify({ type: 'assistant', timestamp: ts, message: { id, role: 'assistant', content: [], usage } })
 
-  it('counts what the calls add to the context, not a cold cache rewriting what was there', () => {
+  it('counts what the calls add to the context, not a cold cache rewriting what was there', async () => {
     const file = join(dir, 's.jsonl')
     writeFileSync(
       file,
@@ -382,13 +338,13 @@ describe('usageSinceFromFile', () => {
         })
       ].join('\n') + '\n'
     )
-    const u = usageSinceFromFile(file, Date.parse('2026-10-26T21:30:00.000Z'))
+    const u = await usageSinceFromFile(file, Date.parse('2026-10-26T21:30:00.000Z'))
     expect(u.cacheWrite).toBe(237_000)
     // m1, the run's first call: its output, 700; m2: 237,404 − 236,702 = 702.
     expect(u.added).toBe(1402)
   })
 
-  it("counts only the first call's output when the file holds nothing before the run (a recycled or fresh session)", () => {
+  it("counts only the first call's output when the file holds nothing before the run (a recycled or fresh session)", async () => {
     const file = join(dir, 's.jsonl')
     writeFileSync(
       file,
@@ -409,10 +365,10 @@ describe('usageSinceFromFile', () => {
       ].join('\n') + '\n'
     )
     // m1: its output, 5,826; m2: 457,958 − 456,358 = 1,600.
-    expect(usageSinceFromFile(file, Date.parse('2026-10-30T06:30:00.000Z')).added).toBe(7426)
+    expect((await usageSinceFromFile(file, Date.parse('2026-10-30T06:30:00.000Z'))).added).toBe(7426)
   })
 
-  it('adds nothing for a compaction inside the run, then counts growth again', () => {
+  it('adds nothing for a compaction inside the run, then counts growth again', async () => {
     const file = join(dir, 's.jsonl')
     writeFileSync(
       file,
@@ -424,6 +380,36 @@ describe('usageSinceFromFile', () => {
       ].join('\n') + '\n'
     )
     // m1: its output, 100; m2: below 1100; m3: 520 − 350.
-    expect(usageSinceFromFile(file, 0).added).toBe(270)
+    expect((await usageSinceFromFile(file, 0)).added).toBe(270)
+  })
+
+  it('reads back only to the first call before the run, and leaves the event loop free', async () => {
+    const file = join(dir, 's.jsonl')
+    const pad = { type: 'user', message: { role: 'user', content: 'x'.repeat(1_000) } }
+    const old = Array.from({ length: 4_000 }, (_, i) => [
+      call('2026-10-26T09:00:00.000Z', `old${i}`, { input_tokens: 1, output_tokens: 1 }),
+      JSON.stringify(pad)
+    ]).flat()
+    writeFileSync(file, [...old, call('2026-10-26T21:30:00.000Z', 'm1', { output_tokens: 7 })].join('\n') + '\n')
+    let bytes = 0
+    const open = fs.promises.open
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args)
+      const read = handle.read.bind(handle) as (...a: unknown[]) => Promise<{ bytesRead: number }>
+      handle.read = (async (...a: unknown[]) => {
+        const result = await read(...a)
+        bytes += result.bytesRead
+        return result
+      }) as unknown as typeof handle.read
+      return handle
+    })
+    let ran = false
+    setImmediate(() => (ran = true))
+    const u = await usageSinceFromFile(file, Date.parse('2026-10-26T21:00:00.000Z'))
+    spy.mockRestore()
+    expect(u).toMatchObject({ calls: 1, outputTokens: 7, added: 7 })
+    expect(ran).toBe(true)
+    expect(bytes).toBeGreaterThan(0)
+    expect(bytes).toBeLessThan(fs.statSync(file).size / 4)
   })
 })

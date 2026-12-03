@@ -60,12 +60,13 @@ import type { WriteThroughStore } from '@sovereign/primitives'
 import {
   parseClaudeCodeTurns,
   normalizeClaudeCodeEntry,
-  readAllClaudeCodeMessages,
   readRecentClaudeCodeMessages,
+  readClaudeCodePage,
   latestUsageFromFile,
   findSessionFile
 } from './history.js'
 import { dispatchSdkMessage } from './events.js'
+import { createHistorySync } from './history-sync.js'
 import { defaultAgentDir, projectsDirForCwd, sessionJsonlPath } from './path-encoding.js'
 import { withEditRoot } from './config.js'
 import {
@@ -336,6 +337,7 @@ export function createClaudeCodeBackend(
   // cannot safely change mid-flight.
   const initConfig = getConfig()
   const dataDir = initConfig.dataDir
+  const syncHistoryLog = createHistorySync(dataDir)
 
   /** Build the MCP server map from the latest config + deps.  Called per
    *  session creation so a refreshed AD4M token takes effect immediately.
@@ -1551,8 +1553,9 @@ export function createClaudeCodeBackend(
           // shared history log so it stays current without waiting for a
           // backend switch.
           if (msg?.type === 'result') {
-            syncToHistoryLog(state)
-            if (!state.parentSessionKey) recordContextFill(state)
+            const transcript = sessionFilePath(state.sessionKey)
+            if (transcript) await syncHistoryLog(state.sessionKey, transcript)
+            if (!state.parentSessionKey) await recordContextFill(state)
             // An agents_spawn run ends with its turn's result (handleResult
             // has just recorded the text), unless background tasks continue it.
             if (state.run && !state.backgroundTaskCount) finishRun(state)
@@ -1668,28 +1671,6 @@ export function createClaudeCodeBackend(
     return sessionKey
   }
 
-  /** Sync the CC session JSONL into the shared history log.
-   *  Called after each SDK `result` message so the permanent log stays
-   *  current without waiting for a backend switch. Uses timestamp-based
-   *  dedup via mergeIntoHistoryLog — repeated calls produce no duplicates. */
-  function syncToHistoryLog(state: ClaudeSessionState): void {
-    try {
-      const filePath = sessionFilePath(state.sessionKey)
-      if (!filePath || !fs.existsSync(filePath)) return
-      const messages = readAllClaudeCodeMessages(filePath)
-      const turns = parseClaudeCodeTurns(messages)
-      if (turns.length === 0) return
-      const logEntries = turns.map((t) => ({
-        role: t.role,
-        content: t.content,
-        timestamp: t.timestamp
-      }))
-      mergeIntoHistoryLog(dataDir, state.sessionKey, logEntries)
-    } catch (err) {
-      console.warn('[history-log] CC sync error:', err)
-    }
-  }
-
   /** The session's state, built the way the first message builds it when
    *  none is in memory yet — so a setting made before that message sticks. */
   /** A session without a parent is a thread's: refuse any other key, so no
@@ -1782,34 +1763,20 @@ export function createClaudeCodeBackend(
   ): Promise<{ turns: ParsedTurn[]; hasMore: boolean; oldestTimestamp?: number }> {
     const filePath = sessionFilePath(sessionKey)
 
-    let allTurns: ParsedTurn[]
-    let hasMoreRaw = false
-
     if (filePath && fs.existsSync(filePath)) {
-      // When paginating backwards with a cursor, read the full file to reach
-      // earlier turns. Without a cursor, the tail read suffices.
-      if (opts?.before) {
-        const messages = readAllClaudeCodeMessages(filePath)
-        allTurns = parseClaudeCodeTurns(messages)
-      } else {
-        const { messages, hasMore } = readRecentClaudeCodeMessages(filePath, 2000)
-        allTurns = parseClaudeCodeTurns(messages)
-        hasMoreRaw = hasMore
-      }
-    } else if (historyLogExists(dataDir, sessionKey)) {
-      // Fallback: read from the shared history log — covers sessions that
-      // were created on another backend (e.g. local-llm) and switched to CC.
-      const logMessages = readHistoryLog(dataDir, sessionKey)
-      allTurns = logMessages.map((m: any) => ({
-        role: m.role ?? 'user',
-        content: typeof m.content === 'string' ? m.content : '',
-        timestamp: m.timestamp ?? 0,
-        workItems: [],
-        thinkingBlocks: []
-      }))
-    } else {
-      return { turns: [], hasMore: false }
+      const { turns, hasMore } = await readClaudeCodePage(filePath, opts ?? {})
+      return { turns, hasMore, oldestTimestamp: turns[0]?.timestamp }
     }
+    // Fallback: read from the shared history log — covers sessions that
+    // were created on another backend (e.g. local-llm) and switched to CC.
+    if (!historyLogExists(dataDir, sessionKey)) return { turns: [], hasMore: false }
+    const allTurns: ParsedTurn[] = readHistoryLog(dataDir, sessionKey).map((m: any) => ({
+      role: m.role ?? 'user',
+      content: typeof m.content === 'string' ? m.content : '',
+      timestamp: m.timestamp ?? 0,
+      workItems: [],
+      thinkingBlocks: []
+    }))
 
     // Apply cursor filter
     let filtered = allTurns
@@ -1819,7 +1786,7 @@ export function createClaudeCodeBackend(
 
     // Paginate: take the last `limit` turns
     const limit = opts?.limit ?? (opts?.before ? 50 : filtered.length)
-    const hasMore = filtered.length > limit || hasMoreRaw
+    const hasMore = filtered.length > limit
     const page = filtered.length > limit ? filtered.slice(-limit) : filtered
     const oldestTimestamp = page.length > 0 ? page[0].timestamp : undefined
 
@@ -1829,7 +1796,7 @@ export function createClaudeCodeBackend(
   async function getFullHistory(sessionKey: string): Promise<ParsedTurn[]> {
     const filePath = sessionFilePath(sessionKey)
     if (filePath && fs.existsSync(filePath)) {
-      const messages = readAllClaudeCodeMessages(filePath)
+      const { messages } = await readRecentClaudeCodeMessages(filePath, Infinity)
       return parseClaudeCodeTurns(messages)
     }
     // Fallback: read from the shared history log when no CC session file exists.
@@ -2086,7 +2053,7 @@ export function createClaudeCodeBackend(
     let inputTokens = 0
     let outputTokens = 0
     if (state.sessionFile && fs.existsSync(state.sessionFile)) {
-      const latest = latestUsageFromFile(state.sessionFile)
+      const latest = await latestUsageFromFile(state.sessionFile)
       inputTokens = latest.inputTokens
       filled = latest.inputTokens + latest.cacheRead + latest.cacheWrite
       outputTokens = latest.outputTokens
@@ -2318,13 +2285,12 @@ export function createClaudeCodeBackend(
     let usage = state.lastUsage
     if (!usage && state.sessionFile && fs.existsSync(state.sessionFile)) {
       // Fallback to the LAST turn's usage from the JSONL (not cumulative sum).
-      const fromFile = latestUsageFromFile(state.sessionFile)
+      const fromFile = await latestUsageFromFile(state.sessionFile)
       usage = {
         inputTokens: fromFile.inputTokens,
         outputTokens: fromFile.outputTokens,
         cacheReadInputTokens: fromFile.cacheRead,
-        cacheCreationInputTokens: fromFile.cacheWrite,
-        totalCostUsd: fromFile.costUsd
+        cacheCreationInputTokens: fromFile.cacheWrite
       }
     }
     if (!usage) return null
@@ -2349,7 +2315,7 @@ export function createClaudeCodeBackend(
 
   /** Record the session's context fill (the last API call's prompt) for the
    *  metrics, after each completed turn. */
-  function recordContextFill(state: ClaudeSessionState): void {
+  async function recordContextFill(state: ClaudeSessionState): Promise<void> {
     if (!deps.metrics) return
     const maxTokens = state.contextWindow ?? contextWindowFor(state.model)
     if (maxTokens <= 0) return
@@ -2357,7 +2323,7 @@ export function createClaudeCodeBackend(
     // call of the turn's tool loop, N times the fill for N tool uses.
     let filled = 0
     if (state.sessionFile && fs.existsSync(state.sessionFile)) {
-      const latest = latestUsageFromFile(state.sessionFile)
+      const latest = await latestUsageFromFile(state.sessionFile)
       filled = latest.inputTokens + latest.cacheRead + latest.cacheWrite
     } else if (state.lastUsage) {
       filled =

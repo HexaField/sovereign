@@ -1001,11 +1001,11 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       create: (d) => draftStore.create(d)
     },
     projectOf: (membrane, repo) => projectOfRepo(forgeScope, membrane, repo),
-    usage: (threadId, sinceMs) => {
+    usage: async (threadId, sinceMs) => {
       const key = chatModule.getSessionKeyForThread(threadId) ?? threadId
       const file = routingBackend.forSession(key).getSessionFilePath?.(key)
       if (!file) return undefined
-      const u = usageSinceFromFile(file, sinceMs)
+      const u = await usageSinceFromFile(file, sinceMs)
       return {
         tokens: u.added,
         input: u.inputTokens,
@@ -1162,7 +1162,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     const sessionKey = chatModule.getSessionKeyForThread(threadId)
     if (!sessionKey) return []
     try {
-      const { turns } = await backend.getHistory(sessionKey)
+      const { turns } = await backend.getHistory(sessionKey, { limit })
       return turns.slice(-limit).map((t: any) => ({ role: t.role ?? 'user', content: t.content ?? '' }))
     } catch {
       return []

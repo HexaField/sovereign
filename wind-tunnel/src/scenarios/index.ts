@@ -50,6 +50,10 @@ import { s50SpeechQueue } from './s50-speech-queue.js'
 import { s51DeviceVoice } from './s51-device-voice.js'
 import { s52SpokenNotifications } from './s52-spoken-notifications.js'
 import { s53ThreadOverview } from './s53-thread-overview.js'
+import { s54HistoryLargeTranscripts } from './s54-history-large-transcripts.js'
+import { s55SessionMetaLargeTranscripts } from './s55-session-meta-large-transcripts.js'
+import { s56ForgeOverlay } from './s56-forge-overlay.js'
+import { s57TurnSyncLargeTranscripts } from './s57-turn-sync-large-transcripts.js'
 
 export const ALL_SCENARIOS: Scenario[] = [
   s1ColdStart,
@@ -167,5 +171,12 @@ export const ALL_SCENARIOS: Scenario[] = [
   s52SpokenNotifications,
   // The thread list: real activity only (also across a restart), live working and subagent state.
   // Restarts the Sovereign container.
-  s53ThreadOverview
+  s53ThreadOverview,
+  // Large transcripts: history, session-info and sessions/tree never hold /health.
+  s54HistoryLargeTranscripts,
+  s55SessionMetaLargeTranscripts,
+  // Idle Forge cost with overlapping membranes, subagents and PR watches. Restarts the Sovereign container.
+  s56ForgeOverlay,
+  // Turns on large transcripts: the history log sync after each result never holds /health.
+  s57TurnSyncLargeTranscripts
 ]
