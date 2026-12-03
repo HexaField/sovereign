@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # Follow the ad4m executor: when the executor runs an SDK commit that the
-# superproject does not pin, check the new pin in a sibling worktree and open a
-# pull request for it. It never merges, and it never rebuilds or restarts the
-# running service. See "To move the pin" in the root AGENTS.md.
+# superproject does not pin, check the new pin in a sibling worktree, open a
+# pull request for it, and merge it when every check passes. See "To move the
+# pin" in the root AGENTS.md.
+#
+# With SOVEREIGN_URL set, this checkout is the one a running Sovereign serves
+# from. Before the update, the script tests the running server against the new
+# executor. After the merge, it fast-forwards this checkout and rebuilds its SDK.
+# The running process keeps the old SDK. A restart happens only when that test
+# failed: at once when no thread or subagent is working, else on the user's word
+# (a notification, and a message to SOVEREIGN_NOTIFY_THREAD). The pin changes no
+# Sovereign source, so a restart loads the new SDK without a rebuild.
 #
 # Usage: scripts/ad4m-pin-follow.sh [--dry-run]
 #   --dry-run  do everything up to the commit (worktree, SDK build, checks, pin
@@ -14,16 +22,22 @@
 #   AD4M_TOKEN_FILE   (required) JSON file with the executor token for the integration test.
 #   AD4M_LOG_DIR      optional. Where the step logs go. Default: a new directory under ${TMPDIR:-/tmp}.
 #   AD4M_BASE_REF     optional. The ref the worktree starts from. Default: origin/main.
+#   SOVEREIGN_URL     optional. The running Sovereign this checkout serves, e.g.
+#                     http://127.0.0.1:5801. Unset: the script stops after the merge.
+#   SOVEREIGN_NOTIFY_THREAD  optional. A thread id that gets each notification
+#                     as a message too, so a reply there can act on it.
 #
 # When a check (build, type check, tests, integration test) fails, the pin
 # still goes to a pull request: a draft whose body names the failed check and
-# holds the end of its log. The fix for the new SDK goes on that branch.
+# holds the end of its log. The fix for the new SDK goes on that branch. The
+# user gets a notification.
 #
-# Exit codes: 0 = nothing to do, or done (PR open, or dry run with every check
-#             passed); non-zero = a setup step failed (worktree, SDK build,
-#             install, push). The worktree then stays, with the failing step's
-#             log in `AD4M_PIN_FAILURE.log`. The script edits no Sovereign
-#             source except the pin line in AGENTS.md.
+# Exit codes: 0 = nothing to do, or done (merged, a draft PR open, or dry run
+#             with every check passed); non-zero = a step failed (worktree, SDK
+#             build, install, push, merge, checkout update, restart). The user
+#             gets a notification. A failed setup step keeps the worktree, with
+#             the step's log in `AD4M_PIN_FAILURE.log`. The script edits no
+#             Sovereign source except the pin line in AGENTS.md.
 
 set -euo pipefail
 
@@ -41,6 +55,7 @@ die() { log "ERROR: $*" >&2; exit 1; }
 : "${AD4M_HOST:?set AD4M_HOST to the executor URL}"
 : "${AD4M_TOKEN_FILE:?set AD4M_TOKEN_FILE to the executor token file}"
 BASE_REF="${AD4M_BASE_REF:-origin/main}"
+SOVEREIGN_URL="${SOVEREIGN_URL:-}"
 SUBMODULE=vendor/coasys/ad4m
 
 # The repo is the checkout this script lives in; the main checkout owns the
@@ -92,6 +107,61 @@ LOG_DIR="${AD4M_LOG_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/ad4m-pin-${SHORT}.XXXXXX")
 mkdir -p "$LOG_DIR"
 log "step logs: $LOG_DIR"
 
+# --- Sovereign: tools, notifications, active work -----------------------------
+
+# sovereign_tool <name> <json arguments>: one call to a tool on Sovereign's MCP
+# endpoint; the text of the result on stdout.
+sovereign_tool() {
+  local h=(-H 'content-type: application/json' -H 'accept: application/json, text/event-stream') sid
+  sid="$(curl -s --max-time 30 -D - -o /dev/null "$SOVEREIGN_URL/api/mcp" "${h[@]}" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ad4m-pin-follow","version":"1"}}}' \
+    | tr -d '\r' | awk -F': ' 'tolower($1)=="mcp-session-id"{print $2}')"
+  [ -n "$sid" ] || return 1
+  curl -s --max-time 30 -o /dev/null "$SOVEREIGN_URL/api/mcp" "${h[@]}" -H "mcp-session-id: $sid" \
+    -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  curl -s --max-time 60 "$SOVEREIGN_URL/api/mcp" "${h[@]}" -H "mcp-session-id: $sid" \
+    -d "$(jq -cn --arg n "$1" --argjson a "$2" '{jsonrpc:"2.0",id:2,method:"tools/call",params:{name:$n,arguments:$a}}')" \
+    | sed -n 's/^data: //; /^{/p' | jq -er '.result.content[0].text'
+}
+
+# tell <title> <body>: a notification to the user, and the same text to
+# SOVEREIGN_NOTIFY_THREAD. Without SOVEREIGN_URL, only the log.
+tell() {
+  log "tell: $1. $2"
+  [ -n "$SOVEREIGN_URL" ] || return 0
+  sovereign_tool notifications_send "$(jq -cn --arg t "$1" --arg b "$2" '{title:$t,body:$b}')" >/dev/null \
+    || log "the notification failed"
+  [ -z "${SOVEREIGN_NOTIFY_THREAD:-}" ] \
+    || sovereign_tool sessions_send "$(jq -cn --arg k "$SOVEREIGN_NOTIFY_THREAD" --arg t "[ad4m pin-follow] $1. $2" '{sessionKey:$k,text:$t}')" >/dev/null \
+    || log "the message to $SOVEREIGN_NOTIFY_THREAD failed"
+}
+
+# A failed run tells the user. Each step that can fail sets FAIL_WHAT first.
+FAIL_WHAT="the ad4m pin update"
+trap 'rc=$?; [ "$rc" -eq 0 ] || [ "$DRY_RUN" -eq 1 ] || tell "ad4m pin update failed" "${FAIL_WHAT} failed (exit $rc). Logs: $LOG_DIR"' EXIT
+
+# active_work: the labels of working threads and subagents, comma separated;
+# empty = nothing works. A failed query counts as work.
+active_work() {
+  local threads agents
+  threads="$(curl -sf --max-time 45 "$SOVEREIGN_URL/api/threads" \
+    | jq -er '[(.threads // .)[] | select(.agentStatus != "idle" or ((.runningSubagents // 0) > 0)) | .label] | join(", ")')" \
+    || threads="(the thread list did not answer)"
+  agents="$(sovereign_tool agents_list '{}' \
+    | jq -er '[.agents[] | select(.status == "working") | .label] | join(", ")')" \
+    || agents="(the subagent list did not answer)"
+  echo "${threads}${threads:+${agents:+, }}${agents}"
+}
+
+# running_compatible: the running server works against the new executor. Its
+# SDK is the one on disk in this checkout (the old pin): ask the server through
+# its SDK, then run the integration test here.
+running_compatible() {
+  curl -sf --max-time 30 "$SOVEREIGN_URL/api/ad4m/status" | jq -e '.connected == true and (.did | length > 0)'
+  curl -sf --max-time 60 "$SOVEREIGN_URL/api/ad4m/perspectives" | jq -e '.perspectives | type == "array"' >/dev/null
+  integration "$REPO"
+}
+
 STEP_NO=0
 # step <name> <function>: run the function in the worktree, its output in a log.
 # On failure the log goes into the worktree and the script stops, worktree kept.
@@ -100,6 +170,7 @@ step() {
   STEP_NO=$((STEP_NO + 1))
   file="$LOG_DIR/$(printf '%02d' "$STEP_NO")-$name.log"
   log "step $STEP_NO: $name"
+  FAIL_WHAT="the $name step (log: $file)"
   set +e
   ( set -euo pipefail; "$fn" ) >"$file" 2>&1
   rc=$?
@@ -169,9 +240,9 @@ build_all() { cd "$WT" && pnpm run build; }
 check_all() { cd "$WT" && pnpm -r check; }
 test_all() { cd "$WT" && pnpm test; }
 
-integration() {
-  cd "$WT"
-  local json="$LOG_DIR/integration.json"
+integration() { # integration [dir]: the worktree, or the checkout given
+  cd "${1:-$WT}"
+  local json="$LOG_DIR/integration${1:+-running}.json"
   rm -f "$json"
   SOVEREIGN_AD4M_IT=1 SOVEREIGN_AD4M_HOST="$AD4M_HOST" SOVEREIGN_AD4M_TOKEN_FILE="$AD4M_TOKEN_FILE" \
     pnpm exec vitest run packages/tasks/src/ad4m.integration.test.ts --reporter=json --outputFile="$json"
@@ -244,6 +315,17 @@ result() { # result <name>: passed, failed, or not run
 
 : >"$LOG_DIR/.started"
 
+RESTART_NEEDED=""
+if [ -n "$SOVEREIGN_URL" ]; then
+  log "test the running server against the new executor"
+  if ( set -euo pipefail; running_compatible ) >"$LOG_DIR/00-running.log" 2>&1; then
+    log "the running server works with the new executor"
+  else
+    RESTART_NEEDED=1
+    log "the running server fails against the new executor; log: $LOG_DIR/00-running.log"
+  fi
+fi
+
 step create-worktree create_worktree
 step setup-worktree setup_worktree
 step checkout-sdk checkout_sdk
@@ -300,6 +382,8 @@ log "push $BRANCH"
 git push origin "$BRANCH:$BRANCH"
 [ -n "$(git ls-remote --heads origin "$BRANCH")" ] || die "$BRANCH is not on origin after the push"
 
+NEXT="The script merges this pull request because every check passed. It restarts the running service only when the service fails against the new executor."
+[ -z "$FAILED_STEP" ] || NEXT=""
 BODY="$(cat <<EOF
 ## What
 
@@ -317,14 +401,68 @@ A script made this branch in a new worktree. It checked out the SDK commit, rebu
 
 ${RESULTS}
 ${FAILURE}
-Do not merge before a person has read the SDK change. Merging does not rebuild or restart the service.
+${NEXT}
 EOF
 )"
 log "open the pull request${FAILED_STEP:+ (draft: $FAILED_STEP failed)}"
-gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY" ${FAILED_STEP:+--draft}
+FAIL_WHAT="opening the pull request"
+PR_URL="$(gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY" ${FAILED_STEP:+--draft} | tail -n 1)"
+log "pull request: $PR_URL"
 
-# 7. Done: remove the worktree. --force is needed because it holds a submodule.
+# 7. Remove the worktree. --force is needed because it holds a submodule.
 log "remove the worktree"
 cd "$REPO"
 git worktree remove --force "$WT"
-log "done"
+
+if [ -n "$FAILED_STEP" ]; then
+  tell "ad4m ${SDK_VERSION} breaks Sovereign" "The ${FAILED_STEP} check failed. The draft ${PR_URL} needs a fix on its branch."
+  exit 0
+fi
+
+# 8. Merge.
+log "merge $PR_URL"
+FAIL_WHAT="the merge of $PR_URL"
+gh pr merge "$PR_URL" --merge
+[ "$(gh pr view "$PR_URL" --json state --jq .state)" = MERGED ]
+git branch -D "$BRANCH" >/dev/null
+
+[ -n "$SOVEREIGN_URL" ] || { log "done: merged"; exit 0; }
+
+# 9. Bring this checkout, the one the running service serves, to the merge. The
+# running process keeps the SDK it loaded; the next start loads the new one.
+sync_checkout() {
+  cd "$REPO"
+  [ "$(git branch --show-current)" = main ] || { echo "the checkout is on '$(git branch --show-current)', not main" >&2; exit 1; }
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || { git status --short >&2; echo "the checkout has uncommitted changes" >&2; exit 1; }
+  git pull --ff-only origin main
+  git submodule update --init "$SUBMODULE"
+  WT="$REPO" build_sdk
+  cd "$REPO"
+  pnpm install
+}
+step sync-checkout sync_checkout
+
+if [ -z "$RESTART_NEEDED" ]; then
+  log "done: merged; the running service works with the new executor, so it needs no restart"
+  exit 0
+fi
+
+# 10. The running service fails against the new executor: restart it now when
+# nothing works, else ask the user.
+ACTIVE="$(active_work)"
+if [ -n "$ACTIVE" ]; then
+  tell "Sovereign needs a restart for ad4m ${SDK_VERSION}" "The running service fails against the new executor (log: $LOG_DIR/00-running.log). Working now: ${ACTIVE}. Say go to restart it (bin/sovereign restart in $REPO), or no-go."
+  exit 0
+fi
+log "restart the service: nothing works"
+FAIL_WHAT="the restart after ad4m ${SDK_VERSION}"
+"$REPO/bin/sovereign" restart
+for _ in $(seq 1 24); do
+  if curl -sf --max-time 10 "$SOVEREIGN_URL/api/ad4m/status" | jq -e '.connected == true' >/dev/null; then
+    log "done: merged and restarted; the service is connected to the executor"
+    exit 0
+  fi
+  sleep 5
+done
+FAIL_WHAT="the AD4M connection after the restart"
+exit 1
