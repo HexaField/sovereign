@@ -88,6 +88,56 @@ describe('Ad4mClientManager', () => {
     m.close()
   })
 
+  it('reload moves to a new client, and closes the old one after onConnected ran', async () => {
+    const f = fakeFactory(['ok', 'ok'])
+    const m = createAd4mClientManager({
+      host: 'http://ad4m:12000',
+      tokenFile: tokenFile(),
+      createClient: f.createClient
+    })
+    const first = m.getClient()
+    // Consumers drop their subscriptions in onConnected: the old socket must still be open then.
+    const seen: Array<{ replaced: boolean; oldClosed: boolean }> = []
+    m.onConnected(() => seen.push({ replaced: m.getClient() !== first, oldClosed: f.made[0].closed }))
+
+    const result = await m.reload()
+
+    expect(result.did).toBe('did:key:alex')
+    expect(result.version).toMatch(/^\d+\.\d+\.\d+/)
+    expect(seen).toEqual([{ replaced: true, oldClosed: false }])
+    expect(f.made[0].closed).toBe(true)
+    expect(f.made[1]).toMatchObject({ token: 'jwt-1', closed: false })
+    expect(m.isConnected()).toBe(true)
+    m.close()
+  })
+
+  it('a reload whose new client gets no answer keeps the old client', async () => {
+    vi.useFakeTimers()
+    const f = fakeFactory(['ok', 'fail', 'hang'])
+    const m = createAd4mClientManager({
+      host: 'http://ad4m:12000',
+      tokenFile: tokenFile(),
+      statusTimeoutMs: 2000,
+      createClient: f.createClient
+    })
+    const cb = vi.fn()
+    m.onConnected(cb)
+    await vi.advanceTimersByTimeAsync(1000)
+    const first = m.getClient()
+
+    await expect(m.reload()).rejects.toThrow('ECONNREFUSED')
+    const hung = expect(m.reload()).rejects.toThrow('no answer within 2000 ms')
+    await vi.waitFor(() => expect(f.made).toHaveLength(3)) // the SDK build is loaded
+    await vi.advanceTimersByTimeAsync(2000)
+    await hung
+
+    expect(m.getClient()).toBe(first)
+    expect(m.isConnected()).toBe(true)
+    expect(cb).toHaveBeenCalledTimes(1)
+    expect(f.made.map((c) => c.closed)).toEqual([false, true, true])
+    m.close()
+  })
+
   it('goes down on a failed check and comes back with a new client', async () => {
     vi.useFakeTimers()
     const f = fakeFactory(['ok', 'ok'])

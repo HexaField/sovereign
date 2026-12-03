@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { WakerSubscriptionManager } from '@coasys/ad4m'
-import type { WakerSubscription } from '@coasys/ad4m'
+import type { WakerSubscription, WakerSubscriptionManager } from '@coasys/ad4m'
 import type { EventBus } from '@sovereign/core'
 import type { Ad4mClientManager, Ad4mTypedClient } from './client.js'
 import { parseLiteralTarget } from './literal.js'
@@ -14,6 +13,7 @@ import {
   type CallLine,
   type CallSpec
 } from './call-feed.js'
+import { sdk } from './sdk.js'
 import { resolveWake, wakeText, type PreviousMessage } from './wake-text.js'
 
 // The mention waker: one SDK WakerSubscriptionManager per executor connection
@@ -336,7 +336,7 @@ export function startWaker(
   }
 
   function managerFor(client: Ad4mTypedClient): WakerSubscriptionManager {
-    return new WakerSubscriptionManager({
+    return new (sdk().WakerSubscriptionManager)({
       perspectiveClient: client.perspective,
       logger,
       debounceMs: opts.debounceMs ?? 2000,
@@ -349,17 +349,18 @@ export function startWaker(
       onWake: async (sub, result, mentions) => {
         if (sub.type === 'channel-messages') {
           const call = calls.get(sub.id)
-          if (call) wakeCall(call, client)
+          if (call) wakeCall(call)
           return true
         }
         const wake = resolveWake(opts.wake?.())
         const entry = entryOf(sub.perspective)
         if (!entry || !mentions?.length) return true
         const missing = mentions.filter((m) => !textOf(result, m.address)).map((m) => m.address)
-        const fetched = await textsOf(client, sub.perspective, missing)
+        // `lastClient`, not `client`: a call on a replaced SDK client opens it a new socket.
+        const fetched = await textsOf(lastClient!, sub.perspective, missing)
         for (const m of mentions) {
           const body = textOf(result, m.address) ?? textOf(fetched, m.address)
-          const previous = await previousOf(client, sub.perspective, m.parents[0], m.address, wake.contextMessages)
+          const previous = await previousOf(lastClient!, sub.perspective, m.parents[0], m.address, wake.contextMessages)
           emitBusEvent(bus, 'ad4m.perspective.mention', { uuid: sub.perspective, ...m, body })
           emitBusEvent(bus, 'ad4m.thread.message', {
             threadKey: entry.threadKey,
@@ -389,9 +390,10 @@ export function startWaker(
   // ── Call records ──────────────────────────────────────────────────────────────
 
   /** Read the record's children, deliver the new spoken lines. Queued behind the call's earlier reads. */
-  function wakeCall(call: ActiveCall, client: Ad4mTypedClient) {
+  function wakeCall(call: ActiveCall) {
     call.chain = call.chain.then(async () => {
       if (calls.get(call.spec.id) !== call || !call.seen || !identity) return
+      const client = lastClient!
       const { perspective, record } = call.spec
       try {
         const current = await readChildren(client, perspective, record)
@@ -414,7 +416,7 @@ export function startWaker(
         }
         if (pending.length) {
           if (call.retry) clearTimeout(call.retry)
-          call.retry = setTimeout(() => wakeCall(call, client), CALL_UNREAD_WAIT_MS)
+          call.retry = setTimeout(() => wakeCall(call), CALL_UNREAD_WAIT_MS)
           call.retry.unref?.()
         }
         if (lines.length) call.handlers.onLines(lines)

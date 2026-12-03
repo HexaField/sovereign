@@ -7,9 +7,8 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { LinkQuery, SHACLShape } from '@coasys/ad4m'
-import type { ShapeJson } from '@coasys/ad4m'
-import type { Ad4mClientManager } from '@sovereign/ad4m'
+import type { LinkQuery, SHACLShape, ShapeJson } from '@coasys/ad4m'
+import { sdk, type Ad4mClientManager } from '@sovereign/ad4m'
 import type { LinkGraph, LinkPattern, LinkTriple } from './link-graph.js'
 import { matches } from './link-graph.js'
 import { FORGE_PERSPECTIVE_NAME, FORGE_SHACL_CLASSES } from './ontology.js'
@@ -86,7 +85,7 @@ export function createLinkGraph(p: ProxyLike): LinkGraph {
   return {
     id: p.uuid,
     async all() {
-      const exprs = await p.get(new LinkQuery({}))
+      const exprs = await p.get(new (sdk().LinkQuery)({}))
       return exprs.map((e) => ({ source: e.data.source, predicate: e.data.predicate, target: e.data.target }))
     },
     async mutate(m) {
@@ -100,7 +99,7 @@ export function createLinkGraph(p: ProxyLike): LinkGraph {
       }
       const removals: unknown[] = []
       for (const [source, patterns] of bySource) {
-        const found = await p.get(new LinkQuery({ source }))
+        const found = await p.get(new (sdk().LinkQuery)({ source }))
         for (const e of found) {
           if (patterns.some((pt) => matches(e.data, pt))) removals.push(toInput(e))
         }
@@ -110,7 +109,7 @@ export function createLinkGraph(p: ProxyLike): LinkGraph {
       await p.linkMutations({ additions, removals })
     },
     async ping() {
-      await p.get(new LinkQuery({ source: 'forge://ping', predicate: 'forge://ping' }))
+      await p.get(new (sdk().LinkQuery)({ source: 'forge://ping', predicate: 'forge://ping' }))
     }
   }
 }
@@ -155,7 +154,7 @@ export function createForgePerspective(opts: ForgePerspectiveOptions): ForgePers
       // alone, so registering on every connect writes nothing the second time. It
       // refuses the whole call when two shapes clash, so a failure registers none.
       try {
-        const shapes = Object.values(FORGE_SHACL_CLASSES).map((s) => SHACLShape.fromJSON(s as ShapeJson))
+        const shapes = Object.values(FORGE_SHACL_CLASSES).map((s) => sdk().SHACLShape.fromJSON(s as ShapeJson))
         await proxy.registerShapes(shapes)
         log.log(TAG, `registered subject classes ${Object.keys(FORGE_SHACL_CLASSES).join(', ')}`)
       } catch (err) {
@@ -163,6 +162,8 @@ export function createForgePerspective(opts: ForgePerspectiveOptions): ForgePers
       }
       registered.add(proxy.uuid)
     }
+    // A reconnect or SDK reload while this ran: `proxy` belongs to a closed client.
+    if (opts.ad4m.getClient() !== client) throw new Error('AD4M reconnected during connect')
     return createLinkGraph(proxy)
   }
 

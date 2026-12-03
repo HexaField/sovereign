@@ -64,6 +64,7 @@ function manager(): Ad4mClientManager {
     getClient: () => client,
     isConnected: () => reachable,
     setToken() {},
+    reload: () => Promise.reject(new Error('not used')),
     close() {},
     onConnected: () => () => {}
   }

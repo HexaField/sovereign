@@ -67,10 +67,13 @@ function fixture(initial: L[], opts: { failSubscribe?: boolean } = {}) {
     perspective,
     on: vi.fn(() => () => {})
   }
+  let current = client
+  let connected = () => {}
   const manager = {
-    getClient: () => client,
+    getClient: () => current,
     isConnected: () => true,
     onConnected: vi.fn((cb: () => void) => {
+      connected = cb
       cb()
       return () => {}
     }),
@@ -96,7 +99,14 @@ function fixture(initial: L[], opts: { failSubscribe?: boolean } = {}) {
         }
       })
   }
-  return { watcher, links, live, push, perspective }
+  /** The manager moves to a new client of the same executor. Returns its link read spy. */
+  const replaceClient = () => {
+    const queryLinks = vi.fn(perspective.queryLinks.getMockImplementation()!)
+    current = { ...client, perspective: { ...perspective, queryLinks } }
+    connected()
+    return queryLinks
+  }
+  return { watcher, links, live, push, perspective, replaceClient }
 }
 
 const settle = (ms = 40) => new Promise((r) => setTimeout(r, ms))
@@ -148,6 +158,27 @@ describe('startWaker: watchCall', () => {
     f.links.push(link('late', 'we://text', lit('arrived late')), link('late', 'we://text_source', lit('spoken')))
     await settle(2300)
     expect(lines.map((l) => l.text)).toEqual(['arrived late'])
+  })
+
+  it('reads a pending line through the new client after a reconnect', async () => {
+    const f = fixture([])
+    const lines: any[] = []
+    f.watcher.watchCall(
+      { id: 'call-1', perspective: 'p-1', record: RECORD },
+      { onLines: (l) => lines.push(...l), onError: vi.fn() }
+    )
+    await settle()
+    f.links.push(link(RECORD, 'ad4m://has_child', 'late'))
+    f.push()
+    await settle()
+    const newReads = f.replaceClient()
+    const oldReads = f.perspective.queryLinks.mock.calls.length
+    f.links.push(link('late', 'we://text', lit('arrived late')), link('late', 'we://text_source', lit('spoken')))
+    await settle(2300)
+    expect(lines.map((l) => l.text)).toEqual(['arrived late'])
+    expect(newReads).toHaveBeenCalled()
+    expect(f.perspective.queryLinks.mock.calls.length).toBe(oldReads)
+    f.watcher.unwatchCall('call-1')
   })
 
   it('unwatchCall disposes the live query and later changes deliver nothing', async () => {

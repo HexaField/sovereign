@@ -20,8 +20,9 @@
 //
 // ──────────────────────────────────────────────────────────────────────────────
 
-import { Ad4mClient } from '@coasys/ad4m'
+import type { Ad4mClient } from '@coasys/ad4m'
 import { readToken } from './auth.js'
+import { loadSdkCopy, sdk, useSdk, type Ad4mSdk } from './sdk.js'
 
 /** The SDK's Ad4mClient — sub-clients at .agent, .perspective, .runtime, etc. */
 export type Ad4mTypedClient = Ad4mClient
@@ -30,9 +31,13 @@ export interface Ad4mClientManager {
   getClient(): Ad4mTypedClient | null
   isConnected(): boolean
   setToken(token: string): void
+  /** Load the SDK build on disk and move to a client of it. Rejects, with the
+   *  current client and SDK left in place, when the build does not load or its
+   *  client gets no answer from the executor. */
+  reload(): Promise<{ did?: string; version: string }>
   close(): void
   /** Register a callback fired whenever the client transitions to connected —
-   *  on initial connect and on every reconnect (including after setToken).
+   *  on initial connect and on every reconnect (including after setToken and reload).
    *  Returns an unsubscriber. */
   onConnected(cb: () => void): () => void
 }
@@ -47,11 +52,13 @@ export function createAd4mClientManager(opts: {
   /** A health check that has not answered by then counts as failed. Default 10 s. */
   statusTimeoutMs?: number
   /** SDK client factory (tests). */
-  createClient?: (host: string, token?: string) => Ad4mClient
+  createClient?: (host: string, token: string | undefined, module: Ad4mSdk) => Ad4mClient
 }): Ad4mClientManager {
   const healthIntervalMs = opts.healthIntervalMs ?? 15_000
   const statusTimeoutMs = opts.statusTimeoutMs ?? 10_000
-  const makeClient = opts.createClient ?? ((host: string, token?: string) => new Ad4mClient(host, token))
+  const createClient =
+    opts.createClient ??
+    ((host: string, token: string | undefined, module: Ad4mSdk) => new module.Ad4mClient(host, token))
   let sdkClient: Ad4mClient | null = null
   let token: string | undefined
   let connected = false
@@ -64,6 +71,25 @@ export function createAd4mClientManager(opts: {
 
   function normalizeHost(h: string): string {
     return h.replace(/^ws:\/\//, 'http://').replace(/^wss:\/\//, 'https://')
+  }
+
+  function makeClient(module: Ad4mSdk = sdk()): Ad4mClient {
+    return createClient(normalizeHost(opts.host), token, module)
+  }
+
+  /** The client's agent status, or a rejection after `statusTimeoutMs`. */
+  async function status(client: Ad4mClient): Promise<Awaited<ReturnType<Ad4mClient['agent']['status']>>> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        client.agent.status(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`no answer within ${statusTimeoutMs} ms`)), statusTimeoutMs)
+        })
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   function fireConnected() {
@@ -85,14 +111,8 @@ export function createAd4mClientManager(opts: {
     const client = sdkClient
     if (!client || closed || checking) return
     checking = true
-    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      await Promise.race([
-        client.agent.status(),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`no answer within ${statusTimeoutMs} ms`)), statusTimeoutMs)
-        })
-      ])
+      await status(client)
       if (client !== sdkClient || closed) return
       if (!connected) {
         connected = true
@@ -109,9 +129,8 @@ export function createAd4mClientManager(opts: {
       } catch {
         /* already closed */
       }
-      sdkClient = makeClient(normalizeHost(opts.host), token)
+      sdkClient = makeClient()
     } finally {
-      clearTimeout(timer)
       everChecked = true
       checking = false
     }
@@ -121,7 +140,7 @@ export function createAd4mClientManager(opts: {
     if (closed) return
     token = newToken
     everChecked = false
-    sdkClient = makeClient(normalizeHost(opts.host), token)
+    sdkClient = makeClient()
     healthTimer = setInterval(() => void check(), healthIntervalMs)
     firstTimer = setTimeout(() => void check(), 1000)
   }
@@ -149,6 +168,27 @@ export function createAd4mClientManager(opts: {
       connected = false
       checking = false
       connect(newToken)
+    },
+    async reload() {
+      const copy = await loadSdkCopy()
+      const next = makeClient(copy.module)
+      let did: string | undefined
+      try {
+        did = (await status(next)).did
+      } catch (e) {
+        next.close()
+        throw e
+      }
+      useSdk(copy.module)
+      const old = sdkClient
+      sdkClient = next
+      connected = true
+      console.log('[ad4m] reloaded SDK', copy.version)
+      // Consumers drop their subscriptions here, while the old socket is open:
+      // a call on a closed SDK client opens a new socket.
+      fireConnected()
+      old?.close()
+      return { did, version: copy.version }
     },
     close() {
       closed = true

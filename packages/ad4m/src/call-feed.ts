@@ -1,7 +1,7 @@
-import { LinkQuery } from '@coasys/ad4m'
 import type { WakerSubscription } from '@coasys/ad4m'
 import type { Ad4mTypedClient } from './client.js'
 import { parseLiteralTarget } from './literal.js'
+import { sdk } from './sdk.js'
 
 // The call record feed: WE's call app writes each person's transcript into the call record in
 // the AD4M space (a CollectionBlock with `we://kind` call): every spoken line is a TextBlock
@@ -75,7 +75,10 @@ export function diffChildren(
 
 /** The record's children with their link authors. */
 export async function readChildren(client: Ad4mTypedClient, perspective: string, record: string): Promise<ChildLink[]> {
-  const links = await client.perspective.queryLinks(perspective, new LinkQuery({ source: record, predicate: CHILDREN }))
+  const links = await client.perspective.queryLinks(
+    perspective,
+    new (sdk().LinkQuery)({ source: record, predicate: CHILDREN })
+  )
   const byAddress = new Map<string, ChildLink>()
   for (const l of links) {
     const address = l.data?.target
@@ -94,7 +97,7 @@ export type ChildReading = { kind: 'spoken'; text: string } | { kind: 'other' } 
 
 /** The text and source links of one child. Text and source are the newest of each. */
 export async function readChild(client: Ad4mTypedClient, perspective: string, address: string): Promise<ChildReading> {
-  const links = await client.perspective.queryLinks(perspective, new LinkQuery({ source: address }))
+  const links = await client.perspective.queryLinks(perspective, new (sdk().LinkQuery)({ source: address }))
   const newest = (predicate: string) =>
     links
       .filter((l) => l.data?.predicate === predicate)

@@ -152,6 +152,17 @@ describe('forge perspective (AD4M adapter)', () => {
     expect(fake.perspectives).toHaveLength(1)
   })
 
+  it('refuses a graph of a client that was replaced while it connected', async () => {
+    const fake = fakeManager()
+    let client = fake.manager.getClient()!
+    const manager = { ...fake.manager, getClient: () => client }
+    const fp = createForgePerspective({ ad4m: manager, dataDir: tempDir(), log: quietLog() })
+    const connecting = fp.connect()
+    client = { ...client } as typeof client
+    await expect(connecting).rejects.toThrow(/reconnected/)
+    await expect(fp.connect()).resolves.toMatchObject({ id: 'uuid-1' })
+  })
+
   it('finds an existing perspective by name when the cache is missing', async () => {
     const fake = fakeManager()
     await fake.manager.getClient()!.perspective.add('sovereign-forge')
