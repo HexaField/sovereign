@@ -317,7 +317,13 @@ describe('rethink runner', () => {
     for (const cb of listeners.get(threadId) ?? []) cb(s)
   }
 
-  function makeRunner(over: { runTimeoutMs?: number; log?: (m: string) => void } = {}) {
+  function makeRunner(
+    over: {
+      runTimeoutMs?: number
+      log?: (m: string) => void
+      usage?: () => Promise<RethinkUsage | undefined>
+    } = {}
+  ) {
     return createRethinkRunner({
       dataDir: dataDir(),
       service: () => service,
@@ -352,7 +358,7 @@ describe('rethink runner', () => {
         }
       },
       projectOf: (_m, repo) => (repo === WIDGET ? { orgId: 'acme-org', projectId: 'widget' } : undefined),
-      usage: () => usage,
+      usage: async () => usage,
       bus,
       now: () => now,
       log: () => {},
@@ -494,9 +500,11 @@ describe('rethink runner', () => {
     expect(runner.runs('acme')).toEqual([
       expect.objectContaining({ id: res.runId, status: 'done', trigger: 'manual', events: 1, path: report })
     ])
-    expect(
-      events.filter((e) => e.type === 'forge.rethink').map((e) => (e.payload as { status: string }).status)
-    ).toEqual(['running', 'done'])
+    await vi.waitFor(() =>
+      expect(
+        events.filter((e) => e.type === 'forge.rethink').map((e) => (e.payload as { status: string }).status)
+      ).toEqual(['running', 'done'])
+    )
     // What the timeline needs to say who started it and what it did.
     expect(events.filter((e) => e.type === 'forge.rethink').map((e) => e.payload)).toEqual([
       { membrane: 'acme', runId: res.runId, status: 'running', trigger: 'manual', threadId: rt, events: 1 },
@@ -893,6 +901,23 @@ describe('rethink runner', () => {
     expect(md).toContain(`- forge_stream_rename: ${axles.id} renamed to "Drivetrain"`)
     expect(md).toContain('- forge_stream_status: "Drivetrain" set to active')
     expect(events.filter((e) => e.type === 'forge.updated').length).toBeGreaterThanOrEqual(6)
+  })
+
+  it("a run's end is on disk at once; its event waits for the token usage", async () => {
+    let read!: (u: RethinkUsage) => void
+    runner.stop()
+    runner = makeRunner({ usage: () => new Promise((resolve) => (read = resolve)) })
+    await service.rethink('acme')
+    const rt = runner.threadOf('acme')!
+    const ended = () => events.filter((e) => e.type === 'forge.rethink' && (e.payload as any).status === 'done')
+    status(rt, 'working')
+    status(rt, 'idle')
+    expect(runner.runs('acme')[0]).toMatchObject({ status: 'done' })
+    await new Promise((r) => setImmediate(r))
+    expect(ended()).toHaveLength(0)
+    read({ tokens: 20_000, input: 1, output: 1, cacheWrite: 0, cacheRead: 0 })
+    await vi.waitFor(() => expect(ended()).toHaveLength(1))
+    expect(runner.report('acme', runner.runs('acme')[0].id)).toContain('- Hit: token budget: 20,000 of 10,000')
   })
 
   it('limits: max jobs, token budget, no new thread outside a stream', async () => {

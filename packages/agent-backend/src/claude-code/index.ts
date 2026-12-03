@@ -19,10 +19,8 @@ export { createPersonalityCompiler } from './personality-compiler.js'
 export type { PersonalityCompiler, PersonalityCompilerOptions, PersonalityManifest } from './personality-compiler.js'
 export {
   parseClaudeCodeTurns,
-  readAllClaudeCodeMessages,
   readRecentClaudeCodeMessages,
   normalizeClaudeCodeEntry,
-  computeUsageFromFile,
   usageSinceFromFile
 } from './history.js'
 export { encodeCwdToProjectDir, defaultAgentDir, sessionJsonlPath, projectsDirForCwd } from './path-encoding.js'

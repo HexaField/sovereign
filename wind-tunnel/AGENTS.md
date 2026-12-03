@@ -74,6 +74,10 @@ The mock also stands in for the voice models: the OpenAI endpoint (`/v1/chat/com
 
 **s53** (`s53-thread-overview.ts`) checks what the thread list says about each thread (`packages/threads/AGENTS.md`, "Thread overview"). It restarts the Sovereign container while one thread is mid-turn, so, like s9 and s10, it needs the compose stack the runner can reach with `docker compose restart`.
 
+**s54** (`s54-history-large-transcripts.ts`) and **s55** (`s55-session-meta-large-transcripts.ts`) check that large transcripts never block the server. `src/transcripts.ts` creates a thread per size (10, 80, 160 MB), runs one real turn so Claude Code registers the session, then overwrites its JSONL from inside the container with `fixtures/gen-transcript.mjs` (deterministic; nothing large is committed). s54 times thread history (first load, `limit=50`, two `before` pages, the WebSocket request); s55 times session-info and sessions/tree. Each call runs beside a `/health` probe every 100 ms, and the worst probe is the measure of what every other request waited. Budgets are generous: the host may be busy.
+
+**s57** (`s57-turn-sync-large-transcripts.ts`) runs real turns on the 80 and 160 MB threads. s54 and s55 only read; here the CLI appends to the transcript and each result runs the history log sync. Each turn runs beside the same `/health` probe, until the prompt is in the history log, once. Seeding waits for the seed turn's own sync and then flushes the fixtures to disk: their write-back would otherwise stall the server's renames during the first turns.
+
 ## Mock GitHub (`wind-tunnel/mock-github/`)
 
 Answers what the forge adapter (`packages/forges`) sends, from an in-memory model (`model.ts`) that scenarios seed and mutate. The runner resets it before every scenario, like the mock LLM.

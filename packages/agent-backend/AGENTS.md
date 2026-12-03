@@ -57,6 +57,18 @@ Sovereign never rewrites a Claude Code transcript and never interrupts a turn to
 - **Thread context window.** `POST`/`PATCH /api/threads` pass `contextWindow` to the session (`applyContextWindow`), also before the first message. Before, it reached the session only with an explicit `backend` on create or via `PATCH …/context-window`.
 - **Context window default.** With no per-thread or configured window, `contextWindowFor` uses the model's native window: 1M from Opus/Sonnet 4.6 on and for any `[1m]` id, 200K for Haiku, older models and non-Claude models. The old flat 200K default made 1M sessions look several times full.
 
+## Reading transcripts
+
+A transcript can pass 150 MB, with single lines over 1 MB, and a synchronous read of it stops every request on the server. On a request path, read from the end and only as far as needed (`readLinesFromEnd` in `@sovereign/primitives`), never with `readFileSync`.
+
+- `readClaudeCodePage` (`claude-code/history.ts`) serves `getHistory`. Its contract is the page a whole-file parse would give (`history-page.test.ts`). It parses little more than the page: it cuts only where a user message starts a round, and keeps one replied round past a `before` cursor, because compaction and hook rows attach backwards onto the previous reply. A change to `parseTurns` or `foldSystemEventsIntoWork` that makes one turn depend on older messages must keep that test green.
+- `latestUsageFromFile` stops at the last `usage` entry.
+- After each turn result the history log sync (`claude-code/history-sync.ts`) parses only what the transcript gained, from the start of its last round, and its log must equal the one a whole-file parse gives (`history-sync.test.ts`). It reads the whole file (in chunks) when it has no cursor: after a restart, or when the transcript is another path or inode, shorter, or has other bytes where the last read ended. It cuts only before a round that starts after the parser's duplicate-prompt window.
+- `usageSinceFromFile` (Forge rethink run usage) reads back to the first call before the run.
+- A first load with no `limit` returns every turn of the last 2000 messages. On a large thread that payload is over 10 MB, and its `JSON.stringify` plus ETag hash in the history route is the longest synchronous step left (about 100 ms).
+
+Wind tunnel s54 and s55 measure the request paths, s57 the turn path.
+
 ## Call threads (`toolProfile: 'call'`)
 
 A call is one ephemeral thread (`POST /api/threads {toolProfile:'call', ephemeral:true, tile?, harness?, model?}`) on a local-llm or claude harness; unnamed, they come from config `calls.harness` / `calls.model`. It starts with no memory; `DELETE /api/threads/:id` archives and aborts it. History is kept, but an archived ephemeral thread refuses `sendMessage` and `appendContext` (`isThread` in wiring.ts).
