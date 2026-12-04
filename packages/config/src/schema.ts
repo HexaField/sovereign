@@ -531,6 +531,43 @@ export const schema = {
       },
       additionalProperties: false
     },
+    localModels: {
+      type: 'object',
+      properties: {
+        registry: { type: 'string' },
+        servers: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' },
+              label: { type: 'string' },
+              port: { type: 'integer', minimum: 1, maximum: 65535 },
+              unit: { type: 'string', pattern: '^[A-Za-z0-9_@][A-Za-z0-9_.@-]*\\.service$' },
+              protected: { type: 'boolean' },
+              memoryMax: { type: 'string', pattern: '^[0-9]+[KMGT]?$' },
+              conflicts: { type: 'array', items: { type: 'string', pattern: '^[A-Za-z0-9_.@-]+$' } }
+            },
+            required: ['id', 'label', 'port', 'unit'],
+            additionalProperties: false
+          }
+        },
+        rules: {
+          type: 'object',
+          properties: {
+            sizeFactor: { type: 'number', minimum: 1 },
+            keepRamFreeGiB: { type: 'number', minimum: 0 },
+            gttHeadroomGiB: { type: 'number', minimum: 0 },
+            gttReserveGiB: { type: 'number', minimum: 0 },
+            bigModelGiB: { type: 'number', minimum: 0 },
+            soloModelGiB: { type: 'number', minimum: 0 }
+          },
+          additionalProperties: false
+        },
+        loadTimeoutSec: { type: 'integer', minimum: 5 }
+      },
+      additionalProperties: false
+    },
     graphcoder: {
       type: 'object',
       properties: {

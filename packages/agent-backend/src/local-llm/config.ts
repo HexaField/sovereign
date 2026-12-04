@@ -32,6 +32,8 @@ export interface EndpointConfig {
   baseUrl: string
   /** Model ids served by this endpoint. Matched against the session model. */
   models: string[]
+  /** Earlier names that still route here (served-models.ts sets them after a model swap). */
+  aliases?: string[]
   /** Default model for new sessions routed here. Falls back to models[0]. */
   defaultModel?: string
   /** Per-endpoint overrides applied on top of the flat localLlm defaults. */

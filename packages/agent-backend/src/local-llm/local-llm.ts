@@ -89,6 +89,8 @@ export interface LocalLlmBackend extends AgentBackend {
 export interface LocalLlmBackendDeps {
   /** Sovereign data dir. Session state persists under `{dataDir}/agent-backend/local-llm-state/`. */
   dataDir: string
+  /** Ask the local servers what they run, before the config is read for a model list. */
+  refreshEndpoints?: () => Promise<void>
   /** Whether `key` is a thread the UI shows. When set, a session with no
    *  parent runs only under a thread key. Unset (tests): no check. */
   isThread?: (key: string) => boolean
@@ -1685,6 +1687,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
 
   async function connect(): Promise<void> {
     setConnectionStatus('connecting')
+    await deps.refreshEndpoints?.()
     const cfg = getConfig()
     const reachable = await probeClient.healthCheck()
     if (reachable) {
@@ -2099,6 +2102,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     defaultModel: string | null
     catalog?: ModelCatalogEntry[]
   }> {
+    await deps.refreshEndpoints?.()
     const cfg = getConfig()
 
     // ── 0. Endpoint-declared catalog (multi-endpoint path) ────────────────

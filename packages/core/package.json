@@ -41,6 +41,9 @@
       "types": "./src/agent-route.ts",
       "development": "./src/agent-route.ts",
       "default": "./dist/agent-route.js"
+    },
+    "./local-models": {
+      "types": "./src/local-models.ts"
     }
   },
   "publishConfig": {

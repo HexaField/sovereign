@@ -83,15 +83,16 @@ export function resolveEndpoint(model: string, cfg: LocalLlmConfig): ResolvedEnd
   }
 
   // Exact model match — O(n·m) but n endpoints and m models are tiny.
-  for (const ep of cfg.endpoints) {
-    if (ep.models.includes(model)) {
-      return {
-        id: ep.id,
-        label: ep.label ?? ep.id,
-        baseUrl: ep.baseUrl,
-        model,
-        config: mergeConfig(model, ep.baseUrl, cfg, ep.overrides)
-      }
+  // A current name wins over another endpoint's earlier one.
+  const ep =
+    cfg.endpoints.find((e) => e.models.includes(model)) ?? cfg.endpoints.find((e) => e.aliases?.includes(model))
+  if (ep) {
+    return {
+      id: ep.id,
+      label: ep.label ?? ep.id,
+      baseUrl: ep.baseUrl,
+      model,
+      config: mergeConfig(model, ep.baseUrl, cfg, ep.overrides)
     }
   }
 
