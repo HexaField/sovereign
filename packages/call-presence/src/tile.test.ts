@@ -1,21 +1,26 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { request as httpRequest, type Server } from 'node:http'
 import { startFrameClock } from './frame-clock.ts'
 import { HtmlTile } from './tile-renderer.ts'
 import { createTileServer, listen, MAX_BODY_BYTES } from './tile-server.ts'
 
 describe('frame clock', () => {
-  it('fires a steady 15 fps from a source that never changes', async () => {
-    const times: number[] = []
-    const clock = startFrameClock({ fps: 15, onFrame: () => times.push(performance.now()) })
-    await new Promise((r) => setTimeout(r, 3000))
-    const { frames, skipped } = clock.stop()
-    expect(frames).toBeGreaterThanOrEqual(44)
-    expect(frames).toBeLessThanOrEqual(47)
-    expect(skipped).toBe(0)
-    const gaps = times.slice(1).map((t, i) => t - times[i])
-    expect(Math.max(...gaps)).toBeLessThan(100)
-    expect(Math.min(...gaps)).toBeGreaterThan(40)
+  // Fake timers: on the real clock, a loaded machine decides the gaps, not the frame clock.
+  it('fires a steady 15 fps from a source that never changes', () => {
+    vi.useFakeTimers()
+    try {
+      const times: number[] = []
+      const clock = startFrameClock({ fps: 15, now: () => Date.now(), onFrame: () => times.push(Date.now()) })
+      vi.advanceTimersByTime(3000)
+      const { frames, skipped } = clock.stop()
+      expect(frames).toBe(46) // frames 0 to 45: the first at once, the last at 3000 ms
+      expect(skipped).toBe(0)
+      const gaps = times.slice(1).map((t, i) => t - times[i])
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(67)
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(66)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('skips to the current slot after a stall instead of bunching frames', async () => {
