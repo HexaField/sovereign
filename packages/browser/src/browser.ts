@@ -3,7 +3,7 @@
 // Each `open()` launches (or reuses) Playwright's Chromium, one process per
 // (headed, gpu) pair, with one context per session. It returns a stable
 // `sessionId`. The agent then drives the page via `act()` — click, type,
-// navigate, screenshot, snapshot, evaluate, metrics, trace, etc. — and tears it
+// navigate, screenshot, snapshot, evaluate, input, emulate, metrics, trace, etc. — and tears it
 // down with `close()`.
 //
 // Sessions are kept in-process. Long-running pages survive across many MCP
@@ -26,8 +26,20 @@ import {
   readRenderer,
   type EnvironmentReport
 } from './launch.js'
-import { pageEvents, readTraceFile, saveTrace, TraceRecorder } from './trace.js'
-import { MARK_PREFIX, summarizeTrace, summaryJson } from './trace-summary.js'
+import { checkBudgets, parseBudgets } from './budget.js'
+import {
+  applyTouch,
+  emulate,
+  newEmulation,
+  networkText,
+  overrideScreenshot,
+  throttle,
+  type Emulation
+} from './emulate.js'
+import { planSteps, sendInput } from './input.js'
+import { PageTrace } from './page-trace.js'
+import { readTraceFile, saveTrace } from './trace.js'
+import { summarizeTrace, summaryJson } from './trace-summary.js'
 import type {
   BrowserAct,
   BrowserActResult,
@@ -37,19 +49,17 @@ import type {
   BrowserOpenResult,
   BrowserService,
   BrowserSessionSummary,
+  InputStep,
   MetricsResult,
-  TraceLevel
+  PerfBudget,
+  TraceSummary
 } from './types.js'
 
 interface ActiveTrace {
-  recorder: TraceRecorder
-  level: TraceLevel
+  page: PageTrace
   /** False until Chromium confirms the start. */
   running: boolean
   stopping: boolean
-  frameId: string
-  pidMark: string
-  startedAt: string
 }
 
 interface SessionState {
@@ -67,6 +77,7 @@ interface SessionState {
   commandLine?: string
   deviceScaleFactor: number
   gpu: boolean
+  emulation: Emulation
   /** CDP session of the page, made on first use. */
   cdp?: CDPSession
   metricsBase?: Record<string, number>
@@ -162,7 +173,7 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     if (!trace) return
     state.trace = undefined
     state.traceLost = reason
-    trace.recorder.discard(reason)
+    trace.page.recorder.discard(reason)
   }
 
   /** The open sessions, for the cap error. No query or hash: they can hold tokens. */
@@ -176,14 +187,16 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
       .join('')
   }
 
+  function resolveRef(state: SessionState, ref: string) {
+    const selector = state.refMap.get(ref)
+    if (!selector)
+      throw new Error(`browser: ref "${ref}" not found in current snapshot — call act:{kind:'snapshot'} first`)
+    return state.page.locator(selector).first()
+  }
+
   async function resolveLocator(state: SessionState, ref?: string, selector?: string) {
     if (selector) return state.page.locator(selector).first()
-    if (ref) {
-      const sel = state.refMap.get(ref)
-      if (!sel)
-        throw new Error(`browser: ref "${ref}" not found in current snapshot — call act:{kind:'snapshot'} first`)
-      return state.page.locator(sel).first()
-    }
+    if (ref) return resolveRef(state, ref)
     throw new Error('browser: action requires `ref` or `selector`')
   }
 
@@ -291,8 +304,9 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     const deviceScaleFactor = opts.deviceScaleFactor ?? 1
     const { key, slot, browser } = await ensureBrowser(opts.headed ?? false, gpu)
     signal.throwIfAborted()
+    const viewport = opts.viewport ?? { width: 1280, height: 800 }
     const context = await browser.newContext({
-      viewport: opts.viewport ?? { width: 1280, height: 800 },
+      viewport,
       deviceScaleFactor
     })
     const discard = () => context.close().catch(() => {})
@@ -312,7 +326,8 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
         browserKey: key,
         browser,
         gpu,
-        deviceScaleFactor
+        deviceScaleFactor,
+        emulation: newEmulation({ viewport, deviceScaleFactor })
       }
       const title = await page.title()
       const summary = await snapshot(base)
@@ -407,22 +422,11 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     if (holder) {
       throw new Error(`browser: session ${holder.sessionId} is tracing in this browser; wait, or stop that trace first`)
     }
-    const trace: ActiveTrace = {
-      recorder: new TraceRecorder(),
-      level,
-      running: false,
-      stopping: false,
-      frameId: '',
-      pidMark: `sov-pid:${randomUUID()}`,
-      startedAt: new Date().toISOString()
-    }
+    const trace: ActiveTrace = { page: new PageTrace(level), running: false, stopping: false }
     state.trace = trace
     state.traceLost = undefined
     try {
-      trace.frameId = (await (await pageCdp(state)).send('Page.getFrameTree')).frameTree.frame.id
-      await trace.recorder.start(state.browser, level)
-      // Names the page's renderer process even when the page then does nothing.
-      await state.page.evaluate((name) => void performance.mark(name), trace.pidMark)
+      await trace.page.start(state.browser, state.page, await pageCdp(state))
       if (state.trace !== trace) throw new Error(`browser: trace discarded: ${state.traceLost}`)
     } catch (err) {
       if (state.trace === trace) releaseTrace(state, 'the start failed')
@@ -438,40 +442,56 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     throw new Error(`browser: no running trace; call trace with op 'start' first.${why}`)
   }
 
-  async function stopTrace(state: SessionState): Promise<BrowserActResult> {
+  /** The summary as text, with the result of the budgets when the call gave some. */
+  function summaryResult(message: string, summary: TraceSummary, budgets?: PerfBudget[]): BrowserActResult {
+    if (!budgets) return { message, text: summaryJson(summary) }
+    const violations = checkBudgets(summary, budgets)
+    return {
+      message: `${message}; ${violations.length} budget violation(s)`,
+      text: summaryJson({ ...summary, violations })
+    }
+  }
+
+  async function stopTrace(state: SessionState, budgets?: PerfBudget[]): Promise<BrowserActResult> {
     const trace = runningTrace(state)
     trace.stopping = true
     try {
-      const { events, dataLoss } = await trace.recorder.stop()
-      const own = pageEvents(events, { frameId: trace.frameId, url: state.page.url(), pidMark: trace.pidMark })
+      const { events, dataLoss } = await trace.page.stop(state.page, await pageCdp(state))
       const viewport = state.page.viewportSize()
+      const { deviceScaleFactor, cpuRate, network } = state.emulation
       const conditions = {
         viewport: viewport ? `${viewport.width}x${viewport.height}` : 'none',
-        deviceScaleFactor: state.deviceScaleFactor
+        deviceScaleFactor: deviceScaleFactor ?? state.deviceScaleFactor,
+        cpuRate,
+        ...(network === 'off' ? {} : { network: networkText(network) })
       }
       const tracePath = await saveTrace(
         tracesDir,
         {
           source: 'Sovereign',
-          startTime: trace.startedAt,
-          level: trace.level,
+          startTime: trace.page.startedAt,
+          level: trace.page.level,
           environment: state.environment,
           conditions,
           commandLine: state.commandLine
         },
-        own
+        events
       )
       const summary = {
         environment: state.environment,
         conditions,
-        ...summarizeTrace(own, { tracePath }),
+        ...summarizeTrace(events, { tracePath, nodes: trace.page.nodes }),
         ...(dataLoss ? { dataLoss } : {})
       }
-      return { message: `trace stopped; saved ${tracePath}`, text: summaryJson(summary) }
+      return summaryResult(`trace stopped; saved ${tracePath}`, summary, budgets)
     } finally {
-      trace.recorder.discard('stopped')
+      trace.page.recorder.discard('stopped')
       if (state.trace === trace) state.trace = undefined
     }
+  }
+
+  async function markTrace(state: SessionState, name: string): Promise<void> {
+    await runningTrace(state).page.mark(state.page, await pageCdp(state), name)
   }
 
   async function traceAct(
@@ -483,23 +503,36 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
         return startTrace(state, action.level)
       case 'mark': {
         if (typeof action.name !== 'string' || !action.name) throw new Error('browser: trace mark needs `name`')
-        runningTrace(state)
-        await state.page.evaluate((name) => void performance.mark(name), MARK_PREFIX + action.name)
+        await markTrace(state, action.name)
         return { message: `marked ${action.name}` }
       }
       case 'stop':
-        return stopTrace(state)
+        // Checked first: a wrong budget must not cost the trace.
+        return stopTrace(state, action.budgets === undefined ? undefined : parseBudgets(action.budgets))
       case 'analyze': {
         if (typeof action.path !== 'string') throw new Error('browser: trace analyze needs `path`')
+        const budgets = action.budgets === undefined ? undefined : parseBudgets(action.budgets)
         const file = await readTraceFile(action.path, [uploadsDir, tracesDir])
-        return {
-          message: `analyzed ${file.path}`,
-          text: summaryJson(summarizeTrace(file.events, { tracePath: file.path }))
-        }
+        return summaryResult(`analyzed ${file.path}`, summarizeTrace(file.events, { tracePath: file.path }), budgets)
       }
       default:
         throw new Error("browser: trace `op` must be 'start', 'mark', 'stop' or 'analyze'")
     }
+  }
+
+  async function inputAct(state: SessionState, steps: InputStep[], signal?: AbortSignal): Promise<BrowserActResult> {
+    const planned = await planSteps(state.page, steps, (target) =>
+      'selector' in target
+        ? state.page.locator(target.selector).first()
+        : resolveRef(state, (target as { ref: string }).ref)
+    )
+    // Before the first event: a mark without a trace would be lost half way.
+    if (planned.some((step) => step.type === 'mark')) runningTrace(state)
+    const result = await sendInput(await pageCdp(state), planned, {
+      mark: (name) => markTrace(state, name),
+      signal
+    })
+    return { message: `sent ${result.sent} input events`, text: JSON.stringify(result) }
   }
 
   async function act(
@@ -518,13 +551,13 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     }
     opts.signal?.addEventListener('abort', cancel, { once: true })
     try {
-      return await perform(state, action)
+      return await perform(state, action, opts.signal)
     } finally {
       opts.signal?.removeEventListener('abort', cancel)
     }
   }
 
-  async function perform(state: SessionState, action: BrowserAct): Promise<BrowserActResult> {
+  async function perform(state: SessionState, action: BrowserAct, signal?: AbortSignal): Promise<BrowserActResult> {
     const sessionId = state.sessionId
 
     const result: BrowserActResult = { message: '' }
@@ -615,11 +648,15 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
       }
       case 'screenshot': {
         let buf: Buffer
-        if (action.selector) {
+        if (state.emulation.deviceScaleFactor !== undefined) {
+          buf = await overrideScreenshot(state.page, await pageCdp(state), action)
+        } else if (action.selector) {
           buf = await state.page.locator(action.selector).first().screenshot({ type: 'png' })
         } else {
           buf = await state.page.screenshot({ type: 'png', fullPage: action.fullPage ?? false })
         }
+        // A capture beyond the viewport ends the touch emulation.
+        if (state.emulation.touch) await applyTouch(await pageCdp(state), true)
         result.message = `screenshot (${buf.byteLength} bytes)`
         result.imageBase64 = buf.toString('base64')
         result.imageMime = 'image/png'
@@ -627,7 +664,8 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
       }
       case 'evaluate': {
         const val = await state.page.evaluate(action.fn)
-        const text = typeof val === 'string' ? val : JSON.stringify(val)
+        // JSON has no text for `undefined` or a function.
+        const text = typeof val === 'string' ? val : (JSON.stringify(val) ?? String(val))
         result.message = `evaluated → ${text.slice(0, 80)}`
         result.text = text
         break
@@ -647,6 +685,22 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
       }
       case 'trace': {
         Object.assign(result, await traceAct(state, action))
+        break
+      }
+      case 'input': {
+        Object.assign(result, await inputAct(state, action.steps, signal))
+        break
+      }
+      case 'emulate': {
+        result.text = await emulate(state.page, await pageCdp(state), state.emulation, action)
+        result.message =
+          action.touch !== undefined || action.reset
+            ? 'emulation set. Reload the page so that touch support applies fully.'
+            : 'emulation set'
+        break
+      }
+      case 'throttle': {
+        result.message = `throttle: ${await throttle(await pageCdp(state), state.emulation, action)}`
         break
       }
       case 'close': {

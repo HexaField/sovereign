@@ -512,6 +512,16 @@ describe('claude-code/mcp-server', () => {
         arguments: { sessionId: 'b-1', action: { kind: 'metrics', op: 'start' } }
       })) as any
       expect(metrics.content[0].text).toContain('"message": "metrics"')
+      for (const action of [
+        { kind: 'input', steps: [{ type: 'pause', ms: 1 }] },
+        { kind: 'emulate', touch: true },
+        { kind: 'throttle', cpuRate: 4 }
+      ]) {
+        const reply = (await client.callTool({ name: 'browser_act', arguments: { sessionId: 'b-1', action } })) as any
+        expect(reply.content[0].text).toContain(action.kind)
+        // Every field of the action reaches the service.
+        expect(act).toHaveBeenLastCalledWith('b-1', action, expect.anything())
+      }
       const call = client.callTool(
         { name: 'browser_act', arguments: { sessionId: 'b-1', action: { kind: 'trace', op: 'stop' } } },
         undefined,

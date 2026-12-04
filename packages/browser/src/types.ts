@@ -50,6 +50,78 @@ export type TraceLevel = 'summary' | 'causes'
 
 /** Discriminated union of supported actions covering the page-level
  *  operations you'd run in a typical browse-and-extract workflow. */
+/** A point in CSS px of the viewport, or the centre of an element. */
+export type InputTarget = { x: number; y: number } | { ref: string } | { selector: string }
+
+export type InputModifier = 'alt' | 'ctrl' | 'meta' | 'shift'
+
+export type InputStep =
+  /** Move along the path. */
+  | { type: 'move'; path: InputTarget[]; durationMs: number; hz?: number }
+  /** Press at the first point, move along the path, release at the last point. */
+  | { type: 'drag'; path: InputTarget[]; durationMs: number; hz?: number; button?: 'left' | 'middle' | 'right' }
+  /** `deltaX` and `deltaY` are totals, split over the stream. `ctrl` gives the shape of a trackpad zoom. */
+  | {
+      type: 'wheel'
+      at: InputTarget
+      deltaX?: number
+      deltaY?: number
+      durationMs?: number
+      hz?: number
+      modifiers?: InputModifier[]
+    }
+  /** `speed` is in px per second (default 800). */
+  | { type: 'pinch'; at: InputTarget; scale: number; source?: 'trackpad' | 'touch'; speed?: number }
+  | { type: 'pause'; ms: number }
+  /** Start a named interaction in the running trace. */
+  | { type: 'mark'; name: string }
+
+export interface InputResult {
+  /** Mouse events dispatched, plus one for each pinch. */
+  sent: number
+  /** Time the stream took to send. Waits at marks and for the last replies are not part of it. */
+  durationMs: number
+  /** Worst delay of an event behind its schedule. A large value means the run is not reliable. */
+  lateMs: number
+}
+
+export type NetworkConditions = 'off' | 'offline' | { latencyMs: number; downKbps: number; upKbps: number }
+
+export interface EmulateOptions {
+  viewport?: { width: number; height: number }
+  deviceScaleFactor?: number
+  userAgent?: string
+  touch?: boolean
+  reducedMotion?: boolean
+  colorScheme?: 'light' | 'dark'
+  /** First go back to the values of `open`. */
+  reset?: boolean
+}
+
+/** Count limits for one interaction. A limit applies to one recalculation, input event or frame, not to a total. */
+export interface PerfBudget {
+  /** The `mark` name. */
+  interaction: string
+  maxElementsPerRecalc?: number
+  /** Restyled elements divided by input events. */
+  maxElementsPerInputEvent?: number
+  maxRecalcsPerFrame?: number
+  maxLayoutsPerFrame?: number
+  maxForcedLayouts?: number
+  /** DOM nodes at the end of the interaction, after a forced garbage collection. */
+  maxDomNodes?: number
+  maxDomNodeGrowth?: number
+}
+
+export interface BudgetViolation {
+  interaction: string
+  budget: string
+  limit?: number
+  actual?: number
+  /** Set when the budget could not be measured. */
+  reason?: string
+}
+
 export type BrowserAct =
   | { kind: 'navigate'; url: string; waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' }
   | {
@@ -75,9 +147,13 @@ export type BrowserAct =
   | { kind: 'trace'; op: 'start'; level?: TraceLevel }
   /** Start a named interaction in the running trace: `performance.mark('sov:<name>')`. */
   | { kind: 'trace'; op: 'mark'; name: string }
-  | { kind: 'trace'; op: 'stop' }
+  | { kind: 'trace'; op: 'stop'; budgets?: PerfBudget[] }
   /** Summarise a trace file under the uploads or traces directory. */
-  | { kind: 'trace'; op: 'analyze'; path: string }
+  | { kind: 'trace'; op: 'analyze'; path: string; budgets?: PerfBudget[] }
+  | { kind: 'input'; steps: InputStep[] }
+  | ({ kind: 'emulate' } & EmulateOptions)
+  /** `cpuRate` 1 is no throttle. */
+  | { kind: 'throttle'; cpuRate?: number; network?: NetworkConditions }
   | { kind: 'close' }
 
 export interface BrowserActResult {
@@ -112,15 +188,23 @@ export interface MetricsResult {
 export interface TraceInteraction {
   /** From a mark, or `all` when the trace has no mark. */
   name: string
-  /** DOM input events dispatched to listeners. */
+  /** Mouse, wheel, key and touch events that the page received. */
   inputEvents: number
+  /** Frames drawn. */
+  frames: number
   styleRecalcs: number
   maxElementsPerRecalc: number
   totalElements: number
+  /** Most style recalculations, and layouts, before one main thread commit. */
+  maxRecalcsPerFrame: number
+  maxLayoutsPerFrame: number
   layouts: number
   /** Layouts and style recalculations that ran inside a script. */
   forcedLayouts: number
   styleMs: number
+  /** DOM nodes at the end, after a garbage collection. Live traces only. */
+  domNodes?: number
+  domNodeGrowth?: number
 }
 
 export interface TraceStyleSource {
@@ -141,10 +225,19 @@ export interface TraceSelector {
   us: number
 }
 
+export interface TraceConditions {
+  viewport: string
+  deviceScaleFactor: number
+  /** CPU slowdown. 1 is none. */
+  cpuRate: number
+  /** Absent when the network is not throttled. */
+  network?: string
+}
+
 export interface TraceSummary {
   /** `environment` and `conditions` describe a live trace; `analyze` omits them. */
   environment?: BrowserEnvironment
-  conditions?: { viewport: string; deviceScaleFactor: number }
+  conditions?: TraceConditions
   durationMs: number
   mainThread: { busyMs: number; longTasks: number; longestTaskMs: number }
   frames: { presented: number; partial: number; dropped: number }
@@ -153,6 +246,9 @@ export interface TraceSummary {
   topStyleSources: TraceStyleSource[]
   /** Needs level `causes`. */
   topSelectors?: TraceSelector[]
+  /** Set when the call gave budgets. Empty means that every budget passed. */
+  violations?: BudgetViolation[]
+  violationsOmitted?: number
   /** The trace buffer filled, so counts are too low. */
   dataLoss?: boolean
   /** The full trace on disk; DevTools can load it. */

@@ -1,6 +1,7 @@
 // Pure summary of Chrome trace events: a live CDP trace or a trace saved by
 // DevTools. No browser here. All times in the input are microseconds.
 
+import { clipName } from './budget.js'
 import type { TraceInteraction, TraceStyleSource, TraceSummary, TraceSelector } from './types.js'
 
 export interface TraceEvent {
@@ -18,11 +19,18 @@ export interface TraceEvent {
 /** `performance.mark('sov:<name>')` starts a named interaction. */
 export const MARK_PREFIX = 'sov:'
 
+/** Marks around a forced garbage collection: its tasks are the tool's, not the page's. */
+export const GC_START = 'sov-gc-start'
+export const GC_END = 'sov-gc-end'
+
 /** Longest JSON a summary may have, under the 4,000 character `browser_act` cut. */
 export const SUMMARY_LIMIT = 3800
 
 const LONG_TASK_US = 50_000
 const TOP = 5
+const TOP_VIOLATIONS = 8
+/** `EventLatency` types that are an input, not a gesture that Chromium made from one. */
+const INPUT_LATENCY_TYPES = /^(MOUSE_|TOUCH_|KEY_PRESSED)/
 
 const TASK_NAMES = new Set(['RunTask', 'ThreadControllerImpl::RunTask'])
 /** A style or layout pass inside one of these was forced by a script. */
@@ -165,21 +173,58 @@ function emptyInteraction(name: string): TraceInteraction {
   return {
     name,
     inputEvents: 0,
+    frames: 0,
     styleRecalcs: 0,
     maxElementsPerRecalc: 0,
     totalElements: 0,
+    maxRecalcsPerFrame: 0,
+    maxLayoutsPerFrame: 0,
     layouts: 0,
     forcedLayouts: 0,
     styleMs: 0
   }
 }
 
+/** When each input reached the browser. Chromium reports some twice, with the same time. */
+function inputTimes(events: TraceEvent[], pids: Set<number>): number[] {
+  const seen = new Map<string, number>()
+  for (const e of events) {
+    if (e.name !== 'EventLatency' || !pids.has(e.pid)) continue
+    const type: unknown = e.args?.event_latency?.event_type ?? e.args?.EventLatency?.event_type
+    if (typeof type === 'string' && INPUT_LATENCY_TYPES.test(type)) seen.set(`${type} ${e.ts}`, e.ts)
+  }
+  return [...seen.values()]
+}
+
+/** True for a task that started inside a forced garbage collection. */
+function collecting(thread: TraceEvent[]): (ts: number) => boolean {
+  const spans: Array<[number, number]> = []
+  let start: number | undefined
+  for (const e of thread) {
+    if (e.name === GC_START) start = e.ts
+    else if (e.name === GC_END && start !== undefined) {
+      spans.push([start, e.ts])
+      start = undefined
+    }
+  }
+  return (ts) => spans.some(([from, to]) => ts > from && ts < to)
+}
+
+/** DOM nodes at the start and end of an interaction, counted after a garbage collection. */
+export interface NodeCounts {
+  start?: number
+  end?: number
+}
+
 export interface SummarizeOptions {
   tracePath: string
+  /** By interaction name. A live trace has them; a saved file does not. */
+  nodes?: Map<string, NodeCounts>
 }
 
 export type TraceCounts = Omit<TraceSummary, 'environment' | 'conditions' | 'dataLoss'>
 
+/** Every interaction of the trace; `summaryJson` limits the lists for output. */
 export function summarizeTrace(events: TraceEvent[], options: SummarizeOptions): TraceCounts {
   const pids = pageProcessIds(events)
   const mains = rendererMainThreads(events)
@@ -224,7 +269,8 @@ export function summarizeTrace(events: TraceEvent[], options: SummarizeOptions):
 
   for (const thread of threads) {
     const scripts = merge(thread.filter((e) => SCRIPT_NAMES.has(e.name)))
-    for (const [start, end] of merge(thread.filter((e) => TASK_NAMES.has(e.name)))) {
+    const forced = collecting(thread)
+    for (const [start, end] of merge(thread.filter((e) => TASK_NAMES.has(e.name) && !forced(e.ts)))) {
       const duration = end - start
       busyUs += duration
       longestUs = Math.max(longestUs, duration)
@@ -239,10 +285,23 @@ export function summarizeTrace(events: TraceEvent[], options: SummarizeOptions):
       return found
     }
 
+    /** Recalculations and layouts of each interaction since the last commit. */
+    const inFrame = new Map<TraceInteraction, { recalcs: number; layouts: number }>()
+    const count = (target: TraceInteraction, what: 'recalcs' | 'layouts') => {
+      let frame = inFrame.get(target)
+      if (!frame) inFrame.set(target, (frame = { recalcs: 0, layouts: 0 }))
+      frame[what]++
+      target.maxRecalcsPerFrame = Math.max(target.maxRecalcsPerFrame, frame.recalcs)
+      target.maxLayoutsPerFrame = Math.max(target.maxLayoutsPerFrame, frame.layouts)
+    }
+
     for (const e of thread) {
       first = Math.min(first, e.ts)
       last = Math.max(last, e.ts + (e.dur ?? 0))
       switch (e.name) {
+        case 'Commit':
+          inFrame.clear()
+          break
         case 'ScheduleStyleRecalculation':
         case 'StyleRecalcInvalidationTracking': {
           const entry = dirty(e)
@@ -264,6 +323,7 @@ export function summarizeTrace(events: TraceEvent[], options: SummarizeOptions):
           const target = at(e.ts)
           if (target) {
             target.styleRecalcs++
+            count(target, 'recalcs')
             target.totalElements += elements
             target.maxElementsPerRecalc = Math.max(target.maxElementsPerRecalc, elements)
             target.styleMs += e.dur ?? 0
@@ -287,6 +347,7 @@ export function summarizeTrace(events: TraceEvent[], options: SummarizeOptions):
           const target = at(e.ts)
           if (!target) break
           target.layouts++
+          count(target, 'layouts')
           if (inside(scripts, e.ts)) target.forcedLayouts++
           break
         }
@@ -315,13 +376,33 @@ export function summarizeTrace(events: TraceEvent[], options: SummarizeOptions):
   const frames = { presented: 0, partial: 0, dropped: 0 }
   for (const e of events) {
     if (!pids.has(e.pid)) continue
-    if (e.name === 'DrawFrame') frames.presented++
-    else if (e.name === 'DroppedFrame') frames[e.args?.hasPartialUpdate ? 'partial' : 'dropped']++
+    if (e.name === 'DrawFrame') {
+      frames.presented++
+      const target = at(e.ts)
+      if (target) target.frames++
+    } else if (e.name === 'DroppedFrame') frames[e.args?.hasPartialUpdate ? 'partial' : 'dropped']++
+  }
+
+  // A trace without `EventLatency` (recorded without that category) keeps the DOM event count.
+  const inputs = inputTimes(events, pids)
+  if (inputs.length > 0) {
+    for (const i of interactions.values()) i.inputEvents = 0
+    for (const ts of inputs) {
+      const target = at(ts)
+      if (target) target.inputEvents++
+    }
+  }
+
+  for (const [name, counted] of options.nodes ?? []) {
+    const target = interactions.get(name)
+    if (!target || counted.end === undefined) continue
+    target.domNodes = counted.end
+    if (counted.start !== undefined) target.domNodeGrowth = counted.end - counted.start
   }
 
   const allInteractions = [...interactions.values()].map((i) => ({
     ...i,
-    name: clip(i.name, 40),
+    name: clipName(i.name),
     styleMs: ms(i.styleMs)
   }))
   const topSelectors = [...selectors.values()]
@@ -333,8 +414,7 @@ export function summarizeTrace(events: TraceEvent[], options: SummarizeOptions):
     durationMs: last > first ? ms(last - first) : 0,
     mainThread: { busyMs: ms(busyUs), longTasks, longestTaskMs: ms(longestUs) },
     frames,
-    interactions: allInteractions.slice(0, TOP),
-    ...(allInteractions.length > TOP ? { interactionsOmitted: allInteractions.length - TOP } : {}),
+    interactions: allInteractions,
     topStyleSources: [...sources.values()]
       .sort((a, b) => b.elements - a.elements || b.recalcs - a.recalcs)
       .slice(0, TOP),
@@ -347,17 +427,24 @@ export function summarizeTrace(events: TraceEvent[], options: SummarizeOptions):
 export function summaryJson(summary: TraceSummary, limit = SUMMARY_LIMIT): string {
   const copy: TraceSummary = {
     ...summary,
-    interactions: [...summary.interactions],
+    interactions: summary.interactions.slice(0, TOP),
     topStyleSources: [...summary.topStyleSources],
-    ...(summary.topSelectors ? { topSelectors: [...summary.topSelectors] } : {})
+    ...(summary.topSelectors ? { topSelectors: [...summary.topSelectors] } : {}),
+    ...(summary.violations ? { violations: summary.violations.slice(0, TOP_VIOLATIONS) } : {})
   }
+  const omit = (key: 'interactionsOmitted' | 'violationsOmitted', count: number) => {
+    if (count > 0) copy[key] = (copy[key] ?? 0) + count
+  }
+  omit('interactionsOmitted', summary.interactions.length - copy.interactions.length)
+  omit('violationsOmitted', (summary.violations?.length ?? 0) - (copy.violations?.length ?? 0))
   let text = JSON.stringify(copy)
   while (text.length > limit) {
-    const list: unknown[] | undefined = [copy.topSelectors, copy.topStyleSources, copy.interactions]
+    const list: unknown[] | undefined = [copy.topSelectors, copy.topStyleSources, copy.interactions, copy.violations]
       .filter((l): l is NonNullable<typeof l> => !!l && l.length > 1)
       .sort((a, b) => JSON.stringify(b).length - JSON.stringify(a).length)[0]
     if (!list) break
-    if (list === copy.interactions) copy.interactionsOmitted = (copy.interactionsOmitted ?? 0) + 1
+    if (list === copy.interactions) omit('interactionsOmitted', 1)
+    if (list === copy.violations) omit('violationsOmitted', 1)
     list.pop()
     text = JSON.stringify(copy)
   }
