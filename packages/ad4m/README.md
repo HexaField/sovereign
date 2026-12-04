@@ -22,6 +22,7 @@ Thin wrapper around `@coasys/ad4m`'s `Ad4mClient`. Handles:
 - Health-check polling every 15 s (detects disconnect/reconnect)
 - `onConnected()` callbacks so other modules can re-subscribe after reconnect
 - `setToken()` for re-auth without restarting the server
+- `reload()` to take a new SDK build (`sdk.ts`) without restarting the server
 
 **`waker.ts` — mention subscription**  
 The core feature. Watches joined AD4M neighbourhood perspectives for messages that mention the agent by name or DID.
@@ -44,6 +45,7 @@ When a new mention fires, two bus events are emitted:
 | Method   | Path                                 | Purpose                                                  |
 | -------- | ------------------------------------ | -------------------------------------------------------- |
 | `GET`    | `/api/ad4m/status`                   | Connection status + agent DID                            |
+| `POST`   | `/api/ad4m/reload`                   | Load the SDK build on disk and reconnect                 |
 | `GET`    | `/api/ad4m/perspectives`             | List all joined perspectives                             |
 | `GET`    | `/api/ad4m/watch/perspectives`       | List watched perspectives                                |
 | `POST`   | `/api/ad4m/watch/perspectives`       | Add a watch `{ uuid, threadKey?, label? }`               |

@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Ad4mClient } from '@coasys/ad4m'
 import type { EventBus } from '@sovereign/core'
+import { createAd4mClientManager } from './client.js'
 import { startWaker } from './waker.js'
 
 const DID = 'did:key:z6MkHex'
@@ -22,9 +23,16 @@ interface Frame {
 /** Every request frame the client sent, in order. */
 const frames: Frame[] = []
 
+/** Every socket any client opened, in order. */
+const sockets: FakeExecutorSocket[] = []
+
 /** Answers as the executor does: a subscribe call without a client-minted id is refused. */
 function answer(frame: Frame): { result?: unknown; error?: { code: number; message: string } } {
   switch (frame.type) {
+    case 'agent.status':
+      return { result: { isInitialized: true, isUnlocked: true, did: DID } }
+    case 'agent.get':
+      return { result: { did: DID, perspective: { links: [] } } }
     case 'perspective.all':
       return {
         result: [
@@ -59,7 +67,10 @@ class FakeExecutorSocket {
   onclose: ((e?: { code?: number; reason?: string }) => void) | null = null
   onmessage: ((e: { data: string }) => void) | null = null
   onerror: ((e: unknown) => void) | null = null
+  /** The request types this socket carried. */
+  sent: string[] = []
   constructor(public url: string) {
+    sockets.push(this)
     setTimeout(() => {
       this.readyState = 1
       this.onopen?.()
@@ -72,6 +83,7 @@ class FakeExecutorSocket {
       return
     }
     frames.push(frame)
+    this.sent.push(frame.type)
     if (frame.id === undefined) return
     const reply = { id: frame.id, ...answer(frame) }
     setTimeout(() => this.onmessage?.({ data: JSON.stringify(reply) }), 0)
@@ -119,5 +131,32 @@ describe('startWaker over the SDK wire', () => {
     for (const f of opens) expect(f.params.subscriptionId).toMatch(UUID_V4)
     expect(new Set(opens.map((f) => f.params.subscriptionId)).size).toBe(2)
     expect(warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('failed'))).toEqual([])
+  })
+
+  it('moves the subscriptions to the new client on reload, and leaves the old one no socket', async () => {
+    frames.length = 0
+    sockets.length = 0
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const manager = createAd4mClientManager({
+      host: 'http://executor.test',
+      tokenFile: '/nonexistent/ad4m-token.json',
+      createClient: (host, token, module) =>
+        new module.Ad4mClient(host, token, {
+          webSocketImpl: FakeExecutorSocket as unknown as new (url: string) => WebSocket
+        })
+    })
+    const bus = { emit: vi.fn(), on: vi.fn(() => () => {}) } as unknown as EventBus
+    startWaker(manager, bus, undefined, 'Hex', { debounceMs: 0 })
+    const opens = (s: FakeExecutorSocket) => s.sent.filter((t) => t === 'perspective.subscribe').length
+    await vi.waitFor(() => expect(sockets.map(opens)).toEqual([2]), { timeout: 3000 })
+
+    await manager.reload()
+
+    await vi.waitFor(() => expect(sockets.map(opens)).toEqual([2, 2]), { timeout: 3000 })
+    expect(sockets[0].sent.filter((t) => t === 'perspective.disposeQuery')).toHaveLength(2)
+    expect(sockets[0].readyState).toBe(3)
+    expect(sockets).toHaveLength(2)
+    manager.close()
   })
 })
