@@ -126,8 +126,11 @@ export interface RouteHarness extends HarnessRouteCapability {
   installed: boolean
   /** Its backend is on (the local LLM backend needs `agentBackend.enabled`). */
   enabled: boolean
-  /** The thread's folder is outside the profile's `allowedRoots`: the refusal. */
+  /** The harness has no folder it may work in (outside the profile's `allowedRoots`): the refusal. */
   cwdRefusal?: string
+  /** Whether this harness's own folder is private, where it differs from the thread's (a CLI-harness thread
+   *  picks its working folder). */
+  privateCwd?: boolean
 }
 
 export interface RouteContext {
@@ -161,7 +164,8 @@ function harnessCheck(route: AgentRoute, ctx: RouteContext): RouteAvailability {
   if (!h.configured) return no('harness', `No ${h.label} profile (agentBackend.harnesses)`)
   if (!h.installed) return no('harness', `${h.label} is not installed`)
   if (!h.enabled) return no('harness', `${h.label} is off (agentBackend.enabled)`)
-  if (ctx.privateCwd && h.remote) return no('harness', `Private folder: ${h.label} sends code to its own service`)
+  if ((h.privateCwd ?? ctx.privateCwd) && h.remote)
+    return no('harness', `Private folder: ${h.label} sends code to its own service`)
   if (h.cwdRefusal) return no('harness', h.cwdRefusal)
   return OK
 }
@@ -194,7 +198,9 @@ function providerCheck(route: AgentRoute, ctx: RouteContext): RouteAvailability 
   }
   if (cred.kind === 'login' && !ctx.logins[cred.login]) return no('provider', `Not logged in to ${cred.login}`)
   if (cred.kind === 'apiKey' && !ctx.secrets[cred.secret]) return no('provider', `No ${pl} API key`)
-  if (ctx.privateCwd && !h.privateOk && !p.local) return no('provider', 'Private folder: local models only')
+  if (p.models.length === 0) return no('provider', `No models from ${pl}`)
+  if ((h.privateCwd ?? ctx.privateCwd) && !h.privateOk && !p.local)
+    return no('provider', 'Private folder: local models only')
   return OK
 }
 

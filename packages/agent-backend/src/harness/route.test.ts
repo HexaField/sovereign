@@ -274,3 +274,152 @@ describe('routeRun', () => {
     expect(route).toEqual({ harness: 'devin', provider: 'cognition', model: '', version: '' })
   })
 })
+
+describe('the working folder of a CLI-harness thread', () => {
+  const devin = { harness: 'devin', provider: 'cognition', model: 'swe-2', version: 'swe-2-high' }
+  const priv = () => path.join(home, '.sovereign', 'notes')
+  const dir = (...parts: string[]) => {
+    const p = path.join(home, 'workspaces', ...parts)
+    fs.mkdirSync(p, { recursive: true })
+    return fs.realpathSync(p)
+  }
+  const withMembrane = (folders: string[], cfg = config()) =>
+    createAgentRoutes({
+      config: () => cfg,
+      home,
+      dataDir,
+      hasSecret: () => false,
+      env: { PATH: bin },
+      membraneFolders: (id) => (id === 'personal' ? folders : [])
+    })
+
+  it('lets a thread in a private folder pick Devin: it gets a folder under the allowed roots', () => {
+    login('.local/share/devin/credentials.toml')
+    const r = routes(config())
+    expect(routeAvailability(devin, r.context('thread', priv(), {}))).toEqual({ ok: true })
+    expect(r.folder({}, { profile: 'devin' }, { sessionCwd: priv() })).toEqual({
+      cwd: fs.realpathSync(path.join(home, 'workspaces'))
+    })
+    // Subagents take their folder from the spawn call: that check is as before.
+    expect(routeAvailability(devin, r.context('subagent', priv(), {}))).toMatchObject({ ok: false })
+  })
+
+  it("takes the thread's chosen folder, then the session's, then its membrane workspace", () => {
+    const repo = dir('acme', 'repo')
+    const site = dir('acme', 'site')
+    const r = withMembrane([site])
+    const run = { profile: 'devin' }
+    expect(r.folder({ cwd: repo, membraneId: 'personal' }, run, { sessionCwd: work })).toEqual({ cwd: repo })
+    expect(r.folder({ membraneId: 'personal' }, run, { sessionCwd: work })).toEqual({ cwd: fs.realpathSync(work) })
+    expect(r.folder({ membraneId: 'personal' }, run, { sessionCwd: priv() })).toEqual({ cwd: site })
+  })
+
+  it('never gives Devin a private, data or outside folder, chosen or not', () => {
+    const cfg = config()
+    cfg.harnesses!.devin = { ...cfg.harnesses!.devin!, allowedRoots: ['~'] }
+    const r = routes(cfg)
+    for (const chosen of [priv(), path.join(home, '.sovereign'), dataDir]) {
+      expect(r.folder({}, { profile: 'devin' }, { chosen }), chosen).toMatchObject({ error: expect.any(String) })
+    }
+    expect(routes(config()).folder({}, { profile: 'devin' }, { chosen: os.tmpdir() })).toMatchObject({
+      error: expect.stringContaining('Devin cannot work in')
+    })
+  })
+
+  it('greys the harness, in plain words, when no allowed folder exists', () => {
+    fs.rmSync(path.join(home, 'workspaces'), { recursive: true })
+    expect(routeAvailability(devin, routes(config()).context('thread', priv(), {}))).toEqual({
+      ok: false,
+      level: 'harness',
+      reason: 'Devin has no folder to work in. Add one under ~/workspaces'
+    })
+  })
+
+  it('lets a local harness stay in a private folder its roots allow, only on a local endpoint', () => {
+    const cfg = config()
+    cfg.endpoints!.lab = { api: 'openai', baseUrl: 'http://192.0.2.11/v1', local: true }
+    cfg.harnesses!.pi = { adapter: 'pi', endpoint: 'deepseek', allowedRoots: ['~/.sovereign', '~/workspaces'] }
+    const r = routes(cfg)
+    expect(r.folder({}, { profile: 'pi', endpoint: 'lab' }, { sessionCwd: priv() })).toEqual({
+      cwd: fs.realpathSync(priv())
+    })
+    expect(r.folder({}, { profile: 'pi', endpoint: 'deepseek' }, { sessionCwd: priv() })).toEqual({
+      cwd: fs.realpathSync(path.join(home, 'workspaces'))
+    })
+  })
+
+  it('lists the allowed roots and their projects to choose from, and nothing hidden or outside them', () => {
+    dir('acme', 'repo', 'src')
+    dir('.hidden')
+    dir('acme', 'node_modules')
+    fs.symlinkSync(path.join(home, '.sovereign'), path.join(home, 'workspaces', 'sneaky'))
+    expect(routes(config()).folderChoices({ profile: 'devin' })).toEqual([
+      '~/workspaces',
+      '~/workspaces/acme',
+      '~/workspaces/acme/repo',
+      '~/workspaces/proj'
+    ])
+  })
+
+  it('has no folder for a harness that runs in the session folder', () => {
+    expect(routes(config()).folder({}, { profile: 'claude' })).toBeUndefined()
+  })
+})
+
+describe('the models of an endpoint no provider names', () => {
+  const lab = { api: 'openai' as const, baseUrl: 'http://192.0.2.11/v1', local: true }
+  const route = { harness: 'pi', provider: 'lab', model: 'qwen3', version: 'qwen3' }
+  const withFetch = (fetchImpl: typeof fetch, endpoint: object = lab) => {
+    const cfg = config()
+    cfg.endpoints!.lab = endpoint as typeof lab
+    return createAgentRoutes({
+      config: () => cfg,
+      home,
+      dataDir,
+      hasSecret: (n) => n === 'lab-key',
+      secret: (n) => (n === 'lab-key' ? 'k1' : undefined),
+      env: { PATH: bin },
+      fetch: fetchImpl
+    })
+  }
+  const listing = (ids: string[]) => new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }))
+
+  it('come from GET <baseUrl>/models, once per cache window', async () => {
+    const asked: string[] = []
+    const r = withFetch(async (url) => {
+      asked.push(String(url))
+      return listing(['qwen3'])
+    })
+    await r.refresh()
+    await r.refresh()
+    expect(asked).toEqual(['http://192.0.2.11/v1/models'])
+    expect(r.catalogue().lab!.models.map((m) => m.id)).toEqual(['qwen3'])
+    expect(routeAvailability(route, r.context('thread', work))).toEqual({ ok: true })
+  })
+
+  it('send the endpoint key when it has one', async () => {
+    let auth: string | undefined
+    const r = withFetch(
+      async (_url, init) => {
+        auth = (init?.headers as Record<string, string>)?.authorization
+        return listing(['qwen3'])
+      },
+      { ...lab, apiKeySecret: 'lab-key' }
+    )
+    await r.refresh()
+    expect(auth).toBe('Bearer k1')
+  })
+
+  it('are none, not an error, when the endpoint does not answer', async () => {
+    const r = withFetch(async () => {
+      throw new Error('ECONNREFUSED')
+    })
+    await expect(r.refresh()).resolves.toBeUndefined()
+    expect(r.catalogue().lab!.models).toEqual([])
+    expect(routeAvailability(route, r.context('thread', work))).toEqual({
+      ok: false,
+      level: 'provider',
+      reason: 'No models from lab'
+    })
+  })
+})

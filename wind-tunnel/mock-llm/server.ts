@@ -858,6 +858,13 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── Models endpoint (SDK + OpenAI-compatible clients probe this) ──
+  // A local OpenAI-compatible endpoint with one model (the route picker UI script).
+  if (url.pathname === '/lab/v1/models' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ data: [{ id: 'qwen3.8-27b' }] }))
+    return
+  }
+
   if (url.pathname === '/v1/models' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(

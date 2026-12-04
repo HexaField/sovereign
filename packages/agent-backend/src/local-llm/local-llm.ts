@@ -1783,6 +1783,9 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       contextWindow: opts?.contextWindow,
       systemPromptOverride: opts?.systemPromptOverride
     })
+    // A thread that comes back to this backend keeps its session; the model may be a new one.
+    const model = opts?.model?.model?.trim()
+    if (model && model !== state.model) await setSessionModel(sessionKey, '', model)
 
     // Seed prior conversation history when migrating from another backend.
     // Apply whenever the session has no messages — covers both fresh sessions

@@ -151,6 +151,21 @@ describe('local-llm backend: session lifecycle', () => {
   })
 })
 
+describe('local-llm backend: rebinding a thread', () => {
+  it('createSession on a session it already has takes the model asked for', async () => {
+    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
+    const key = await backend.createSession('t', {
+      threadKey: 'back-again',
+      model: { provider: 'local-llm', model: 'model-a' }
+    })
+    await backend.createSession('t', { threadKey: 'back-again', model: { provider: 'local-llm', model: 'model-b' } })
+    expect((await backend.getSessionMeta(key))?.model).toBe('model-b')
+    // No model asked for: the session keeps the one it has.
+    await backend.createSession('t', { threadKey: 'back-again' })
+    expect((await backend.getSessionMeta(key))?.model).toBe('model-b')
+  })
+})
+
 describe('local-llm backend: model registry', () => {
   it('listAvailableModels reads all models from an on-disk registry', async () => {
     const registryPath = path.join(dataDir, 'models.json')

@@ -87,6 +87,11 @@ export interface ThreadInfo {
    */
   harness?: string
   /**
+   * The working folder of a thread on a CLI harness (Devin, OpenCode, Pi), saved
+   * with its route. Claude Code and the local LLM keep their session's folder.
+   */
+  cwd?: string
+  /**
    * Harness profile for subagents spawned from this thread. When set,
    * `agents_spawn` routes to it unless the call passes an explicit `harness`.
    * Unset = inherit the global subagent defaults (else `claude`).

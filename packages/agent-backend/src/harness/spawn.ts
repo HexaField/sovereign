@@ -377,6 +377,8 @@ export interface HarnessSpawnRequest {
   rules: (info: { adapter: HarnessAdapter; cwd: string; mcp: string[] }) => string
   /** The brief's task (one-shot runs); absent for a thread process. */
   task?: string
+  /** The process carries a chat thread (`HarnessRun.thread`). */
+  thread?: boolean
   /** A dir the caller keeps after the process ends (the runner's run record). */
   keepDir: string
   /** Prefix for the scratch dir under os.tmpdir() (mode 0700; caller deletes). */
@@ -534,7 +536,8 @@ export function prepareHarnessProcess(ctx: HarnessSpawnContext, req: HarnessSpaw
       endpoint,
       mcp,
       env,
-      ...(req.deny?.length ? { deny: req.deny } : {})
+      ...(req.deny?.length ? { deny: req.deny } : {}),
+      ...(req.thread ? { thread: { rules } } : {})
     })
     let command = cmd.command
     let args = cmd.args

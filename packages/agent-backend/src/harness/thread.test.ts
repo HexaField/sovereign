@@ -576,3 +576,71 @@ describe('AcpBackend', () => {
     expect(meta?.model).toBe('m2')
   })
 })
+
+describe('AcpBackend: the thread folder and endpoint', () => {
+  /** The fake adapter, recording what each process was prepared with. */
+  const recording = (seen: Array<{ cwd: string; endpoint?: string; rules?: string }>): HarnessAdapter => ({
+    ...acpAdapter,
+    prepare(run) {
+      seen.push({ cwd: run.cwd, endpoint: run.endpoint?.baseUrl, rules: run.thread?.rules })
+      return acpAdapter.prepare(run)
+    }
+  })
+  const done = (key: string, n: number) =>
+    until(() => eventsOf(key, 'chat.status').filter((e) => e.data.status === 'idle').length === n)
+
+  it("talks to the thread route's endpoint, not the profile's, and gets the thread rules", async () => {
+    const seen: Array<{ cwd: string; endpoint?: string; rules?: string }> = []
+    let route: string | undefined = 'studio'
+    const b = make({ adapters: { pi: recording(seen) }, threadEndpoint: () => route })
+    endpoints = { studio: { api: 'openai', baseUrl: 'http://studio.example/v1', local: true } }
+    profiles.fake = { ...profiles.fake!, endpoint: 'cloud' }
+    const key = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake', cwd: work })
+    await b.sendMessage(key, 'first')
+    await done(key, 1)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.endpoint).toBe('http://studio.example/v1')
+    expect(seen[0]!.rules).toContain('You are a chat thread')
+  })
+
+  it('moves to a newly chosen folder: a new process there, a new session with the recent turns', async () => {
+    const other = path.join(home, 'workspaces', 'acme', 'other')
+    fs.mkdirSync(other, { recursive: true })
+    let folder = work
+    const b = make({ threadCwd: () => folder })
+    const key = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake-load' })
+    await b.sendMessage(key, 'first')
+    await done(key, 1)
+    folder = other
+    await b.sendMessage(key, 'second')
+    await done(key, 2)
+    expect(acpLog(other).filter((e) => e.load)).toHaveLength(0)
+    expect(
+      acpLog(other)
+        .filter((e) => e.new)
+        .map((e) => e.new.cwd)
+    ).toEqual([other])
+    const sent = acpLog(other).find((e) => e.prompt !== undefined).prompt
+    expect(sent).toContain('The earlier conversation')
+    expect(sent).toContain('second')
+    expect(slots.running('fake-load')).toBe(1)
+  })
+
+  it('never takes a thread folder the guard refuses', async () => {
+    const b = make({ threadCwd: () => path.join(home, '.sovereign') })
+    fs.mkdirSync(path.join(home, '.sovereign'))
+    await expect(b.createSession('chat', { threadKey: 'th-1', harness: 'fake', cwd: work })).rejects.toThrow(
+      /may not run in/
+    )
+  })
+
+  it('ends the old process and frees its slot when the thread moves to another profile', async () => {
+    const b = make()
+    const key = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake', cwd: work })
+    await b.sendMessage(key, 'first')
+    await done(key, 1)
+    expect(slots.running('fake')).toBe(1)
+    await b.createSession('chat', { threadKey: 'th-1', harness: 'fake-load', cwd: work })
+    expect(slots.running('fake')).toBe(0)
+  })
+})

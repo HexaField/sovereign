@@ -12,7 +12,7 @@ import { RoutePicker } from './RoutePicker.js'
 
 /** GET/PUT /api/threads/:key/routes: each role's route and what it may choose from. */
 interface ThreadRoutes {
-  main: { route: AgentRoute; context: RouteContext }
+  main: { route: AgentRoute; context: RouteContext; folder?: { cwd: string; choices: string[] } }
   subagent: { route: AgentRoute; inherited?: boolean; context: RouteContext }
 }
 
@@ -150,7 +150,10 @@ export function ChatSettingsButton() {
   }
 
   /** Save one role's route. The server refuses a route it cannot run, with the reason, and saves nothing. */
-  const saveRoutes = async (body: { route?: AgentRoute; subagentRoute?: AgentRoute | null }, role: RouteRole) => {
+  const saveRoutes = async (
+    body: { route?: AgentRoute; subagentRoute?: AgentRoute | null; cwd?: string },
+    role: RouteRole
+  ) => {
     const key = threadKey()
     if (!key) return
     setRouteSaving(role)
@@ -371,6 +374,8 @@ export function ChatSettingsButton() {
                           saving={routeSaving() === 'thread'}
                           error={routeError()?.role === 'thread' ? routeError()!.error : undefined}
                           onChange={(route) => void saveRoutes({ route }, 'thread')}
+                          folder={r().main.folder}
+                          onFolder={(cwd) => void saveRoutes({ cwd }, 'thread')}
                         />
                       )}
                     </Show>

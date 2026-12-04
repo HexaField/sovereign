@@ -68,8 +68,11 @@ export interface HarnessRoutesConfig {
  * these routes only check a route with `routeAvailability` and store it.
  */
 export interface AgentRoutesService {
-  /** What a route is checked against: the catalogue, harnesses, logins and keys present, for a role in a folder. */
-  context(role: RouteRole, cwd: string | undefined): RouteContext
+  /** Ask the model endpoints for their models (cached), before `context` is read. */
+  refresh(): Promise<void>
+  /** What a route is checked against: the catalogue, harnesses, logins and keys present, for a role in a folder.
+   *  For the thread role, a harness that gets a folder of its own is checked against that one. */
+  context(role: RouteRole, cwd: string | undefined, thread?: ThreadInfo): RouteContext
   /**
    * The route a thread runs on for a role: the stored one, else the one its
    * harness profile and model give. `inherited` when the subagent route comes
@@ -78,6 +81,20 @@ export interface AgentRoutesService {
   current(thread: ThreadInfo, role: RouteRole): { route: AgentRoute; inherited?: boolean }
   /** The harness profile, model and endpoint that run a route; undefined when no profile has its harness. */
   run(route: AgentRoute): { profile: string; model: string; endpoint?: string } | undefined
+  /**
+   * The folder a thread works in on this run: `chosen` (that one or an error), else the first allowed of
+   * its saved folder, `sessionCwd`, its membrane's workspaces and the profile's allowed roots.
+   * Undefined for a harness that runs in the session's folder (Claude Code, the local LLM).
+   */
+  folder(
+    thread: ThreadInfo,
+    run: { profile: string; endpoint?: string },
+    opts?: { sessionCwd?: string; chosen?: string }
+  ): { cwd: string } | { error: string } | undefined
+  /** The folders to choose from for this run, `~/…` under the home directory. */
+  folderChoices(run: { profile: string; endpoint?: string }): string[]
+  /** A folder as the choices write it. */
+  displayFolder(cwd: string): string
 }
 
 /** A request body's route, or undefined when it is not four non-empty strings. */
@@ -435,6 +452,8 @@ export function createThreadRoutes(
     // backend kind its adapter serves. `backend` stays for compatibility.
     let backendKind = backendKindRaw as AgentBackendKind | undefined
     let harness = typeof bodyHarness === 'string' && bodyHarness ? bodyHarness : undefined
+    // The folder of a thread on a CLI harness, saved on the thread.
+    let folder: string | undefined
     if (!harness && backendKind === undefined) harness = callDefaults?.harness
     if (harness) {
       const profile = opts?.harnesses?.profiles()[harness]
@@ -445,6 +464,12 @@ export function createThreadRoutes(
       if (kind === 'acp' && typeof cwd === 'string' && cwd) {
         const err = opts?.harnesses?.checkHarnessCwd?.(harness, cwd)
         if (err) return res.status(400).json({ error: err })
+        folder = cwd
+      } else if (kind === 'acp') {
+        const draft = { harness, membraneId: bodyMembraneId } as ThreadInfo
+        const found = opts?.agentRoutes?.folder(draft, { profile: harness })
+        if (found && 'error' in found) return res.status(400).json({ error: found.error })
+        folder = found?.cwd
       }
       backendKind = kind
     } else if (backendKind === undefined && opts?.harnesses) {
@@ -511,6 +536,7 @@ export function createThreadRoutes(
     } catch (err) {
       return res.status(400).json({ error: (err as Error).message })
     }
+    if (folder) threadManager.update(thread.id, { cwd: folder })
     // Optional: pre-bind the thread to a specific backend (e.g. 'claude-code')
     // so the routing layer picks the right adapter on the first message.
     if (backendKind && opts?.backend && 'forKind' in opts.backend) {
@@ -525,7 +551,7 @@ export function createThreadRoutes(
           await targetBackend.createSession(label, {
             threadKey: thread.id,
             kind: 'thread',
-            ...(typeof cwd === 'string' && cwd ? { cwd } : {}),
+            ...(folder ? { cwd: folder } : typeof cwd === 'string' && cwd ? { cwd } : {}),
             ...(sessionOrgId ? { orgId: sessionOrgId } : {}),
             ...(contextWindow ? { contextWindow } : {}),
             ...(harness ? { harness } : {}),
@@ -611,7 +637,7 @@ export function createThreadRoutes(
     // The harness profile is the one selector: `harness` names a profile whose
     // adapter maps to a thread-capable backend; `subagentHarness` names any
     // profile ('' clears). Both 400 on an unknown profile.
-    let harnessPatch: { harness?: string | null } = {}
+    let harnessPatch: { harness?: string | null; cwd?: string } = {}
     if (bodyHarness !== undefined) {
       const profile = bodyHarness ? opts?.harnesses?.profiles()[bodyHarness] : undefined
       if (bodyHarness && !profile) {
@@ -623,15 +649,22 @@ export function createThreadRoutes(
       }
       const refusal = kind && threadManager.get(req.params.key)?.toolProfile ? toolProfileKindError(kind) : undefined
       if (refusal) return res.status(400).json({ error: refusal })
-      // An ACP thread refuses a cwd outside the profile's allowedRoots or in a
-      // private directory — refuse the switch up front (the backend guards
-      // sendMessage too).
-      if (profile && kind === 'acp' && opts?.harnesses?.checkHarnessCwd) {
-        const cwd = routingBackend()?.lookup?.(req.params.key)?.cwd
-        const err = cwd ? opts.harnesses.checkHarnessCwd(bodyHarness, cwd) : undefined
-        if (err) return res.status(400).json({ error: err })
-      }
       harnessPatch = { harness: bodyHarness || null }
+      // An ACP thread refuses a cwd outside the profile's allowedRoots or in a
+      // private directory — give it a folder it may work in, or refuse the switch
+      // up front (the backend guards sendMessage too).
+      if (profile && kind === 'acp') {
+        const sessionCwd = routingBackend()?.lookup?.(req.params.key)?.cwd
+        const current = threadManager.get(req.params.key)
+        if (opts?.agentRoutes && current) {
+          const found = opts.agentRoutes.folder(current, { profile: bodyHarness }, { sessionCwd })
+          if (found && 'error' in found) return res.status(400).json({ error: found.error })
+          if (found) harnessPatch.cwd = found.cwd
+        } else {
+          const err = sessionCwd ? opts?.harnesses?.checkHarnessCwd?.(bodyHarness, sessionCwd) : undefined
+          if (err) return res.status(400).json({ error: err })
+        }
+      }
     }
     let subagentHarnessPatch: { subagentHarness?: string | null } = {}
     if (bodySubagentHarness !== undefined) {
@@ -748,6 +781,7 @@ export function createThreadRoutes(
         threadKey,
         kind: 'thread',
         ...(thread.harness ? { harness: thread.harness } : {}),
+        ...(newKind === 'acp' && thread.cwd ? { cwd: thread.cwd } : {}),
         ...(thread.model ? { model: { provider: '', model: thread.model } } : {}),
         ...(thread.contextWindow ? { contextWindow: thread.contextWindow } : {}),
         ...(seedHistory.length > 0 ? { seedHistory } : {})
@@ -1236,24 +1270,38 @@ export function createThreadRoutes(
   })
 
   // ── Agent routes: harness → provider → model → version, per role ────
-  router.get('/api/threads/:key/routes', (req, res) => {
-    const routes = opts?.agentRoutes
-    if (!routes) return res.status(501).json({ error: 'Agent routes are not available' })
-    const thread = threadManager.resolve(req.params.key)
-    if (!thread) return res.status(404).json({ error: 'Thread not found' })
+  /** Each role's route and what it may choose from: the answer of GET and PUT alike. */
+  const routesBody = (routes: AgentRoutesService, thread: ThreadInfo) => {
     const decorated = decorateThread(thread)
     const cwd = routingBackend()?.lookup?.(thread.id)?.cwd
     const main = routes.current(decorated, 'thread')
     const sub = routes.current(decorated, 'subagent')
-    res.json({
-      main: { route: main.route, context: routes.context('thread', cwd) },
+    // The folder choice, for a main agent whose harness takes one.
+    const run = routes.run(main.route)
+    const found = run ? routes.folder(decorated, run, { sessionCwd: cwd }) : undefined
+    const folder =
+      run && found
+        ? { cwd: 'cwd' in found ? routes.displayFolder(found.cwd) : '', choices: routes.folderChoices(run) }
+        : undefined
+    return {
+      main: { route: main.route, context: routes.context('thread', cwd, decorated), ...(folder ? { folder } : {}) },
       subagent: { route: sub.route, inherited: !!sub.inherited, context: routes.context('subagent', cwd) }
-    })
+    }
+  }
+
+  router.get('/api/threads/:key/routes', async (req, res) => {
+    const routes = opts?.agentRoutes
+    if (!routes) return res.status(501).json({ error: 'Agent routes are not available' })
+    const thread = threadManager.resolve(req.params.key)
+    if (!thread) return res.status(404).json({ error: 'Thread not found' })
+    await routes.refresh()
+    res.json(routesBody(routes, thread))
   })
 
   /**
    * Save a thread's routes. `route` moves the thread: its harness profile
-   * (rebinding the session when the backend changes) and its model.
+   * (rebinding the session when the backend changes) and its model. `cwd` sets
+   * the folder of a CLI-harness thread (on its own: for the current route).
    * `subagentRoute` sets the subagent harness and model; `null` returns to the
    * global subagent defaults. A route `routeAvailability` refuses gets 400 with
    * the reason, the level it failed at and the role; nothing is saved.
@@ -1263,18 +1311,27 @@ export function createThreadRoutes(
     if (!routes) return res.status(501).json({ error: 'Agent routes are not available' })
     const thread = threadManager.resolve(req.params.key)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
-    const body = (req.body ?? {}) as { route?: unknown; subagentRoute?: unknown }
+    const body = (req.body ?? {}) as { route?: unknown; subagentRoute?: unknown; cwd?: unknown }
     const cwd = routingBackend()?.lookup?.(thread.id)?.cwd
+    if (body.cwd !== undefined && (typeof body.cwd !== 'string' || !body.cwd)) {
+      return res.status(400).json({ error: 'cwd must be a folder', role: 'thread' })
+    }
+    const chosen = body.cwd as string | undefined
+    await routes.refresh()
+    const decorated = decorateThread(thread)
+    const mainRoute = body.route ?? (chosen ? routes.current(decorated, 'thread').route : undefined)
+    let folder: string | undefined
 
     const checked: Array<{ role: RouteRole; route: AgentRoute }> = []
     for (const [role, raw] of [
-      ['thread', body.route],
+      ['thread', mainRoute],
       ['subagent', body.subagentRoute]
     ] as const) {
       if (raw === undefined || (role === 'subagent' && raw === null)) continue
       const route = bodyRoute(raw)
       if (!route) return res.status(400).json({ error: 'A route needs harness, provider, model and version', role })
-      const verdict = routeAvailability(route, routes.context(role, cwd))
+      const checkedThread = chosen ? { ...decorated, cwd: chosen } : decorated
+      const verdict = routeAvailability(route, routes.context(role, cwd, checkedThread))
       if (!verdict.ok) return res.status(400).json({ error: verdict.reason, level: verdict.level, role })
       const run = routes.run(route)
       if (!run) {
@@ -1284,6 +1341,13 @@ export function createThreadRoutes(
       const kind = threadBackendKindFor(opts?.harnesses?.profiles()[run.profile] ?? { adapter: route.harness })
       const refusal = role === 'thread' && thread.toolProfile && kind ? toolProfileKindError(kind) : undefined
       if (refusal) return res.status(400).json({ error: refusal, level: 'harness', role })
+      if (role === 'thread') {
+        const found = routes.folder(decorated, run, { sessionCwd: cwd, chosen })
+        if (found && 'error' in found) {
+          return res.status(400).json({ error: found.error, level: 'harness', role })
+        }
+        folder = found?.cwd
+      }
       checked.push({ role, route })
     }
 
@@ -1304,7 +1368,12 @@ export function createThreadRoutes(
       }
       const before = decorateThread(thread).harness
       const boundKind = routingBackend()?.lookup?.(thread.id)?.backendKind
-      threadManager.update(thread.id, { harness: run.profile, model: run.model, route })
+      threadManager.update(thread.id, {
+        harness: run.profile,
+        model: run.model,
+        route,
+        ...(folder ? { cwd: folder } : {})
+      })
       // A new profile, or a session bound to another backend, rebinds (history
       // seeded); a thread with no session yet starts on the saved profile.
       if (before !== run.profile || (boundKind !== undefined && boundKind !== kind)) {
@@ -1323,12 +1392,8 @@ export function createThreadRoutes(
       threadManager.update(thread.id, { subagentRoute: null, subagentHarness: null, subagentModel: null })
     }
 
-    const saved = decorateThread(threadManager.get(thread.id)!)
-    res.json({
-      thread: saved,
-      main: routes.current(saved, 'thread'),
-      subagent: routes.current(saved, 'subagent')
-    })
+    const saved = threadManager.get(thread.id)!
+    res.json({ thread: decorateThread(saved), ...routesBody(routes, saved) })
   })
 
   // ── Backend switch — rebind a thread to a different backend ─────────

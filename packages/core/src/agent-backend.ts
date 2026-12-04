@@ -53,11 +53,11 @@ export type AgentBackendKind = 'claude-code' | 'local-llm' | 'harness' | 'acp'
 /**
  * Harness adapters whose `HarnessAdapter` declares ACP support
  * (`threadCapable`): they can run a thread on a long-lived ACP session.
- * Devin first. The flag lives on the adapter (`agent-backend/harness/`), the
+ * The flag lives on the adapter (`agent-backend/harness/`), the
  * kind mapping here needs the id — keep the two in sync; this is the single
  * place to extend.
  */
-const ACP_THREAD_ADAPTERS: readonly string[] = ['devin']
+const ACP_THREAD_ADAPTERS: readonly string[] = ['devin', 'opencode', 'pi']
 
 /**
  * The thread-capable backend kind a harness profile's adapter maps to, or
@@ -74,9 +74,9 @@ export function threadBackendKindFor(profile: { adapter: string } | null | undef
 /**
  * Why a thread with a tool profile (a call thread) cannot run on `kind`, or
  * undefined when it can. Such a thread may use only its profile's tools, and the
- * backend has to enforce that: local-llm and claude-code do. No ACP agent can:
- * Devin, the one ACP thread adapter, offers only a deny list, so its shell and
- * file tools cannot be ruled out.
+ * backend has to enforce that: local-llm and claude-code do. No `acp` thread
+ * can: Devin offers only a deny list, so its shell and file tools cannot be
+ * ruled out, and OpenCode and Pi threads keep their built-in tools.
  */
 export function toolProfileKindError(kind: AgentBackendKind): string | undefined {
   if (kind === 'claude-code' || kind === 'local-llm') return undefined

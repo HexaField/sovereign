@@ -1,6 +1,7 @@
-// A thread backend that runs every turn on an ACP-speaking harness CLI
-// (`devin acp` today): one long-lived process per thread, one ACP session per
-// process, `session/prompt` per message. The process starts lazily on the
+// A thread backend that runs every turn on a harness CLI that speaks ACP
+// (`devin acp`, `opencode acp`) or has an ACP face (`pi --mode rpc`, pi-rpc.ts):
+// one long-lived process per thread, one session per process, `session/prompt`
+// per message. The process starts lazily on the
 // first message (or after a restart / idle exit) and goes through the same
 // spawn path as a subagent run (spawn.ts): profile guard, cwd guard, env
 // allowlist, sandbox, MCP set, rules file.
@@ -114,6 +115,8 @@ interface LiveProcess {
   conn: AcpConnection
   sessionId: string
   runDir: string
+  /** The folder the process runs in. */
+  cwd: string
   prompt?: AcpPrompt
   /** Prepended to the first prompt when the stored session could not be loaded. */
   preamble?: string
@@ -128,6 +131,8 @@ interface Session {
   starting?: Promise<void>
   live?: LiveProcess
   idleTimer?: ReturnType<typeof setTimeout>
+  /** createSession replaced this session: it starts nothing and saves nothing any more. */
+  retired?: boolean
 }
 
 export interface AcpThreadBackendOptions extends Omit<HarnessSpawnContext, 'env' | 'pathEnv'> {
@@ -137,6 +142,11 @@ export interface AcpThreadBackendOptions extends Omit<HarnessSpawnContext, 'env'
   defaultCwd?: () => string | undefined
   /** The harness profile a session's thread names (PATCH stores it). */
   threadHarness?: (sessionKey: string) => string | undefined
+  /** The endpoint of the thread's route, when it names one: it stands in for the profile's. */
+  threadEndpoint?: (sessionKey: string) => string | undefined
+  /** The thread's working folder (ThreadInfo.cwd): it wins over the session's. A change moves the
+   *  session: a new process there, with a new ACP session and the recent turns. */
+  threadCwd?: (sessionKey: string) => string | undefined
   /** Sessions registry: the ACP session id lands in backendSessionId. */
   registry?: {
     upsertSession(record: {
@@ -257,6 +267,7 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
   }
 
   function persist(sess: Session): void {
+    if (sess.retired) return
     fs.mkdirSync(stateDir, { recursive: true })
     const tmp = `${stateFile(sess.key)}.${process.pid}.tmp`
     fs.writeFileSync(tmp, JSON.stringify(sess.record, null, 2))
@@ -264,6 +275,7 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
   }
 
   function registryUpsert(sess: Session): void {
+    if (sess.retired) return
     opts.registry?.upsertSession({
       sessionKey: sess.key,
       threadKey: sess.key,
@@ -298,7 +310,9 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
 
   function profileOf(sess: Session): { profile: HarnessProfile; adapter: HarnessAdapter } {
     if (opts.toolProfileOf?.(sess.key)) throw new Error(`acp thread ${sess.key}: ${toolProfileKindError('acp')}`)
-    const profile = opts.profiles()[sess.record.harness]
+    const named = opts.profiles()[sess.record.harness]
+    const endpoint = opts.threadEndpoint?.(sess.key)
+    const profile = named && endpoint ? { ...named, endpoint } : named
     if (!profile)
       throw new Error(`acp thread ${sess.key}: unknown harness ${sess.record.harness} (no profile with that name)`)
     const adapter = adapters[profile.adapter]
@@ -312,7 +326,11 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
   /** The session's real cwd, guarded — the same check a run gets. */
   function sessionCwd(sess: Session, profile: HarnessProfile, adapter: HarnessAdapter): string {
     const endpoint = profile.endpoint ? opts.endpoints()[profile.endpoint] : undefined
-    const cwd = sess.record.cwd ?? opts.registry?.lookupSession(sess.key)?.cwd ?? opts.defaultCwd?.()
+    const cwd =
+      opts.threadCwd?.(sess.key) ??
+      sess.record.cwd ??
+      opts.registry?.lookupSession(sess.key)?.cwd ??
+      opts.defaultCwd?.()
     if (!cwd) throw new Error(`acp thread ${sess.key}: no working directory`)
     return resolveHarnessCwd(cwd, {
       home: opts.home,
@@ -371,6 +389,10 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
       })
     }
     await slots.acquireWhenFree(sess.record.harness, cap)
+    if (sess.retired) {
+      slots.release(sess.record.harness)
+      throw new Error(`acp thread ${sess.key}: the session was replaced`)
+    }
     let cwd: string
     let proc: ReturnType<typeof prepareHarnessProcess>
     let child: ReturnType<typeof spawnHarnessProcess>
@@ -381,6 +403,8 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
         harness: sess.record.harness,
         cwd,
         model: sess.record.model,
+        endpoint: profile.endpoint,
+        thread: true,
         keepDir: stateDir,
         tmpPrefix: 'sovereign-acp-',
         rules: ({ adapter, mcp }) => shape?.rules ?? buildThreadRules({ adapter: adapter.id, mcp }),
@@ -399,12 +423,12 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
       throw err
     }
     child.stdin?.on('error', () => {})
-    const conn = createAcpConnection({
+    const conn = (proc.cmd.acp.connect ?? createAcpConnection)({
       write: (line) => {
         if (child.stdin?.writable) child.stdin.write(line + '\n')
       }
     })
-    const live: LiveProcess = { child, conn, sessionId: '', runDir: proc.runDir }
+    const live: LiveProcess = { child, conn, sessionId: '', runDir: proc.runDir, cwd: proc.cwd }
     sess.live = live
     let partial = ''
     child.stdout!.setEncoding('utf8').on('data', (d: string) => {
@@ -422,7 +446,9 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
         ? undefined
         : (sess.record.acpSessionId ?? opts.registry?.lookupSession(sess.key)?.backendSessionId)
       let loaded = false
-      if (stored && capabilities.loadSession) {
+      // A stored session belongs to its folder: in a new one it starts afresh, with the recent turns.
+      const moved = !!sess.record.cwd && sess.record.cwd !== proc.cwd
+      if (stored && !moved && capabilities.loadSession) {
         try {
           await acpLoadSession(conn, stored, proc.cwd, proc.cmd.acp.mcpServers)
           loaded = true
@@ -448,7 +474,11 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
   }
 
   async function ensureProcess(sess: Session): Promise<void> {
-    if (sess.live) return
+    if (sess.live) {
+      const { profile, adapter } = profileOf(sess)
+      if (sessionCwd(sess, profile, adapter) === sess.live.cwd) return
+      dropProcess(sess, sess.live)
+    }
     sess.starting ??= startProcess(sess).finally(() => {
       sess.starting = undefined
     })
@@ -525,7 +555,7 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
     if (sess.pumping) return
     sess.pumping = true
     try {
-      while (sess.queue.length) {
+      while (sess.queue.length && !sess.retired) {
         const next = sess.queue[0]
         if ('fresh' in next) {
           // The prompts before it are done: end their session; the next process opens a new one.
@@ -539,6 +569,8 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
         try {
           await ensureProcess(sess)
         } catch (err) {
+          // createSession moved the queue to the session that replaced this one.
+          if (sess.retired) break
           sess.queue.shift()
           const error = err instanceof Error ? err.message : String(err)
           emitter.emit('chat.error', { sessionKey: sess.key, error })
@@ -552,6 +584,7 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
           emitter.emit('chat.status', { sessionKey: sess.key, status: 'idle' })
           continue
         }
+        if (sess.retired) break
         await runPrompt(sess, text)
         sess.queue.shift()
         if (!sess.queue.length && sess.live && opts.threadShape?.(sess.key)?.releaseWhenIdle)
@@ -617,6 +650,13 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
       // Refuse up front what the guard would refuse on the first message.
       const { profile, adapter } = profileOf(sess)
       sessionCwd(sess, profile, adapter)
+      const old = sessions.get(sessionKey)
+      if (old) {
+        // Its process ends (and frees its slot); messages it had not started move over.
+        sess.queue = old.queue.slice(old.busy ? 1 : 0)
+        old.retired = true
+        if (old.live) dropProcess(old, old.live)
+      }
       sessions.set(sessionKey, sess)
       persist(sess)
       registryUpsert(sess)
@@ -632,6 +672,7 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
         label,
         history: parseTurns(readHistoryLog(opts.dataDir, sessionKey))
       })
+      if (sess.queue.length) void pump(sess)
       return sessionKey
     },
 

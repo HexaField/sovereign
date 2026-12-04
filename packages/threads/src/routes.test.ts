@@ -442,7 +442,8 @@ describe('Thread Routes — harness profiles', () => {
     claude: { adapter: 'claude' as const },
     local: { adapter: 'local-llm' as const },
     devin: { adapter: 'devin' as const, model: 'swe-2-high' },
-    pi: { adapter: 'pi' as const, model: 'm-pi' }
+    pi: { adapter: 'pi' as const, model: 'm-pi' },
+    codex: { adapter: 'codex' as const, model: 'm-codex' }
   }
 
   function routingStub() {
@@ -518,7 +519,8 @@ describe('Thread Routes — harness profiles', () => {
       { name: 'claude', adapter: 'claude', thread: true, subagent: true },
       { name: 'local', adapter: 'local-llm', thread: true, subagent: true },
       { name: 'devin', adapter: 'devin', model: 'swe-2-high', thread: true, subagent: true },
-      { name: 'pi', adapter: 'pi', model: 'm-pi', thread: false, subagent: true }
+      { name: 'pi', adapter: 'pi', model: 'm-pi', thread: true, subagent: true },
+      { name: 'codex', adapter: 'codex', model: 'm-codex', thread: false, subagent: true }
     ])
   })
 
@@ -537,10 +539,10 @@ describe('Thread Routes — harness profiles', () => {
   })
 
   it('GET /api/models?harness=<name> serves the profile model for a runner-only profile', async () => {
-    const res = await request(app).get('/api/models?harness=pi')
+    const res = await request(app).get('/api/models?harness=codex')
     expect(res.status).toBe(200)
-    expect(res.body.models).toEqual(['m-pi'])
-    expect(res.body.defaultModel).toBe('m-pi')
+    expect(res.body.models).toEqual(['m-codex'])
+    expect(res.body.defaultModel).toBe('m-codex')
   })
 
   it('PATCH /api/threads/:key {harness: devin} binds the thread to the acp backend', async () => {
@@ -591,9 +593,9 @@ describe('Thread Routes — harness profiles', () => {
 
   it('PATCH /api/threads/:key {harness} rejects a profile that cannot run a thread', async () => {
     const thread = tm.create({ label: 'h' })
-    const res = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'pi' })
+    const res = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'codex' })
     expect(res.status).toBe(400)
-    expect(res.body.error).toMatch(/pi/)
+    expect(res.body.error).toMatch(/codex/)
     expect(tm.get(thread.id)?.harness).toBeUndefined()
   })
 

@@ -97,6 +97,8 @@ export interface ThreadManager {
       subagentModel?: string | null
       /** Set the thread's preferred model; `null` to clear. */
       model?: string | null
+      /** Set the working folder of a CLI-harness thread (`ThreadInfo.cwd`). */
+      cwd?: string
       /** Set the thread's agent route; `null` to clear. */
       route?: AgentRoute | null
       /** Set the subagent route; `null` to clear. */
