@@ -446,6 +446,13 @@ describe('claude-code/mcp-server', () => {
       })
     })
 
+    it('passes gpu and deviceScaleFactor', async () => {
+      const deps = makeDeps()
+      const tools = getTools(deps)
+      await invoke(tools, 'browser_open', { url: 'https://example.com', gpu: true, deviceScaleFactor: 2 })
+      expect(deps.browser.open).toHaveBeenCalledWith(expect.objectContaining({ gpu: true, deviceScaleFactor: 2 }))
+    })
+
     it('aborts the open signal when the client times out the call', async () => {
       let signal: AbortSignal | undefined
       const open = vi.fn((opts: { signal?: AbortSignal }) => {
@@ -482,10 +489,47 @@ describe('claude-code/mcp-server', () => {
         sessionId: 'b-1',
         action: { kind: 'click', ref: 'r1' }
       })
-      expect(deps.browser.act).toHaveBeenCalledWith('b-1', { kind: 'click', ref: 'r1' })
+      expect(deps.browser.act).toHaveBeenCalledWith('b-1', { kind: 'click', ref: 'r1' }, { signal: undefined })
       const textBlock = result.content.find((c: any) => c.type === 'text')
       const parsed = JSON.parse(textBlock.text)
       expect(parsed.message).toBe('clicked')
+    })
+
+    it('accepts the metrics and trace kinds, and aborts the act signal when the client times out', async () => {
+      let signal: AbortSignal | undefined
+      const act = vi.fn((_id: string, action: { kind: string }, opts?: { signal?: AbortSignal }) => {
+        signal = opts?.signal
+        return action.kind === 'trace' ? new Promise<never>(() => {}) : Promise.resolve({ message: action.kind })
+      })
+      const deps = makeDeps({ browser: { open: vi.fn(), act, close: vi.fn() } })
+      const { instance } = createSovereignMcpServer(deps, { include: ['browser_act'] })
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      const client = new Client({ name: 'test', version: '1.0.0' })
+      await instance.connect(serverSide)
+      await client.connect(clientSide)
+      const metrics = (await client.callTool({
+        name: 'browser_act',
+        arguments: { sessionId: 'b-1', action: { kind: 'metrics', op: 'start' } }
+      })) as any
+      expect(metrics.content[0].text).toContain('"message": "metrics"')
+      for (const action of [
+        { kind: 'input', steps: [{ type: 'pause', ms: 1 }] },
+        { kind: 'emulate', touch: true },
+        { kind: 'throttle', cpuRate: 4 }
+      ]) {
+        const reply = (await client.callTool({ name: 'browser_act', arguments: { sessionId: 'b-1', action } })) as any
+        expect(reply.content[0].text).toContain(action.kind)
+        // Every field of the action reaches the service.
+        expect(act).toHaveBeenLastCalledWith('b-1', action, expect.anything())
+      }
+      const call = client.callTool(
+        { name: 'browser_act', arguments: { sessionId: 'b-1', action: { kind: 'trace', op: 'stop' } } },
+        undefined,
+        { timeout: 50 }
+      )
+      await expect(call).rejects.toThrow(/timed out/i)
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true))
+      await client.close()
     })
 
     it('returns image as separate content block when present', async () => {

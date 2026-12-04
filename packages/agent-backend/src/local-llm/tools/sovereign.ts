@@ -74,6 +74,8 @@ export interface SovereignToolsDeps {
       headed?: boolean
       viewport?: { width: number; height: number }
       sessionId?: string
+      gpu?: boolean
+      deviceScaleFactor?: number
     }): Promise<{ sessionId: string; url: string; title: string; summary: string }>
     act(
       sessionId: string,
@@ -355,7 +357,7 @@ const browserOpenSchema: ToolSchema = {
   function: {
     name: 'sovereign_browser_open',
     description:
-      'Open a managed browser session at a URL. Returns a sessionId for browser_act / browser_close. Close the session when you are done. A session closes by itself after 15 min with no use. A maximum of 4 sessions can be open; the error at the limit lists them.',
+      'Open a managed browser session at a URL. Returns a sessionId for browser_act / browser_close. Close the session when you are done. A session closes by itself after 15 min with no use. A maximum of 4 sessions can be open; the error at the limit lists them. The browser is the Playwright Chromium. `environment` in the result shows the renderer. `hardware: false` means software rendering.',
     parameters: {
       type: 'object',
       required: ['url'],
@@ -367,7 +369,9 @@ const browserOpenSchema: ToolSchema = {
           properties: { width: { type: 'integer' }, height: { type: 'integer' } },
           required: ['width', 'height']
         },
-        sessionId: { type: 'string', description: 'Reuse an existing browser session.' }
+        sessionId: { type: 'string', description: 'Reuse an existing browser session.' },
+        gpu: { type: 'boolean', description: 'Render with the GPU (default: software).' },
+        deviceScaleFactor: { type: 'number', description: 'Device pixel ratio (default: 1).' }
       },
       additionalProperties: false
     }
@@ -379,7 +383,7 @@ const browserActSchema: ToolSchema = {
   function: {
     name: 'sovereign_browser_act',
     description:
-      "Act on an open browser session. action.kind selects the action: 'navigate', 'click', 'type', 'fill', 'press', 'hover', 'scroll', 'wait', 'snapshot', 'screenshot', 'evaluate', 'extract', 'close'.",
+      "Act on an open browser session. action.kind selects the action: 'navigate', 'click', 'type', 'fill', 'press', 'hover', 'scroll', 'wait', 'snapshot', 'screenshot', 'evaluate', 'extract', 'close', 'metrics' (op: 'start'|'read'), 'trace' (op: 'start' with level 'summary'|'causes', 'mark' with name, 'stop', 'analyze' with path), 'input' (steps), 'emulate' (viewport, deviceScaleFactor, userAgent, touch, reducedMotion, colorScheme, reset), 'throttle' (cpuRate, network: 'off'|'offline'|{latencyMs, downKbps, upKbps}). 'trace' stop and analyze return a performance summary. They accept budgets: [{interaction, maxElementsPerRecalc, maxElementsPerInputEvent, maxRecalcsPerFrame, maxLayoutsPerFrame, maxForcedLayouts, maxDomNodes, maxDomNodeGrowth}] and return violations. 'input' sends events on a clock. A step is {type:'move'|'drag', path, durationMs, hz}, {type:'wheel', at, deltaX, deltaY, durationMs, modifiers}, {type:'pinch', at, scale, source}, {type:'pause', ms} or {type:'mark', name}. A target is {x,y}, {ref} or {selector}. A mark step needs a running trace.",
     parameters: {
       type: 'object',
       required: ['sessionId', 'action'],
@@ -687,7 +691,9 @@ export function createSovereignToolExecutor(
             url: String(input.url),
             headed: input.headed as boolean | undefined,
             viewport: input.viewport as { width: number; height: number } | undefined,
-            sessionId: input.sessionId as string | undefined
+            sessionId: input.sessionId as string | undefined,
+            gpu: input.gpu as boolean | undefined,
+            deviceScaleFactor: input.deviceScaleFactor as number | undefined
           })
           return ok(result)
         }

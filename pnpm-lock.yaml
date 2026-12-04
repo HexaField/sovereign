@@ -168,8 +168,8 @@ importers:
   packages/browser:
     dependencies:
       playwright-core:
-        specifier: 1.60.0
-        version: 1.60.0
+        specifier: 1.64.1
+        version: 1.64.1
 
   packages/call-presence:
     dependencies:
@@ -6165,6 +6165,11 @@ packages:
   playwright-core@1.60.0:
     resolution: {integrity: sha512-9bW6zvX/m0lEbgTKJ6YppOKx8H3VOPBMOCFh2irXFOT4BbHgrx5hPjwJYLT40Lu+4qtD36qKc/Hn56StUW57IA==}
     engines: {node: '>=18'}
+    hasBin: true
+
+  playwright-core@1.64.1:
+    resolution: {integrity: sha512-BC4s8y6SEVA6Q1rSxZTto8hI1KUI3xXlHGZgvGqP4IqPdI/a6FX9H29IDNz7vKo9l21b6LfYosScPL6M3xxyDQ==}
+    engines: {node: '>=20'}
     hasBin: true
 
   playwright@1.57.0:
@@ -12867,6 +12872,8 @@ snapshots:
   playwright-core@1.57.0: {}
 
   playwright-core@1.60.0: {}
+
+  playwright-core@1.64.1: {}
 
   playwright@1.57.0:
     dependencies:

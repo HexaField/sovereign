@@ -1,10 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
 import request from 'supertest'
-import { BrowserUnavailableError, createBrowserService } from '@sovereign/browser'
+import { BrowserUnavailableError, chromiumInstalled, createBrowserService } from '@sovereign/browser'
 import { createExportRoutes, MAX_EXPORT_MARKDOWN } from './export-pdf.js'
 
 function appWith(printPdf: (html: string) => Promise<Buffer>) {
@@ -51,16 +51,7 @@ describe('POST /api/export/pdf', () => {
   })
 })
 
-const chrome = [
-  '/usr/bin/google-chrome',
-  '/usr/bin/google-chrome-stable',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser'
-]
-  .concat(process.env.CHROME_PATH ? [process.env.CHROME_PATH] : [])
-  .some((p) => existsSync(p))
-
-describe.skipIf(!chrome)('POST /api/export/pdf with a real browser', () => {
+describe.skipIf(!chromiumInstalled())('POST /api/export/pdf with a real browser', () => {
   it('returns a real PDF, and never loads remote content from the markdown', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'sov-export-pdf-'))
     const browser = createBrowserService(dataDir)
