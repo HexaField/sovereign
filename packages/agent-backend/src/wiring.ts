@@ -4,7 +4,7 @@
 
 import fs from 'node:fs'
 import { harnessNameForBackendKind, threadBackendKindFor, type EventBus, type AgentBackendKind } from '@sovereign/core'
-import type { ConfigStore, HarnessProfile, ModelEndpoint } from '@sovereign/config'
+import type { ConfigStore, HarnessProfile, LocalModelServer, ModelEndpoint } from '@sovereign/config'
 import { createBackend } from './factory.js'
 import { routingAsBackend } from './routing-as-backend.js'
 import { createSessionsRegistry } from '@sovereign/primitives'
@@ -21,6 +21,8 @@ import {
   type AskUserQuestionStore
 } from './claude-code/index.js'
 import { createLocalLlmBackend, localLlmConfigGetter } from './local-llm/index.js'
+import { createServedModels, onLocalPort } from './local-llm/served-models.js'
+import { createEndpointModels } from './harness/endpoint-models.js'
 import { createMetricsAccumulator, type MetricsAccumulator } from './metrics.js'
 import { buildSovereignMcpDeps, type SubagentDefaults } from './mcp-deps.js'
 import { createEmbeddingsService } from './embeddings-service.js'
@@ -383,9 +385,40 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     slots: harnessSlots
   })
 
+  // The unlocked `localModels` servers can change model, so what they serve is
+  // read from them rather than from the endpoint lists in config.
+  const servedModels = createServedModels({
+    managed: (url) =>
+      onLocalPort(
+        url,
+        (configStore.get<LocalModelServer[]>('localModels.servers') ?? [])
+          .filter((s) => !s.protected)
+          .map((s) => s.port)
+      )
+  })
+  const localLlmConfig = localLlmConfigGetter(configStore, dataDir)
+  const servedLocalLlmConfig = () => {
+    const cfg = localLlmConfig()
+    return { ...cfg, endpoints: servedModels.overlay(cfg.endpoints) }
+  }
+  const refreshServed = () => servedModels.refresh(localLlmConfig().endpoints)
+  const endpointModels = createEndpointModels({ secret: (name) => configStore.getSecret(name) || undefined })
+  bus.on('local-models.changed', async () => {
+    servedModels.invalidate()
+    endpointModels.invalidate()
+    await refreshServed()
+  })
+  void refreshServed()
+
   // Agent routes (thread settings): the catalogue and what each route can run on, read live.
   const agentRoutes = createAgentRoutes({
-    config: () => configStore.get<AgentRoutesConfig>('agentBackend') ?? {},
+    config: () => {
+      const cfg = configStore.get<AgentRoutesConfig>('agentBackend') ?? {}
+      const endpoints = cfg.localLlm?.endpoints
+      return endpoints ? { ...cfg, localLlm: { ...cfg.localLlm!, endpoints: servedModels.overlay(endpoints) } } : cfg
+    },
+    endpointModels,
+    beforeRefresh: refreshServed,
     home: process.env.HOME ?? '',
     dataDir,
     ...(input.configDir ? { configDir: input.configDir } : {}),
@@ -530,7 +563,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
         return cc
       },
       'local-llm': () => {
-        return createLocalLlmBackend(localLlmConfigGetter(configStore, dataDir), {
+        return createLocalLlmBackend(servedLocalLlmConfig, {
+          refreshEndpoints: refreshServed,
           metrics,
           dataDir,
           isThread,

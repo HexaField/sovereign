@@ -84,6 +84,7 @@ import { registerLogsChannel } from '@sovereign/system'
 import { createEventStream } from '@sovereign/system'
 import { wireBusLogging } from '@sovereign/system'
 import { registerDefaultModules } from '@sovereign/system'
+import { createLocalModels, createLocalModelsRoutes, registerLocalModelsWs } from '@sovereign/local-models'
 import { createNotifications } from '@sovereign/notifications'
 import { createNotificationRoutes } from '@sovereign/notifications'
 import {
@@ -1687,6 +1688,14 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     contextMetrics: { projectsDir: path.join(agentDir, 'projects') }
   })
   app.use(systemRoutes)
+  // Local model servers: state, start, stop and load (System → Local models).
+  const localModels = createLocalModels({
+    config: () => configStore.get('localModels'),
+    emit: (type, payload) => bus.emit({ type, source: 'local-models', timestamp: new Date().toISOString(), payload }),
+    log: (message) => console.log(`[local-models] ${message}`)
+  })
+  app.use(createLocalModelsRoutes(localModels))
+  registerLocalModelsWs(wsHandler, bus)
   registerEventsChannel(wsHandler, eventStream)
   wireBusLogging(bus, logsChannel)
   registerDefaultModules(systemModule)
@@ -1792,6 +1801,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       browserService.dispose().catch(() => {})
       statusAggregator.destroy()
       systemRoutes.dispose().catch(() => {})
+      localModels.dispose()
       systemModule.dispose()
       teardownKnowledgeGraph?.()
       eventStream.dispose()

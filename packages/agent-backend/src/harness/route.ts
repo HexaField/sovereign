@@ -19,7 +19,7 @@ import {
 } from '@sovereign/core'
 import type { HarnessProfile, ModelEndpoint, SovereignConfig } from '@sovereign/config'
 import type { HarnessAdapter } from './adapter.js'
-import { createEndpointModels } from './endpoint-models.js'
+import { createEndpointModels, type EndpointModels } from './endpoint-models.js'
 import { HARNESS_ADAPTERS, PRIVATE_ROOTS, expandHome, findBinary, resolveHarnessCwd } from './spawn.js'
 
 /** The built-in Claude Code harness: Anthropic on the Claude login, the one cloud harness a private folder allows. */
@@ -442,6 +442,10 @@ export interface AgentRoutesDeps {
   /** A secret's value, to list the models of an endpoint that needs a key. */
   secret?: (name: string) => string | undefined
   fetch?: typeof fetch
+  /** The endpoint model lists, when the caller also needs to invalidate them. */
+  endpointModels?: EndpointModels
+  /** Whatever else `refresh` waits for (the models the local servers run). */
+  beforeRefresh?: () => Promise<void>
 }
 
 /** The thread fields agent routes read. */
@@ -491,7 +495,7 @@ const LEGACY_KIND_ADAPTER: Record<string, string> = { 'claude-code': 'claude', '
  */
 export function createAgentRoutes(deps: AgentRoutesDeps): AgentRoutes {
   const cfg = () => deps.config()
-  const models = createEndpointModels({ secret: deps.secret, fetch: deps.fetch })
+  const models = deps.endpointModels ?? createEndpointModels({ secret: deps.secret, fetch: deps.fetch })
   const profiles = () => cfg().harnesses ?? {}
   const catalogue = () =>
     routeCatalogue({
@@ -538,9 +542,9 @@ export function createAgentRoutes(deps: AgentRoutesDeps): AgentRoutes {
 
   return {
     catalogue,
-    refresh() {
+    async refresh() {
       const providers = routeCatalogue({ providers: cfg().providers })
-      return models.refresh(unnamedEndpoints(providers, cfg().endpoints ?? {}))
+      await Promise.all([deps.beforeRefresh?.(), models.refresh(unnamedEndpoints(providers, cfg().endpoints ?? {}))])
     },
     context(role, cwd, thread) {
       const c = cfg()

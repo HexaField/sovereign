@@ -110,7 +110,16 @@ export function closeDashboardModal(): void {
 }
 
 // System view active tab (shared so Header can render it in agent/system tab)
-export type SystemTabId = 'status' | 'devices' | 'network' | 'agents' | 'context' | 'activity' | 'config' | 'jobs'
+export type SystemTabId =
+  | 'status'
+  | 'devices'
+  | 'network'
+  | 'agents'
+  | 'models'
+  | 'context'
+  | 'activity'
+  | 'config'
+  | 'jobs'
 export const [activeSystemTab, setActiveSystemTab] = createSignal<SystemTabId>('status')
 
 let popstateHandler: (() => void) | null = null
