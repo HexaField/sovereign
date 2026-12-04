@@ -20,6 +20,15 @@ While speech-to-text streams, the transcript shows in the thread as an outlined 
 - **Play aloud** (`speak.ts`): `POST /api/voice/speak` with this tab's `deviceId` and device name. 202 `{ utterance }`: the audio arrives over the socket like any reply. 200: the server could not reach this device, so the response carries the audio. 409: muted.
 - Under vitest the queue runs against a fake player (`tts-queue.test.ts`); wind-tunnel s50 covers the server's half.
 
+## Thread settings: the agent pickers (`chat/RoutePicker.tsx`)
+
+The route rules and API are in `packages/agent-backend/src/harness/AGENTS.md` (Agent routes). In the UI:
+
+- A greyed **harness** option shows why as its own text (a phone has no tooltip), so the server's reasons must stay short and name the fix. Other levels keep a `✕` and a tooltip.
+- The **Folder** row shows only for a Main agent whose saved harness works in a folder of its own; it saves on change.
+- `ChatSettings` replaces its whole routes state with the `PUT` answer, so that answer must hold everything the `GET` does.
+- Browser check: `./wind-tunnel/run.sh --ui --ui-script route-picker-shots`.
+
 ## Layout: the workspace/chat split (`features/workspace/split.ts`, `ChatSplit.tsx`)
 
 One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop shows the workspace left of the chat, the phone shows it above the chat. Each width mounts one layout and one `ChatPane`.

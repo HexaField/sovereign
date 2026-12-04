@@ -152,13 +152,16 @@ describe('harness and model of a call thread', () => {
     expect(created[0]).toMatchObject({ kind: 'claude-code' })
   })
 
-  it.each([[{ harness: 'devin' }], [{ backend: 'acp' }]])('refuses an ACP call thread (%j)', async (body) => {
-    const res = await create(body)
-    expect(res.status).toBe(400)
-    expect(res.body.error).toMatch(/call thread.*cannot be limited/)
-    expect(tm.list()).toEqual([])
-    expect(created).toEqual([])
-  })
+  it.each([[{ harness: 'devin' }], [{ harness: 'opencode' }], [{ harness: 'pi' }], [{ backend: 'acp' }]])(
+    'refuses an ACP call thread (%j)',
+    async (body) => {
+      const res = await create(body)
+      expect(res.status).toBe(400)
+      expect(res.body.error).toMatch(/call thread.*cannot be limited/)
+      expect(tm.list()).toEqual([])
+      expect(created).toEqual([])
+    }
+  )
 
   it('refuses an ACP default harness too', async () => {
     defaults = { harness: 'devin', model: '' }
@@ -168,12 +171,6 @@ describe('harness and model of a call thread', () => {
 
   it('still lets an ordinary thread run on Devin', async () => {
     expect((await request(app).post('/api/threads').send({ label: 'x', harness: 'devin' })).status).toBe(201)
-  })
-
-  it.each(['opencode', 'pi'])('refuses %s, which cannot run a thread', async (harness) => {
-    const res = await create({ harness })
-    expect(res.status).toBe(400)
-    expect(res.body.error).toMatch(/cannot run a thread/)
   })
 
   it('refuses an unknown default harness', async () => {

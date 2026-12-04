@@ -51,6 +51,45 @@ describe('thread capability', () => {
       expect(threadBackendKindFor({ adapter: id }), id).toBe(adapter.threadCapable ? 'acp' : null)
     }
     expect(devinAdapter.threadCapable).toBe(true)
+    expect(opencodeAdapter.threadCapable).toBe(true)
+    expect(piAdapter.threadCapable).toBe(true)
+    expect(opencodeAdapter.route.roles).toEqual(['thread', 'subagent'])
+    expect(piAdapter.route.roles).toEqual(['thread', 'subagent'])
+    expect(codexAdapter.route.roles).toEqual(['subagent'])
+  })
+})
+
+describe('a thread on a local endpoint', () => {
+  const endpoint = { api: 'openai' as const, baseUrl: 'http://studio.example:8080/v1', local: true }
+  const thread = { rules: 'Answer in the message.' }
+
+  it('runs `opencode acp`, with the run config and the thread rules as instructions', () => {
+    const r = run({ adapter: 'opencode', model: 'qwen3', endpoint: 'studio' }, { endpoint, thread })
+    const cmd = opencodeAdapter.prepare(r)
+    expect(cmd.args).toEqual(['acp'])
+    // The MCP servers are in the config: passing them in session/new as well would start them twice.
+    expect(cmd.acp).toMatchObject({ mcpServers: [] })
+    const config = JSON.parse(fs.readFileSync(cmd.env.OPENCODE_CONFIG!, 'utf8'))
+    expect(config.model).toBe('sovereign/qwen3')
+    expect(config.provider.sovereign.options.baseURL).toBe(endpoint.baseUrl)
+    expect(Object.keys(config.mcp)).toEqual(Object.keys(MCP))
+    expect(config.permission.bash['git commit*']).toBe('deny')
+    expect(fs.readFileSync(config.instructions[0], 'utf8')).toContain('Answer in the message.')
+    expect(cmd.env.XDG_DATA_HOME).toBe(path.join(r.keepDir, 'opencode-data'))
+  })
+
+  it('runs `pi --mode rpc`, with the thread rules appended and no extensions', () => {
+    const r = run({ adapter: 'pi', model: 'qwen3', endpoint: 'studio' }, { endpoint, thread })
+    const cmd = piAdapter.prepare(r)
+    expect(cmd.args.slice(0, 6)).toEqual(['--mode', 'rpc', '--provider', 'sovereign', '--model', 'qwen3'])
+    expect(cmd.args).toContain('--no-extensions')
+    // Pi loads the repo's AGENTS.md itself: the thread keeps it.
+    expect(cmd.args).not.toContain('--no-context-files')
+    expect(cmd.args[cmd.args.indexOf('--session-dir') + 1]).toBe(path.join(r.keepDir, 'sessions'))
+    const rules = cmd.args[cmd.args.indexOf('--append-system-prompt') + 1]!
+    expect(fs.readFileSync(rules, 'utf8')).toContain('Answer in the message.')
+    expect(typeof cmd.acp?.connect).toBe('function')
+    expect(cmd.env.PI_CODING_AGENT_DIR).toBe(path.join(r.dir, 'pi'))
   })
 })
 

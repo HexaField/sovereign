@@ -67,7 +67,12 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function mount(route: AgentRoute, ctx: RouteContext, extra: { error?: string } = {}) {
+function mount(
+  route: AgentRoute,
+  ctx: RouteContext,
+  extra: { error?: string; folder?: { cwd: string; choices: string[] } } = {}
+) {
+  const folders: string[] = []
   const saved: AgentRoute[] = []
   const [current, setCurrent] = createSignal(route)
   const root = document.createElement('div')
@@ -79,6 +84,8 @@ function mount(route: AgentRoute, ctx: RouteContext, extra: { error?: string } =
         route={current()}
         context={ctx}
         error={extra.error}
+        folder={extra.folder}
+        onFolder={(f) => folders.push(f)}
         onChange={(r) => {
           saved.push(r)
           setCurrent(r)
@@ -93,7 +100,8 @@ function mount(route: AgentRoute, ctx: RouteContext, extra: { error?: string } =
     select(level).value = id
     select(level).dispatchEvent(new Event('change', { bubbles: true }))
   }
-  return { root, saved, select, option, choose }
+  const folder = () => root.querySelector<HTMLSelectElement>('select[data-level="folder"]')
+  return { root, saved, folders, select, option, choose, folder }
 }
 
 describe('RoutePicker', () => {
@@ -108,6 +116,53 @@ describe('RoutePicker', () => {
     )
     // The folder is the harness's problem, so the levels below carry that reason too.
     expect(p.option('provider', 'cognition').title).toBe('Private folder: Devin sends code to its own service')
+  })
+
+  it('says why a harness is greyed out in the option itself, with the harness named', () => {
+    const p = mount(
+      swe,
+      context({
+        harnesses: {
+          ...harnesses,
+          pi: { ...harnesses.pi!, installed: false },
+          devin: { ...harnesses.devin!, cwdRefusal: 'No folder to work in' }
+        }
+      })
+    )
+    const text = (id: string) => p.option('harness', id).textContent
+    expect(text('claude')).toBe('Claude Code')
+    // Pi runs subagents only in this list: the reason names it already.
+    expect(text('pi')).toBe('Pi is not installed')
+    expect(text('devin')).toBe('Devin: No folder to work in')
+  })
+
+  it('offers the folder of a harness that takes one, and reports the choice', () => {
+    const choices = ['~/workspaces', '~/workspaces/site']
+    const p = mount(swe, context(), { folder: { cwd: '~/workspaces/site', choices } })
+    const folder = p.folder()!
+    expect(folder.getAttribute('aria-label')).toBe('Subagents Folder')
+    expect([...folder.options].map((o) => o.value)).toEqual(choices)
+    expect(folder.value).toBe('~/workspaces/site')
+    folder.value = '~/workspaces'
+    folder.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(p.folders).toEqual(['~/workspaces'])
+  })
+
+  it('shows a folder outside the list, and no folder choice without one', () => {
+    const p = mount(swe, context(), { folder: { cwd: '~/code/other', choices: ['~/workspaces'] } })
+    expect([...p.folder()!.options].map((o) => o.value)).toEqual(['~/code/other', '~/workspaces'])
+    dispose?.()
+    expect(mount(swe, context()).folder()).toBeNull()
+  })
+
+  it('hides the folder while the shown harness is not the saved one', () => {
+    // pi cannot run here, so the choice stays unsaved: the saved harness's folders do not belong to it.
+    const p = mount(swe, context({ endpoints: {}, secrets: {} }), {
+      folder: { cwd: '~/workspaces', choices: ['~/workspaces'] }
+    })
+    p.choose('harness', 'pi')
+    expect(p.saved).toEqual([])
+    expect(p.folder()).toBeNull()
   })
 
   it('greys each provider the harness cannot use, with its own reason', () => {

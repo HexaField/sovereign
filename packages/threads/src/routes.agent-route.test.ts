@@ -80,8 +80,25 @@ describe('agent routes API', () => {
   let bindings: Array<{ threadKey: string; backendKind: string }>
   let bound: { backendKind: string; cwd?: string } | undefined
   let secrets: Record<string, boolean>
+  let dataDir: string
 
+  // Devin takes a folder of its own, under one allowed root.
+  const allowed = '/home/alex/workspaces'
+  let refreshed = 0
+  const takesFolder = (profile: string) => profile === 'devin'
   const service: AgentRoutesService = {
+    async refresh() {
+      refreshed += 1
+    },
+    folder(thread, run, opts) {
+      if (!takesFolder(run.profile)) return undefined
+      if (opts?.chosen) {
+        return opts.chosen.startsWith(allowed) ? { cwd: opts.chosen } : { error: `Devin cannot work in ${opts.chosen}` }
+      }
+      return { cwd: thread.cwd ?? `${allowed}/site` }
+    },
+    folderChoices: (run) => (takesFolder(run.profile) ? ['~/workspaces', '~/workspaces/site'] : []),
+    displayFolder: (cwd) => cwd.replace('/home/alex', '~'),
     context(role: RouteRole, cwd: string | undefined): RouteContext {
       return {
         role,
@@ -104,7 +121,7 @@ describe('agent routes API', () => {
   }
 
   beforeEach(() => {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-agent-routes-'))
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-agent-routes-'))
     tm = createThreadManager(createEventBus(dataDir), dataDir)
     claude = stubBackend('claude-code')
     acp = stubBackend('acp')
@@ -178,7 +195,12 @@ describe('agent routes API', () => {
     bound = { backendKind: 'claude-code' }
     const res = await request(app).put(`/api/threads/${thread.id}/routes`).send({ route: sonnet })
     expect(res.status).toBe(200)
-    expect(res.body.main).toEqual({ route: sonnet })
+    // The picker reads this answer as it reads GET: the options come with the route.
+    expect(res.body.main.route).toEqual(sonnet)
+    expect(res.body.main.context.role).toBe('thread')
+    expect(res.body.subagent.context.role).toBe('subagent')
+    const read = await request(app).get(`/api/threads/${thread.id}/routes`)
+    expect({ main: res.body.main, subagent: res.body.subagent }).toEqual(read.body)
     expect(tm.get(thread.id)).toMatchObject({ route: sonnet, harness: 'claude', model: 'claude-sonnet-5' })
     expect(claude.setSessionModel).toHaveBeenCalledWith(thread.id, '', 'claude-sonnet-5')
     expect(bindings).toEqual([])
@@ -194,12 +216,65 @@ describe('agent routes API', () => {
     expect(bindings).toEqual([{ threadKey: thread.id, sessionKey: thread.id, backendKind: 'acp' }])
   })
 
+  it('GET gives the folder and its choices only for a harness that takes one', async () => {
+    const thread = tm.create({ label: 't' })
+    const before = refreshed
+    let res = await request(app).get(`/api/threads/${thread.id}/routes`)
+    expect(res.body.main.folder).toBeUndefined()
+    expect(refreshed).toBe(before + 1)
+    tm.update(thread.id, { route: swe })
+    res = await request(app).get(`/api/threads/${thread.id}/routes`)
+    expect(res.body.main.folder).toEqual({ cwd: '~/workspaces/site', choices: ['~/workspaces', '~/workspaces/site'] })
+  })
+
+  it('PUT a Devin route stores a folder and starts the session there', async () => {
+    const thread = tm.create({ label: 't' })
+    bound = { backendKind: 'claude-code', cwd: '/home/alex/.sovereign' }
+    const res = await request(app).put(`/api/threads/${thread.id}/routes`).send({ route: swe })
+    expect(res.status).toBe(200)
+    expect(tm.get(thread.id)?.cwd).toBe('/home/alex/workspaces/site')
+    expect(res.body.main.folder.cwd).toBe('~/workspaces/site')
+    expect(acp.createSession).toHaveBeenCalledWith('t', expect.objectContaining({ cwd: '/home/alex/workspaces/site' }))
+    // Saved with the thread: a restart reads it back.
+    expect(createThreadManager(createEventBus(dataDir), dataDir).get(thread.id)?.cwd).toBe('/home/alex/workspaces/site')
+  })
+
+  it('PUT a folder alone moves the current route there; a refused folder saves nothing', async () => {
+    const thread = tm.create({ label: 't' })
+    tm.update(thread.id, { harness: 'devin', route: swe })
+    bound = { backendKind: 'acp' }
+    let res = await request(app).put(`/api/threads/${thread.id}/routes`).send({ cwd: '/home/alex/workspaces/app' })
+    expect(res.status).toBe(200)
+    expect(tm.get(thread.id)?.cwd).toBe('/home/alex/workspaces/app')
+    expect(bindings).toEqual([])
+    res = await request(app).put(`/api/threads/${thread.id}/routes`).send({ cwd: '/home/alex/.sovereign' })
+    expect(res.status).toBe(400)
+    expect(res.body).toEqual({ error: 'Devin cannot work in /home/alex/.sovereign', level: 'harness', role: 'thread' })
+    expect(tm.get(thread.id)?.cwd).toBe('/home/alex/workspaces/app')
+    res = await request(app).put(`/api/threads/${thread.id}/routes`).send({ cwd: 7 })
+    expect(res.status).toBe(400)
+  })
+
+  it('PATCH {harness} gives the thread a folder; POST creates one in it', async () => {
+    const thread = tm.create({ label: 't' })
+    const patched = await request(app).patch(`/api/threads/${thread.id}`).send({ harness: 'devin' })
+    expect(patched.status).toBe(200)
+    expect(tm.get(thread.id)?.cwd).toBe('/home/alex/workspaces/site')
+    const posted = await request(app).post('/api/threads').send({ label: 'n', harness: 'devin' })
+    expect(posted.status).toBe(201)
+    expect(tm.get(posted.body.thread.id)?.cwd).toBe('/home/alex/workspaces/site')
+    expect(acp.createSession).toHaveBeenLastCalledWith(
+      'n',
+      expect.objectContaining({ cwd: '/home/alex/workspaces/site' })
+    )
+  })
+
   it('PUT a subagent route sets the subagent harness and model; null returns to the defaults', async () => {
     const thread = tm.create({ label: 't' })
     secrets = { 'deepseek-api-key': true }
     let res = await request(app).put(`/api/threads/${thread.id}/routes`).send({ subagentRoute: deepseek })
     expect(res.status).toBe(200)
-    expect(res.body.subagent).toEqual({ route: deepseek })
+    expect(res.body.subagent).toMatchObject({ route: deepseek, inherited: false })
     expect(tm.get(thread.id)).toMatchObject({
       subagentRoute: deepseek,
       subagentHarness: 'pi',
@@ -207,7 +282,7 @@ describe('agent routes API', () => {
     })
     res = await request(app).put(`/api/threads/${thread.id}/routes`).send({ subagentRoute: null })
     expect(res.status).toBe(200)
-    expect(res.body.subagent).toEqual({ route: swe, inherited: true })
+    expect(res.body.subagent).toMatchObject({ route: swe, inherited: true })
     const t = tm.get(thread.id)!
     expect([t.subagentRoute, t.subagentHarness, t.subagentModel]).toEqual([undefined, undefined, undefined])
   })

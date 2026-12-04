@@ -1,5 +1,5 @@
 // OpenCode (1.19). `opencode run --format json -m sovereign/<model> <brief>`
-// with OPENCODE_CONFIG pointing at a per-run opencode.json: one provider
+// for a run, `opencode acp` for a thread, both with OPENCODE_CONFIG pointing at a per-run opencode.json: one provider
 // (`@ai-sdk/openai-compatible` or `@ai-sdk/anthropic`), the MCP servers and
 // permission rules. XDG config/state go to the run dir; XDG data (its session
 // database) to the kept dir, as the transcript. The package cache stays in ~/.cache.
@@ -56,10 +56,11 @@ export const opencodeAdapter: HarnessAdapter = {
     vendors: [],
     credentials: ['apiKey', 'local'],
     logins: [],
-    roles: ['subagent'],
+    roles: ['thread', 'subagent'],
     remote: false,
     needsEndpoint: true
   },
+  threadCapable: true,
 
   prepare(run) {
     const endpoint = requireEndpoint(run, 'opencode')
@@ -71,7 +72,14 @@ export const opencodeAdapter: HarnessAdapter = {
           ? { type: 'local', command: [s.command, ...s.args], environment: s.env, enabled: true }
           : { type: 'remote', url: s.url, ...(s.headers ? { headers: s.headers } : {}), enabled: true, oauth: false }
     }
+    let instructions: string[] | undefined
+    if (run.thread) {
+      const rules = path.join(run.dir, 'thread-rules.md')
+      fs.writeFileSync(rules, run.thread.rules + '\n', { mode: 0o600 })
+      instructions = [rules]
+    }
     const config = {
+      ...(instructions ? { instructions } : {}),
       $schema: 'https://opencode.ai/config.json',
       autoupdate: false,
       share: 'disabled',
@@ -103,6 +111,15 @@ export const opencodeAdapter: HarnessAdapter = {
     fs.writeFileSync(file, JSON.stringify(config, null, 2), { mode: 0o600 })
     const dataHome = path.join(run.keepDir, 'opencode-data')
     fs.mkdirSync(dataHome, { recursive: true })
+    const env = {
+      ...run.env,
+      OPENCODE_CONFIG: file,
+      XDG_CONFIG_HOME: path.join(run.dir, 'xdg-config'),
+      XDG_STATE_HOME: path.join(run.dir, 'xdg-state'),
+      XDG_DATA_HOME: dataHome
+    }
+    // The config holds the MCP servers, so session/new gets none (they would start twice).
+    if (run.thread) return { command: run.bin, args: ['acp'], env, acp: { prompt: '', mcpServers: [] } }
     return {
       command: run.bin,
       args: [
@@ -117,13 +134,7 @@ export const opencodeAdapter: HarnessAdapter = {
         // One argument (well under Linux's 128 KiB per-argument limit: the brief caps the repo context at 40k).
         fs.readFileSync(run.briefFile, 'utf8')
       ],
-      env: {
-        ...run.env,
-        OPENCODE_CONFIG: file,
-        XDG_CONFIG_HOME: path.join(run.dir, 'xdg-config'),
-        XDG_STATE_HOME: path.join(run.dir, 'xdg-state'),
-        XDG_DATA_HOME: dataHome
-      }
+      env
     }
   },
 

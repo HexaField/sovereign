@@ -19,6 +19,7 @@ import {
 } from '@sovereign/core'
 import type { HarnessProfile, ModelEndpoint, SovereignConfig } from '@sovereign/config'
 import type { HarnessAdapter } from './adapter.js'
+import { createEndpointModels } from './endpoint-models.js'
 import { HARNESS_ADAPTERS, PRIVATE_ROOTS, expandHome, findBinary, resolveHarnessCwd } from './spawn.js'
 
 /** The built-in Claude Code harness: Anthropic on the Claude login, the one cloud harness a private folder allows. */
@@ -79,17 +80,28 @@ type LocalLlmConfig = Pick<SovereignConfig['agentBackend']['localLlm'], 'model' 
 
 const basename = (id: string) => (id.includes('/') ? id.split('/').pop()! : id)
 
+/** The endpoints no provider names: each becomes a provider of its own. */
+function unnamedEndpoints(
+  providers: RouteCatalogue,
+  endpoints: Record<string, ModelEndpoint>
+): Record<string, ModelEndpoint> {
+  const named = new Set(Object.values(providers).map((p) => p.endpoint))
+  return Object.fromEntries(Object.entries(endpoints).filter(([name]) => !named.has(name) && !providers[name]))
+}
+
 /**
  * The full catalogue: the configured providers, then one provider per local LLM
  * server (`local:<id>`, from `localLlm.endpoints`, else the flat `localLlm.model`),
  * then one per `agentBackend.endpoints` entry no provider names (its models are
- * the profiles' models on it).
+ * the ones the endpoint lists, and the profiles' models on it).
  */
 export function routeCatalogue(cfg: {
   providers?: RouteCatalogue
   localLlm?: LocalLlmConfig
   endpoints?: Record<string, ModelEndpoint>
   profiles?: Record<string, HarnessProfile>
+  /** Endpoint name → the model ids it lists (endpoint-models.ts). */
+  listed?: Record<string, string[]>
 }): RouteCatalogue {
   const out: RouteCatalogue = { ...cfg.providers }
   const local = cfg.localLlm
@@ -110,15 +122,14 @@ export function routeCatalogue(cfg: {
       models: s.models.map((m) => ({ id: m, label: basename(m), versions: [{ id: m, label: 'Default' }] }))
     }
   }
-  const named = new Set(Object.values(out).map((p) => p.endpoint))
-  for (const [name, ep] of Object.entries(cfg.endpoints ?? {})) {
-    if (named.has(name) || out[name]) continue
+  for (const [name, ep] of Object.entries(unnamedEndpoints(out, cfg.endpoints ?? {}))) {
     const models = [
-      ...new Set(
-        Object.values(cfg.profiles ?? {})
+      ...new Set([
+        ...(cfg.listed?.[name] ?? []),
+        ...Object.values(cfg.profiles ?? {})
           .filter((p) => p.endpoint === name && p.model)
           .map((p) => p.model!)
-      )
+      ])
     ]
     const provider: RouteProvider = {
       label: name,
@@ -171,6 +182,79 @@ export interface RouteContextInput {
   enabledBackends: string[]
   adapters?: Record<string, HarnessAdapter>
   pathEnv?: string
+  /** A thread's folder candidates, best first. Given (thread role), a harness that runs threads
+   *  is checked against the folder it would get from these or its allowed roots, not `cwd`. */
+  threadFolders?: string[]
+}
+
+export interface HarnessFolderInput {
+  home: string
+  dataDir: string
+  configDir?: string
+  /** The profile name. */
+  name: string
+  profile: HarnessProfile
+  adapter: HarnessAdapter
+  /** The endpoint the thread would talk to; a local one may see a private folder its roots allow. */
+  endpoint?: ModelEndpoint
+}
+
+/** The real path of `folder` when a thread of this harness may work there. */
+function harnessFolder(i: HarnessFolderInput, folder: string): string | undefined {
+  try {
+    return resolveHarnessCwd(folder, {
+      home: i.home,
+      name: i.name,
+      allowedRoots: i.profile.allowedRoots ?? [],
+      deniedRoots: [i.dataDir, ...(i.configDir ? [i.configDir] : [])],
+      privateOk: !!i.endpoint?.local && !i.adapter.remote
+    })
+  } catch {
+    return undefined
+  }
+}
+
+/** The first candidate, else the first allowed root, a thread of this harness may work in. */
+function pickFolder(i: HarnessFolderInput, candidates: Array<string | undefined>): string | undefined {
+  for (const c of [...candidates, ...(i.profile.allowedRoots ?? [])]) {
+    const real = c ? harnessFolder(i, c) : undefined
+    if (real) return real
+  }
+  return undefined
+}
+
+const rootsText = (profile: HarnessProfile): string => profile.allowedRoots?.join(', ') || 'its allowed roots'
+
+/** `~/…` for a path under the home directory. */
+function homeRelative(p: string, home: string): string {
+  const real = realOrResolved(home)
+  return isInside(p, real) ? '~' + p.slice(real.length) : p
+}
+
+/** The most folders the picker lists. */
+const MAX_FOLDERS = 500
+
+/** The folders a thread of this harness may be given: its allowed roots and two levels below. */
+function listFolders(i: HarnessFolderInput): string[] {
+  const found = new Set<string>()
+  const visit = (folder: string, depth: number) => {
+    const real = found.size < MAX_FOLDERS ? harnessFolder(i, folder) : undefined
+    if (!real) return
+    found.add(real)
+    if (depth === 0) return
+    let entries: fs.Dirent[] = []
+    try {
+      entries = fs.readdirSync(real, { withFileTypes: true })
+    } catch {
+      return
+    }
+    // Symlinks are left out: one can lead anywhere, and the folder it names is listed itself if allowed.
+    for (const e of entries)
+      if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules')
+        visit(path.join(real, e.name), depth - 1)
+  }
+  for (const root of i.profile.allowedRoots ?? []) visit(root, 2)
+  return [...found].map((f) => homeRelative(f, i.home)).sort()
 }
 
 /** The context `routeAvailability` checks a route against, for one role in the thread's folder. */
@@ -180,7 +264,8 @@ export function buildRouteContext(input: RouteContextInput): RouteContext {
   const privateRoots = [...PRIVATE_ROOTS, input.dataDir, ...(input.configDir ? [input.configDir] : [])].map((r) =>
     realOrResolved(expandHome(r, input.home))
   )
-  const privateCwd = !!cwdReal && privateRoots.some((root) => isInside(cwdReal, root))
+  const isPrivate = (dir: string) => privateRoots.some((root) => isInside(dir, root))
+  const privateCwd = !!cwdReal && isPrivate(cwdReal)
 
   const harnesses: Record<string, RouteHarness> = {}
   for (const [id, cap] of Object.entries(harnessRouteCapabilities(adapters))) {
@@ -189,11 +274,28 @@ export function buildRouteContext(input: RouteContextInput): RouteContext {
     const adapter = adapters[id]
     let installed = true
     let cwdRefusal: string | undefined
+    // Set when the harness gets a folder of its own, so the thread's does not decide.
+    let ownPrivate: boolean | undefined
     if (adapter) {
       installed = profile?.bin
         ? fs.existsSync(expandHome(profile.bin, input.home))
         : !!findBinary(adapter.bin, input.pathEnv ?? process.env.PATH, input.home)
-      if (profile && input.cwd) {
+      if (profile && input.role === 'thread' && input.threadFolders && adapter.threadCapable) {
+        const folder = pickFolder(
+          {
+            home: input.home,
+            dataDir: input.dataDir,
+            configDir: input.configDir,
+            name: names[0]!,
+            profile,
+            adapter,
+            endpoint: profile.endpoint ? input.endpoints[profile.endpoint] : undefined
+          },
+          input.threadFolders
+        )
+        ownPrivate = folder ? isPrivate(folder) : false
+        if (!folder) cwdRefusal = `${cap.label} has no folder to work in. Add one under ${rootsText(profile)}`
+      } else if (profile && input.cwd) {
         try {
           // allowedRoots only: the private-folder rule is the route check's own.
           resolveHarnessCwd(input.cwd, {
@@ -213,7 +315,8 @@ export function buildRouteContext(input: RouteContextInput): RouteContext {
       configured: names.length > 0,
       installed,
       enabled: id !== 'local-llm' || input.enabledBackends.includes('local-llm'),
-      ...(cwdRefusal ? { cwdRefusal } : {})
+      ...(cwdRefusal ? { cwdRefusal } : {}),
+      ...(ownPrivate !== undefined ? { privateCwd: ownPrivate } : {})
     }
   }
 
@@ -334,11 +437,19 @@ export interface AgentRoutesDeps {
   hasSecret: (name: string) => boolean
   env?: NodeJS.ProcessEnv
   adapters?: Record<string, HarnessAdapter>
+  /** The folders of a membrane's workspaces, in its order. */
+  membraneFolders?: (membraneId: string) => string[]
+  /** A secret's value, to list the models of an endpoint that needs a key. */
+  secret?: (name: string) => string | undefined
+  fetch?: typeof fetch
 }
 
 /** The thread fields agent routes read. */
 export interface RouteThread {
   harness?: string
+  /** The folder saved for a CLI-harness thread. */
+  cwd?: string
+  membraneId?: string
   model?: string
   route?: AgentRoute
   subagentHarness?: string
@@ -349,9 +460,26 @@ export interface RouteThread {
 
 export interface AgentRoutes {
   catalogue(): RouteCatalogue
-  context(role: RouteRole, cwd: string | undefined): RouteContext
+  /** Ask the endpoints for their models (cached); `catalogue` and `context` then have them. */
+  refresh(): Promise<void>
+  /** For the thread role, a harness that gets a folder of its own is checked against that one, not `cwd`. */
+  context(role: RouteRole, cwd: string | undefined, thread?: RouteThread): RouteContext
   current(thread: RouteThread, role: RouteRole): { route: AgentRoute; inherited?: boolean }
   run(route: AgentRoute): RouteRun | undefined
+  /**
+   * The folder a thread works in on this run: `chosen` (that one or an error), else the first allowed of
+   * the thread's saved folder, `sessionCwd`, its membrane's workspaces and the profile's allowed roots.
+   * Undefined for a harness that runs in the session's folder (Claude Code, the local LLM).
+   */
+  folder(
+    thread: RouteThread,
+    run: { profile: string; endpoint?: string },
+    opts?: { sessionCwd?: string; chosen?: string }
+  ): { cwd: string } | { error: string } | undefined
+  /** The folders to choose from for this run, `~/…` under the home directory. */
+  folderChoices(run: { profile: string; endpoint?: string }): string[]
+  /** A folder as the choices write it. */
+  displayFolder(cwd: string): string
 }
 
 const LEGACY_KIND_ADAPTER: Record<string, string> = { 'claude-code': 'claude', 'local-llm': 'local-llm' }
@@ -363,14 +491,34 @@ const LEGACY_KIND_ADAPTER: Record<string, string> = { 'claude-code': 'claude', '
  */
 export function createAgentRoutes(deps: AgentRoutesDeps): AgentRoutes {
   const cfg = () => deps.config()
+  const models = createEndpointModels({ secret: deps.secret, fetch: deps.fetch })
   const profiles = () => cfg().harnesses ?? {}
   const catalogue = () =>
     routeCatalogue({
       providers: cfg().providers,
       localLlm: cfg().localLlm,
       endpoints: cfg().endpoints,
-      profiles: profiles()
+      profiles: profiles(),
+      listed: models.known()
     })
+  const membraneFolders = (thread: RouteThread) =>
+    thread.membraneId ? (deps.membraneFolders?.(thread.membraneId) ?? []) : []
+  /** What a harness folder check needs for this run; undefined when the harness takes no folder. */
+  const folderInput = (run: { profile: string; endpoint?: string }): HarnessFolderInput | undefined => {
+    const profile = profiles()[run.profile]
+    const adapter = profile ? (deps.adapters ?? HARNESS_ADAPTERS)[profile.adapter] : undefined
+    if (!profile || !adapter?.threadCapable) return undefined
+    const endpoint = run.endpoint ?? profile.endpoint
+    return {
+      home: deps.home,
+      dataDir: deps.dataDir,
+      configDir: deps.configDir,
+      name: run.profile,
+      profile,
+      adapter,
+      endpoint: endpoint ? cfg().endpoints?.[endpoint] : undefined
+    }
+  }
   const defaultModel = (adapter: string): string | undefined => {
     const c = cfg()
     if (adapter === 'claude') return c.claudeCode?.defaultModel
@@ -390,12 +538,23 @@ export function createAgentRoutes(deps: AgentRoutesDeps): AgentRoutes {
 
   return {
     catalogue,
-    context(role, cwd) {
+    refresh() {
+      const providers = routeCatalogue({ providers: cfg().providers })
+      return models.refresh(unnamedEndpoints(providers, cfg().endpoints ?? {}))
+    },
+    context(role, cwd, thread) {
       const c = cfg()
       return buildRouteContext({
         role,
         home: deps.home,
         ...(cwd ? { cwd } : {}),
+        ...(role === 'thread'
+          ? {
+              threadFolders: [thread?.cwd, cwd, ...(thread ? membraneFolders(thread) : [])].filter(
+                (f): f is string => !!f
+              )
+            }
+          : {}),
         dataDir: deps.dataDir,
         ...(deps.configDir ? { configDir: deps.configDir } : {}),
         catalogue: catalogue(),
@@ -424,7 +583,25 @@ export function createAgentRoutes(deps: AgentRoutesDeps): AgentRoutes {
     },
     run(route) {
       return routeRun(route, profiles(), catalogue())
-    }
+    },
+    folder(thread, run, opts) {
+      const input = folderInput(run)
+      if (!input) return undefined
+      const label = input.adapter.route.label
+      const roots = rootsText(input.profile)
+      if (opts?.chosen) {
+        const real = harnessFolder(input, opts.chosen)
+        if (real) return { cwd: real }
+        return { error: `${label} cannot work in ${opts.chosen}. Choose a folder under ${roots}` }
+      }
+      const cwd = pickFolder(input, [thread.cwd, opts?.sessionCwd, ...membraneFolders(thread)])
+      return cwd ? { cwd } : { error: `${label} has no folder to work in. Add one under ${roots}` }
+    },
+    folderChoices(run) {
+      const input = folderInput(run)
+      return input ? listFolders(input) : []
+    },
+    displayFolder: (cwd) => homeRelative(realOrResolved(expandHome(cwd, deps.home)), deps.home)
   }
 }
 

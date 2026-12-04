@@ -362,7 +362,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
   const harnessClaudeConfig = claudeCodeConfigGetter(configStore, dataDir, input.configDir)
   // One counter for a profile's maxConcurrent across one-shot runs and ACP thread processes.
   const harnessSlots = createHarnessSlots()
-  // An ACP-capable profile (adapter declares threadCapable — devin) gets the
+  // An ACP-capable profile (devin, opencode, pi: adapter declares threadCapable) gets the
   // thread backend without a config entry: 'acp' is never user-enabled, it is
   // served whenever such a profile exists.
   const acpProfilesExist = () => Object.values(harnessProfiles()).some((p) => threadBackendKindFor(p) === 'acp')
@@ -389,7 +389,12 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     home: process.env.HOME ?? '',
     dataDir,
     ...(input.configDir ? { configDir: input.configDir } : {}),
-    hasSecret: (name) => !!configStore.getSecret(name)
+    hasSecret: (name) => !!configStore.getSecret(name),
+    secret: (name) => configStore.getSecret(name) || undefined,
+    membraneFolders: (id) =>
+      (input.membraneManager?.getMembrane(id)?.workspaceIds ?? []).flatMap(
+        (orgId) => orgManager.getOrg(orgId)?.path ?? []
+      )
   })
 
   const sharedMcpDeps = buildSovereignMcpDeps({
@@ -580,6 +585,13 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
             }),
           defaultCwd: () => harnessClaudeConfig().cwd || undefined,
           threadHarness: (sessionKey) => threadManager?.get(sessionKey)?.harness,
+          threadCwd: (sessionKey) => threadManager?.get(sessionKey)?.cwd,
+          // The endpoint the thread's route names, while that route still names the thread's harness.
+          threadEndpoint: (sessionKey) => {
+            const thread = threadManager?.get(sessionKey)
+            const run = thread?.route ? agentRoutes.run(thread.route) : undefined
+            return run && run.profile === thread?.harness ? run.endpoint : undefined
+          },
           toolProfileOf: (sessionKey) => threadManager?.get(sessionKey)?.toolProfile,
           // A Forge rethink thread: own rules, the forge tools only, a CLI-enforced deny list.
           threadShape: (sessionKey) =>

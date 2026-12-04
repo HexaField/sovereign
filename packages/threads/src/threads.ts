@@ -103,6 +103,7 @@ function projectToV2(raw: any, orgToMembrane: Map<string, string>): ThreadInfo {
     entities: raw.entities ?? [],
     contextWindow: typeof raw.contextWindow === 'number' && raw.contextWindow > 0 ? raw.contextWindow : undefined,
     harness: typeof raw.harness === 'string' ? raw.harness : undefined,
+    cwd: typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : undefined,
     subagentBackend: typeof raw.subagentBackend === 'string' ? raw.subagentBackend : undefined,
     subagentHarness: typeof raw.subagentHarness === 'string' ? raw.subagentHarness : undefined,
     subagentModel: typeof raw.subagentModel === 'string' ? raw.subagentModel : undefined,
@@ -341,6 +342,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       contextWindow?: number
       presence?: 'internal' | 'gateway' | null
       harness?: string | null
+      cwd?: string
       subagentBackend?: string | null
       subagentHarness?: string | null
       subagentModel?: string | null
@@ -358,6 +360,7 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     if (patch.membraneId !== undefined) thread.membraneId = patch.membraneId
     if (patch.workspaceIds !== undefined) thread.workspaceIds = patch.workspaceIds
     if (patch.contextWindow !== undefined) thread.contextWindow = patch.contextWindow
+    if (patch.cwd !== undefined) thread.cwd = patch.cwd
     if (patch.pinnedRepoPath !== undefined) {
       if (patch.pinnedRepoPath === null) delete thread.pinnedRepoPath
       else thread.pinnedRepoPath = patch.pinnedRepoPath

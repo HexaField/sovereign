@@ -1,7 +1,9 @@
 // One agent route in the thread settings: Harness → Provider → Model → Version.
 // Every level lists the full catalogue; an option the route cannot use is
-// disabled, with the reason as its tooltip. A change at one level moves each
-// lower choice that no longer fits to the first one that does (repairRoute).
+// disabled, with the reason as its tooltip (a harness shows it in the option
+// too). A change at one level moves each lower choice that no longer fits to the
+// first one that does (repairRoute). A harness that works in a chosen folder
+// gets a Folder row.
 import { createSignal, For, Show } from 'solid-js'
 import {
   formatRoutePrice,
@@ -11,7 +13,8 @@ import {
   ROUTE_LEVELS,
   type AgentRoute,
   type RouteContext,
-  type RouteLevel
+  type RouteLevel,
+  type RouteOption
 } from '@sovereign/core/agent-route'
 
 export interface RoutePickerProps {
@@ -28,6 +31,9 @@ export interface RoutePickerProps {
   onChange: (route: AgentRoute) => void
   /** Return to the configured default (subagents only). */
   onReset?: () => void
+  /** The saved harness's working folder and the ones to choose from; unset when it takes none. */
+  folder?: { cwd: string; choices: string[] }
+  onFolder?: (folder: string) => void
 }
 
 const LEVEL_LABELS: Record<RouteLevel, string> = {
@@ -75,9 +81,20 @@ export function RoutePicker(props: RoutePickerProps) {
     return list
   }
 
-  const optionText = (level: RouteLevel, o: { label: string; price?: Parameters<typeof formatRoutePrice>[0] }) => {
+  const optionText = (level: RouteLevel, o: RouteOption) => {
+    // A greyed harness says why where it is read: a phone shows no tooltip.
+    if (level === 'harness' && !o.ok) {
+      return o.reason!.includes(o.label) ? o.reason! : `${o.label}: ${o.reason}`
+    }
     const price = level === 'version' || level === 'provider' ? formatRoutePrice(o.price) : ''
-    return price ? `${o.label} · ${price}` : o.label
+    return `${price ? `${o.label} · ${price}` : o.label}${o.ok ? '' : ' ✕'}`
+  }
+
+  // The folder belongs to the saved harness, so an unsaved choice of another hides it.
+  const folder = () => (shown().harness === props.route.harness ? props.folder : undefined)
+  const folderOptions = () => {
+    const f = folder()!
+    return f.choices.includes(f.cwd) ? f.choices : [f.cwd, ...f.choices]
   }
 
   return (
@@ -141,7 +158,6 @@ export function RoutePicker(props: RoutePickerProps) {
                     selected={o.id === shown()[level]}
                   >
                     {optionText(level, o)}
-                    {o.ok ? '' : ' ✕'}
                   </option>
                 )}
               </For>
@@ -149,6 +165,33 @@ export function RoutePicker(props: RoutePickerProps) {
           </div>
         )}
       </For>
+      <Show when={folder()}>
+        {(f) => (
+          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
+            <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
+              Folder
+            </span>
+            <select
+              class="text-xs"
+              aria-label={`${props.title} Folder`}
+              data-level="folder"
+              style={selectStyle(!!props.saving)}
+              title={f().cwd}
+              disabled={props.saving}
+              value={f().cwd}
+              onChange={(e) => props.onFolder?.(e.currentTarget.value)}
+            >
+              <For each={folderOptions()}>
+                {(path) => (
+                  <option value={path} disabled={!path} selected={path === f().cwd}>
+                    {path || 'Choose a folder'}
+                  </option>
+                )}
+              </For>
+            </select>
+          </div>
+        )}
+      </Show>
       <Show when={props.error ?? (!availability().ok ? (availability() as { reason: string }).reason : undefined)}>
         {(reason) => (
           <div class="text-xs" role="alert" style={{ color: 'var(--c-danger, #d9534f)' }}>
