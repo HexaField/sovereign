@@ -121,6 +121,18 @@ export function addScript(script: Script) {
   scripts.push(script)
 }
 
+/** Tool calls the model has made since the user prompt matching `pattern`; undefined without such a prompt. */
+function toolCallsSince(messages: any[], pattern: RegExp): number | undefined {
+  const blocks = (m: any): any[] => (Array.isArray(m.content) ? m.content : [{ type: 'text', text: m.content }])
+  let done = 0
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'assistant') done += blocks(m).filter((b) => b.type === 'tool_use').length
+    else if (blocks(m).some((b) => b.type === 'text' && pattern.test(b.text ?? ''))) return done
+  }
+  return undefined
+}
+
 function planResponse(userMsg: string, messages: any[], model: string, hasTools: boolean): ResponsePlan {
   for (const s of scripts) {
     if (s.once && s.fired) continue
@@ -396,24 +408,42 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Register script (for dynamic test setup)
-  // Accepts: { pattern, response, toolUse, delayMs }
+  // Accepts: { pattern, response, toolUse, delayMs, repeat }
   if (url.pathname === '/mock/script' && req.method === 'POST') {
     const body = JSON.parse(await readBody(req))
-    addScript({
-      match: (msg) => new RegExp(body.pattern, 'i').test(msg),
-      respond: () => ({
-        text: body.response ?? body.text,
-        toolUse: body.toolUse,
-        stopReason: body.toolUse ? 'tool_use' : 'end_turn',
-        delayMs: body.delayMs
-      }),
-      once: body.once === true,
-      // A tool_use reply makes most sense on a turn that offers tools.
-      // Scenarios can override with explicit `needsTools: false` to force
-      // the script to fire on the SDK's initial (tool-less) request — the
-      // SDK's built-in tools (Bash, Read, etc.) execute regardless.
-      needsTools: body.needsTools !== undefined ? !!body.needsTools : !!body.toolUse
-    })
+    const pattern = new RegExp(body.pattern, 'i')
+    // `repeat` makes one long turn: the tool call is answered that many times, to
+    // the prompt and then to each result, and only then comes the text reply.
+    if (body.repeat) {
+      addScript({
+        match: (_msg, messages) => toolCallsSince(messages, pattern) !== undefined,
+        respond: (_msg, messages) => {
+          const done = toolCallsSince(messages, pattern)!
+          if (done >= body.repeat) return { text: body.response, stopReason: 'end_turn', delayMs: body.delayMs }
+          return {
+            toolUse: { ...body.toolUse, id: `${body.toolUse.id}_${done}` },
+            stopReason: 'tool_use'
+          }
+        },
+        needsTools: true
+      })
+    } else {
+      addScript({
+        match: (msg) => pattern.test(msg),
+        respond: () => ({
+          text: body.response ?? body.text,
+          toolUse: body.toolUse,
+          stopReason: body.toolUse ? 'tool_use' : 'end_turn',
+          delayMs: body.delayMs
+        }),
+        once: body.once === true,
+        // A tool_use reply makes most sense on a turn that offers tools.
+        // Scenarios can override with explicit `needsTools: false` to force
+        // the script to fire on the SDK's initial (tool-less) request — the
+        // SDK's built-in tools (Bash, Read, etc.) execute regardless.
+        needsTools: body.needsTools !== undefined ? !!body.needsTools : !!body.toolUse
+      })
+    }
     res.writeHead(201, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ registered: true }))
     return

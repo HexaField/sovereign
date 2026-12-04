@@ -616,3 +616,113 @@ describe('§3.2 Chat Store', () => {
     })
   })
 })
+
+describe('a thread whose event stream drops and comes back', () => {
+  /** The browser's EventSource, driven by the test. It reconnects on its own: 'error', then 'open'. */
+  class FakeEventSource {
+    static last: FakeEventSource
+    private listeners = new Map<string, (e: unknown) => void>()
+    constructor() {
+      FakeEventSource.last = this
+    }
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      this.listeners.set(type, fn)
+    }
+    close() {}
+    emit(type: string, data?: unknown) {
+      this.listeners.get(type)?.(data === undefined ? {} : { data: JSON.stringify(data) })
+    }
+  }
+
+  const turn = (content: string, timestamp: number): ParsedTurn => ({
+    role: 'assistant',
+    content,
+    timestamp,
+    workItems: [],
+    thinkingBlocks: []
+  })
+  const work: WorkItem = { type: 'tool_call', name: 'read', input: '{}', timestamp: 3 }
+
+  let down: boolean
+  let history: ParsedTurn[]
+  let reports: unknown[]
+  let cleanup: (() => void) | void
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    down = false
+    history = [turn('first', 1)]
+    reports = []
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (down) throw new TypeError('Failed to fetch')
+      if (url.endsWith('/load-timing')) reports.push(JSON.parse(init!.body as string))
+      if (!url.endsWith('/history')) return new Response('{}')
+      const body = JSON.stringify({ turns: history })
+      const etag = `"${body}"`
+      const known = (init!.headers as Record<string, string>)['If-None-Match']
+      if (known === etag) return new Response(null, { status: 304 })
+      return new Response(body, { headers: { ETag: etag } })
+    })
+    _resetState()
+  })
+
+  afterEach(() => {
+    if (cleanup) cleanup()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('loads the history when every request for it failed while the network was down', async () => {
+    down = true
+    cleanup = initChatStore(() => 'main', createMockWs() as any)
+    FakeEventSource.last.emit('error')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(turns()).toEqual([])
+
+    down = false
+    FakeEventSource.last.emit('open')
+    FakeEventSource.last.emit('replay-end', { items: 0 })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(turns().map((t) => t.content)).toEqual(['first'])
+    // One report for the whole wait, failures included.
+    expect(reports).toEqual([expect.objectContaining({ reason: 'open', failures: 4 })])
+  })
+
+  it('shows the turns it missed, and does not double the replayed work', async () => {
+    cleanup = initChatStore(() => 'main', createMockWs() as any)
+    FakeEventSource.last.emit('replay-end', { items: 0 })
+    await vi.advanceTimersByTimeAsync(100)
+    FakeEventSource.last.emit('work', { work })
+
+    history = [turn('first', 1), turn('missed', 2)]
+    FakeEventSource.last.emit('error')
+    FakeEventSource.last.emit('open')
+    // The server replays the whole live state on every connection.
+    FakeEventSource.last.emit('work', { work })
+    expect(liveWork()).toEqual([work])
+    FakeEventSource.last.emit('replay-end', { items: 1 })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(turns().map((t) => t.content)).toEqual(['first', 'missed'])
+    // As on a first open, the history holds the turn in progress and replaces the replay.
+    expect(liveWork()).toEqual([])
+    expect(reports[reports.length - 1]).toMatchObject({ reason: 'reconnect', replayItems: 1, turns: 2 })
+  })
+
+  it('does not double the replayed work when the history has not changed', async () => {
+    cleanup = initChatStore(() => 'main', createMockWs() as any)
+    await vi.advanceTimersByTimeAsync(100)
+
+    FakeEventSource.last.emit('error')
+    FakeEventSource.last.emit('open')
+    FakeEventSource.last.emit('work', { work })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(turns().map((t) => t.content)).toEqual(['first'])
+    expect(liveWork()).toEqual([])
+  })
+})

@@ -37,6 +37,14 @@ One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop
 - **Panes:** the chat stays mounted while closed, so its draft and scroll survive. The workspace unmounts once its pane has slid shut (`createLingering`). A drag between the zones has no transition; a snap takes `SNAP_MS`.
 - Real layout is checked only in a browser: `./wind-tunnel/run.sh --ui --ui-script split-shots`.
 
+## Opening a thread (`features/chat/store.ts`, `load-timing.ts`)
+
+`connectSSE` reads `GET /api/threads/:id/history` and opens the event stream side by side. The stream replays the live state and ends with `replay-end`.
+
+- **A reconnect is an open that keeps the turns on screen.** `EventSource` reconnects on its own (`error`, then `open`). The client then drops its live state, because the replay is all of it, and reads the history again, which replaces the replayed work as on a first open. Without that read, a thread whose history requests all failed during an outage (4 tries in about 6 s) stayed empty until the user switched away and back. As on any refetch, a changed history drops older pages the user had scrolled back to (`mergeFetchedHistory`).
+- **Timing.** Each open reports its breakdown once (`POST /api/threads/:id/load-timing`, fields in `ThreadOpenReport`), after the turns and the replay have painted. An open that has not reported when the stream returns keeps its clock and failure count. The server logs only slow or failed ones.
+- `store.test.ts` drives these with a fake `EventSource`; `wind-tunnel`'s `thread-load-timing` script does it in a browser.
+
 ## Thread overview (`features/dashboard/ThreadList.tsx`)
 
 - **The server owns every row value.** `lastActivity`, `agentStatus` and `runningSubagents` come from `GET /api/threads` and `thread.updated` patches (meaning: `packages/threads/AGENTS.md`). `applyThreadUpdate` takes a patch as sent; never keep the larger time or guess activity on the client.
