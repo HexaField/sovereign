@@ -83,6 +83,6 @@ Sovereign never deletes recorded data. These paths were written by modules that 
 
 # PDF export (`packages/server/src/routes/export-pdf.ts`)
 
-`POST /api/export/pdf` takes `{ markdown }`, renders it with `marked` and prints it through `BrowserService.printPdf`: a fresh headless Chrome per call, JavaScript off, every request except `data:` URLs blocked, so remote images in a message never load. No Chrome → 503 (`BrowserUnavailableError`). The chat's thread and message export menus call it (`packages/client/src/features/chat/export.ts`).
+`POST /api/export/pdf` takes `{ markdown }`, renders it with `marked` and prints it through `BrowserService.printPdf`: a fresh headless Chromium (Playwright's, see `packages/browser/AGENTS.md`) per call, JavaScript off, every request except `data:` URLs blocked, so remote images in a message never load. No Chromium → 503 (`BrowserUnavailableError`). The chat's thread and message export menus call it (`packages/client/src/features/chat/export.ts`).
 
 The hazard monitor and PR watch live in `src/hazards/AGENTS.md` and `src/pr-watch/AGENTS.md`. The Graphcoder composition root (`src/graphcoder.ts`) is described in `packages/graphcoder-core/AGENTS.md`.

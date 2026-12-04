@@ -1,0 +1,208 @@
+{
+  "metadata": { "source": "synthetic" },
+  "traceEvents": [
+    { "name": "thread_name", "ph": "M", "pid": 1, "tid": 1, "ts": 0, "args": { "name": "CrBrowserMain" } },
+    { "name": "thread_name", "ph": "M", "pid": 10, "tid": 100, "ts": 0, "args": { "name": "CrRendererMain" } },
+    { "name": "thread_name", "ph": "M", "pid": 20, "tid": 200, "ts": 0, "args": { "name": "CrRendererMain" } },
+    {
+      "name": "TracingStartedInBrowser",
+      "ph": "I",
+      "pid": 1,
+      "tid": 1,
+      "ts": 1000,
+      "args": { "data": { "frames": [{ "frame": "MAIN", "processId": 10, "url": "http://example.test/page" }] } }
+    },
+
+    { "name": "RunTask", "ph": "X", "pid": 20, "tid": 200, "ts": 1000, "dur": 900000, "args": {} },
+    {
+      "name": "UpdateLayoutTree",
+      "ph": "X",
+      "pid": 20,
+      "tid": 200,
+      "ts": 2000,
+      "dur": 1000,
+      "args": { "elementCount": 99999, "beginData": { "frame": "OTHER" } }
+    },
+
+    { "name": "RunTask", "ph": "X", "pid": 10, "tid": 100, "ts": 1000, "dur": 1000, "args": {} },
+    {
+      "name": "UpdateLayoutTree",
+      "ph": "X",
+      "pid": 10,
+      "tid": 100,
+      "ts": 1100,
+      "dur": 100,
+      "args": { "elementCount": 7, "beginData": { "frame": "MAIN" } }
+    },
+
+    {
+      "name": "sov:hover",
+      "cat": "blink.user_timing",
+      "ph": "I",
+      "pid": 10,
+      "tid": 100,
+      "ts": 10000,
+      "args": { "data": {} }
+    },
+    { "name": "RunTask", "ph": "X", "pid": 10, "tid": 100, "ts": 20000, "dur": 120000, "args": {} },
+    {
+      "name": "EventDispatch",
+      "ph": "X",
+      "pid": 10,
+      "tid": 100,
+      "ts": 20100,
+      "dur": 500,
+      "args": { "data": { "type": "mousemove" } }
+    },
+    {
+      "name": "EventDispatch",
+      "ph": "X",
+      "pid": 10,
+      "tid": 100,
+      "ts": 20700,
+      "dur": 5,
+      "args": { "data": { "type": "mouseenter" } }
+    },
+    {
+      "name": "FunctionCall",
+      "ph": "X",
+      "pid": 10,
+      "tid": 100,
+      "ts": 20750,
+      "dur": 400,
+      "args": { "data": { "frame": "MAIN" } }
+    },
+    {
+      "name": "ScheduleStyleRecalculation",
+      "ph": "I",
+      "pid": 10,
+      "tid": 100,
+      "ts": 20800,
+      "args": {
+        "data": {
+          "frame": "MAIN",
+          "stackTrace": [
+            { "url": "http://example.test/app.js?v=3", "functionName": "hoverOn", "lineNumber": 42, "columnNumber": 7 }
+          ]
+        }
+      }
+    },
+    {
+      "name": "ScheduleStyleInvalidationTracking",
+      "ph": "I",
+      "pid": 10,
+      "tid": 100,
+      "ts": 20810,
+      "args": { "data": { "frame": "MAIN", "changedClass": "hov", "nodeName": "DIV id='world'" } }
+    },
+    {
+      "name": "ScheduleStyleRecalculation",
+      "ph": "I",
+      "pid": 10,
+      "tid": 100,
+      "ts": 20820,
+      "args": {
+        "data": {
+          "frame": "MAIN",
+          "stackTrace": [
+            { "url": "http://example.test/app.js", "functionName": "later", "lineNumber": 99, "columnNumber": 1 }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UpdateLayoutTree",
+      "ph": "X",
+      "pid": 10,
+      "tid": 100,
+      "ts": 30000,
+      "dur": 100000,
+      "args": { "elementCount": 1829, "beginData": { "frame": "MAIN" } }
+    },
+    {
+      "name": "SelectorStats",
+      "ph": "I",
+      "pid": 10,
+      "tid": 100,
+      "ts": 131000,
+      "args": {
+        "selector_stats": {
+          "selector_timings": [
+            { "selector": ".hov path", "match_attempts": 1008, "match_count": 2, "elapsed (us)": 900 },
+            { "selector": "div", "match_attempts": 10, "match_count": 10, "elapsed (us)": 5 }
+          ]
+        }
+      }
+    },
+    { "name": "Layout", "ph": "B", "pid": 10, "tid": 100, "ts": 132000, "args": { "beginData": { "frame": "MAIN" } } },
+    { "name": "Layout", "ph": "E", "pid": 10, "tid": 100, "ts": 133000, "args": {} },
+
+    {
+      "name": "sov:click",
+      "cat": "blink.user_timing",
+      "ph": "I",
+      "pid": 10,
+      "tid": 100,
+      "ts": 200000,
+      "args": { "data": {} }
+    },
+    { "name": "RunTask", "ph": "X", "pid": 10, "tid": 100, "ts": 210000, "dur": 10000, "args": {} },
+    {
+      "name": "EventDispatch",
+      "ph": "X",
+      "pid": 10,
+      "tid": 100,
+      "ts": 210100,
+      "dur": 9000,
+      "args": { "data": { "type": "click" } }
+    },
+    {
+      "name": "FunctionCall",
+      "ph": "X",
+      "pid": 10,
+      "tid": 100,
+      "ts": 210200,
+      "dur": 8000,
+      "args": { "data": { "frame": "MAIN" } }
+    },
+    {
+      "name": "ScheduleStyleRecalculation",
+      "ph": "I",
+      "pid": 10,
+      "tid": 100,
+      "ts": 210300,
+      "args": {
+        "data": {
+          "frame": "MAIN",
+          "stackTrace": [
+            { "url": "http://example.test/app.js", "functionName": "select", "lineNumber": 77, "columnNumber": 3 }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UpdateLayoutTree",
+      "ph": "X",
+      "pid": 10,
+      "tid": 100,
+      "ts": 211000,
+      "dur": 200,
+      "args": { "elementCount": 4, "beginData": { "frame": "MAIN" } }
+    },
+    {
+      "name": "Layout",
+      "ph": "X",
+      "pid": 10,
+      "tid": 100,
+      "ts": 212000,
+      "dur": 300,
+      "args": { "beginData": { "frame": "MAIN" } }
+    },
+
+    { "name": "DrawFrame", "ph": "I", "pid": 10, "tid": 101, "ts": 140000, "args": {} },
+    { "name": "DrawFrame", "ph": "I", "pid": 10, "tid": 101, "ts": 220000, "args": {} },
+    { "name": "DroppedFrame", "ph": "I", "pid": 10, "tid": 101, "ts": 60000, "args": {} },
+    { "name": "DroppedFrame", "ph": "I", "pid": 10, "tid": 101, "ts": 80000, "args": { "hasPartialUpdate": true } },
+    { "name": "DrawFrame", "ph": "I", "pid": 20, "tid": 201, "ts": 140000, "args": {} }
+  ]
+}

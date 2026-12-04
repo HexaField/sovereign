@@ -367,8 +367,8 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
       async open(o) {
         return browserService.open(o)
       },
-      async act(sid, action) {
-        return browserService.act(sid, action)
+      async act(sid, action, opts) {
+        return browserService.act(sid, action, opts)
       },
       async close(sid) {
         return browserService.close(sid)

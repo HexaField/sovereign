@@ -65,9 +65,8 @@ RUN corepack enable && corepack prepare pnpm@latest --activate && \
     apt-get update && apt-get install -y --no-install-recommends curl git python3 make g++ && \
     rm -rf /var/lib/apt/lists/*
 
-# Stub out optional native deps that the server imports but the wind
-# tunnel does not exercise.
-ENV CHROME_PATH=/bin/true
+# Turn off optional native deps that the wind tunnel does not exercise. The
+# image has no Chromium: browser tools and PDF export answer with an error.
 ENV SEMBLE_MCP=off
 # The bundled codegraph CLI on PATH: the code index (and through it Graphcoder)
 # runs it; without it the code index stays off. Sessions keep the tool set they

@@ -96,11 +96,14 @@ export interface SovereignToolDeps {
       headed?: boolean
       viewport?: { width: number; height: number }
       sessionId?: string
+      gpu?: boolean
+      deviceScaleFactor?: number
       signal?: AbortSignal
     }): Promise<{ sessionId: string; url: string; title: string; summary: string }>
     act(
       sessionId: string,
-      action: any
+      action: any,
+      opts?: { signal?: AbortSignal }
     ): Promise<{
       message: string
       url?: string
@@ -468,12 +471,14 @@ export function createSovereignMcpServer(
     // ── browser ───────────────────────────────────────────────────────────
     tool(
       'browser_open',
-      'Open a managed browser session at a URL. Returns a sessionId you pass to browser_act / browser_close. The summary lists interactive elements with `[r1]`, `[r2]` refs you can target in subsequent acts. Close the session when you are done. A session closes by itself after 15 min with no use. A maximum of 4 sessions can be open; the error at the limit lists them.',
+      'Open a managed browser session at a URL. Returns a sessionId you pass to browser_act / browser_close. The summary lists interactive elements with `[r1]`, `[r2]` refs you can target in subsequent acts. Close the session when you are done. A session closes by itself after 15 min with no use. A maximum of 4 sessions can be open; the error at the limit lists them. The browser is the Playwright Chromium. `environment` in the result shows the renderer. `hardware: false` means software rendering. Set `gpu: true` to use the GPU.',
       {
         url: z.string().describe('URL to navigate to immediately.'),
         headed: z.boolean().optional().describe('Show the browser window (default: headless).'),
         viewport: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).optional(),
-        sessionId: z.string().optional().describe('Reuse an existing browser session id (re-navigates to url).')
+        sessionId: z.string().optional().describe('Reuse an existing browser session id (re-navigates to url).'),
+        gpu: z.boolean().optional().describe('Render with the GPU (default: software).'),
+        deviceScaleFactor: z.number().positive().max(4).optional().describe('Device pixel ratio (default: 1).')
       },
       async (args, extra) => {
         const result = await deps.browser.open({
@@ -481,6 +486,8 @@ export function createSovereignMcpServer(
           headed: args.headed,
           viewport: args.viewport,
           sessionId: args.sessionId,
+          gpu: args.gpu,
+          deviceScaleFactor: args.deviceScaleFactor,
           // Aborts when the client cancels the call, for example at its timeout.
           signal: (extra as { signal?: AbortSignal } | undefined)?.signal
         })
@@ -489,7 +496,7 @@ export function createSovereignMcpServer(
     ),
     tool(
       'browser_act',
-      "Act on an open browser session. The `action` is a discriminated union — pick a `kind` and the fields that go with it. Kinds: 'navigate' (url, waitUntil?), 'click' (ref|selector|{x,y}, doubleClick?, button?), 'type' (text, ref|selector, submit?), 'fill' (text, ref|selector), 'press' (key, ref?|selector?), 'hover' (ref|selector), 'scroll' (deltaX?, deltaY?, ref?|selector?), 'wait' (timeMs?|selector?|loadState?), 'snapshot' (mode?: 'aria'|'text'), 'screenshot' (fullPage?, selector?), 'evaluate' (fn: JS string returning JSON-serializable value), 'extract' (selector?), 'close'.",
+      "Act on an open browser session. The `action` is a discriminated union — pick a `kind` and the fields that go with it. Kinds: 'navigate' (url, waitUntil?), 'click' (ref|selector|{x,y}, doubleClick?, button?), 'type' (text, ref|selector, submit?), 'fill' (text, ref|selector), 'press' (key, ref?|selector?), 'hover' (ref|selector), 'scroll' (deltaX?, deltaY?, ref?|selector?), 'wait' (timeMs?|selector?|loadState?), 'snapshot' (mode?: 'aria'|'text'), 'screenshot' (fullPage?, selector?), 'evaluate' (fn: JS string returning JSON-serializable value), 'extract' (selector?), 'close', 'metrics' (op: 'start'|'read'), 'trace' (op: 'start'|'mark'|'stop'|'analyze'). Performance: 'metrics' read gives style, layout, task and script changes since start, and the DOM node count. 'trace' start (level?: 'summary'|'causes') records the page. Use 'causes' to see which class changed and which selectors cost time. 'mark' (name) starts a named interaction. 'stop' returns a summary: main thread time, long tasks, frames, restyled elements and layouts for each interaction, and the source lines that caused style work. It saves the full trace (`tracePath`). 'analyze' (path) summarizes a DevTools trace file from the uploads or traces directory. One trace can run at a time in each browser.",
       {
         sessionId: z.string(),
         action: z
@@ -507,14 +514,18 @@ export function createSovereignMcpServer(
               'screenshot',
               'evaluate',
               'extract',
-              'close'
+              'close',
+              'metrics',
+              'trace'
             ])
           })
           .catchall(z.unknown())
           .describe('Action object — see the tool description for shape per kind.')
       },
-      async (args) => {
-        const result = await deps.browser.act(args.sessionId, args.action as any)
+      async (args, extra) => {
+        const result = await deps.browser.act(args.sessionId, args.action as any, {
+          signal: (extra as { signal?: AbortSignal } | undefined)?.signal
+        })
         // Don't dump base64 image into the text payload (huge); summarize and
         // return both text + image as separate content blocks when present.
         const summary: Record<string, unknown> = {

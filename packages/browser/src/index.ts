@@ -1,4 +1,5 @@
-export { createBrowserService, BrowserUnavailableError } from './browser.js'
+export { createBrowserService } from './browser.js'
+export { BrowserUnavailableError, chromiumInstalled } from './launch.js'
 export type {
   BrowserService,
   BrowserOpenOptions,
@@ -6,5 +7,12 @@ export type {
   BrowserAct,
   BrowserActResult,
   BrowserSessionSummary,
+  BrowserEnvironment,
+  MetricsResult,
+  TraceLevel,
+  TraceSummary,
+  TraceInteraction,
+  TraceStyleSource,
+  TraceSelector,
   BrowserManagerConfig
 } from './types.js'
