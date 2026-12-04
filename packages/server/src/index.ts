@@ -21,6 +21,8 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { WebSocketServer } from 'ws'
 
+// First, so every line the server writes carries a time.
+timestampConsole()
 process.on('unhandledRejection', (r) => console.error('[server] Unhandled rejection:', r))
 
 import { createEventBus } from '@sovereign/core'
@@ -29,6 +31,7 @@ import healthRouter from './routes/health.js'
 import { bootstrapServer } from './bootstrap.js'
 import { createLockfile } from './lockfile.js'
 import { createRequestGuard, createWsOriginVerifier, type RequestGuardOptions } from './request-guard.js'
+import { slowRequestLog, timestampConsole, watchEventLoop } from './observability.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../../..')
@@ -79,6 +82,8 @@ const guardOptions: RequestGuardOptions = {
 }
 const app = express()
 app.use(createRequestGuard(guardOptions))
+app.use(slowRequestLog())
+watchEventLoop()
 app.use(express.json({ limit: '50mb' }))
 app.use('/health', healthRouter)
 

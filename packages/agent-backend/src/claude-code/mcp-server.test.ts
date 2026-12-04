@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createSovereignMcpServer, type SovereignToolDeps } from './mcp-server.js'
 
 /**
@@ -442,6 +444,26 @@ describe('claude-code/mcp-server', () => {
         viewport: { width: 1280, height: 720 },
         sessionId: undefined
       })
+    })
+
+    it('aborts the open signal when the client times out the call', async () => {
+      let signal: AbortSignal | undefined
+      const open = vi.fn((opts: { signal?: AbortSignal }) => {
+        signal = opts.signal
+        return new Promise<never>(() => {})
+      })
+      const deps = makeDeps({ browser: { open, act: vi.fn(), close: vi.fn() } })
+      const { instance } = createSovereignMcpServer(deps, { include: ['browser_open'] })
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      const client = new Client({ name: 'test', version: '1.0.0' })
+      await instance.connect(serverSide)
+      await client.connect(clientSide)
+      const call = client.callTool({ name: 'browser_open', arguments: { url: 'https://example.com' } }, undefined, {
+        timeout: 50
+      })
+      await expect(call).rejects.toThrow(/timed out/i)
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true))
+      await client.close()
     })
 
     it('reuses an existing session when sessionId provided', async () => {

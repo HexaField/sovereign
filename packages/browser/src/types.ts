@@ -11,6 +11,8 @@ export interface BrowserOpenOptions {
   viewport?: { width: number; height: number }
   /** Optional explicit session id to reuse — if already open, returns it. */
   sessionId?: string
+  /** Abort when the caller gives up: the open stops and its context closes. */
+  signal?: AbortSignal
 }
 
 export interface BrowserOpenResult {
@@ -88,6 +90,10 @@ export interface BrowserManagerConfig {
   executablePath?: string
   /** Hard cap on concurrent sessions to keep system memory bounded. Default 4. */
   maxSessions?: number
+  /** Close a session that has had no open or act for this long. Default 15 min. */
+  idleTimeoutMs?: number
+  /** Longest time one open may take before it fails. Default 60 s. */
+  openTimeoutMs?: number
   /** User-data directory root for managed browsers; default `<dataDir>/browser/profiles/`. */
   userDataRoot?: string
 }

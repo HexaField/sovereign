@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -6,7 +6,9 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import express from 'express'
-import { createChatRoutes } from './routes.js'
+import { createChatRoutes, threadOpenLine } from './routes.js'
+
+const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sov-chat-routes-'))
 
 describe('GET /api/threads/:threadId/history — response cache', () => {
   let server: Server | undefined
@@ -80,5 +82,67 @@ describe('POST /api/chat/send — contextOnly', () => {
     const { status, calls } = await post({ threadId: 't1', contextOnly: true })
     expect(status).toBe(400)
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe('GET /api/threads/:threadId/events — live replay', () => {
+  let server: Server | undefined
+  afterEach(() => {
+    server?.closeAllConnections()
+    server?.close()
+    vi.restoreAllMocks()
+  })
+
+  it('ends the replay with a marker and logs items and bytes', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const chatModule = {
+      chatEvents: new EventEmitter(),
+      trackSSEClient: () => {},
+      untrackSSEClient: () => {},
+      ensurePolling: () => {},
+      getQueueSnapshot: () => [],
+      getLiveState: () => ({
+        status: 'working',
+        work: [
+          { type: 'tool_call', name: 'Bash', toolCallId: 'a', timestamp: 1 },
+          { type: 'tool_result', toolCallId: 'a', output: 'x'.repeat(1000), timestamp: 2 }
+        ]
+      })
+    } as any
+    const app = express()
+    app.use(createChatRoutes(chatModule, { status: () => 'connected' } as any, tempDir()))
+    server = app.listen(0)
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/threads/t1/events`)
+    const reader = res.body!.getReader()
+    let text = ''
+    while (!/event: replay-end\ndata: .*\n\n/.test(text)) {
+      const { value, done } = await reader.read()
+      if (done) break
+      text += new TextDecoder().decode(value)
+    }
+    await reader.cancel()
+    expect(text).toContain('data: {"threadId":"t1","items":2}')
+    expect(log.mock.calls.map((c) => c[0]).join('\n')).toMatch(
+      /\[sse\] connect thread=t1 status=working items=2 bytes=1\d{3} ms=\d+/
+    )
+  })
+})
+
+describe('thread open reports', () => {
+  it('logs a slow open with its breakdown', () => {
+    expect(
+      threadOpenLine('t1', { reason: 'reconnect', totalMs: 61234.4, historyMs: 40, renderMs: 60000, failures: 0 })
+    ).toBe('[thread-open] thread=t1 reason=reconnect totalMs=61234 historyMs=40 renderMs=60000 failures=0')
+  })
+
+  it('logs a failed history fetch however fast', () => {
+    expect(threadOpenLine('t1', { reason: 'open', totalMs: 10, failures: 4 })).toContain('failures=4')
+  })
+
+  it('drops a fast clean open, and never copies text from the body', () => {
+    expect(threadOpenLine('t1', { totalMs: 10, failures: 0 })).toBeUndefined()
+    expect(threadOpenLine('a\nb', { totalMs: 9000, reason: 'x\nforged', turns: 'x\nforged' })).toBe(
+      '[thread-open] thread=a%0Ab reason=open totalMs=9000'
+    )
   })
 })

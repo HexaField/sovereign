@@ -153,8 +153,10 @@ docker compose "${COMPOSE_ARGS[@]}" up -d
 echo "⏳ Waiting for services to become healthy..."
 TIMEOUT=$([[ "$AD4M" == "true" ]] && echo 240 || echo 120)
 ELAPSED=0
-while ! docker compose "${COMPOSE_ARGS[@]}" ps --format json 2>/dev/null \
-    | grep -q '"Health":"healthy".*sovereign'; do
+# Ask for the service by name: the whole JSON of a mock holds paths and project
+# names that may contain "sovereign" too.
+while ! docker compose "${COMPOSE_ARGS[@]}" ps --format '{{.Health}}' sovereign 2>/dev/null \
+    | grep -qx healthy; do
   sleep 1
   ELAPSED=$((ELAPSED + 1))
   if [[ $ELAPSED -ge $TIMEOUT ]]; then

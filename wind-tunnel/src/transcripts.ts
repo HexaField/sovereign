@@ -13,6 +13,9 @@ const GENERATOR = fileURLToPath(new URL('../fixtures/gen-transcript.mjs', import
 const MB = 1024 * 1024
 const PROBE_INTERVAL_MS = 100
 
+/** What seeding needs of a scenario's context; UI scripts have only this much. */
+type SeedContext = Pick<ScenarioContext, 'client' | 'composeFile'>
+
 export const TRANSCRIPT_SIZES = [
   { label: '10MB', bytes: 10 * MB, bigEvery: 200, seed: 10 },
   { label: '80MB', bytes: 80 * MB, bigEvery: 200, seed: 80 },
@@ -27,11 +30,7 @@ export interface SeededThread {
 }
 
 /** Asynchronous: a blocked runner would miss the server closing its idle keep-alive sockets. */
-function inContainer(
-  ctx: ScenarioContext,
-  args: string[],
-  opts: { env?: string[]; input?: string } = {}
-): Promise<string> {
+function inContainer(ctx: SeedContext, args: string[], opts: { env?: string[]; input?: string } = {}): Promise<string> {
   const env = (opts.env ?? []).flatMap((e) => ['-e', e])
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -45,7 +44,7 @@ function inContainer(
 }
 
 /** The transcript path Claude Code uses for a thread, from its persisted session state. */
-async function sessionFileOf(ctx: ScenarioContext, threadId: string): Promise<string> {
+async function sessionFileOf(ctx: SeedContext, threadId: string): Promise<string> {
   const state = `/data/data/agent-backend/claude-code-state/${encodeURIComponent(threadId)}.json`
   for (let attempt = 0; ; attempt++) {
     try {
@@ -60,7 +59,7 @@ async function sessionFileOf(ctx: ScenarioContext, threadId: string): Promise<st
 }
 
 /** The thread's history log, once it holds a prompt with `marker` and the mock's echo of it. */
-export async function historyLogWith(ctx: ScenarioContext, threadId: string, marker: string): Promise<string[]> {
+export async function historyLogWith(ctx: SeedContext, threadId: string, marker: string): Promise<string[]> {
   const log = `/data/data/agent-backend/history/${encodeURIComponent(threadId)}.jsonl`
   const deadline = Date.now() + 120_000
   for (;;) {
@@ -77,7 +76,7 @@ export async function historyLogWith(ctx: ScenarioContext, threadId: string, mar
  * session, then overwrite its transcript with a generated one.
  */
 export async function seedTranscriptThreads(
-  ctx: ScenarioContext,
+  ctx: SeedContext,
   prefix: string,
   sizes: readonly (typeof TRANSCRIPT_SIZES)[number][] = TRANSCRIPT_SIZES
 ): Promise<SeededThread[]> {
@@ -111,7 +110,7 @@ export async function seedTranscriptThreads(
   return seeded
 }
 
-export async function removeSeededThreads(ctx: ScenarioContext, seeded: SeededThread[]): Promise<void> {
+export async function removeSeededThreads(ctx: SeedContext, seeded: SeededThread[]): Promise<void> {
   for (const s of seeded) {
     await inContainer(ctx, ['rm', '-f', s.sessionFile])
     await ctx.client.deleteThread(s.threadId)

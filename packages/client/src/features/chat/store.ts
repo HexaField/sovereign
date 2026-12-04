@@ -12,6 +12,7 @@ import { mergeFetchedHistory } from './merge-history.js'
 // node deps — import it directly.
 import { absorbFoldableTurn } from '@sovereign/core/fold-system-events'
 import { initQuestionsStore } from './questions-store.js'
+import { afterPaint, createThreadOpenTiming } from './load-timing.js'
 import {
   showFaviconBadge,
   clearFaviconBadge,
@@ -524,22 +525,45 @@ function connectSSE(threadKey: string): void {
   }
   if (!threadKey) return
 
+  const startTiming = (reason: 'open' | 'reconnect') =>
+    createThreadOpenTiming(reason, (report) => {
+      apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/load-timing`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(report)
+      }).catch(() => {})
+    })
+  let timing = startTiming('open')
+
   // Fetch history via HTTP GET immediately (fast, parallel with SSE)
   let historyLoaded = false
+  let historyHasTurns = false
   let historyETag: string | null = null // §R.7 ETag for cache validation
   const fetchHistory = (attempt = 0) => {
     const headers: Record<string, string> = {}
     if (historyETag) headers['If-None-Match'] = historyETag
+    const opening = timing
+    opening.historyStarted()
     apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/history`, { headers })
       .then((r) => {
         if (r.status === 304) return null // §R.7 Not modified — cache is valid
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
         const etag = r.headers.get('ETag')
         if (etag) historyETag = etag
-        return r.json()
+        return r.text()
       })
-      .then((data) => {
-        if (!data) return // 304 response
+      .then((body) => {
+        if (body === null) {
+          // 304: the turns on screen are current, so they hold what a reconnect replayed.
+          if (historyHasTurns && !historyLoaded) {
+            historyLoaded = true
+            setLiveWork([])
+          }
+          return opening.historySettled()
+        }
+        opening.historyReceived(body.length)
+        const data = JSON.parse(body)
+        opening.historyParsed()
         if (data.turns?.length) {
           // Merge instead of replacing: a just-sent user message that the
           // backend hasn't flushed to JSONL yet only lives in `turns()`. A
@@ -556,6 +580,7 @@ function connectSSE(threadKey: string): void {
           }
           if (!historyLoaded) {
             historyLoaded = true
+            historyHasTurns = true
             clearLiveState()
             // If live history has no more pages, probe archives to determine
             // whether hasMoreHistory should remain true
@@ -572,10 +597,14 @@ function connectSSE(threadKey: string): void {
             }
           }
         }
+        afterPaint(() => opening.historyRendered(turns().length))
       })
-      .catch(() => {
+      .catch((err) => {
+        console.warn(`[chat] history fetch failed (attempt ${attempt + 1}):`, err)
+        opening.historyFailed()
         // Retry up to 3 times with backoff (handles ERR_CONTENT_LENGTH_MISMATCH)
         if (attempt < 3) setTimeout(() => fetchHistory(attempt + 1), 1000 * (attempt + 1))
+        else opening.historySettled()
       })
   }
   fetchHistory()
@@ -609,6 +638,29 @@ function connectSSE(threadKey: string): void {
     }
     return true
   }
+
+  // The server ends its live replay with this marker.
+  eventSource.addEventListener('replay-end', (e) => {
+    if (!checkSeq(e)) return
+    const data = JSON.parse((e as MessageEvent).data)
+    const replayed = timing
+    afterPaint(() => replayed.replayRendered(data.items))
+  })
+
+  // EventSource reconnects on its own. The history may have failed to load
+  // while the connection was down, and turns may have completed, so read it
+  // again. The server replays the whole live state on every connection, so
+  // drop the old copy first.
+  let disconnected = false
+  eventSource.addEventListener('open', () => {
+    if (!disconnected) return
+    disconnected = false
+    // An open that never finished keeps its clock and its failure count.
+    if (timing.reported()) timing = startTiming('reconnect')
+    clearLiveState()
+    historyLoaded = false
+    fetchHistory()
+  })
 
   // ── history: full history reload via SSE (server-pushed) ──
   eventSource.addEventListener('history', (e) => {
@@ -764,7 +816,10 @@ function connectSSE(threadKey: string): void {
   // rate-limit countdown.
   eventSource.addEventListener('error', (e) => {
     const me = e as MessageEvent
-    if (!me.data) return
+    if (!me.data) {
+      disconnected = true
+      return
+    }
     try {
       const data = JSON.parse(me.data)
       if (data.retryAfterMs) {

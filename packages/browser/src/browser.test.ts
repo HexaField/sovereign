@@ -80,7 +80,12 @@ vi.mock('playwright-core', () => {
   }
 })
 
+import * as playwright from 'playwright-core'
 import { createBrowserService } from './browser.js'
+
+const { fakePage, fakeContext } = (playwright as any).__testHandles
+
+const hang = () => new Promise<never>(() => {})
 
 describe('browser service', () => {
   let dataDir: string
@@ -156,5 +161,108 @@ describe('browser service', () => {
     const service = createBrowserService(dataDir, { maxSessions: 1 })
     await service.open({ url: 'https://a.com' })
     await expect(service.open({ url: 'https://b.com' })).rejects.toThrow(/max 1/)
+  })
+})
+
+describe('browser service: no leaked sessions', () => {
+  let dataDir: string
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'sov-browser-'))
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+
+  it.each([
+    ['newPage', fakeContext.newPage],
+    ['goto', fakePage.goto],
+    ['title', fakePage.title],
+    ['snapshot', fakePage.evaluate]
+  ])('a failing %s closes the context, leaves no session and frees the slot', async (_step, mock: any) => {
+    const service = createBrowserService(dataDir, { maxSessions: 1 })
+    mock.mockRejectedValueOnce(new Error('boom'))
+    await expect(service.open({ url: 'https://a.example.com' })).rejects.toThrow('boom')
+    expect(fakeContext.close).toHaveBeenCalledTimes(1)
+    expect(service.list()).toEqual([])
+    await expect(service.open({ url: 'https://b.example.com' })).resolves.toBeTruthy()
+    await service.dispose()
+  })
+
+  it('an open that the caller cancels closes the context and registers nothing', async () => {
+    const service = createBrowserService(dataDir, { maxSessions: 1 })
+    fakePage.goto.mockImplementationOnce(hang)
+    const caller = new AbortController()
+    const opening = service.open({ url: 'https://slow.example.com', signal: caller.signal })
+    await vi.waitFor(() => expect(fakePage.goto).toHaveBeenCalled())
+    caller.abort(new Error('caller gave up'))
+    await expect(opening).rejects.toThrow('caller gave up')
+    expect(fakeContext.close).toHaveBeenCalled()
+    expect(service.list()).toEqual([])
+    await expect(service.open({ url: 'https://b.example.com' })).resolves.toBeTruthy()
+    await service.dispose()
+  })
+
+  it('an open that hangs ends at the open deadline', async () => {
+    const service = createBrowserService(dataDir, { maxSessions: 1, openTimeoutMs: 50 })
+    fakePage.title.mockImplementationOnce(hang)
+    await expect(service.open({ url: 'https://hung.example.com' })).rejects.toThrow(/timed out|timeout/i)
+    expect(fakeContext.close).toHaveBeenCalled()
+    expect(service.list()).toEqual([])
+    await service.dispose()
+  })
+
+  it('counts an open in flight against the cap', async () => {
+    const service = createBrowserService(dataDir, { maxSessions: 1 })
+    const first = service.open({ url: 'https://a.example.com' })
+    await expect(service.open({ url: 'https://b.example.com' })).rejects.toThrow(/max 1/)
+    await first
+    await service.dispose()
+  })
+
+  it('concurrent first opens launch one browser', async () => {
+    const service = createBrowserService(dataDir)
+    await Promise.all([service.open({ url: 'https://a.example.com' }), service.open({ url: 'https://b.example.com' })])
+    expect(playwright.chromium.launch).toHaveBeenCalledTimes(1)
+    await service.dispose()
+  })
+
+  it('closes a session that nobody uses for the idle limit, and keeps a used one', async () => {
+    vi.useFakeTimers()
+    const service = createBrowserService(dataDir)
+    const idle = await service.open({ url: 'https://idle.example.com' })
+    const used = await service.open({ url: 'https://used.example.com' })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    await service.act(used.sessionId, { kind: 'snapshot' })
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(service.list().map((s) => s.sessionId)).toEqual([used.sessionId])
+    await expect(service.act(idle.sessionId, { kind: 'snapshot' })).rejects.toThrow(/not open/)
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    expect(service.list()).toEqual([])
+    await service.dispose()
+  })
+
+  it('the cap clears by itself after the idle limit', async () => {
+    vi.useFakeTimers()
+    const service = createBrowserService(dataDir, { maxSessions: 1, idleTimeoutMs: 1000 })
+    await service.open({ url: 'https://a.example.com' })
+    await expect(service.open({ url: 'https://b.example.com' })).rejects.toThrow(/max 1/)
+    await vi.advanceTimersByTimeAsync(2000)
+    await expect(service.open({ url: 'https://b.example.com' })).resolves.toBeTruthy()
+    await service.dispose()
+  })
+
+  it('the cap error names the open sessions, without query strings', async () => {
+    const service = createBrowserService(dataDir, { maxSessions: 1 })
+    const { sessionId } = await service.open({ url: 'https://a.example.com/page?token=secret' })
+    const error = await service.open({ url: 'https://b.example.com' }).catch((e: Error) => e)
+    const message = (error as Error).message
+    expect(message).toContain(sessionId)
+    expect(message).toContain('https://a.example.com/page')
+    expect(message).not.toContain('secret')
+    await service.dispose()
   })
 })
