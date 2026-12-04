@@ -85,8 +85,7 @@ const FilePanel: Component = () => {
       const effect = activeFileEffect(shown, changedPath, msg.kind)
       if (effect === 'clear') session.clear()
       else if (effect === 'reload' && shown && !session.dirty()) void session.load(shown)
-      // Refresh the tree for the affected root
-      if (msg.root) void tree.refreshRoot(msg.root)
+      tree.fileChanged(changedPath)
     })
     onCleanup(() => {
       offChanged()

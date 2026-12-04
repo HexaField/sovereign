@@ -79,8 +79,11 @@ The tab list is the active thread's `openFiles` (server contract: `packages/thre
 ## File panel tree (`features/workspace/panels/files/tree-state.ts`, `file-tree.ts`)
 
 - **Follows the open file** (as VS Code does): whenever the active file changes, the panel expands its root and every folder above it, and scrolls its row into view; opening the drawer scrolls to it again.
-- **Loading follows the expanded set.** `expandedDirs` is persisted for the browser tab, so it outlives the panel, but each mounted panel loads its own `treeMaps`. An effect loads the children of any expanded folder whose parent is loaded and whose own children are not — so state restored on mount fills in. Toggling a folder only changes the set.
-- **Refresh** (`file.changed`) refetches the top level and every expanded folder together and swaps them in at once; replacing only the top level collapsed every open folder.
+- **Loading follows the expanded set.** `expandedDirs` is persisted for the browser tab, so it outlives the panel, but each mounted panel loads its own `treeMaps`. An effect loads the children of any shown folder (it and every folder above it expanded) whose parent is loaded and whose own children are not — so state restored on mount fills in. Toggling a folder only changes the set.
+- **A failed load** (network error) is not retried by tree updates. A change in that folder or a toggle tries again.
+- **File changes** (`file.changed` → `tree.fileChanged`) matter only to the folder that lists the path. A shown folder is refetched. A hidden folder that was loaded is forgotten, with no request, and loads again when shown. Other changes do nothing. Never reload a whole root per event: agents change files all the time, and the requests exhaust the browser.
+- **Refetches** collect for 300 ms and run one at a time. A change during a folder's fetch queues it once more. A refetch keeps the folders loaded below it.
+- **Manual refresh** (`refreshRoot`) refetches the top level and every expanded folder together and swaps them in at once; replacing only the top level collapsed every open folder.
 - Rows carry `data-tree-path` (absolute path); the scroll moves only the tree's own scroll box.
 
 ## File chips in messages (`packages/client/src/lib/markdown.ts`)
