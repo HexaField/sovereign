@@ -13,25 +13,13 @@
 // --baseline (a build without the change) shoots the same scenes that build can
 // show, and checks nothing.
 //
-// SAFETY: like the runner, it refuses the production port.
+// SAFETY: like the runner, it refuses the production port (lib.ts).
 
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const args = process.argv.slice(2)
-const arg = (name: string, fallback: string): string => {
-  const i = args.indexOf(`--${name}`)
-  return i >= 0 && args[i + 1] ? args[i + 1]! : fallback
-}
-const base = arg('sovereign-url', 'http://localhost:5811').replace(/\/$/, '')
-const outDir = path.resolve(arg('out', '.screenshots'))
-const prefix = arg('prefix', 'after')
-const baseline = args.includes('--baseline')
-if (base.includes(':5801')) {
-  console.error('✗ REFUSED — sovereign-url points at port 5801 (production).')
-  process.exit(1)
-}
+import { api, base, baseline, check, finish, outDir, prefix, sleep, until, waitUntilSteady } from './lib.js'
 
 /** A directory the image already has (sovereign.Dockerfile); the test files go below it. */
 const FIXTURES = '/app/.wt-fixtures'
@@ -66,47 +54,6 @@ Take the morning train. The ticket is saved.
 const file = (name: string): string => `${ROOT}/${name}`
 /** The three files opened, in tab order; the last is the one shown. */
 const OPENED = ['release-checklist.md', 'migration-notes.md', 'greeting.ts']
-
-const problems: string[] = []
-const check = (ok: boolean, msg: string): void => {
-  if (!ok) problems.push(msg)
-  console.log(`${ok ? '✓' : '✗'} ${msg}`)
-}
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-
-async function api<T = any>(method: string, url: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${base}${url}`, {
-    method,
-    headers: body ? { 'content-type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined
-  })
-  if (!res.ok) throw new Error(`${method} ${url}: HTTP ${res.status} ${await res.text()}`)
-  const text = await res.text()
-  return (text ? JSON.parse(text) : undefined) as T
-}
-
-/** Poll until `done`; false when it never was (the caller reports it). */
-async function until(done: () => Promise<boolean>, timeoutMs = 10_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await done().catch(() => false)) return true
-    await sleep(150)
-  }
-  return false
-}
-
-async function waitUntilSteady(): Promise<void> {
-  let ok = 0
-  for (let i = 0; i < 120 && ok < 5; i++) {
-    ok = (await fetch(`${base}/health`)
-      .then((r) => r.ok)
-      .catch(() => false))
-      ? ok + 1
-      : 0
-    await sleep(1000)
-  }
-  if (ok < 5) throw new Error('Sovereign did not settle')
-}
 
 /** The test files in a directory of their own, which becomes an org root (a root of the file tree). */
 async function seedFiles(): Promise<void> {
@@ -503,12 +450,4 @@ async function run(): Promise<void> {
   }
 }
 
-run()
-  .catch((e) => {
-    console.error(e)
-    problems.push(String(e))
-  })
-  .finally(() => {
-    console.log(problems.length ? `\n✗ ${problems.length} problem(s)` : '\n✓ UI lane passed')
-    process.exit(problems.length ? 1 : 0)
-  })
+finish(run)

@@ -49,6 +49,8 @@ The images skip the client build unless `WITH_CLIENT=1` (compose: `SWT_WITH_CLIE
 
 **The file view** (`--ui-script thread-files-shots`) writes a few test files, opens three on one thread and checks the single header row at both widths, the phone's drawer, view picker and actions menu, and that a second context (another device) shows the same files after a live change and a reload, keeping its own unsaved edits. `README.md` has the shot names and the `--baseline` run.
 
+**The file-change storm** (`--ui-script file-tree-storm`) opens `shown/` in the file tree, leaves `hidden/a/b/c/` collapsed and writes 331 files into the two over about 3 s from inside the container. It prints the `/api/files/tree` requests, the peak in flight and the failures, and asserts at most 15 requests, at most 2 at once, none failed and the last file's row (`--baseline` asserts only that the page heard of every write). The server watches only the org roots it knows at boot, so a script that needs `file.changed` for a new root must restart the Sovereign container, as this one does. New UI scripts take their arguments, checks, polling and API calls from `src/ui/lib.ts`.
+
 **Synthetic touch drags** (`src/ui/split-shots.ts`, `thread-files-shots.ts`): space the CDP `touchMove` events out (about 20 ms) and rest before `touchEnd`. Moves sent back to back read as a flick, and headless Chromium then swallows the next tap, also on a page with no app code.
 
 ## Architecture

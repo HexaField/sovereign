@@ -2,16 +2,22 @@
 // Call inside a component (it uses effects).
 //
 // - Loading follows the expanded set, not the click: the set is persisted and shared, each panel loads its own tree.
-// - A refresh fetches the top level and every expanded folder together and swaps them in at once, so a file change
-//   does not collapse the tree and rebuild it level by level.
+// - A file change refetches only the folder that lists it, and only if that folder is shown; a hidden one is
+//   forgotten and loads again when shown. Refetches are collected and run one at a time (agents change files all
+//   the time, and a request per change exhausts the browser).
+// - A manual refresh fetches the top level and every expanded folder together and swaps them in at once, so it does
+//   not collapse the tree and rebuild it level by level.
 // - Reveal expands the folders above a file and scrolls its row into view (as VS Code does).
 
-import { createEffect, createMemo, createSignal, on, onMount, type Accessor } from 'solid-js'
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, type Accessor } from 'solid-js'
 import { persistedExpandedDirs, setPersistedExpandedDirs } from '../../store.js'
-import { ancestorDirs, byDepth, findNode, rootFor, withChildren } from '../file-tree.js'
+import { ancestorDirs, byDepth, findNode, keepLoaded, rootFor, withChildren } from '../file-tree.js'
 import { fetchRoots, fetchSubtree, fetchTree, type FileNode, type FileRoot } from './api.js'
 
 const dirKey = (rootPath: string, dirPath: string) => `${rootPath}:${dirPath}`
+
+/** How long changes collect before their folders are refetched. */
+const REFRESH_MS = 300
 
 export function createFileTreeState(activePath: Accessor<string | null>) {
   const [roots, setRoots] = createSignal<FileRoot[]>([])
@@ -24,16 +30,27 @@ export function createFileTreeState(activePath: Accessor<string | null>) {
   const expandedIn = (rootPath: string) =>
     [...expandedDirs()].filter((k) => k.startsWith(rootPath + ':')).map((k) => k.slice(rootPath.length + 1))
 
+  /** True when `dir` ('' = the top level) and every folder above it are open. */
+  const isShown = (rootPath: string, dir: string) =>
+    !dir || ancestorDirs(`${dir}/`).every((d) => expandedDirs().has(dirKey(rootPath, d)))
+
   /** Fetch the children of `dirs` and merge them in, parents first. */
   const loadingDirs = new Set<string>()
+  // Folders whose load failed. Only a change in one or a toggle tries again, or each tree update would.
+  const failedDirs = new Set<string>()
   const loadDirs = async (rootPath: string, dirs: string[]) => {
     const ordered = byDepth(dirs)
     ordered.forEach((d) => loadingDirs.add(dirKey(rootPath, d)))
     try {
-      const fetched = await Promise.all(ordered.map((d) => fetchSubtree(rootPath, d)))
+      const fetched = await Promise.allSettled(ordered.map((d) => fetchSubtree(rootPath, d)))
       setTreeMaps((prev) => {
         let nodes = prev[rootPath] ?? []
-        ordered.forEach((d, i) => (nodes = withChildren(nodes, d, fetched[i])))
+        ordered.forEach((d, i) => {
+          const result = fetched[i]
+          if (result.status === 'rejected') return void failedDirs.add(dirKey(rootPath, d))
+          failedDirs.delete(dirKey(rootPath, d))
+          nodes = withChildren(nodes, d, result.value)
+        })
         return { ...prev, [rootPath]: nodes }
       })
     } finally {
@@ -41,7 +58,7 @@ export function createFileTreeState(activePath: Accessor<string | null>) {
     }
   }
 
-  // Load the children of every expanded folder whose parent is loaded and whose own children are not.
+  // Load the children of every shown folder whose parent is loaded and whose own children are not.
   createEffect(() => {
     const maps = treeMaps()
     expandedDirs()
@@ -49,8 +66,15 @@ export function createFileTreeState(activePath: Accessor<string | null>) {
       const nodes = maps[rootPath]
       if (!nodes) continue
       const missing = expandedIn(rootPath).filter((d) => {
+        const key = dirKey(rootPath, d)
         const n = findNode(nodes, d)
-        return n?.type === 'directory' && !n.children && !loadingDirs.has(dirKey(rootPath, d))
+        return (
+          n?.type === 'directory' &&
+          !n.children &&
+          !loadingDirs.has(key) &&
+          !failedDirs.has(key) &&
+          isShown(rootPath, d)
+        )
       })
       if (missing.length) void loadDirs(rootPath, missing)
     }
@@ -58,21 +82,101 @@ export function createFileTreeState(activePath: Accessor<string | null>) {
 
   // One load per root at a time, so a reveal waits for a load already under way.
   const rootLoads = new Map<string, Promise<void>>()
+  const reloading = new Set<string>()
   /** Reload a root with its expanded folders, swapped in at once. */
   const reloadRoot = (rootPath: string) => {
     const dirs = byDepth(expandedIn(rootPath))
+    reloading.add(rootPath)
     const p = Promise.all([fetchTree(rootPath), ...dirs.map((d) => fetchSubtree(rootPath, d))])
       .then(([top, ...subs]) => {
         let nodes = top
-        dirs.forEach((d, i) => (nodes = withChildren(nodes, d, subs[i])))
+        dirs.forEach((d, i) => {
+          failedDirs.delete(dirKey(rootPath, d))
+          nodes = withChildren(nodes, d, subs[i])
+        })
         setTreeMaps((prev) => ({ ...prev, [rootPath]: nodes }))
       })
       .then(
         () => undefined,
         () => void rootLoads.delete(rootPath)
       )
+      .finally(() => reloading.delete(rootPath))
     rootLoads.set(rootPath, p)
     return p
+  }
+
+  // ── File changes ──
+  // Folders waiting for a refetch, one entry each ('' = the top level).
+  const stale = new Map<string, { rootPath: string; dir: string }>()
+  let draining = false
+  let disposed = false
+  onCleanup(() => (disposed = true))
+
+  /** The listing of `dir` changed: queue a shown folder, forget a hidden one so that showing it loads it. */
+  const folderChanged = (rootPath: string, dir: string) => {
+    const key = dirKey(rootPath, dir)
+    const nodes = treeMaps()[rootPath]
+    const loaded = !!(dir ? findNode(nodes ?? [], dir)?.children : nodes)
+    // A folder never loaded has nothing out of date, unless a load under way may have read it before the change.
+    if (!loaded && !loadingDirs.has(key) && !failedDirs.has(key) && !reloading.has(rootPath)) return
+    if (expandedRoots().has(rootPath) && isShown(rootPath, dir)) {
+      stale.set(key, { rootPath, dir })
+      if (!draining) void drain()
+      return
+    }
+    stale.delete(key)
+    failedDirs.delete(key)
+    if (!expandedRoots().has(rootPath)) rootLoads.delete(rootPath)
+    else if (loaded) setTreeMaps((prev) => ({ ...prev, [rootPath]: withChildren(prev[rootPath], dir, undefined) }))
+  }
+
+  const refetch = async (rootPath: string, dir: string) => {
+    // Hidden since the change.
+    if (!expandedRoots().has(rootPath) || !isShown(rootPath, dir)) return folderChanged(rootPath, dir)
+    // Gone with its parent.
+    if (dir && findNode(treeMaps()[rootPath] ?? [], dir)?.type !== 'directory') return
+    try {
+      const listing = await (dir ? fetchSubtree(rootPath, dir) : fetchTree(rootPath))
+      failedDirs.delete(dirKey(rootPath, dir))
+      setTreeMaps((prev) => {
+        const nodes = prev[rootPath] ?? []
+        return { ...prev, [rootPath]: dir ? withChildren(nodes, dir, listing) : keepLoaded(nodes, listing) }
+      })
+    } catch {
+      /* keeps what it shows until the next change */
+    }
+  }
+
+  /** One request at a time; a change during a folder's fetch queues it once more. */
+  const drain = async () => {
+    draining = true
+    while (stale.size && !disposed) {
+      await new Promise((resolve) => setTimeout(resolve, REFRESH_MS))
+      // Parents first (a parent's path is the shorter).
+      for (const [key, { rootPath, dir }] of [...stale].sort(([, a], [, b]) => a.dir.length - b.dir.length)) {
+        // A load under way goes first; the folder stays queued.
+        if (disposed || reloading.has(rootPath) || loadingDirs.has(key)) continue
+        stale.delete(key)
+        await refetch(rootPath, dir)
+      }
+    }
+    draining = false
+  }
+
+  /** A file or folder was created, changed or deleted. */
+  const fileChanged = (fullPath: string) => {
+    // Every root that holds it: roots can nest.
+    for (const { path } of roots()) {
+      if (!fullPath.startsWith(path + '/')) continue
+      folderChanged(
+        path,
+        fullPath
+          .slice(path.length + 1)
+          .split('/')
+          .slice(0, -1)
+          .join('/')
+      )
+    }
   }
 
   const expandRoot = async (rootPath: string) => {
@@ -99,6 +203,7 @@ export function createFileTreeState(activePath: Accessor<string | null>) {
   const toggleDir = (dirPath: string, rootPath: string) => {
     const key = dirKey(rootPath, dirPath)
     const s = new Set(expandedDirs())
+    failedDirs.delete(key)
     if (s.has(key)) {
       s.delete(key)
       setExpanded(s)
@@ -181,8 +286,9 @@ export function createFileTreeState(activePath: Accessor<string | null>) {
     isExpanded,
     toggleRoot,
     toggleDir,
-    /** Reloads the expanded folders too, or they would show empty after a file change. */
+    /** Manual refresh. Reloads the expanded folders too, or they would show empty. */
     refreshRoot: reloadRoot,
+    fileChanged,
     addTreeEl,
     scrollToActive
   }
