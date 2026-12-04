@@ -463,7 +463,7 @@ describe('browser service: a trace never outlives its session or caller', () => 
     expect(tracer.detach).toHaveBeenCalled()
     const summary = JSON.parse(result.text!)
     expect(summary.interactions[0]).toMatchObject({ name: 'all', styleRecalcs: 1, maxElementsPerRecalc: 3 })
-    expect(summary.conditions).toEqual({ viewport: '1280x800', deviceScaleFactor: 1 })
+    expect(summary.conditions).toEqual({ viewport: '1280x800', deviceScaleFactor: 1, cpuRate: 1 })
     expect(readFileSync(summary.tracePath, 'utf8')).not.toContain('other-session')
     await service.dispose()
   })

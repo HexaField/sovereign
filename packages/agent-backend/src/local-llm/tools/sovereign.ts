@@ -383,7 +383,7 @@ const browserActSchema: ToolSchema = {
   function: {
     name: 'sovereign_browser_act',
     description:
-      "Act on an open browser session. action.kind selects the action: 'navigate', 'click', 'type', 'fill', 'press', 'hover', 'scroll', 'wait', 'snapshot', 'screenshot', 'evaluate', 'extract', 'close', 'metrics' (op: 'start'|'read'), 'trace' (op: 'start' with level 'summary'|'causes', 'mark' with name, 'stop', 'analyze' with path). 'trace' stop and analyze return a performance summary.",
+      "Act on an open browser session. action.kind selects the action: 'navigate', 'click', 'type', 'fill', 'press', 'hover', 'scroll', 'wait', 'snapshot', 'screenshot', 'evaluate', 'extract', 'close', 'metrics' (op: 'start'|'read'), 'trace' (op: 'start' with level 'summary'|'causes', 'mark' with name, 'stop', 'analyze' with path), 'input' (steps), 'emulate' (viewport, deviceScaleFactor, userAgent, touch, reducedMotion, colorScheme, reset), 'throttle' (cpuRate, network: 'off'|'offline'|{latencyMs, downKbps, upKbps}). 'trace' stop and analyze return a performance summary. They accept budgets: [{interaction, maxElementsPerRecalc, maxElementsPerInputEvent, maxRecalcsPerFrame, maxLayoutsPerFrame, maxForcedLayouts, maxDomNodes, maxDomNodeGrowth}] and return violations. 'input' sends events on a clock. A step is {type:'move'|'drag', path, durationMs, hz}, {type:'wheel', at, deltaX, deltaY, durationMs, modifiers}, {type:'pinch', at, scale, source}, {type:'pause', ms} or {type:'mark', name}. A target is {x,y}, {ref} or {selector}. A mark step needs a running trace.",
     parameters: {
       type: 'object',
       required: ['sessionId', 'action'],

@@ -39,6 +39,36 @@ Chromium runs one trace per browser process, and the trace records every page in
 
 Every way out stops the trace (`releaseTrace`): `close`, the idle sweep, `dispose`, page close, page crash, a replaced session, a failed start, and the abort of an `act` signal. The next `stop` then says why the trace was discarded. `stop` has its own 60 s limit. The local-llm tools pass no `act` signal.
 
+- Per frame counts (`maxRecalcsPerFrame`, `maxLayoutsPerFrame`) split the main thread at `Commit`; `frames` counts `DrawFrame`. `inputEvents` come from `EventLatency` (category `input.scrolling`), so input with no page listener counts too.
+- `domNodes` and `domNodeGrowth` come from `Memory.getDOMCounters` after a forced garbage collection, at the start and at the end of each interaction (`page-trace.ts`). The collection is left out of busy time. `analyze` has no DOM counts.
+
+## Timed input
+
+`input` (`input.ts`) takes `steps`: `move`, `drag`, `wheel`, `pinch`, `pause`, `mark`.
+
+- Every `ref` and `selector` target becomes a point before the first event goes out. A look-up in the stream would shift the clock and add work to the trace.
+- Events go out on a clock at `hz` (default 120) and the sender does not wait for each reply. A real pointer does not wait for a slow page, so a page that waits would hide the coalescing. `lateMs` says how late the sender itself was.
+- `mark` and `pinch` are barriers: the events before them are answered first.
+- `pinch` uses `Input.synthesizePinchGesture` with `gestureSourceType: 'mouse'` (a trackpad pinch). It takes a `speed`, not a duration. `wheel` with the `ctrl` modifier is the other form of trackpad zoom.
+- Limits: 100 steps, 60 s in all, 1,000 Hz. A cancelled call releases a pressed button.
+
+## Emulate and throttle
+
+`emulate.ts`. The state stays with the session until `emulate` with `reset`. Reload after a touch change: a page often reads touch support once.
+
+- Playwright screenshots drop a CDP device pixel ratio override, so a session with one takes its screenshots over CDP.
+- A capture past the viewport ends CDP touch emulation, so `act` sends it again after each screenshot.
+- `throttle` `cpuRate` (1 to 50) changes times, not counts. It is in the trace `conditions`, with `network`.
+
+## Budgets
+
+`budget.ts` is pure (summary and `PerfBudget[]` in, violations out). `trace` `stop` and `analyze` take `budgets`.
+
+- A budget fails when its interaction is missing, recorded no input or recorded no frames, so a test that did nothing cannot pass. Data loss fails it too.
+- Limits are per recalculation, per input event or per frame, never totals: a longer interaction must not fail.
+- Assert counts only. Times change from one machine to the next.
+- `measure(page, conditions, steps)` and `checkBudgets` are exported for scripts that own their page (`wind-tunnel/src/ui/perf-budgets.ts`).
+
 ## Session lifetime
 
 A session that no caller knows about holds a slot under the cap (`maxSessions`, default 4), so every path must end:
@@ -53,4 +83,4 @@ A session that no caller knows about holds a slot under the cap (`maxSessions`, 
 
 ## Tests
 
-`browser.test.ts` fakes `playwright-core`. `browser.real.test.ts` uses the real Chromium and skips without it; its GPU test also skips without a `/dev/dri/renderD*` node. `trace-summary.test.ts` reads the small synthetic trace in `src/fixtures/`. Do not commit a captured trace: it holds real URLs and page content.
+`browser.test.ts` fakes `playwright-core`. `browser.real.test.ts` uses the real Chromium and skips without it; its GPU test also skips without a `/dev/dri/renderD*` node. `trace-summary.test.ts` reads the small synthetic trace in `src/fixtures/`. `input.test.ts` and `budget.test.ts` test the pure parts. Do not commit a captured trace: it holds real URLs and page content.

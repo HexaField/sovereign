@@ -18,7 +18,9 @@ const SUMMARY_CATEGORIES = [
   'disabled-by-default-devtools.timeline',
   'disabled-by-default-devtools.timeline.stack',
   'disabled-by-default-devtools.timeline.frame',
-  'blink.user_timing'
+  'blink.user_timing',
+  // One `EventLatency` event for each input, also where the page has no listener.
+  'input.scrolling'
 ]
 const CAUSE_CATEGORIES = [
   'disabled-by-default-devtools.timeline.invalidationTracking',
@@ -39,7 +41,7 @@ export class TraceRecorder {
   private readonly released = new AbortController()
 
   /** Reject with the discard reason as soon as the trace is discarded. */
-  private guard<T>(work: Promise<T>): Promise<T> {
+  guard<T>(work: Promise<T>): Promise<T> {
     const signal = this.released.signal
     return new Promise((resolve, reject) => {
       const abort = () => reject(signal.reason)
@@ -66,6 +68,7 @@ export class TraceRecorder {
 
   /** End the trace and read it. The caller still calls `discard`. */
   async stop(): Promise<{ events: TraceEvent[]; dataLoss: boolean }> {
+    this.released.signal.throwIfAborted()
     const cdp = this.cdp
     if (!cdp) throw new Error('browser: trace is not running')
     const deadline = setTimeout(() => this.discard('trace stop timed out'), STOP_TIMEOUT_MS)
