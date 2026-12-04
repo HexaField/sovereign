@@ -49,11 +49,13 @@ The images skip the client build unless `WITH_CLIENT=1` (compose: `SWT_WITH_CLIE
 
 **The file view** (`--ui-script thread-files-shots`) writes a few test files, opens three on one thread and checks the single header row at both widths, the phone's drawer, view picker and actions menu, and that a second context (another device) shows the same files after a live change and a reload, keeping its own unsaved edits. `README.md` has the shot names and the `--baseline` run.
 
+**Opening a large thread** (`--ui-script thread-load-timing`) seeds the 160 MB transcript of s54–s57 and measures, at 1440x900: a cold open, an open while a turn holds 200 live work items (the mock's `repeat` script runs 100 `Bash` calls, then holds the reply for 15 min), a dropped connection mid-turn, and a switch to the thread while the network is down for 15 s. The browser goes through a TCP proxy in the script, which drops and refuses connections. It prints one JSON row per case (the client's own `load-timing` report, long tasks, DOM nodes, `turnGroups` — 1 mid-turn unless the replay doubles the history; for the outage, `shownAfterMs`, `null` when the conversation had not shown after 90 s) and the server's log lines. `SWT_CPU=6` slows the page's CPU in the first three cases. It asserts that the conversation is on screen in the first three cases; the times are for reading.
+
 **Synthetic touch drags** (`src/ui/split-shots.ts`, `thread-files-shots.ts`): space the CDP `touchMove` events out (about 20 ms) and rest before `touchEnd`. Moves sent back to back read as a flick, and headless Chromium then swallows the next tap, also on a page with no app code.
 
 ## Architecture
 
-- **Mock LLM** (`wind-tunnel/mock-llm/server.ts`) — implements Anthropic `/v1/messages` (SSE streaming) with scripted response support via `POST /mock/script`.
+- **Mock LLM** (`wind-tunnel/mock-llm/server.ts`) — implements Anthropic `/v1/messages` (SSE streaming) with scripted response support via `POST /mock/script` (`repeat: N` makes a `toolUse` script call its tool N times in one turn, one call per result, before the reply).
 - **Test client** (`wind-tunnel/src/client.ts`) — HTTP + WebSocket client with `timed()` latency sampling. Unwraps Sovereign's response wrappers (`{ threads: [...] }`, `{ thread: {...} }`, etc.).
 - **Mock GitHub** (`wind-tunnel/mock-github/`, container `mock-github`, host port 8910, `ctx.mockGithubUrl`) — see below.
 - **Scenarios** (`wind-tunnel/src/scenarios/`) — TypeScript modules implementing the `Scenario` interface.

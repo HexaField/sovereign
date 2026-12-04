@@ -1172,6 +1172,7 @@ export function createChatModule(
       setMapping(threadId, sessionKey)
     }
 
+    const startedAt = performance.now()
     // Always fetch fresh history from the backend
     let history: any[]
     let hasMore = false
@@ -1191,19 +1192,21 @@ export function createChatModule(
 
       // Replay cached live state so reconnecting clients see in-progress work
       const status = currentStatus.get(threadId)
+      let replayed: unknown[] = []
       if (status && status !== 'idle') {
         wsHandler.sendTo(deviceId, { type: 'chat.status', threadId, status })
-        const work = currentWork.get(threadId)
-        if (work?.length) {
-          for (const item of work) {
-            wsHandler.sendTo(deviceId, { type: 'chat.work', threadId, work: item })
-          }
+        replayed = currentWork.get(threadId) ?? []
+        for (const item of replayed) {
+          wsHandler.sendTo(deviceId, { type: 'chat.work', threadId, work: item })
         }
         const text = currentStreamText.get(threadId)
         if (text) {
           wsHandler.sendTo(deviceId, { type: 'chat.stream', threadId, text, replay: true })
         }
       }
+      console.log(
+        `[ws-history] thread=${threadId} turns=${history.length} items=${replayed.length} ms=${(performance.now() - startedAt).toFixed(0)}`
+      )
     }
   }
 

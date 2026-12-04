@@ -57,6 +57,20 @@ A new front end on another origin (a custom DNS name, another port) gets 403 `re
 
 The file routes are confined as well: a `project` must be inside an org root or `workspace.root`; absolute-path reads may also reach the home dir; symlinks are resolved first. Git refs go after `--end-of-options` and are refused with a leading `-`.
 
+# Logs that show slowness
+
+Every console line starts with an ISO time (`timestampConsole`, `src/observability.ts`). These lines say where time went; the thresholds are constants beside the code that logs.
+
+| Line | When |
+| --- | --- |
+| `[slow-request] METHOD route status=N ms=N bytes=N` | a response took 1 s or more (event streams excluded; `status=aborted` when the client left first) |
+| `[event-loop] stalled max=Nms p99=Nms window=Nms` | the loop was held 250 ms or more in a 10 s window |
+| `[sse] connect thread=… status=… items=N bytes=N ms=N` | each thread event stream, after its replay (`packages/chat/src/routes.ts`) |
+| `[ws-history] thread=… turns=N items=N ms=N` | each history sent over the WebSocket (`packages/chat/src/chat.ts`) |
+| `[thread-open] thread=… reason=open\|reconnect totalMs=N historyMs=N …` | a browser reports an open that took 2 s or more, or had a failed history request |
+
+`[thread-open]` is the browser's own view (`packages/client/AGENTS.md`, Opening a thread), so it covers the network and rendering, which the server cannot see. A browser that never gets back online sends nothing.
+
 # Data stores without a live module
 
 Sovereign never deletes recorded data. These paths were written by modules that no longer exist; the files are kept on purpose and nothing reads them today.
