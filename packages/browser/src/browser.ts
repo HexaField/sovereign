@@ -6,8 +6,10 @@
 // down with `close()`.
 //
 // Sessions are kept in-process. Long-running pages survive across many MCP
-// tool calls within the same Sovereign thread; a session is closed
-// explicitly (`close()`) or when the process exits.
+// tool calls within the same Sovereign thread; a session is closed by
+// `close()`, by the idle sweep, or when the process exits. An `open()` that
+// fails, is cancelled or exceeds its deadline closes its context and keeps no
+// session.
 
 import path from 'node:path'
 import fs from 'node:fs'
@@ -72,9 +74,24 @@ function findChrome(): string | null {
 }
 
 const DEFAULT_MAX_SESSIONS = 4
+const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
+const DEFAULT_OPEN_TIMEOUT_MS = 60_000
+const MAX_SWEEP_INTERVAL_MS = 60_000
+
+/** Settle with `work`, or reject with the signal's reason as soon as it aborts. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
 
 export function createBrowserService(dataDir: string, config: BrowserManagerConfig = {}): BrowserService {
   const maxSessions = config.maxSessions ?? DEFAULT_MAX_SESSIONS
+  const idleTimeoutMs = config.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+  const openTimeoutMs = config.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS
   const userDataRoot = config.userDataRoot ?? path.join(dataDir, 'browser', 'profiles')
 
   // Resolve the executable path lazily — a missing browser degrades the
@@ -90,6 +107,9 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
 
   const sessions = new Map<string, SessionState>()
   let sharedBrowser: Browser | null = null
+  let launching: Promise<Browser> | null = null
+  /** Opens in flight. Each one holds a slot under the cap. */
+  let pending = 0
 
   function touch(state: SessionState) {
     state.lastActivity = Date.now()
@@ -105,15 +125,47 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
           `  Searched: ${CHROME_CANDIDATES.join(', ')}`
       )
     }
-    sharedBrowser = await chromium.launch({
-      executablePath,
-      headless: !headed,
-      args: ['--no-first-run', '--no-default-browser-check']
-    })
-    sharedBrowser.on('disconnected', () => {
-      sharedBrowser = null
-    })
-    return sharedBrowser
+    // Concurrent opens share one launch, so no browser process is orphaned.
+    launching ??= chromium
+      .launch({
+        executablePath,
+        headless: !headed,
+        args: ['--no-first-run', '--no-default-browser-check']
+      })
+      .then((browser) => {
+        sharedBrowser = browser
+        browser.on('disconnected', () => {
+          if (sharedBrowser === browser) sharedBrowser = null
+        })
+        return browser
+      })
+      .finally(() => {
+        launching = null
+      })
+    return launching
+  }
+
+  /** Close the shared browser once no session and no open needs it. */
+  async function releaseBrowser(): Promise<void> {
+    if (sessions.size > 0 || pending > 0 || !sharedBrowser?.isConnected()) return
+    const browser = sharedBrowser
+    sharedBrowser = null
+    try {
+      await browser.close()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** The open sessions, for the cap error. No query or hash: they can hold tokens. */
+  function describeSessions(): string {
+    return [...sessions.values()]
+      .map((s) => {
+        const url = s.page.url().split(/[?#]/)[0].slice(0, 120)
+        const idle = Math.round((Date.now() - s.lastActivity) / 1000)
+        return `\n  ${s.sessionId} ${url} (idle ${idle}s)`
+      })
+      .join('')
   }
 
   async function resolveLocator(state: SessionState, ref?: string, selector?: string) {
@@ -176,50 +228,89 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     if (opts.sessionId) {
       const existing = sessions.get(opts.sessionId)
       if (existing) {
-        if (opts.url) await existing.page.goto(opts.url)
         touch(existing)
-        return {
-          sessionId: existing.sessionId,
-          url: existing.page.url(),
-          title: await existing.page.title(),
-          summary: await snapshot(existing)
-        }
+        if (opts.url) await existing.page.goto(opts.url)
+        const result = await describePage(existing)
+        touch(existing)
+        return result
       }
     }
-    if (sessions.size >= maxSessions) {
-      throw new Error(`browser: max ${maxSessions} concurrent sessions reached; close one first`)
+    if (sessions.size + pending >= maxSessions) {
+      throw new Error(
+        `browser: max ${maxSessions} concurrent sessions reached; close one first. ` +
+          `A session closes by itself after ${Math.round(idleTimeoutMs / 60_000)} min idle.` +
+          describeSessions()
+      )
     }
+    const deadline = AbortSignal.timeout(openTimeoutMs)
+    const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline
+    pending++
+    try {
+      return await untilAborted(openSession(opts, signal), signal)
+    } finally {
+      pending--
+      // A failed open may leave the browser with nothing to do.
+      await releaseBrowser()
+    }
+  }
+
+  async function describePage(state: SessionState): Promise<BrowserOpenResult> {
+    return {
+      sessionId: state.sessionId,
+      url: state.page.url(),
+      title: await state.page.title(),
+      summary: await snapshot(state)
+    }
+  }
+
+  /** Make a new session. It is registered only when the result is complete, so
+   *  a failed open leaves nothing in the map. */
+  async function openSession(opts: BrowserOpenOptions, signal: AbortSignal): Promise<BrowserOpenResult> {
+    signal.throwIfAborted()
     fs.mkdirSync(userDataRoot, { recursive: true })
     const browser = await ensureBrowser(opts.headed ?? false)
+    signal.throwIfAborted()
     const context = await browser.newContext({
       viewport: opts.viewport ?? { width: 1280, height: 800 }
     })
-    const page = await context.newPage()
-    await page.goto(opts.url, { waitUntil: 'domcontentloaded' })
-    const sessionId = opts.sessionId ?? randomUUID()
-    const state: SessionState = {
-      sessionId,
-      context,
-      page,
-      openedAt: Date.now(),
-      lastActivity: Date.now(),
-      refMap: new Map()
-    }
-    sessions.set(sessionId, state)
-    page.on('close', () => {
-      sessions.delete(sessionId)
-    })
-    return {
-      sessionId,
-      url: page.url(),
-      title: await page.title(),
-      summary: await snapshot(state)
+    const discard = () => context.close().catch(() => {})
+    // Closing the context also ends a Playwright call that is stuck on the page.
+    signal.addEventListener('abort', discard, { once: true })
+    try {
+      signal.throwIfAborted()
+      const page = await context.newPage()
+      await page.goto(opts.url, { waitUntil: 'domcontentloaded' })
+      const state: SessionState = {
+        sessionId: opts.sessionId ?? randomUUID(),
+        context,
+        page,
+        openedAt: Date.now(),
+        lastActivity: Date.now(),
+        refMap: new Map()
+      }
+      const result = await describePage(state)
+      signal.throwIfAborted()
+      // Two opens can name the same new id; the later one replaces the earlier.
+      const replaced = sessions.get(state.sessionId)
+      touch(state)
+      sessions.set(state.sessionId, state)
+      page.on('close', () => {
+        if (sessions.get(state.sessionId) === state) sessions.delete(state.sessionId)
+      })
+      void replaced?.context.close().catch(() => {})
+      return result
+    } catch (err) {
+      await discard()
+      throw err
+    } finally {
+      signal.removeEventListener('abort', discard)
     }
   }
 
   async function act(sessionId: string, action: BrowserAct): Promise<BrowserActResult> {
     const state = sessions.get(sessionId)
-    if (!state) throw new Error(`browser: session ${sessionId} not open`)
+    if (!state) throw new Error(`browser: session ${sessionId} not open (closed, or expired after idle)`)
+    // Touched again at the end: a long action does not count as idle time.
     touch(state)
 
     const result: BrowserActResult = { message: '' }
@@ -349,6 +440,7 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     } catch {
       /* page may have closed */
     }
+    touch(state)
     return result
   }
 
@@ -361,15 +453,20 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     } catch {
       /* already closed */
     }
-    if (sessions.size === 0 && sharedBrowser?.isConnected()) {
-      try {
-        await sharedBrowser.close()
-      } catch {
-        /* ignore */
-      }
-      sharedBrowser = null
-    }
+    await releaseBrowser()
   }
+
+  const sweep = setInterval(
+    () => {
+      for (const state of sessions.values()) {
+        if (Date.now() - state.lastActivity < idleTimeoutMs) continue
+        console.log(`[browser] closing idle session ${state.sessionId}`)
+        void close(state.sessionId)
+      }
+    },
+    Math.min(idleTimeoutMs, MAX_SWEEP_INTERVAL_MS)
+  )
+  sweep.unref()
 
   function list(): BrowserSessionSummary[] {
     const out: BrowserSessionSummary[] = []
@@ -414,6 +511,7 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
   }
 
   async function dispose(): Promise<void> {
+    clearInterval(sweep)
     for (const id of sessions.keys()) {
       try {
         await close(id)

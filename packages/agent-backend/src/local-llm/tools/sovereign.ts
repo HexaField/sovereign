@@ -354,7 +354,8 @@ const browserOpenSchema: ToolSchema = {
   type: 'function',
   function: {
     name: 'sovereign_browser_open',
-    description: 'Open a managed browser session at a URL. Returns a sessionId for browser_act / browser_close.',
+    description:
+      'Open a managed browser session at a URL. Returns a sessionId for browser_act / browser_close. Close the session when you are done. A session closes by itself after 15 min with no use. A maximum of 4 sessions can be open; the error at the limit lists them.',
     parameters: {
       type: 'object',
       required: ['url'],

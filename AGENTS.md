@@ -100,6 +100,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `packages/agent-backend/AGENTS.md` — post-rebuild session conflicts, one session per thread, Claude Agent SDK and model catalog, subagents (`agents_spawn`), turns cut short, context management.
 - `packages/agent-backend/src/harness/AGENTS.md` — subagent harnesses (other coding-agent CLIs).
 - `packages/context-metrics/AGENTS.md` — context metrics.
+- `packages/browser/AGENTS.md` — managed browser sessions: lifetime, cap, idle expiry.
 - `packages/client/AGENTS.md` — dictation draft bubble, file quick-open, file panel tree, file chips and Mermaid in messages, the jsdom render-test exception to the solid-js rule above.
 - `packages/client/src/features/forge/AGENTS.md` — Forge client: Tree panel, goal tree on the canvas, Kanban, phone layout, gestures, Decisions views.
 - `packages/code-edit/AGENTS.md` — symbol edit tools (`mcp__code__edit`), their gotchas.

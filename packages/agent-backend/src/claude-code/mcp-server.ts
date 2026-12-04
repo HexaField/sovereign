@@ -96,6 +96,7 @@ export interface SovereignToolDeps {
       headed?: boolean
       viewport?: { width: number; height: number }
       sessionId?: string
+      signal?: AbortSignal
     }): Promise<{ sessionId: string; url: string; title: string; summary: string }>
     act(
       sessionId: string,
@@ -467,19 +468,21 @@ export function createSovereignMcpServer(
     // ── browser ───────────────────────────────────────────────────────────
     tool(
       'browser_open',
-      'Open a managed browser session at a URL. Returns a sessionId you pass to browser_act / browser_close. The summary lists interactive elements with `[r1]`, `[r2]` refs you can target in subsequent acts.',
+      'Open a managed browser session at a URL. Returns a sessionId you pass to browser_act / browser_close. The summary lists interactive elements with `[r1]`, `[r2]` refs you can target in subsequent acts. Close the session when you are done. A session closes by itself after 15 min with no use. A maximum of 4 sessions can be open; the error at the limit lists them.',
       {
         url: z.string().describe('URL to navigate to immediately.'),
         headed: z.boolean().optional().describe('Show the browser window (default: headless).'),
         viewport: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).optional(),
         sessionId: z.string().optional().describe('Reuse an existing browser session id (re-navigates to url).')
       },
-      async (args) => {
+      async (args, extra) => {
         const result = await deps.browser.open({
           url: args.url,
           headed: args.headed,
           viewport: args.viewport,
-          sessionId: args.sessionId
+          sessionId: args.sessionId,
+          // Aborts when the client cancels the call, for example at its timeout.
+          signal: (extra as { signal?: AbortSignal } | undefined)?.signal
         })
         return okJson(result)
       }
