@@ -1,7 +1,7 @@
 // The laid-out graph diff as SVG: drag to pan, wheel to zoom, click a symbol or
 // a file for its text diff.
 
-import { createEffect, createSignal, For, on, onMount, Show, type Component } from 'solid-js'
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type Component } from 'solid-js'
 import type { DiffSymbol } from '@sovereign/graphcoder-core/contract'
 import type { GraphLayout, LayoutBox } from './graph-layout.js'
 import type { PaneTarget } from './review-model.js'
@@ -46,8 +46,6 @@ const DRAG = 4
 export interface GraphViewProps {
   layout: GraphLayout
   picked: PaneTarget | null
-  /** Width of the diff pane over the graph's right side, so Fit keeps clear of it */
-  covered: () => number
   /** Null: the background */
   onPick: (target: PaneTarget | null) => void
 }
@@ -64,12 +62,19 @@ export const GraphView: Component<GraphViewProps> = (props) => {
   const fit = (): void => {
     const { width, height } = props.layout
     if (!width || !height) return
-    const w = svg.clientWidth - props.covered()
+    const w = svg.clientWidth
     const h = svg.clientHeight
     const k = Math.max(0.05, Math.min(1.2, (w - 40) / width, (h - 40) / height))
     setView({ k, x: (w - width * k) / 2, y: Math.max(20, (h - height * k) / 2) })
   }
   createEffect(on(() => props.layout, fit))
+  // The diff pane opening or closing resizes the graph: fit again, so no part of it ends up out of view
+  onMount(() => {
+    if (typeof ResizeObserver === 'undefined') return
+    const resized = new ResizeObserver(fit)
+    resized.observe(svg)
+    onCleanup(() => resized.disconnect())
+  })
 
   const onWheel = (e: WheelEvent): void => {
     e.preventDefault()

@@ -109,7 +109,6 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
     props.onStep(id)
     setPane(id ? { kind: 'step' } : null)
   }
-  let paneBox: HTMLDivElement | undefined
 
   // ── Graph ──
   const visible = createMemo<VisibleGraph>(() =>
@@ -231,28 +230,31 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
           </button>
         </div>
         <div class="gx-wrap">
-          <Switch>
-            <Match when={result()?.error}>{(e) => <div class="gx-note">Could not lay out the graph: {e()}</div>}</Match>
-            <Match when={!visible().symbols.length}>
-              <div class="gx-note">{emptyText()}</div>
-            </Match>
-            <Match when={result()?.layout}>
-              {(layout) => (
-                <GraphView
-                  layout={layout()}
-                  picked={target()}
-                  covered={() => (props.narrow ? 0 : (paneBox?.offsetWidth ?? 0))}
-                  onPick={(t) => setPane(t ?? (step() ? { kind: 'step' } : null))}
-                />
-              )}
-            </Match>
-            <Match when={!result()}>
-              <div class="gx-note">Laying out {visible().symbols.length} symbols…</div>
-            </Match>
-          </Switch>
+          <div class="gx-canvas">
+            <Switch>
+              <Match when={result()?.error}>
+                {(e) => <div class="gx-note">Could not lay out the graph: {e()}</div>}
+              </Match>
+              <Match when={!visible().symbols.length}>
+                <div class="gx-note">{emptyText()}</div>
+              </Match>
+              <Match when={result()?.layout}>
+                {(layout) => (
+                  <GraphView
+                    layout={layout()}
+                    picked={target()}
+                    onPick={(t) => setPane(t ?? (step() ? { kind: 'step' } : null))}
+                  />
+                )}
+              </Match>
+              <Match when={!result()}>
+                <div class="gx-note">Laying out {visible().symbols.length} symbols…</div>
+              </Match>
+            </Switch>
+          </div>
           <Show when={target()}>
             {(t) => (
-              <div class="gx-pane-box" ref={paneBox}>
+              <div class="gx-pane-box">
                 <DiffPane
                   target={t()}
                   structure={props.structure}

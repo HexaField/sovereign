@@ -285,7 +285,7 @@ export function parsePatch(text: string): FilePatch {
   // The final newline would otherwise read as one more context line.
   const file = parseDiff(text.replace(/\n$/, ''))[0]
   const head = text.split(/^@@ /m)[0]
-  const renamedFrom = head.match(/^rename from (.+)$/m)?.[1]
+  const renamedFrom = file?.renamed ? file.from : undefined
   const status = /^new file mode /m.test(head)
     ? 'added'
     : /^deleted file mode /m.test(head)

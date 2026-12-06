@@ -108,13 +108,11 @@ async function seed(shas: { base: string; head: string }): Promise<void> {
   const org = await api<{ id: string }>('POST', '/api/orgs', { name: 'Pantry', path: ORG_PATH })
   // Graphcoder must serve the checkout before the first sync: the work graph asks for a
   // change's structure once per head, and a refusal is not retried.
-  if (!baseline) {
-    const served = await until(
-      async () => JSON.stringify(await api('GET', '/api/graphcoder/status')).includes(CHECKOUT),
-      60_000
-    )
-    check(served, `Graphcoder serves ${CHECKOUT}`)
-  }
+  const served = await until(
+    async () => JSON.stringify(await api('GET', '/api/graphcoder/status')).includes(CHECKOUT),
+    60_000
+  )
+  check(served, `Graphcoder serves ${CHECKOUT}`)
   await mock('reset', {})
   await mock('seed', {
     viewer: 'hex-agent',
@@ -150,17 +148,19 @@ async function seed(shas: { base: string; head: string }): Promise<void> {
   await api('POST', '/api/membranes', { id: M, name: 'Pantry review', workspaceIds: [org.id] })
   await api('POST', `/api/forge/sync?membrane=${M}`, {})
   check(await until(async () => (await forgeNode()) !== undefined, 30_000), 'the pull request is in the work graph')
-}
-
-/** Graphcoder's side: the structure is ready, and the three routes the tabs read answer. */
-async function checkApi(shas: { base: string; head: string }): Promise<void> {
+  // Both sides shoot the card with its structure computed, not "Computing…"
   const ready = await until(async () => (await forgeNode())?.structure?.state === 'ready', 120_000)
   const node = await forgeNode()
   check(
     ready,
     `the change's structure is ready (state ${node?.structure?.state}, ${node?.structure?.error ?? 'no error'})`
   )
-  if (!ready || !node?.structure) throw new Error('no structure: the API checks cannot run')
+}
+
+/** Graphcoder's side: the structure is ready, and the three routes the tabs read answer. */
+async function checkApi(shas: { base: string; head: string }): Promise<void> {
+  const node = await forgeNode()
+  if (node?.structure?.state !== 'ready') throw new Error('no structure: the API checks cannot run')
   const { path: repoPath, base: baseSha, head: headSha } = node.structure
   check(headSha === shas.head, `the structure's head is the fixture's head commit (${headSha.slice(0, 9)})`)
 
@@ -279,7 +279,9 @@ async function run(): Promise<void> {
       try {
         if (!(await openCard(page))) continue
         if (kind === 'desktop') {
-          check(await page.locator(UI.overviewRoot).first().isVisible(), 'the card opens on its Overview tab')
+          // The base branch has no tabs: its card is the whole shot
+          if (!baseline)
+            check(await page.locator(UI.overviewRoot).first().isVisible(), 'the card opens on its Overview tab')
           await shoot(page, 'overview')
           if (baseline) continue
           if (await openTab(page, UI.tab.review, UI.reviewRoot)) await shoot(page, 'review')

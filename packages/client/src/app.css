@@ -998,10 +998,16 @@ pre:hover .code-copy-btn {
   background: var(--c-hover-bg);
 }
 .gx-wrap {
-  position: relative;
+  display: flex;
   min-height: 0;
   flex: 1;
   overflow: hidden;
+}
+/* The graph takes what the diff pane leaves */
+.gx-canvas {
+  position: relative;
+  min-width: 0;
+  flex: 1;
 }
 .gx-fit {
   position: absolute;
@@ -1137,19 +1143,15 @@ pre:hover .code-copy-btn {
   fill: #94a3b8;
 }
 
-/* Text diff over the graph's right side */
+/* Text diff beside the graph; on a phone it takes the whole width */
 .gx-pane-box {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(760px, 55%);
+  flex: 0 0 min(760px, 55%);
+  min-width: 0;
   border-left: 1px solid var(--c-border);
   background: var(--c-bg-raised);
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12);
 }
 .gx-narrow .gx-pane-box {
-  width: 100%;
+  flex-basis: 100%;
 }
 .gx-pane {
   display: flex;
