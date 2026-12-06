@@ -3,10 +3,12 @@
 
 import type { ChangeStructure, ModuleTouch, SymbolRef } from '../contract.js'
 import type { GraphEdge, GraphNode, GraphSnapshot } from '../graph.js'
-import { createEdgeHygiene, isTestPath, nameNoise, type PackageInfo, type TestRanges } from '../hygiene.js'
+import { createEdgeHygiene, nameNoise, testCodeOf, type PackageInfo, type TestRanges } from '../hygiene.js'
 import { nodeSemanticId } from '../identity.js'
 import { byCodeUnit } from '../diff/compute.js'
 import type { ChangedFile } from '../ports.js'
+import { changeGraph } from '../change-map/graph.js'
+import { changeUnits } from '../change-map/units.js'
 import { changedSymbols } from './changes.js'
 import { directoryModules } from './modules.js'
 import { conceptImpact } from '../concepts/impact.js'
@@ -51,12 +53,6 @@ export function symbolRef(n: GraphNode, concept?: string): SymbolRef {
   return concept === undefined ? ref : { ...ref, concept }
 }
 
-/** Test code: a test file, or inside an inline test range */
-export function testCodeOf(ranges: TestRanges): (n: GraphNode) => boolean {
-  return (n) =>
-    isTestPath(n.filePath) || (ranges.get(n.filePath) ?? []).some(([a, b]) => n.startLine >= a && n.startLine <= b)
-}
-
 /**
  * The edges test reach follows: hygiene's name-noise rules, except that a common name counts when the calling file
  * imports that very symbol (`import { add } from './math'` and then `add(1, 2)`: the index binds the call by name,
@@ -81,7 +77,8 @@ export function testEdgeFilter(
  * and the tests that reach its head symbols (`testsReaching` over `testEdgeFilter`: at any confidence, since a
  * test reaching code by a 0.7 match is still worth running). Where a side has a concept tree, its map places each
  * symbol on a page (`SymbolRef.concept`, the module) and `concepts` says what the change does to the tree
- * (`conceptImpact`). Rules (`violations`) arrive with constraints (P3).
+ * (`conceptImpact`). `units` (`changeUnits`) and `graph` (`changeGraph`) are what a review shows. Rules (`violations`)
+ * arrive with constraints (P3).
  */
 export function computeChangeStructure(input: ChangeStructureInput): ChangeStructure {
   const { baseSide, headSide, files } = input
@@ -150,6 +147,7 @@ export function computeChangeStructure(input: ChangeStructureInput): ChangeStruc
     testsReaching: testsOf
   })
 
+  const units = changeUnits({ base: baseSide, head: headSide, files })
   return {
     base: input.base,
     head: input.head,
@@ -163,6 +161,8 @@ export function computeChangeStructure(input: ChangeStructureInput): ChangeStruc
     parts,
     tests,
     violations: [],
-    ...(concepts ? { concepts } : {})
+    ...(concepts ? { concepts } : {}),
+    units,
+    graph: changeGraph({ base: baseSide, head: headSide, files, units })
   }
 }

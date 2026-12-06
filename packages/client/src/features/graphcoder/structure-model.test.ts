@@ -45,7 +45,9 @@ describe('section text', () => {
     reach: 2,
     parts: 1,
     tests: [],
-    violations: []
+    violations: [],
+    units: [],
+    graph: { symbols: [], edges: [] }
   }
 
   it('groups symbols added, modified, removed', () => {

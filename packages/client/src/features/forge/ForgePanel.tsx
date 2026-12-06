@@ -5,7 +5,8 @@ import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, Show
 import type { AgentOverlay, EpicStatus, ForgeFilters, ForgeView } from '@sovereign/core'
 import ForgeCanvas, { type CanvasHandle } from './ForgeCanvas.js'
 import FilterBar from './FilterBar.js'
-import NodeCard, { type ThreadChoice } from './NodeCard.js'
+import { NodeCardBox, sideBoxClass, sideBoxStyle } from './NodeCardBox.js'
+import type { ThreadChoice } from './NodeCard.js'
 import TreePanel, { type TreePanelProps } from './TreePanel.js'
 import type { ForgeApi } from './api.js'
 import { keyDirection, walkEdge } from './edge-walk.js'
@@ -360,13 +361,6 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
       controlled={p.controlled}
     />
   )
-  /** Where a node or stream card opens: a side panel on desktop, a bottom sheet on a phone. */
-  const cardBox = (): string =>
-    props.narrow
-      ? 'absolute inset-x-0 top-[18%] bottom-0 z-20 flex flex-col overflow-hidden rounded-t-xl border-t shadow-xl'
-      : 'absolute top-2 right-2 bottom-2 z-10 flex flex-col'
-  const cardBoxStyle = () =>
-    props.narrow ? { background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' } : undefined
 
   return (
     <div
@@ -556,7 +550,7 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
           </Show>
           <Show when={selectedStream()} keyed>
             {(streamId) => (
-              <div class={cardBox()} style={cardBoxStyle()} data-testid="forge-card-box">
+              <div class={sideBoxClass(props.narrow)} style={sideBoxStyle(props.narrow)} data-testid="forge-card-box">
                 <StreamCard
                   sheet={props.narrow}
                   streamId={streamId}
@@ -579,23 +573,21 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
             {(id) => (
               <Show when={nodesById().get(id)}>
                 {(node) => (
-                  <div class={cardBox()} style={cardBoxStyle()} data-testid="forge-card-box">
-                    <NodeCard
-                      sheet={props.narrow}
-                      node={node()}
-                      nodesById={nodesById()}
-                      edges={win().edges}
-                      streams={win().workstreams}
-                      overlay={props.overlays().get(id)}
-                      membrane={props.membrane}
-                      api={props.api}
-                      threads={props.threads}
-                      onFocus={focusNode}
-                      onClose={() => setSelected(null)}
-                      onOpenThread={props.onOpenThread}
-                      onChanged={() => void load(initialRequest(Date.now()))}
-                    />
-                  </div>
+                  <NodeCardBox
+                    narrow={props.narrow}
+                    node={node()}
+                    nodesById={nodesById()}
+                    edges={win().edges}
+                    streams={win().workstreams}
+                    overlay={props.overlays().get(id)}
+                    membrane={props.membrane}
+                    api={props.api}
+                    threads={props.threads}
+                    onFocus={focusNode}
+                    onClose={() => setSelected(null)}
+                    onOpenThread={props.onOpenThread}
+                    onChanged={() => void load(initialRequest(Date.now()))}
+                  />
                 )}
               </Show>
             )}

@@ -19,8 +19,10 @@ test-results
 # Vendor submodule build artifacts (generated — run 'pnpm run build:vendor' to rebuild)
 vendor/coasys/ad4m/core/lib/
 
-# Claude Code project dir — regenerated per session, never committed.
-.claude/
+# Claude Code project dir — regenerated per session, never committed. Its skills
+# folder is the exception: project skills every agent in this repo can load.
+.claude/*
+!.claude/skills/
 
 # Python bytecode (services/*)
 __pycache__/

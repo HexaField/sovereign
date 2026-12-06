@@ -49,7 +49,8 @@
       "s56-front": ["s56-labs/core", "s56-labs/app"],
       "s56-tools": ["s56-labs/app", "s56-labs/kit"],
       "s56-site": ["s56-labs/kit", "s56-labs/docs"],
-      "s56-core": ["s56-labs/core"]
+      "s56-core": ["s56-labs/core"],
+      "forge-review": ["acme-labs/pantry"]
     },
     "githubApiUrl": "http://mock-github:8910",
     "githubToken": "wind-tunnel",
