@@ -84,11 +84,6 @@ export function fitRect(
   }
 }
 
-/** Centre the view on a world point at the current scale. */
-export function centerOn(vp: Viewport, x: number, y: number, width: number, height: number): Viewport {
-  return { scale: vp.scale, tx: width / 2 - x * vp.scale, ty: height / 2 - y * vp.scale }
-}
-
 /**
  * The opening view: the "now" divider a third of the way across, the
  * recent past to its left, at a readable scale, top lanes visible.

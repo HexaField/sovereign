@@ -4,7 +4,7 @@
 // the next 21 days on that side; a node cap trims the end farthest from where
 // the user looks.
 
-import type { ForgeGraph, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
+import type { CanvasPosition, ForgeGraph, ForgeMilestone, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
 import { DAY_MS } from './layout.js'
 
 export const WINDOW_DAYS = 21
@@ -21,6 +21,10 @@ export interface WindowState {
   nodes: Map<string, WorkNode>
   edges: WorkEdge[]
   workstreams: WorkStream[]
+  /** The canvas regions, in order (none: one open region). */
+  milestones?: ForgeMilestone[]
+  /** Where the user put cards on the canvas. */
+  positions?: CanvasPosition[]
   /** Search results kept whatever the window. */
   pinned: Set<string>
   /** Older pages in a row that held no past items. */
@@ -130,6 +134,8 @@ export function applyWindow(state: WindowState, graph: ForgeGraph, req: WindowRe
     nodes,
     edges: mergeEdges(kept, graph.edges),
     workstreams: graph.workstreams.length || req.side === 'initial' ? graph.workstreams : state.workstreams,
+    milestones: graph.milestones ?? state.milestones,
+    positions: graph.positions ?? state.positions,
     emptyOlder,
     exhausted: emptyOlder >= EMPTY_PAGES_TO_STOP,
     syncing: graph.syncing,
