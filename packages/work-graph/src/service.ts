@@ -7,6 +7,7 @@
 
 import path from 'node:path'
 import {
+  conceptKey,
   defaultWorkPrompt,
   EPIC_STATUSES,
   epicStatusOf,
@@ -16,7 +17,10 @@ import {
   stateOfEpicStatus,
   trustedAuthorsOf,
   WORK_CATEGORIES,
+  type CanvasPosition,
   type Change,
+  type ConceptRef,
+  type ConceptTree,
   type EpicStatus,
   type EventBus,
   type Forge,
@@ -36,11 +40,13 @@ import type { HostForges } from '@sovereign/orgs'
 import { applyView, buildGraph, searchGraph, windowGraph, type BuiltGraph } from './build.js'
 import { createRepoCacheStore, readJson, writeJsonAtomic } from './cache.js'
 import { isWorkCategory } from './category.js'
+import { createConceptLoader } from './concepts.js'
 import { createDecisionService, type DecisionService } from './decisions.js'
 import { buildDigest, createEventLog, forgeEventLine, safeSegment, triage, type EventLog } from './events.js'
+import { milestoneTags, userPlaceFields } from './place.js'
 import { buildOverlay, currentBranch, resolveCheckouts, type OverlayResult } from './overlay.js'
 import { isPlanPath, planMakesStream, scanPlans, type Plan } from './plans.js'
-import { resolveScope, type MembraneScope, type ScopeSource } from './scope.js'
+import { parseRepoSpec, resolveScope, type MembraneScope, type ScopeSource } from './scope.js'
 import { createRepoSync, type RepoSync } from './sync.js'
 import { createStructureHook } from './structure.js'
 import { admitsEvent, trustedCache, trusts, untrustedMessage, type Trusts } from './trust.js'
@@ -231,6 +237,22 @@ export interface ForgeService {
     source: 'user' | 'rethink',
     reason?: string
   ): Promise<WorkNode>
+  /**
+   * Set (absent: unchanged, null: clear) the concept, label and milestone of a node or, for a milestone, of a work
+   * stream. Per field user > rethink: rethink is refused (409) on a field the user set, and cannot clear (400).
+   * Answers the updated node or stream.
+   */
+  setPlace(
+    membrane: string,
+    id: string,
+    patch: PlacePatch,
+    source: 'user' | 'rethink',
+    reason?: string
+  ): Promise<WorkNode | WorkStream>
+  /** Upsert stored canvas positions (all or none are written). Answers the membrane's positions. */
+  setPositions(membrane: string, positions: unknown): Promise<{ positions: CanvasPosition[] }>
+  /** Clear the stored positions of `ids`, or all of them. Answers what is left. */
+  clearPositions(membrane: string, ids?: unknown): Promise<{ positions: CanvasPosition[] }>
   /** The membrane's work streams; archived ones only with `archived`. */
   streams(membrane: string, opts?: { archived?: boolean }): Promise<WorkStream[]>
   /** Every work stream of the membrane, archived ones included, with its members (not its child streams). */
@@ -272,7 +294,16 @@ interface MembraneState {
   overlayGraph?: { inputs: string; nodes: WorkNode[] }
 }
 
+/** A place change: a field absent stays, null clears. */
+export interface PlacePatch {
+  concept?: ConceptRef | null
+  label?: string | null
+  milestone?: string | null
+}
+
 interface MembraneFile {
+  /** The user's canvas positions, by card id. */
+  positions?: CanvasPosition[]
   rethinkCursor?: string
   /** nodeId → the login Forge added as assignee (only those may be removed). */
   assignedByForge: Record<string, string>
@@ -515,16 +546,41 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
 
   const work: ForgeStatus['work'] = { overlayRuns: 0, graphBuilds: 0 }
 
+  const milestonesOf = (membrane: string) => cfg().milestones?.[membrane] ?? []
+
+  /** The mental-model trees of a membrane, read once per sync (the loader caches per commit). */
+  const conceptLoader = createConceptLoader()
+  const conceptMemo = new Map<string, { key: string; trees: Promise<ConceptTree[]> }>()
+  function conceptsOf(membrane: string, scope: MembraneScope): Promise<ConceptTree[]> {
+    const sources = cfg().mentalModels?.[membrane] ?? []
+    const key = JSON.stringify(sources)
+    const memo = conceptMemo.get(membrane)
+    if (memo?.key === key) return memo.trees
+    const trees = Promise.all(
+      sources.map(async (src) => {
+        const spec = parseRepoSpec(src.repo)
+        const repo = spec && scope.repos.find((r) => sameRepo(r, spec))
+        const checkout = repo?.checkouts[0]
+        if (!checkout) return undefined
+        return conceptLoader.load(checkout.path, checkout.remote, src).catch(() => undefined)
+      })
+    ).then((all) => all.filter((t): t is ConceptTree => !!t))
+    conceptMemo.set(membrane, { key, trees })
+    return trees
+  }
+
   /** What a membrane's graph is built from besides the repo caches, read fresh. */
   async function inputsOf(membrane: string, scope: MembraneScope) {
     const s = state(membrane)
     if (!s.plansScanned) rescanPlans(membrane, scope)
-    const [tasks, related, categories] = await Promise.all([
+    const [tasks, related, categories, places] = await Promise.all([
       deps.tasks.listByMembrane(membrane),
       deps.tasks.listRelated(membrane),
-      deps.tasks.listCategories(membrane)
+      deps.tasks.listCategories(membrane),
+      deps.tasks.listPlaces(membrane)
     ])
-    return { plans: s.plans, tasks, related, categories }
+    // Config is read live: milestones changed in the file apply on the next build.
+    return { plans: s.plans, tasks, related, categories, places, milestones: milestonesOf(membrane) }
   }
 
   function build(membrane: string, scope: MembraneScope, inputs: Awaited<ReturnType<typeof inputsOf>>): BuiltGraph {
@@ -559,7 +615,9 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       read.plans.map((p) => [p.id, p.hash]),
       read.tasks,
       read.related,
-      read.categories
+      read.categories,
+      read.places,
+      read.milestones
     ])
     const s = state(membrane)
     if (s.overlayGraph?.inputs !== inputs) s.overlayGraph = { inputs, nodes: build(membrane, scope, read).nodes }
@@ -696,6 +754,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     const s = state(membrane)
     const scope = scopeOf(membrane)
     s.syncing = true
+    conceptMemo.delete(membrane)
     try {
       await refreshWatched().catch(() => undefined)
       const events: ForgeEvent[] = sharedEvents.get(membrane) ?? []
@@ -1376,12 +1435,14 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       const s = state(membrane)
       const syncs_ = scope.repos.map((r) => syncOf(r)).filter((x): x is RepoSync => Boolean(x))
       const notes = deps.rethinkNotes?.(membrane) ?? {}
+      const milestones = milestonesOf(membrane)
+      const tags = milestoneTags(await deps.tasks.listPlaces(membrane))
       const streams = withRelatedCounts(
         withProgress(await deps.tasks.streamsOf(membrane), graph.nodes, graph.edges).filter(
           (w) => opts.archived || w.status !== 'archived'
         ),
         graph.nodes
-      )
+      ).map((w) => (milestones.some((m) => m.id === tags[w.id]) ? { ...w, milestone: tags[w.id] } : w))
       const shown = new Set(streams.map((w) => w.id))
       // A shown stream's plan node frames the goal tree, so it is served whatever the view filters
       const served = new Set(g.nodes.map((n) => n.id))
@@ -1410,6 +1471,9 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         }),
         edges: [...g.edges, ...streamEnds],
         workstreams: streams,
+        milestones,
+        concepts: await conceptsOf(membrane, scope),
+        positions: readFile(membrane).positions ?? [],
         ...(cfg().enabled
           ? { syncing: s.syncing || syncs_.some((x) => !x.cache().windowSyncedAt || !x.backfillDone()) }
           : { syncing: false, syncOff: true }),
@@ -1483,7 +1547,11 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         const at = queue.shift()!
         for (const r of needs) {
           if (r.from !== at || seen.has(r.to)) continue
-          if (r.to === edge.from) throw new ForgeError(`${edge.to} already depends on ${edge.from}`, 400)
+          if (r.to === edge.from)
+            throw new ForgeError(
+              `${edge.from} depends on ${edge.to} would close a loop: ${edge.to} already depends on ${edge.from}, directly or through other items`,
+              409
+            )
           seen.add(r.to)
           queue.push(r.to)
         }
@@ -1639,6 +1707,100 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       await deps.tasks.setCategory(membrane, nodeId, source, category, reason?.trim() || undefined)
       emit('forge.updated', { membrane })
       return (await nodeIn(membrane, nodeId)).node
+    },
+
+    async setPlace(membrane, id, patch, source, reason) {
+      scopeOf(membrane)
+      const fields = (['concept', 'label', 'milestone'] as const).filter((f) => patch[f] !== undefined)
+      if (!fields.length) throw new ForgeError('give a concept, a label or a milestone (null clears one)', 400)
+      if (source === 'rethink' && fields.some((f) => patch[f] === null))
+        throw new ForgeError('rethink sets a place; only the user clears one', 400)
+      const stream = (await deps.tasks.streamsOf(membrane)).find((w) => w.id === id)
+      if (stream && fields.some((f) => f !== 'milestone'))
+        throw new ForgeError(
+          'a work stream takes a milestone only; its items show the concept and label of their own',
+          400
+        )
+      if (!stream) await nodeIn(membrane, id)
+      const clean: PlacePatch = {}
+      if (patch.milestone !== undefined) {
+        const known = milestonesOf(membrane)
+        if (patch.milestone !== null && !known.some((m) => m.id === patch.milestone))
+          throw new ForgeError(
+            known.length
+              ? `milestone must be one of ${known.map((m) => m.id).join(', ')}, or null`
+              : `${membrane} has no milestones (forge.milestones)`,
+            400
+          )
+        clean.milestone = patch.milestone
+      }
+      if (patch.label !== undefined) {
+        const label = typeof patch.label === 'string' ? patch.label.trim() : patch.label
+        if (label !== null && (typeof label !== 'string' || label.length < 1 || label.length > 80))
+          throw new ForgeError('label must be 1-80 characters, or null', 400)
+        clean.label = label
+      }
+      if (patch.concept !== undefined) {
+        const c = patch.concept as unknown
+        const none = !!c && typeof c === 'object' && (c as { none?: unknown }).none === true
+        if (c !== null && !none) {
+          const { repo, page } = (c ?? {}) as { repo?: unknown; page?: unknown }
+          const trees = await conceptsOf(membrane, state(membrane).scope ?? scopeOf(membrane))
+          const known = typeof repo === 'string' && typeof page === 'string' ? conceptKey({ repo, page }) : undefined
+          if (!known || !trees.some((t) => t.pages.some((p) => conceptKey({ repo: t.repo, page: p.id }) === known)))
+            throw new ForgeError('concept must be {repo, page} of a loaded concept tree, {none: true}, or null', 400)
+          clean.concept = { repo: repo as string, page: page as string }
+        } else clean.concept = none ? { none: true } : null
+      }
+      if (source === 'rethink') {
+        const owned = userPlaceFields(await deps.tasks.listPlaces(membrane), id).filter((f) => f in clean)
+        if (owned.length)
+          throw new ForgeError(
+            `${id} has its ${owned.join(', ')} by the user's choice; rethink never overrides it`,
+            409
+          )
+      }
+      await deps.tasks.setPlace(membrane, id, source, clean, reason?.trim() || undefined)
+      emit('forge.updated', { membrane })
+      if (!stream) return (await nodeIn(membrane, id)).node
+      const milestone = milestoneTags(await deps.tasks.listPlaces(membrane))[id]
+      const { milestone: _old, ...rest } = await streamOf(membrane, id)
+      return milestonesOf(membrane).some((m) => m.id === milestone) ? { ...rest, milestone } : rest
+    },
+
+    async setPositions(membrane, positions) {
+      scopeOf(membrane)
+      if (!Array.isArray(positions)) throw new ForgeError('positions must be a list', 400)
+      const regions = milestonesOf(membrane).map((m) => m.id)
+      if (!regions.length) regions.push('open')
+      const valid: CanvasPosition[] = positions.map((p: Partial<CanvasPosition> | null) => {
+        if (!p || typeof p.id !== 'string' || !p.id) throw new ForgeError('every position needs an id', 400)
+        if (typeof p.region !== 'string' || !regions.includes(p.region))
+          throw new ForgeError(`region must be one of ${regions.join(', ')}`, 400)
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) throw new ForgeError('x and y must be finite numbers', 400)
+        return { id: p.id, region: p.region, x: p.x as number, y: p.y as number }
+      })
+      let out: CanvasPosition[] = []
+      updateFile(membrane, (f) => {
+        const next = new Map((f.positions ?? []).map((p) => [p.id, p]))
+        for (const p of valid) next.set(p.id, p)
+        f.positions = out = [...next.values()]
+      })
+      emit('forge.updated', { membrane })
+      return { positions: out }
+    },
+
+    async clearPositions(membrane, ids) {
+      scopeOf(membrane)
+      if (ids !== undefined && (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string')))
+        throw new ForgeError('ids must be a list of card ids', 400)
+      let out: CanvasPosition[] = []
+      updateFile(membrane, (f) => {
+        const drop = ids && new Set<string>(ids)
+        f.positions = out = drop ? (f.positions ?? []).filter((p) => !drop.has(p.id)) : []
+      })
+      emit('forge.updated', { membrane })
+      return { positions: out }
     },
 
     async streams(membrane, opts = {}) {

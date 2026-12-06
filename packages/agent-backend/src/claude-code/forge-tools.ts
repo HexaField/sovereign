@@ -130,6 +130,22 @@ export function forgeTools(deps: ForgeMcpDeps | undefined, threadId: string | un
       run('forge_categorize')
     ),
     tool(
+      'forge_place',
+      'Place an item on the canvas: `concept` is the mental-model page it belongs to (`{ repo, page }`, or `{ none: true }` when no page fits), `label` a short name for its card (1–80 characters), `milestone` the id of the milestone it is for (a work stream takes only a milestone). Give only the fields you decide; a field the user already set is refused. A reason is required.',
+      {
+        membrane,
+        nodeId,
+        concept: z
+          .union([z.object({ repo: z.string(), page: z.string() }), z.object({ none: z.literal(true) })])
+          .optional()
+          .describe('A page of a loaded concept tree, or {none: true}.'),
+        label: z.string().optional().describe('1–80 characters.'),
+        milestone: z.string().optional().describe('A milestone id of the membrane.'),
+        reason: z.string().describe('One sentence: why it belongs there.')
+      },
+      run('forge_place')
+    ),
+    tool(
       'forge_stream_create',
       'Create a work stream (an epic), optionally under a parent stream. Not counted against the run limits.',
       { membrane, name: z.string(), parentId: z.string().optional().describe('The parent stream id.') },

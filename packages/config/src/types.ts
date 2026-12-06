@@ -1,7 +1,7 @@
 // Config Management — Types
 
 import type { RouteCatalogue } from '@sovereign/core/agent-route'
-import type { Ad4mWakeConfig } from '@sovereign/core'
+import type { Ad4mWakeConfig, ForgeMilestone } from '@sovereign/core'
 
 /** A model endpoint a harness profile can talk to. */
 export interface ModelEndpoint {
@@ -453,6 +453,16 @@ export interface SovereignConfig {
     triage: Record<string, 'info' | 'needs-agent' | 'owned' | 'model'>
     /** The same per membrane id; beats `triage` for that membrane. */
     membraneTriage: Record<string, Record<string, 'info' | 'needs-agent' | 'owned' | 'model'>>
+    /**
+     * The membrane's milestones in time order: the canvas draws one region per milestone, left to right.
+     * None for a membrane: one region "Open work". Read per request.
+     */
+    milestones: Record<string, ForgeMilestone[]>
+    /**
+     * The mental-model folders per membrane id: `path` inside the repo's local checkout, read at `ref`
+     * (`git show`, no checkout switch). Read per request.
+     */
+    mentalModels: Record<string, Array<{ repo: string; path: string; ref: string }>>
     /** Open-items refresh interval. */
     pollOpenMs: number
     /** Everything-updated refresh interval (also re-reads branches). */

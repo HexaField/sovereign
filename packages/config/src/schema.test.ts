@@ -24,6 +24,26 @@ describe('Config Schema', () => {
       expect(validate(ad4m({ ...defaults.ad4m.wake, labels: { verified: 3 } })).valid).toBe(false)
     })
 
+    it('accepts forge.milestones and forge.mentalModels per membrane, default empty, and rejects junk', () => {
+      expect(defaults.forge.milestones).toEqual({})
+      expect(defaults.forge.mentalModels).toEqual({})
+      const forge = (extra: Record<string, unknown>) => ({ forge: { ...defaults.forge, ...extra } })
+      const ok = {
+        milestones: {
+          acme: [
+            { id: 'beta', name: 'Beta', note: 'for testers' },
+            { id: 'launch', name: 'Launch' }
+          ]
+        },
+        mentalModels: { acme: [{ repo: 'acme-labs/widget', path: 'mental-models', ref: 'main' }] }
+      }
+      expect(invalidConfigPaths(forge(ok))).toEqual([])
+      expect(validate(forge({ milestones: { acme: [{ id: 'beta' }] } })).valid).toBe(false)
+      expect(validate(forge({ milestones: { acme: [{ id: '', name: 'x' }] } })).valid).toBe(false)
+      expect(validate(forge({ mentalModels: { acme: [{ repo: 'a/b', path: 'm' }] } })).valid).toBe(false)
+      expect(validate(forge({ mentalModels: { acme: 'a/b' } })).valid).toBe(false)
+    })
+
     it('accepts server.allowedOrigins as a list of origins, default empty', () => {
       expect(defaults.server.allowedOrigins).toEqual([])
       const server = { ...defaults.server, allowedOrigins: ['https://app.example.org', 'http://192.0.2.10:3000/'] }

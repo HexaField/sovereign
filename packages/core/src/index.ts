@@ -18,6 +18,7 @@ export {
 export * from './ask-user-question.js'
 export * from './subagent-result.js'
 export * from './forge.js'
+export * from './milestones.js'
 export * from './timeline.js'
 export * from './agent-route.js'
 

@@ -500,6 +500,38 @@ export const schema = {
             additionalProperties: { type: 'string', enum: ['info', 'needs-agent', 'owned', 'model'] }
           }
         },
+        milestones: {
+          type: 'object',
+          additionalProperties: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', minLength: 1 },
+                name: { type: 'string', minLength: 1 },
+                note: { type: 'string' }
+              },
+              required: ['id', 'name'],
+              additionalProperties: false
+            }
+          }
+        },
+        mentalModels: {
+          type: 'object',
+          additionalProperties: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                repo: { type: 'string', minLength: 1 },
+                path: { type: 'string', minLength: 1 },
+                ref: { type: 'string', minLength: 1 }
+              },
+              required: ['repo', 'path', 'ref'],
+              additionalProperties: false
+            }
+          }
+        },
         pollOpenMs: { type: 'number', minimum: 10000 },
         pollAllMs: { type: 'number', minimum: 30000 },
         windowDays: { type: 'number', minimum: 1, maximum: 365 },

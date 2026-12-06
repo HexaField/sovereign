@@ -74,6 +74,23 @@ describe('forge rethink MCP tools', () => {
     expect(f.call).toHaveBeenCalledWith(RETHINK, 'forge_categorize', cat)
   })
 
+  it('forge_place takes a page or none, a label, a milestone and a required reason', async () => {
+    const f = forge()
+    const t = tools(deps(RETHINK, f)) as any
+    const schema = t.forge_place.inputSchema
+    const ok = (v: object) => schema.safeParse({ membrane: 'acme', nodeId: 'a', reason: 'r', ...v }).success
+    expect(ok({ concept: { repo: 'acme-labs/widget', page: 'gears.md' }, label: 'Gears', milestone: 'beta' })).toBe(
+      true
+    )
+    expect(ok({ concept: { none: true } })).toBe(true)
+    expect(ok({ concept: { none: false } })).toBe(false)
+    expect(ok({ concept: 'gears.md' })).toBe(false)
+    expect(schema.safeParse({ membrane: 'acme', nodeId: 'a', label: 'x' }).success).toBe(false)
+    const args = { membrane: 'acme', nodeId: 'a', milestone: 'beta', reason: 'needed for the beta' }
+    await (t.forge_place.handler ?? t.forge_place.callback)(args, {})
+    expect(f.call).toHaveBeenCalledWith(RETHINK, 'forge_place', args)
+  })
+
   it('forge_categorize takes only the four categories and says what "future" means', () => {
     const t = tools(deps(RETHINK, forge())) as any
     const def = t.forge_categorize

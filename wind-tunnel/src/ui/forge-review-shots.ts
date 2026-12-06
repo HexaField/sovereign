@@ -124,7 +124,10 @@ async function seed(shas: { base: string; head: string }): Promise<void> {
           { name: 'main', sha: shas.base },
           { name: BRANCH, sha: shas.head, ahead: 1, behind: 0 }
         ],
-        issues: [],
+        issues: [
+          { number: 3, title: 'Reserved stock never expires', author: 'sam-reporter' },
+          { number: 4, title: 'Show held stock in the basket', author: 'sam-reporter' }
+        ],
         pulls: [
           {
             number: 7,
@@ -148,6 +151,7 @@ async function seed(shas: { base: string; head: string }): Promise<void> {
   await api('POST', '/api/membranes', { id: M, name: 'Pantry review', workspaceIds: [org.id] })
   await api('POST', `/api/forge/sync?membrane=${M}`, {})
   check(await until(async () => (await forgeNode()) !== undefined, 30_000), 'the pull request is in the work graph')
+  await seedPlanning()
   // Both sides shoot the card with its structure computed, not "Computing…"
   const ready = await until(async () => (await forgeNode())?.structure?.state === 'ready', 120_000)
   const node = await forgeNode()
@@ -155,6 +159,55 @@ async function seed(shas: { base: string; head: string }): Promise<void> {
     ready,
     `the change's structure is ready (state ${node?.structure?.state}, ${node?.structure?.error ?? 'no error'})`
   )
+}
+
+const ISSUE = (n: number) => `github:github.com/${REPO}#${n}`
+
+/**
+ * The canvas data: the membrane's three milestones and the concept tree of the fixture's `mental-models/`
+ * (config), two place records, a prerequisite that makes an item needed sooner, and one stored position.
+ */
+async function seedPlanning(): Promise<void> {
+  const place = (id: string, body: object) =>
+    api('PUT', `/api/forge/nodes/${encodeURIComponent(id)}/place?membrane=${M}`, body)
+  await place(NODE, {
+    concept: { repo: REPO, page: 'stock/reservations.md' },
+    milestone: 'closed-beta',
+    label: 'Reserve stock'
+  })
+  await place(ISSUE(3), { milestone: 'launch' })
+  await api('POST', `/api/forge/edges?membrane=${M}`, { kind: 'depends-on', from: ISSUE(3), to: NODE })
+  await api('PUT', `/api/forge/positions?membrane=${M}`, {
+    positions: [{ id: NODE, region: 'closed-beta', x: 40, y: 60 }]
+  })
+  const g = await api<{
+    milestones: Array<{ id: string }>
+    concepts: Array<{ repo: string; ref: string; pages: Array<{ id: string }> }>
+    positions: Array<{ id: string }>
+    nodes: Array<{
+      id: string
+      label?: string
+      placeSource?: string
+      milestone?: { id: string; source: string; neededSooner?: string }
+    }>
+  }>('GET', `/api/forge?membrane=${M}`)
+  check(
+    g.milestones.map((m) => m.id).join() === 'closed-beta,open-beta,launch',
+    'the graph serves the three milestones'
+  )
+  check(
+    g.concepts.length === 1 && g.concepts[0].pages.length === 8,
+    `the concept tree has 8 pages (${g.concepts[0]?.pages.length})`
+  )
+  const pr = g.nodes.find((n) => n.id === NODE)
+  check(pr?.label === 'Reserve stock' && pr.placeSource === 'user', 'the pull request carries its user place')
+  check(pr?.milestone?.id === 'closed-beta' && pr.milestone.source === 'own', 'the pull request is in the closed beta')
+  check(g.nodes.find((n) => n.id === ISSUE(3))?.milestone?.id === 'launch', 'the issue is tagged launch')
+  check(
+    g.nodes.find((n) => n.id === ISSUE(4))?.milestone?.source === 'default',
+    'an untagged issue takes the last milestone'
+  )
+  check(g.positions.length === 1, 'the stored position is served')
 }
 
 /** Graphcoder's side: the structure is ready, and the three routes the tabs read answer. */

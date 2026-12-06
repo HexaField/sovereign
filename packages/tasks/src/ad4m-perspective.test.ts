@@ -117,7 +117,7 @@ function fakeManager() {
 }
 
 describe('forge perspective (AD4M adapter)', () => {
-  it('creates the perspective once, registers the four classes, and caches the uuid', async () => {
+  it('creates the perspective once, registers the forge classes, and caches the uuid', async () => {
     const fake = fakeManager()
     const dir = tempDir()
     const fp = createForgePerspective({ ad4m: fake.manager, dataDir: dir, log: quietLog() })
@@ -128,6 +128,7 @@ describe('forge perspective (AD4M adapter)', () => {
       'Decision',
       'ForgeView',
       'NodeCategory',
+      'NodePlace',
       'RelatedEdge',
       'Task',
       'WorkStream'

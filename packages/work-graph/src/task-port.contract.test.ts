@@ -220,6 +220,54 @@ describe.each(IMPLS)('TaskPort contract: $name', ({ make }) => {
     dispose()
   })
 
+  it('keeps one place record per node and source per membrane: absent fields stay, null clears, across a restart', async () => {
+    const { port, reopen, dispose } = await make()
+    const node = 'github:github.com/acme/widget#7'
+    const page = { repo: 'acme-labs/widget', page: 'gears/teeth.md' }
+    expect(
+      await port.setPlace(
+        'acme',
+        node,
+        'rethink',
+        { concept: page, label: 'Fix tooth slip', milestone: 'beta' },
+        'it is about teeth'
+      )
+    ).toMatchObject({
+      nodeId: node,
+      source: 'rethink',
+      concept: page,
+      label: 'Fix tooth slip',
+      milestone: 'beta',
+      reason: 'it is about teeth'
+    })
+    // A field left out stays; the reason is replaced only when given.
+    expect(await port.setPlace('acme', node, 'rethink', { label: 'Teeth slip fix' })).toMatchObject({
+      concept: page,
+      label: 'Teeth slip fix',
+      milestone: 'beta',
+      reason: 'it is about teeth'
+    })
+    await port.setPlace('acme', node, 'user', { concept: { none: true }, milestone: 'launch' })
+    await port.setPlace('beta', node, 'user', { label: 'Other membrane' })
+    const after = reopen ? await reopen() : port
+    const of = async (m: string) =>
+      (await after.listPlaces(m))
+        .sort((a, b) => a.source.localeCompare(b.source))
+        .map((p) => [p.source, p.concept, p.label, p.milestone])
+    expect(await of('acme')).toEqual([
+      ['rethink', page, 'Teeth slip fix', 'beta'],
+      ['user', { none: true }, undefined, 'launch']
+    ])
+    expect(await of('beta')).toEqual([['user', undefined, 'Other membrane', undefined]])
+    // null clears one field; the record goes with its last field.
+    expect(await after.setPlace('acme', node, 'rethink', { concept: null, milestone: null })).toMatchObject({
+      label: 'Teeth slip fix'
+    })
+    expect(await after.setPlace('acme', node, 'rethink', { label: null })).toBeNull()
+    expect((await after.listPlaces('acme')).map((p) => p.source)).toEqual(['user'])
+    dispose()
+  })
+
   it('stores decisions whole per membrane, replaced by id, across a restart', async () => {
     const { port, reopen, dispose } = await make()
     const id = 'forge-decision://acme/d1'

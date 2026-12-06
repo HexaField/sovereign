@@ -703,6 +703,19 @@ export interface TaskPort {
     category: WorkCategory | null,
     reason?: string
   ): Promise<NodeCategoryRecord | null>
+  /** The membrane's stored place records (concept, label, milestone), one per (node or stream, source). */
+  listPlaces(membrane: string): Promise<NodePlaceRecord[]>
+  /**
+   * Change one source's place record of a node or stream: a field absent stays, null clears it; the record
+   * goes when no field is left (null). `reason` replaces the record's reason when given.
+   */
+  setPlace(
+    membrane: string,
+    nodeId: string,
+    source: NodePlaceRecord['source'],
+    patch: Pick<NodePlaceRecord, 'concept' | 'label' | 'milestone'>,
+    reason?: string
+  ): Promise<NodePlaceRecord | null>
   /** The membrane's decisions, open and resolved. */
   listDecisions(membrane: string): Promise<Decision[]>
   getDecision(id: string): Promise<Decision | undefined>
@@ -786,6 +799,7 @@ export const FORGE_TOOLS = [
   'forge_supersede',
   'forge_depend',
   'forge_categorize',
+  'forge_place',
   'forge_stream_create',
   'forge_stream_rename',
   'forge_stream_status',

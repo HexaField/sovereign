@@ -52,6 +52,16 @@
       "s56-core": ["s56-labs/core"],
       "forge-review": ["acme-labs/pantry"]
     },
+    "milestones": {
+      "forge-review": [
+        { "id": "closed-beta", "name": "Closed beta", "note": "invited testers" },
+        { "id": "open-beta", "name": "Open beta" },
+        { "id": "launch", "name": "Launch" }
+      ]
+    },
+    "mentalModels": {
+      "forge-review": [{ "repo": "acme-labs/pantry", "path": "mental-models", "ref": "main" }]
+    },
     "githubApiUrl": "http://mock-github:8910",
     "githubToken": "wind-tunnel",
     "pollOpenMs": 600000,

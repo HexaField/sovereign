@@ -23,8 +23,9 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { leafState, trustedAuthorsOf, WORK_CATEGORIES } from '@sovereign/core'
+import { conceptKey, leafState, trustedAuthorsOf, WORK_CATEGORIES } from '@sovereign/core'
 import type {
+  ConceptRef,
   EpicStatus,
   EventBus,
   ForgeToolName,
@@ -93,6 +94,16 @@ export type RethinkAction =
   | { kind: 'depend'; at: string; from: string; to: string; reason: string; removed: boolean }
   /** forge_categorize: rethink's category for a node the rules left open. */
   | { kind: 'categorize'; at: string; nodeId: string; category: WorkCategory; reason: string }
+  /** forge_place: rethink's concept, label and milestone for a node (or a milestone for a stream). */
+  | {
+      kind: 'place'
+      at: string
+      nodeId: string
+      concept?: ConceptRef
+      label?: string
+      milestone?: string
+      reason: string
+    }
   /** A change to the epics (work streams) through a forge_stream_* tool other than forge_stream_add. */
   | { kind: 'epic'; at: string; tool: ForgeToolName; text: string }
   | { kind: 'refused'; at: string; tool: ForgeToolName; reason: string }
@@ -233,6 +244,7 @@ export function buildRethinkPrompt(input: {
     '- `forge_supersede { membrane, nodeId, by, reason }` — a PR (`by`) does a planned task’s work: the task is cancelled (“Opened as <PR>”) and the PR joins its stream when it has none. Only for planned tasks, never for issues.',
     '- `forge_depend { membrane, from, to, reason, remove? }` — `from` must wait for `to` (node or stream ids). It counts at once and blocks `from` while `to` is open; `remove: true` deletes it.',
     '- `forge_categorize { membrane, nodeId, category, reason }` — `feature`, `bug`, `design` or `future` (tech debt and enabling work, not “later”) for an uncategorised item. Refused when the user or the rules (labels, title prefix) already decide it.',
+    '- `forge_place { membrane, nodeId, concept?, label?, milestone?, reason }` — where an item sits on the canvas: `concept` is `{ repo, page }` of a mental-model page (or `{ none: true }` when none fits), `label` a short name (1–80 characters), `milestone` a milestone id (a stream takes only a milestone). Gives only what you set; a field the user set is refused.',
     ''
   )
 
@@ -404,6 +416,17 @@ export function renderRunReport(run: RethinkRun): string {
       )
     ],
     ['Categories', of('categorize').map((a) => `- ${a.nodeId}: ${a.category} — ${oneLine(a.reason)}`)],
+    [
+      'Places',
+      of('place').map((a) => {
+        const parts = [
+          a.concept ? `concept ${'none' in a.concept ? 'none' : conceptKey(a.concept)}` : '',
+          a.label ? `label “${a.label}”` : '',
+          a.milestone ? `milestone ${a.milestone}` : ''
+        ]
+        return `- ${a.nodeId}: ${parts.filter(Boolean).join(', ')} — ${oneLine(a.reason)}`
+      })
+    ],
     ['Epic changes', of('epic').map((a) => `- ${a.tool}: ${oneLine(a.text)}`)],
     ['Refused', of('refused').map((a) => `- ${a.tool}: ${a.reason}`)]
   ]
@@ -442,6 +465,7 @@ function summaryOf(run: RethinkRun, file: string): RethinkRunSummary {
     supersede: 0,
     depend: 0,
     categorize: 0,
+    place: 0,
     epic: 0,
     refused: 0
   }
@@ -512,6 +536,7 @@ export interface RethinkRunnerDeps {
     | 'depend'
     | 'deleteEdge'
     | 'setCategory'
+    | 'setPlace'
   >
   threads: {
     /** A live (not archived) thread of the membrane with this label. */
@@ -1129,6 +1154,29 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
         await svc.setCategory(m, nodeId, category, 'rethink', reason)
         record(m, run, { kind: 'categorize', at, nodeId, category, reason })
         return { categorized: true, category }
+      }
+      case 'forge_place': {
+        const nodeId = str(args, 'nodeId')
+        const reason = clip(str(args, 'reason'), 500)
+        const patch: { concept?: ConceptRef; label?: string; milestone?: string } = {}
+        if (args.concept !== undefined) {
+          const c = args.concept as { repo?: unknown; page?: unknown; none?: unknown } | null
+          if (c && typeof c === 'object' && c.none === true) patch.concept = { none: true }
+          else if (c && typeof c === 'object' && typeof c.repo === 'string' && typeof c.page === 'string')
+            patch.concept = { repo: c.repo, page: c.page }
+          else throw new ForgeError('concept must be { repo, page } or { none: true }', 400)
+        }
+        if (args.label !== undefined) patch.label = str(args, 'label')
+        if (args.milestone !== undefined) patch.milestone = str(args, 'milestone')
+        try {
+          await svc.setPlace(m, nodeId, patch, 'rethink', reason)
+        } catch (err) {
+          // The user's choice wins: say so to the agent rather than failing the call.
+          if (err instanceof ForgeError && err.status === 409) return refuse(m, run, name, err.message)
+          throw err
+        }
+        record(m, run, { kind: 'place', at, nodeId, ...patch, reason })
+        return { placed: true }
       }
       case 'forge_note': {
         const nodeId = str(args, 'nodeId')
