@@ -96,6 +96,10 @@ export {
 } from './structure/compute.js'
 export { createMemoryFiles } from './memory-files.js'
 
+export { parseChangeMapBody, type ChangeMapBody, type Step } from './change-map/body.js'
+export { changeUnits, type ChangeUnit, type ChangeUnitsInput, type ChangeUnitsSide } from './change-map/units.js'
+export { checkChangeMap, type ChangeMapCheck } from './change-map/check.js'
+
 export {
   breadcrumb,
   CONFIG_FILE,
