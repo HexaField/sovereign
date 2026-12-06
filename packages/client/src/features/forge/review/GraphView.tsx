@@ -68,10 +68,19 @@ export const GraphView: Component<GraphViewProps> = (props) => {
     setView({ k, x: (w - width * k) / 2, y: Math.max(20, (h - height * k) / 2) })
   }
   createEffect(on(() => props.layout, fit))
-  // The diff pane opening or closing resizes the graph: fit again, so no part of it ends up out of view
+  /** The picked symbol or file stays where the eye is: same zoom, moved to the middle of the graph's new width */
+  const keepPicked = (): void => {
+    const p = props.picked
+    const id = p?.kind === 'symbol' ? p.id : p?.kind === 'file' ? `file:${p.path}` : undefined
+    const b = id && props.layout.boxes.find((x) => x.id === id)
+    if (!b) return fit()
+    const { k } = view()
+    setView({ k, x: svg.clientWidth / 2 - (b.x + b.w / 2) * k, y: svg.clientHeight / 2 - (b.y + b.h / 2) * k })
+  }
+  // The diff pane opening or closing resizes the graph: keep the picked box in view, else fit again
   onMount(() => {
     if (typeof ResizeObserver === 'undefined') return
-    const resized = new ResizeObserver(fit)
+    const resized = new ResizeObserver(keepPicked)
     resized.observe(svg)
     onCleanup(() => resized.disconnect())
   })
