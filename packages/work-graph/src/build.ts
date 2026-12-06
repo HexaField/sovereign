@@ -398,7 +398,8 @@ export function buildGraph(input: BuildInput): BuiltGraph {
         .filter((t) => t.isStream)
         .map((t) => ({ id: t.id, parentId: t.parentIds.find((p) => streams.has(p)) })),
       tags: milestoneTags(places),
-      edges: kept.filter((e) => e.kind === 'depends-on')
+      // The canvas's prerequisites: a dependency, and a change's base (another change, or the base branch).
+      edges: kept.filter((e) => e.kind === 'depends-on' || e.kind === 'base')
     })
     for (const n of out) {
       const m = resolved.get(n.id)

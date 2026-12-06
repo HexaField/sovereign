@@ -95,12 +95,15 @@ describe('conceptFocus', () => {
 })
 
 describe('the select', () => {
-  it('names pages by path', () => {
-    expect(conceptChoices(trees).map((c) => c.label)).toEqual([
+  it('names pages by their path below the root, the repo only when there are several trees', () => {
+    expect(conceptChoices(trees).map((c) => c.label)).toEqual(['Overview', 'Sync', 'Sync › Peers', 'Auth'])
+    const other: ConceptTree = { repo: 'org/web', ref: 'def', pages: [{ id: 'README.md', title: 'Web', parent: null }] }
+    expect(conceptChoices([...trees, other]).map((c) => c.label)).toEqual([
       'org/app › Overview',
-      'org/app › Overview › Sync',
-      'org/app › Overview › Sync › Peers',
-      'org/app › Overview › Auth'
+      'org/app › Sync',
+      'org/app › Sync › Peers',
+      'org/app › Auth',
+      'org/web › Web'
     ])
   })
 

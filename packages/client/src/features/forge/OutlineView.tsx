@@ -102,12 +102,8 @@ const OutlineView: Component<OutlineViewProps> = (props) => {
                     class="mx-1 min-w-4 flex-1 translate-y-[-3px] border-b border-dotted"
                     style={{ 'border-color': 'var(--c-text-muted)' }}
                   />
+                  {/* `right` already ends with the milestone name ("Not started (#21) · Launch"). */}
                   <span class="shrink-0">{l.right}</span>
-                </Show>
-                <Show when={l.milestone}>
-                  <span class="ml-2 shrink-0" style={muted}>
-                    {l.milestone}
-                  </span>
                 </Show>
               </div>
             )}

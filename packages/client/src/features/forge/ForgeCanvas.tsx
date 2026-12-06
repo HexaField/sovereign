@@ -27,7 +27,17 @@ import {
   type Gesture,
   type Tap
 } from './gesture.js'
-import { fitRect, openingView, pan, screenToWorld, wheelFactor, zoomAt, type Point, type Viewport } from './viewport.js'
+import {
+  fitRect,
+  openingView,
+  pan,
+  screenRectText,
+  screenToWorld,
+  wheelFactor,
+  zoomAt,
+  type Point,
+  type Viewport
+} from './viewport.js'
 
 export interface CanvasHandle {
   /** Fit the cards in focus. */
@@ -181,6 +191,11 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
     canvas.dataset.scale = vp.scale.toFixed(4)
     canvas.dataset.tx = vp.tx.toFixed(1)
     canvas.dataset.ty = vp.ty.toFixed(1)
+    // The selected card on screen, for browser tests that drag it.
+    const sel = props.selectedId()
+    const placed = sel ? scene.layout.nodes.get(sel) : undefined
+    if (placed) canvas.dataset.selectedRect = screenRectText(vp, placed)
+    else delete canvas.dataset.selectedRect
     if (stats.animating) schedule()
   }
 

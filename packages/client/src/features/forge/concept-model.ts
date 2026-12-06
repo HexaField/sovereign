@@ -192,7 +192,11 @@ export interface ConceptChoice {
   label: string
 }
 
-/** The Concept select's pages: "<repo> › Page › Child" by path, in index order. */
+/**
+ * The Concept select's pages, in index order, by their path below the tree's root: "Sync › Peers".
+ * The root page keeps its own title. The repo leads only when the membrane has several trees: the
+ * select is narrow, and a repeated prefix would push the page's own name out of sight.
+ */
 export function conceptChoices(trees: ConceptTree[]): ConceptChoice[] {
   const out: ConceptChoice[] = []
   for (const t of trees) {
@@ -208,7 +212,11 @@ export function conceptChoices(trees: ConceptTree[]): ConceptChoice[] {
         seen.add(cur.id)
         names.unshift(cur.title)
       }
-      out.push({ value: conceptKey({ repo: t.repo, page: p.id }), label: [t.repo, ...names].join(' › ') })
+      const path = names.length > 1 ? names.slice(1) : names
+      out.push({
+        value: conceptKey({ repo: t.repo, page: p.id }),
+        label: (trees.length > 1 ? [t.repo, ...path] : path).join(' › ')
+      })
     }
   }
   return out

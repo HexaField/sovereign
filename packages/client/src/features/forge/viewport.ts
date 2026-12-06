@@ -19,6 +19,12 @@ export function screenToWorld(vp: Viewport, x: number, y: number): { x: number; 
   return { x: (x - vp.tx) / vp.scale, y: (y - vp.ty) / vp.scale }
 }
 
+/** A world rectangle on screen, rounded to whole CSS pixels: "x,y,w,h" (the canvas's data-selected-rect). */
+export function screenRectText(vp: Viewport, r: { x: number; y: number; w: number; h: number }): string {
+  const a = worldToScreen(vp, r.x, r.y)
+  return [a.x, a.y, r.w * vp.scale, r.h * vp.scale].map((v) => Math.round(v)).join(',')
+}
+
 export function pan(vp: Viewport, dx: number, dy: number): Viewport {
   return { ...vp, tx: vp.tx + dx, ty: vp.ty + dy }
 }

@@ -133,6 +133,15 @@ describe('the Details tab', () => {
     expect(id('forge-card-box')!.className).not.toContain('inset-0')
   })
 
+  it('lets its values shrink to the card: a long option or warning never widens it past its edge', () => {
+    mount(task('a', { milestone: { id: 'open', source: 'own', neededSooner: 'closed' } }))
+    // A plain 1fr track grows to its widest select's options; minmax(0,1fr) keeps the card's width.
+    expect(id('forge-card-details-grid')!.className).toContain('grid-cols-[auto_minmax(0,1fr)]')
+    const values = [...id('forge-card-details-grid')!.querySelectorAll('dd')]
+    expect(values.length).toBeGreaterThan(0)
+    for (const dd of values) expect(dd.classList.contains('min-w-0')).toBe(true)
+  })
+
   it('shows where the milestone comes from, warns, and sets or clears it with a PUT to place', async () => {
     const t = task('a', { milestone: { id: 'open', source: 'own', neededSooner: 'closed' } })
     const { sent, changes } = mount(t)

@@ -70,7 +70,8 @@ export const CardDetails: Component<CardDetailsProps> = (props) => {
       <dt class="pt-0.5" style={muted}>
         {label}
       </dt>
-      <dd>{content}</dd>
+      {/* min-w-0: a long option or warning wraps or shrinks instead of widening the card past its edge. */}
+      <dd class="min-w-0">{content}</dd>
     </>
   )
 
@@ -127,7 +128,7 @@ export const CardDetails: Component<CardDetailsProps> = (props) => {
           {error()}
         </div>
       </Show>
-      <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2">
+      <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2" data-testid="forge-card-details-grid">
         <Show when={props.milestones.length}>
           {row(
             'Milestone',
@@ -148,7 +149,7 @@ export const CardDetails: Component<CardDetailsProps> = (props) => {
           'Concept',
           <div class="flex flex-wrap items-center gap-1.5">
             <select
-              class="max-w-full rounded border px-1 py-0.5 text-xs"
+              class="max-w-full min-w-0 rounded border px-1 py-0.5 text-xs"
               style={field}
               value={conceptNow()}
               disabled={busy()}

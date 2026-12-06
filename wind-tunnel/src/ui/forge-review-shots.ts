@@ -196,8 +196,9 @@ async function seedPlanning(): Promise<void> {
     'the graph serves the three milestones'
   )
   check(
-    g.concepts.length === 1 && g.concepts[0].pages.length === 8,
-    `the concept tree has 8 pages (${g.concepts[0]?.pages.length})`
+    // README.md and the eight pages its index links (GLOSSARY.md is skipped)
+    g.concepts.length === 1 && g.concepts[0].pages.length === 9,
+    `the concept tree has 9 pages (${g.concepts[0]?.pages.length})`
   )
   const pr = g.nodes.find((n) => n.id === NODE)
   check(pr?.label === 'Reserve stock' && pr.placeSource === 'user', 'the pull request carries its user place')

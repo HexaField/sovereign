@@ -12,7 +12,7 @@ export interface MilestoneInput {
   streams: Array<{ id: string; parentId?: string }>
   /** Tags by node or stream id: a milestone id (the user's, else rethink's). */
   tags: Record<string, string>
-  /** `from` depends on `to` (the membrane's `depends-on` edges). */
+  /** `from` needs `to`: the membrane's `depends-on` edges and a change's `base` edge (another change or the base branch). */
   edges: Array<{ from: string; to: string }>
 }
 

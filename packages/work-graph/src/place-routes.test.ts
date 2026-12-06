@@ -154,6 +154,16 @@ describe('forge planning data', () => {
         .expect(200)
       expect((await nodeOf(50)).milestone).toEqual({ id: 'launch', source: 'own', neededSooner: 'closed' })
     })
+
+    it('a base branch takes the earliest milestone of the open changes on it, not the last', async () => {
+      await service.sync('acme')
+      await place(nid(50), { milestone: 'open' })
+      await place(nid(51), { milestone: 'closed' })
+      const g = await graph()
+      const dev = g.nodes.find((n) => n.kind === 'branch' && n.title === 'dev')!
+      expect(g.edges.filter((e) => e.kind === 'base' && e.to === dev.id)).toHaveLength(2)
+      expect(dev.milestone).toEqual({ id: 'closed', source: 'needed-by', from: nid(51) })
+    })
   })
 
   describe('PUT /api/forge/nodes/:id/place', () => {

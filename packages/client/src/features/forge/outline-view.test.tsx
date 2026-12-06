@@ -79,6 +79,33 @@ describe('OutlineView', () => {
     expect(all('forge-outline-item')[0].textContent).toContain('In review (#1705)')
   })
 
+  it('names an item’s milestone once', () => {
+    const n = change('org/app', 1705, { workstreams: ['s'], milestone: { id: 'beta', source: 'own' } })
+    root = document.body.appendChild(document.createElement('div'))
+    dispose = render(
+      () => (
+        <OutlineView
+          axis="goals"
+          scope="Demo"
+          selectedId={() => null}
+          onSelect={() => {}}
+          input={() => ({
+            nodes: [n],
+            shown: new Set([n.id]),
+            edges: [],
+            streams: [goal, sync],
+            pages: [],
+            milestones: [{ id: 'beta', name: 'Open beta' }]
+          })}
+        />
+      ),
+      root
+    )
+    const text = all('forge-outline-item')[0].textContent ?? ''
+    expect(text).toContain('In review (#1705) · Open beta')
+    expect(text.split('Open beta')).toHaveLength(2)
+  })
+
   it('folds done work until the fold is clicked', () => {
     mountOutline('goals')
     expect(all('forge-outline-fold').map((l) => l.textContent)).toEqual([expect.stringContaining('Done (1)')])
