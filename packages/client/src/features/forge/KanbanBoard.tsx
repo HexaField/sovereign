@@ -3,7 +3,7 @@
 // pair chip selects that PR instead.
 
 import { For, Show, type Component } from 'solid-js'
-import type { AgentOverlay } from '@sovereign/core'
+import type { AgentOverlay, ForgeMilestone } from '@sovereign/core'
 import { ReachBadge } from '../graphcoder/ReachBadge.js'
 import { categoryBadge } from './card-model.js'
 import { KANBAN_COLUMNS, type KanbanCard, type KanbanColumn, type KanbanPair } from './kanban-model.js'
@@ -23,6 +23,8 @@ export interface KanbanBoardProps {
   overlays: () => Map<string, AgentOverlay>
   selectedId: () => string | null
   onSelect: (id: string) => void
+  /** The membrane's milestones: a card shows its milestone's name as a chip. */
+  milestones?: ForgeMilestone[]
 }
 
 const REVIEW_LABELS = {
@@ -58,6 +60,7 @@ const Card: Component<{
   overlay?: AgentOverlay
   selectedId: string | null
   onSelect: (id: string) => void
+  milestoneName?: string
 }> = (props) => {
   const n = () => props.card.node
   const ring = () => ringFor(props.card.node, props.overlay)
@@ -128,6 +131,11 @@ const Card: Component<{
         </Show>
         <Show when={props.card.epic}>
           <span style={{ color: '#a855f7' }}>{props.card.epic}</span>
+        </Show>
+        <Show when={props.milestoneName}>
+          <span class="rounded border px-1 leading-4" title="Milestone" data-testid="forge-kanban-milestone">
+            {props.milestoneName}
+          </span>
         </Show>
         <ReachBadge structure={n().structure} />
       </div>
@@ -223,6 +231,7 @@ const KanbanBoard: Component<KanbanBoardProps> = (props) => (
                     overlay={props.overlays().get(c.node.id)}
                     selectedId={props.selectedId()}
                     onSelect={props.onSelect}
+                    milestoneName={props.milestones?.find((m) => m.id === c.node.milestone?.id)?.name}
                   />
                 )}
               </For>

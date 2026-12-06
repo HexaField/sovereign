@@ -24,6 +24,8 @@ import {
   wantsArchived
 } from './epics-model.js'
 import KanbanBoard from './KanbanBoard.js'
+import OutlineView from './OutlineView.js'
+import { conceptButtonLabel, conceptFocus, conceptPages, intersectFocus, type Axis } from './concept-model.js'
 import { kanbanCards, type PanelMode } from './kanban-model.js'
 import { activeFilterCount, applyFilters, filterOptions, stableOptions, type FilterOptions } from './filters.js'
 import { viewFilters } from './graphs.js'
@@ -69,6 +71,10 @@ export interface ForgePanelProps {
   narrow?: boolean
   /** Phone layout: hands the top bar this panel's filter count, sheet, tree and ⋯ items. */
   onMobileControls?: (c: PanelControls | null) => void
+  /** Goals (default) or Concepts: which tree the Tree panel and the Outline use, and whether concept picks focus. */
+  axis?: Axis
+  /** Nodes an open decision names (their state word reads "Decision open"). */
+  openDecisionNodes?: Set<string>
 }
 
 const SEARCH_MIN = 3
@@ -136,7 +142,13 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
       pausedStreams: pausedStreams(filters(), win().workstreams)
     })
   )
-  const focus = createMemo(() => epicFocus(filters(), win().workstreams, nodes(), layout().edges))
+  const focus = createMemo(() => {
+    const goals = epicFocus(filters(), win().workstreams, nodes(), layout().edges)
+    // Concept picks only count in the Concepts axis (the Tree panel is where they are made).
+    return props.axis === 'concepts'
+      ? intersectFocus(goals, conceptFocus(filters(), win().concepts ?? [], nodes()))
+      : goals
+  })
   const visibility = createMemo(() => panelVisibility(filtered(), focus(), filters().dim))
   const kanban = createMemo(() =>
     props.mode === 'kanban'
@@ -336,7 +348,10 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
           loading: loading()
         }),
       error: error,
-      treeLabel: () => treeButtonLabel(props.view.filters, win().workstreams),
+      treeLabel: () =>
+        props.axis === 'concepts'
+          ? conceptButtonLabel(props.view.filters)
+          : treeButtonLabel(props.view.filters, win().workstreams),
       openTree: () => setTreeOpen(true),
       history,
       historyDisabled: () => !!win().exhausted,
@@ -359,6 +374,8 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
       onFocusNode={focusNode}
       onOpenThread={props.onOpenThread}
       controlled={p.controlled}
+      axis={props.axis}
+      concepts={win().concepts}
     />
   )
 
@@ -476,8 +493,32 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
             }
           >
             {(columns) => (
-              <KanbanBoard columns={columns()} overlays={props.overlays} selectedId={selected} onSelect={setSelected} />
+              <KanbanBoard
+                columns={columns()}
+                overlays={props.overlays}
+                selectedId={selected}
+                onSelect={setSelected}
+                milestones={win().milestones}
+              />
             )}
+          </Show>
+          <Show when={props.mode === 'outline'}>
+            <OutlineView
+              axis={props.axis ?? 'goals'}
+              scope={props.view.title}
+              selectedId={selected}
+              onSelect={focusNode}
+              input={() => ({
+                nodes: nodes(),
+                shown: panelShown(visibility()),
+                edges: win().edges,
+                streams: tree().streams,
+                pages: conceptPages(win().concepts ?? []),
+                milestones: win().milestones,
+                positions: win().positions,
+                decisionOpen: props.openDecisionNodes
+              })}
+            />
           </Show>
           <Show when={!nodes().length && !loading()}>
             <div
@@ -558,6 +599,7 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
                   nodes={nodes()}
                   membrane={props.membrane}
                   api={props.api}
+                  milestones={win().milestones}
                   onOpen={(id, kind) => focusNode(kind === 'stream' ? cardIdOf(id) : id)}
                   onPlanDetails={nodesById().has(selected() ?? '') ? () => setPlanDetails(true) : undefined}
                   onFocusGraph={focusGraphOn}
@@ -583,6 +625,8 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
                     membrane={props.membrane}
                     api={props.api}
                     threads={props.threads}
+                    milestones={win().milestones}
+                    concepts={win().concepts}
                     onFocus={focusNode}
                     onClose={() => setSelected(null)}
                     onOpenThread={props.onOpenThread}

@@ -319,6 +319,7 @@ const BAR_LIST_KEYS: OptionKey[] = [
 export function activeFilterCount(f: ForgeFilters): number {
   let n = 0
   for (const k of BAR_LIST_KEYS) n += (f[k] as string[] | undefined)?.length ?? 0
+  n += f.concepts?.length ?? 0
   for (const on of [
     f.requestedFromMe,
     f.orphans,

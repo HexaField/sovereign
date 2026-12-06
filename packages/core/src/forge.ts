@@ -168,6 +168,8 @@ export interface WorkNode {
   /** Streams the node is related to but not owned by: the epics of plans that name it. */
   relatedStreams?: string[]
   taskId?: string
+  /** A task node's Markdown description. */
+  description?: string
   /** Its task is paused: the user set it aside. Hidden unless `filters.showPaused`. */
   paused?: boolean
   branch?: { head: string; base: string; ahead?: number; behind?: number; conflict?: boolean }
@@ -634,6 +636,8 @@ export interface PortTask {
   childIds: string[]
   /** A WorkStream task. */
   isStream: boolean
+  /** A task-only task's Markdown description. */
+  description?: string
   status?: PortTaskStatus
   createdAt: string
   updatedAt: string

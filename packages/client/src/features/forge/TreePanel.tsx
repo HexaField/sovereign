@@ -11,7 +11,9 @@
 
 import { createMemo, createSignal, For, Show, type Component, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import type { EpicStatus, ForgeFilters, WorkNode, WorkStream } from '@sovereign/core'
+import type { ConceptTree, EpicStatus, ForgeFilters, WorkNode, WorkStream } from '@sovereign/core'
+import { ConceptOutline } from './ConceptOutline.js'
+import { conceptButtonLabel, type Axis } from './concept-model.js'
 import { EPIC_STATUSES, leafState } from '@sovereign/core/forge'
 import type { ForgeApi } from './api.js'
 import { useDismiss } from './dismiss.js'
@@ -59,6 +61,9 @@ export interface TreePanelProps {
    * button is drawn, and it opens full screen.
    */
   controlled?: { open: () => boolean; setOpen: (open: boolean) => void }
+  /** Goals (the goal tree, the default) or Concepts (the mental-model outline, whose picks focus the graph). */
+  axis?: Axis
+  concepts?: ConceptTree[]
 }
 
 type RefineState =
@@ -422,11 +427,11 @@ const TreePanel: Component<TreePanelProps> = (props) => {
     </label>
   )
 
-  const body = (): JSX.Element => (
+  const head = (): JSX.Element => (
     <>
       <div class="flex items-center gap-2 border-b px-3 py-1.5" style={{ 'border-color': 'var(--c-border)' }}>
         <span class="flex-1 text-xs font-semibold" classList={{ 'text-sm': !!props.controlled }}>
-          Goal tree ({rows().length})
+          {props.axis === 'concepts' ? 'Concepts' : `Goal tree (${rows().length})`}
         </span>
         <Show when={props.controlled}>
           <button
@@ -460,7 +465,11 @@ const TreePanel: Component<TreePanelProps> = (props) => {
           ✕
         </button>
       </div>
+    </>
+  )
 
+  const goalTree = (): JSX.Element => (
+    <>
       <div class="flex flex-col gap-1 border-b px-3 py-1.5" style={{ 'border-color': 'var(--c-border)' }}>
         <div class="flex items-center gap-1">
           <input
@@ -652,6 +661,20 @@ const TreePanel: Component<TreePanelProps> = (props) => {
     </>
   )
 
+  const body = (): JSX.Element => (
+    <>
+      {head()}
+      <Show when={props.axis === 'concepts'} fallback={goalTree()}>
+        <ConceptOutline
+          trees={props.concepts ?? []}
+          nodes={props.nodes}
+          filters={props.filters}
+          onChange={props.onChange}
+        />
+      </Show>
+    </>
+  )
+
   if (props.controlled)
     return (
       <Show when={open()}>
@@ -678,12 +701,18 @@ const TreePanel: Component<TreePanelProps> = (props) => {
       <button
         ref={toggleEl}
         class={btn}
-        style={{ ...field, color: selected().size ? 'var(--c-accent)' : 'var(--c-text)' }}
+        style={{
+          ...field,
+          color: (props.axis === 'concepts' ? props.filters.concepts?.length : selected().size)
+            ? 'var(--c-accent)'
+            : 'var(--c-text)'
+        }}
         onClick={() => setOpen(!open())}
         title="The goal tree: pick nodes to focus on, place them, see their progress"
         data-testid="forge-tree-toggle"
       >
-        ◆ {treeButtonLabel(props.filters, props.streams)}
+        ◆{' '}
+        {props.axis === 'concepts' ? conceptButtonLabel(props.filters) : treeButtonLabel(props.filters, props.streams)}
       </button>
       <Show when={open() && mode() === 'dropdown'}>
         <div

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   bindingStatus,
   graphNotice,
+  cardTabsOf,
   hasReviewTabs,
+  isWideTab,
   hunkHits,
   parsePatch,
   patchOf,
@@ -22,11 +24,18 @@ const ids = (list: Array<{ id: string }>) => list.map((s) => s.id)
 const hunkStarts = (list: Array<{ newStart: number }>) => list.map((h) => h.newStart)
 
 describe('card tabs', () => {
-  it('shows tabs for every change, whatever its structure; other nodes show the card alone', () => {
+  it('shows four tabs for every change, whatever its structure; other nodes have Overview and Details', () => {
     expect(hasReviewTabs({ kind: 'change' })).toBe(true)
     expect(hasReviewTabs({ kind: 'issue' })).toBe(false)
+    expect(cardTabsOf({ kind: 'change' }).map((t) => t.id)).toEqual(['overview', 'review', 'graph', 'details'])
+    for (const kind of ['issue', 'task', 'plan', 'branch'])
+      expect(cardTabsOf({ kind }).map((t) => t.id)).toEqual(['overview', 'details'])
     expect(shownTab({ kind: 'issue' }, 'graph')).toBe('overview')
+    expect(shownTab({ kind: 'task' }, 'details')).toBe('details')
     expect(shownTab({ kind: 'change' }, 'graph')).toBe('graph')
+    expect(shownTab({ kind: 'change' }, 'details')).toBe('details')
+    expect(isWideTab('graph') && isWideTab('review')).toBe(true)
+    expect(isWideTab('details') || isWideTab('overview')).toBe(false)
   })
 })
 

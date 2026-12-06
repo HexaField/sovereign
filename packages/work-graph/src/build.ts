@@ -351,6 +351,7 @@ export function buildGraph(input: BuildInput): BuiltGraph {
       labels: [],
       workstreams: streamsOf(t),
       taskId: t.id,
+      ...(t.description ? { description: t.description } : {}),
       ...(t.state === 'paused' ? { paused: true } : {}),
       ...(t.transientState ? { status: t.transientState } : {}),
       createdAt: t.createdAt,
