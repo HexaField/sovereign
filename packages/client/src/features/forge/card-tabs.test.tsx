@@ -124,7 +124,7 @@ async function until(ready: () => unknown): Promise<void> {
 }
 
 describe('change card tabs', () => {
-  it('appear for a change with a structure; other nodes show the card alone', () => {
+  it('appear for a change; other nodes show the card alone', () => {
     mount()
     expect([...root.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
       'Overview',
@@ -139,6 +139,21 @@ describe('change card tabs', () => {
     expect(id('forge-card-box')!.className).not.toContain('inset-0')
     expect(id('forge-card-overview')!.classList.contains('hidden')).toBe(false)
     expect(calls).toEqual([])
+  })
+
+  it('appear for a change with no structure: Review reads the description, Graph diff says why there is no graph', async () => {
+    const { calls } = mount({ ...change, structure: undefined } as WorkNode)
+    tab('review')
+    await until(() => id('forge-review')?.textContent?.includes('Saving reports success.'))
+    tab('graph')
+    expect(id('graph-diff')).toBeNull()
+    expect(root.textContent).toContain('only for an open pull request')
+    expect(calls.filter((c) => c.startsWith('/api/graphcoder'))).toEqual([])
+    dispose!()
+    document.body.innerHTML = ''
+    mount({ ...change, structure: { ...change.structure!, state: 'computing' } } as WorkNode)
+    tab('graph')
+    expect(root.textContent).toContain('Computing the graph')
   })
 
   it('widen the box over the panel for Review and Graph diff, and remember the tab', async () => {

@@ -13,6 +13,7 @@ import {
   type Component
 } from 'solid-js'
 import type { ChangeStructure } from '@sovereign/graphcoder-core/contract'
+import type { WorkNodeStructure } from '@sovereign/core/forge'
 import { processMarkdown } from '../../../lib/markdown.js'
 import { DiffPane } from './DiffPane.js'
 import { GraphView } from './GraphView.js'
@@ -23,6 +24,7 @@ import {
   statusCounts,
   stepBlocks,
   visibleGraph,
+  graphNotice,
   type PaneTarget,
   type ReviewStep,
   type VisibleGraph
@@ -32,6 +34,8 @@ const muted = { color: 'var(--c-text-muted)' }
 
 export interface GraphDiffProps {
   data: ReviewData
+  /** The node's own structure: absent for a change Sovereign computes none for */
+  node: WorkNodeStructure | undefined
   /** The selected step's id ('' = all changes); held by the card, so it stays across tabs */
   step: string
   onStep: (id: string) => void
@@ -46,11 +50,7 @@ export const GraphDiff: Component<GraphDiffProps> = (props) => {
     const s = props.data.structure()
     return s?.state === 'ready' ? s.structure : undefined
   })
-  const unavailable = (): string => {
-    const s = props.data.structure()
-    if (!s || s.state === 'ready') return ''
-    return `Not available yet${s.state === 'failed' ? `: ${s.error}` : ''}`
-  }
+  const unavailable = (): string => graphNotice(props.node, props.data.structure())
 
   return (
     <Switch
