@@ -33,7 +33,7 @@ export function createReviewData(opts: {
   forge: ForgeApi
   graphcoder: Accessor<GraphcoderApi>
 }): ReviewData {
-  const reviewOpened = createMemo<boolean>((was) => was || opts.tab() !== 'overview', false)
+  const reviewOpened = createMemo<boolean>((was) => was || opts.tab() === 'review' || opts.tab() === 'graph', false)
   const graphOpened = createMemo<boolean>((was) => was || opts.tab() === 'graph', false)
   const [patchNeeded, setPatchNeeded] = createSignal(false)
 

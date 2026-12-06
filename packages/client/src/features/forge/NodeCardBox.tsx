@@ -4,7 +4,7 @@
 
 import { createSignal, splitProps, type Component } from 'solid-js'
 import NodeCard, { type NodeCardProps } from './NodeCard.js'
-import { loadCardTab, saveCardTab, shownTab, type CardTab } from './review/review-model.js'
+import { isWideTab, loadCardTab, saveCardTab, shownTab, type CardTab } from './review/review-model.js'
 
 export interface NodeCardBoxProps extends Omit<NodeCardProps, 'tab' | 'onTab' | 'sheet'> {
   /** Phone layout: a bottom sheet */
@@ -27,7 +27,7 @@ export const NodeCardBox: Component<NodeCardBoxProps> = (props) => {
     setTab(next)
     saveCardTab(next)
   }
-  const wide = () => shownTab(props.node, tab()) !== 'overview'
+  const wide = () => isWideTab(shownTab(props.node, tab()))
   const box = (): string => (wide() && !own.narrow ? 'absolute inset-0 z-20 flex flex-col' : sideBoxClass(own.narrow))
   return (
     <div

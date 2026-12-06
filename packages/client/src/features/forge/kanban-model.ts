@@ -145,9 +145,9 @@ function card(
 }
 
 /** What the Forge shows: the graph panels' canvases, their Kanbans, or the membrane's decisions. */
-export type ForgeMode = 'graph' | 'kanban' | 'decisions'
+export type ForgeMode = 'graph' | 'kanban' | 'outline' | 'decisions'
 /** What one graph panel draws. */
 export type PanelMode = Exclude<ForgeMode, 'decisions'>
 
 export const parseForgeMode = (v: string | null | undefined): ForgeMode =>
-  v === 'kanban' || v === 'decisions' ? v : 'graph'
+  v === 'kanban' || v === 'outline' || v === 'decisions' ? v : 'graph'

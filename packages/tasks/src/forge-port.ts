@@ -103,6 +103,7 @@ export function toPortTask(t: Task): PortTask {
     parentIds: t.parentTasks.map((p) => p.id),
     childIds: t.childTasks.map((c) => c.id),
     isStream: t.isStream,
+    ...(t.description ? { description: t.description } : {}),
     ...(status ? { status } : {}),
     createdAt: t.createdAt,
     updatedAt: t.updatedAt ?? t.createdAt

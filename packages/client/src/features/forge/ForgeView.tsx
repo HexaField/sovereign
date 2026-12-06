@@ -48,7 +48,8 @@ import {
   type Arrangement
 } from './graphs.js'
 import { coalesce, pickScope, scopeKey, scopeMembranes, type MembraneMeta, type MembraneScope } from './membrane.js'
-import { parseForgeMode, type ForgeMode } from './kanban-model.js'
+import { parseForgeMode, type ForgeMode, type PanelMode } from './kanban-model.js'
+import { loadAxis, saveAxis, type Axis } from './concept-model.js'
 import { useDismiss } from './dismiss.js'
 import { wsStore } from '../../ws/index.js'
 import { setActiveView } from '../nav/store.js'
@@ -109,11 +110,37 @@ const ForgeView: Component = () => {
     setMode(next)
     writeLs(LS_MODE, next)
   }
+  // The axis (Goals | Concepts) is kept per membrane.
+  const [axes, setAxes] = createSignal<Record<string, Axis>>({})
+  const axis = (): Axis => {
+    const m = membrane()
+    return m ? (axes()[m] ?? loadAxis(m)) : 'goals'
+  }
+  const pickAxis = (next: Axis): void => {
+    const m = membrane()
+    if (!m) return
+    setAxes((a) => ({ ...a, [m]: next }))
+    saveAxis(m, next)
+  }
+  /** What a graph panel draws in the current mode (Decisions has no panel). */
+  const panelMode = (): PanelMode => {
+    const m = mode()
+    return m === 'decisions' ? 'graph' : m
+  }
   // Decisions: loaded for the scope whatever the mode, so the button shows the open count.
   const [decisions, setDecisions] = createSignal<Decision[]>([])
   const [decisionsLoading, setDecisionsLoading] = createSignal(false)
   const [decisionsError, setDecisionsError] = createSignal<string | null>(null)
   const openDecisions = createMemo(() => openCount(decisions()))
+  /** Nodes an open decision of the membrane names: their state word reads "Decision open". */
+  const decisionNodes = createMemo(
+    () =>
+      new Set(
+        decisions()
+          .filter((d) => d.status === 'open' && d.source?.kind === 'node')
+          .map((d) => d.source!.ref)
+      )
+  )
   // A decision's source link to a node: back to the graph, the node selected in the first panel.
   const [focusRequest, setFocusRequest] = createSignal<{ id: string; seq: number } | null>(null)
   const selectNode = (id: string, inMembrane: string): void => {
@@ -589,6 +616,7 @@ const ForgeView: Component = () => {
                   label: (): string => 'Kanban',
                   title: 'Show the immediate items as a Kanban'
                 },
+                { mode: 'outline' as const, label: (): string => 'Outline', title: 'Show the work as a text tree' },
                 {
                   mode: 'decisions' as const,
                   label: (): string => `Decisions (${openDecisions()} open)`,
@@ -598,7 +626,7 @@ const ForgeView: Component = () => {
             >
               {(m, i) => (
                 <button
-                  class={`border px-2 py-0.5 text-xs transition-colors hover:bg-[var(--c-hover-bg)] ${i() === 0 ? 'rounded-l' : ''} ${i() === 2 ? 'rounded-r' : ''} ${i() > 0 ? '-ml-px' : ''}`}
+                  class={`border px-2 py-0.5 text-xs transition-colors hover:bg-[var(--c-hover-bg)] ${i() === 0 ? 'rounded-l' : ''} ${i() === 3 ? 'rounded-r' : ''} ${i() > 0 ? '-ml-px' : ''}`}
                   style={{
                     ...btnStyle,
                     ...(mode() === m.mode
@@ -616,6 +644,35 @@ const ForgeView: Component = () => {
               )}
             </For>
           </div>
+          <Show when={membrane()}>
+            <div class="flex" role="tablist" data-testid="forge-axis">
+              <For
+                each={[
+                  { axis: 'goals' as const, label: 'Goals' },
+                  { axis: 'concepts' as const, label: 'Concepts' }
+                ]}
+              >
+                {(a, i) => (
+                  <button
+                    class={`border px-2 py-0.5 text-xs transition-colors hover:bg-[var(--c-hover-bg)] ${i() === 0 ? 'rounded-l' : "-ml-px rounded-r"}`}
+                    style={{
+                      ...btnStyle,
+                      ...(axis() === a.axis
+                        ? { color: 'var(--c-accent)', 'border-color': 'var(--c-accent)', 'z-index': 1 }
+                        : {})
+                    }}
+                    role="tab"
+                    aria-selected={axis() === a.axis}
+                    onClick={() => pickAxis(a.axis)}
+                    title={a.axis === 'goals' ? 'Group work by goal' : 'Group work by mental-model page'}
+                    data-testid={`forge-axis-${a.axis}`}
+                  >
+                    {a.label}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
 
           <span class="flex-1" />
           <Show when={notice()}>
@@ -716,7 +773,7 @@ const ForgeView: Component = () => {
                 style={{ color: 'var(--c-text-muted)' }}
                 data-testid="forge-pick-membrane"
               >
-                <span>The {mode() === 'kanban' ? 'Kanban' : 'graph'} shows one membrane at a time. Pick one:</span>
+                <span>The {mode()} view shows one membrane at a time. Pick one:</span>
                 <div class="flex flex-wrap justify-center gap-2">
                   <For each={membranes()}>
                     {(m) => (
@@ -753,7 +810,9 @@ const ForgeView: Component = () => {
                           onMobileControls={(c) => {
                             if (i() === 0) setPanelControls(() => c)
                           }}
-                          mode={mode() === 'kanban' ? 'kanban' : 'graph'}
+                          mode={panelMode()}
+                          axis={axis()}
+                          openDecisionNodes={decisionNodes()}
                           focusRequest={() => (i() === 0 ? focusRequest() : null)}
                         />
                       )}

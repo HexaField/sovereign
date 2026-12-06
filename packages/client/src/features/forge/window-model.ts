@@ -4,7 +4,15 @@
 // the next 21 days on that side; a node cap trims the end farthest from where
 // the user looks.
 
-import type { ForgeGraph, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
+import type {
+  CanvasPosition,
+  ConceptTree,
+  ForgeGraph,
+  ForgeMilestone,
+  WorkEdge,
+  WorkNode,
+  WorkStream
+} from '@sovereign/core'
 import { DAY_MS } from './layout.js'
 
 export const WINDOW_DAYS = 21
@@ -31,6 +39,10 @@ export interface WindowState {
   syncOff?: boolean
   lastSyncAt?: string
   identity?: string
+  /** The membrane's milestones, concept trees and stored canvas positions, as the last graph served them. */
+  milestones?: ForgeMilestone[]
+  concepts?: ConceptTree[]
+  positions?: CanvasPosition[]
 }
 
 export interface WindowRequest {
@@ -135,7 +147,10 @@ export function applyWindow(state: WindowState, graph: ForgeGraph, req: WindowRe
     syncing: graph.syncing,
     syncOff: graph.syncOff,
     lastSyncAt: graph.lastSyncAt ?? state.lastSyncAt,
-    identity: graph.identity ?? state.identity
+    identity: graph.identity ?? state.identity,
+    milestones: graph.milestones ?? state.milestones,
+    concepts: graph.concepts ?? state.concepts,
+    positions: graph.positions ?? state.positions
   }
 }
 

@@ -4,7 +4,9 @@ import { createMemo, createSignal, For, Show, type Component } from 'solid-js'
 import {
   defaultWorkPrompt,
   type AgentOverlay,
+  type ConceptTree,
   type EpicStatus,
+  type ForgeMilestone,
   type WorkCategory,
   type WorkEdge,
   type WorkNode,
@@ -26,7 +28,9 @@ import { ReviewTab } from './review/ReviewTab.js'
 import { GraphDiff } from './review/GraphDiff.js'
 import { createGraphcoderApi, type GraphcoderApi } from '../graphcoder/api.js'
 import { createReviewData } from './review/review-data.js'
-import { CARD_TABS, hasReviewTabs, shownTab, type CardTab } from './review/review-model.js'
+import { cardTabsOf, isWideTab, shownTab, type CardTab } from './review/review-model.js'
+import { CardDetails } from './CardDetails.js'
+import { processMarkdown } from '../chat/MarkdownContent.js'
 import { EpicStatusSelect } from './EpicStatusSelect.js'
 import { cardRethinkItems } from './rethink-model.js'
 import type { ForgeApi } from './api.js'
@@ -63,6 +67,9 @@ export interface NodeCardProps {
   tab?: CardTab
   onTab?: (tab: CardTab) => void
   graphcoder?: GraphcoderApi
+  /** The membrane's milestones and concept trees, for the Details tab. */
+  milestones?: ForgeMilestone[]
+  concepts?: ConceptTree[]
 }
 
 const sectionTitle = 'mb-1 mt-3 text-[10px] font-semibold tracking-wider uppercase'
@@ -171,7 +178,7 @@ const NodeCard: Component<NodeCardProps> = (props) => {
   const [step, setStep] = createSignal('')
   const size = (): string => {
     if (props.sheet) return 'min-h-0 w-full flex-1'
-    return tab() === 'overview' ? 'w-[360px] rounded-lg border shadow-xl' : 'h-full w-full'
+    return isWideTab(tab()) ? 'h-full w-full' : 'w-[360px] rounded-lg border shadow-xl'
   }
 
   return (
@@ -242,30 +249,29 @@ const NodeCard: Component<NodeCardProps> = (props) => {
         </button>
       </div>
 
-      <Show when={hasReviewTabs(n())}>
-        <div class="flex shrink-0 gap-1 border-b px-2" style={{ 'border-color': 'var(--c-border)' }} role="tablist">
-          <For each={CARD_TABS}>
-            {(t) => (
-              <button
-                role="tab"
-                aria-selected={tab() === t.id}
-                class="-mb-px border-b-2 px-2.5 py-1.5 text-[12.5px]"
-                classList={{ 'font-semibold': tab() === t.id }}
-                style={{
-                  'border-color': tab() === t.id ? 'var(--c-accent)' : 'transparent',
-                  color: tab() === t.id ? 'var(--c-text)' : 'var(--c-text-muted)'
-                }}
-                onClick={() => props.onTab?.(t.id)}
-                data-testid={`forge-card-tab-${t.id}`}
-              >
-                {t.label}
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
+      {/* Every node has at least Overview and Details. */}
+      <div class="flex shrink-0 gap-1 border-b px-2" style={{ 'border-color': 'var(--c-border)' }} role="tablist">
+        <For each={cardTabsOf(n())}>
+          {(t) => (
+            <button
+              role="tab"
+              aria-selected={tab() === t.id}
+              class="-mb-px border-b-2 px-2.5 py-1.5 text-[12.5px]"
+              classList={{ 'font-semibold': tab() === t.id }}
+              style={{
+                'border-color': tab() === t.id ? 'var(--c-accent)' : 'transparent',
+                color: tab() === t.id ? 'var(--c-text)' : 'var(--c-text-muted)'
+              }}
+              onClick={() => props.onTab?.(t.id)}
+              data-testid={`forge-card-tab-${t.id}`}
+            >
+              {t.label}
+            </button>
+          )}
+        </For>
+      </div>
 
-      <Show when={tab() !== 'overview'}>
+      <Show when={isWideTab(tab())}>
         <Show when={error()}>
           <div class="px-3 py-1 text-xs" style={{ color: 'var(--c-error, #ef4444)' }}>
             {error()}
@@ -290,12 +296,40 @@ const NodeCard: Component<NodeCardProps> = (props) => {
         </Show>
       </Show>
 
+      <div
+        class="overflow-y-auto px-3 pb-3 text-xs"
+        classList={{ hidden: tab() !== 'details' }}
+        data-testid="forge-card-details-panel"
+      >
+        <CardDetails
+          node={n()}
+          nodesById={props.nodesById}
+          edges={props.edges}
+          streams={props.streams}
+          milestones={props.milestones ?? []}
+          concepts={props.concepts ?? []}
+          membrane={props.membrane}
+          api={props.api}
+          onFocus={props.onFocus}
+          onChanged={props.onChanged}
+        />
+      </div>
+
       {/* Hidden, not removed, under the other tabs: its forms and loaded parts stay. */}
       <div
         class="overflow-y-auto px-3 pb-3 text-xs"
         classList={{ hidden: tab() !== 'overview' }}
         data-testid="forge-card-overview"
       >
+        <Show when={n().kind === 'task' && n().description}>
+          {(d) => (
+            <div
+              class="mt-2 text-xs leading-relaxed"
+              innerHTML={processMarkdown(d())}
+              data-testid="forge-card-description"
+            />
+          )}
+        </Show>
         <Show when={n().url}>
           <a
             href={n().url}

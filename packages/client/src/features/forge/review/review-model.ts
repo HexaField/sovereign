@@ -13,22 +13,30 @@ import { parseDiff, type DiffHunk } from '../../diff/diff-parser.js'
 
 // ── The card's tabs ─────────────────────────────────────────────────────
 
-export type CardTab = 'overview' | 'review' | 'graph'
+export type CardTab = 'overview' | 'review' | 'graph' | 'details'
 
 export const CARD_TABS: ReadonlyArray<{ id: CardTab; label: string }> = [
   { id: 'overview', label: 'Overview' },
   { id: 'review', label: 'Review' },
-  { id: 'graph', label: 'Graph diff' }
+  { id: 'graph', label: 'Graph diff' },
+  { id: 'details', label: 'Details' }
 ]
 
 const TAB_KEY = 'sovereign:forge:card-tab'
 
-/** A change has tabs, whatever its structure: Review needs only the description. Every other node shows its card alone. */
+/** A change has the Review and Graph diff tabs, whatever its structure: Review needs only the description. */
 export const hasReviewTabs = (node: { kind: string }): boolean => node.kind === 'change'
 
-/** The tab a node's card shows: the chosen one, where the node has tabs. */
+/** The tabs a node's card offers: every node has Overview and Details; a change has Review and Graph diff between them. */
+export const cardTabsOf = (node: { kind: string }): ReadonlyArray<{ id: CardTab; label: string }> =>
+  hasReviewTabs(node) ? CARD_TABS : CARD_TABS.filter((t) => t.id === 'overview' || t.id === 'details')
+
+/** The tab a node's card shows: the chosen one if the node has it, else Overview. */
 export const shownTab = (node: { kind: string }, chosen: CardTab): CardTab =>
-  hasReviewTabs(node) ? chosen : 'overview'
+  cardTabsOf(node).some((t) => t.id === chosen) ? chosen : 'overview'
+
+/** Review and Graph diff need the room: the card covers the panel. Overview and Details stay a side card. */
+export const isWideTab = (tab: CardTab): boolean => tab === 'review' || tab === 'graph'
 
 const COMPUTING = 'Computing the graph. It shows here when it is ready.'
 

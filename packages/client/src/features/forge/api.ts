@@ -2,6 +2,7 @@
 
 import type {
   AgentOverlay,
+  ConceptRef,
   Decision,
   DecisionDelivery,
   EpicStatus,
@@ -17,6 +18,15 @@ import type { RethinkRuns, RethinkStart } from './rethink-model.js'
 import { windowQuery, type WindowRequest } from './window-model.js'
 
 type Fetch = typeof fetch
+
+/** The body of `PUT /api/forge/nodes/:id/place`. */
+export interface PlacePatch {
+  concept?: ConceptRef | null
+  label?: string | null
+  /** A milestone id of the membrane. */
+  milestone?: string | null
+  reason?: string
+}
 
 export class ForgeApiError extends Error {
   readonly status: number
@@ -121,6 +131,13 @@ export function createForgeApi(f: Fetch = (...a) => fetch(...a)) {
     },
     deleteEdge: async (e: Pick<WorkEdge, 'from' | 'to' | 'kind'>): Promise<void> => {
       await json(await send(`/api/forge/edges/${enc(e.from)}/${enc(e.to)}/${enc(e.kind)}`, 'DELETE'))
+    },
+    /** A planning field change of a node or a stream: absent leaves a field, null clears it. */
+    place: async (membrane: string, id: string, patch: PlacePatch): Promise<WorkNode | WorkStream> =>
+      json(await send(`/api/forge/nodes/${enc(id)}/place?membrane=${enc(membrane)}`, 'PUT', patch)),
+    /** `from` depends on `to` (the user's edge). The server answers 409 when it would close a loop. */
+    addDependency: async (membrane: string, from: string, to: string): Promise<void> => {
+      await json(await send('/api/forge/edges', 'POST', { membrane, kind: 'depends-on', from, to }))
     },
     /** The membrane's decisions; `status` 'all' gives open and resolved. */
     decisions: async (membrane: string, status: 'open' | 'resolved' | 'all' = 'all'): Promise<Decision[]> =>

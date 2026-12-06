@@ -3,7 +3,8 @@
 // and items; "Focus the graph" keeps the old click (focus the canvas on its subtree).
 
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js'
-import type { EpicStatus, WorkNode, WorkStream } from '@sovereign/core'
+import type { EpicStatus, ForgeMilestone, WorkNode, WorkStream } from '@sovereign/core'
+import { MilestoneField } from './MilestoneField.js'
 import { EpicStatusSelect } from './EpicStatusSelect.js'
 import type { ForgeApi } from './api.js'
 import { shortRef } from './card-model.js'
@@ -16,7 +17,8 @@ export interface StreamCardProps {
   streams: WorkStream[]
   nodes: WorkNode[]
   membrane: string
-  api: Pick<ForgeApi, 'setStreamStatus' | 'setStreamParent'>
+  api: Pick<ForgeApi, 'setStreamStatus' | 'setStreamParent' | 'place'>
+  milestones?: ForgeMilestone[]
   /** Open another node's card (a sub-node's stream id) or an item's (its node id). */
   onOpen: (id: string, kind: 'stream' | 'item') => void
   /** Focus the canvas on this node's subtree (or, while it is the sole focus, show the whole graph again). */
@@ -54,6 +56,8 @@ const StreamCard: Component<StreamCardProps> = (props) => {
     }
   }
   const setStatus = (status: EpicStatus) => run(() => props.api.setStreamStatus(props.membrane, props.streamId, status))
+  const setMilestone = (m: string | null) =>
+    run(() => props.api.place(props.membrane, props.streamId, { milestone: m }))
   const setParent = (parentId: string) =>
     run(() => props.api.setStreamParent(props.membrane, props.streamId, parentId || null))
 
@@ -139,6 +143,26 @@ const StreamCard: Component<StreamCardProps> = (props) => {
                   <For each={placeOptions(props.streams, s().id)}>{(o) => <option value={o.id}>{o.label}</option>}</For>
                 </select>
               </label>
+
+              <Show when={props.milestones?.length}>
+                <div
+                  class="mt-2 flex items-start gap-1"
+                  title="Items in this node take this milestone unless they have their own"
+                >
+                  <span class="pt-0.5" style={muted}>
+                    Milestone:
+                  </span>
+                  <MilestoneField
+                    milestones={props.milestones!}
+                    value={s().milestone ?? ''}
+                    emptyLabel="Not set"
+                    canClear={!!s().milestone}
+                    disabled={busy()}
+                    onSet={setMilestone}
+                    testid="forge-stream-card-milestone"
+                  />
+                </div>
+              </Show>
 
               <button
                 class={`${btn} mt-2`}
