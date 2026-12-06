@@ -216,7 +216,8 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
           </For>
           <span class="gx-key gx-st-container">container</span>
           <span>
-            links: <b class="text-[#16a34a]">added</b>, <b class="text-[#dc2626]">removed</b>, kept
+            links: <b class="text-[#16a34a]">added</b>, <b class="text-[#dc2626]">removed</b>, kept · dotted: uses a
+            type
           </span>
           <span class="flex-1" />
           <button

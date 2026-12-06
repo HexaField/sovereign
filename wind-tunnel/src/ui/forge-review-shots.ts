@@ -50,8 +50,6 @@ const UI = {
   graphSvg: '[data-testid="graph-diff-svg"]',
   /** A step row of the graph's list: '' is "All changes", g<i>.<j> the j-th bullet of group i (0-based) */
   step: (id: string) => `[data-testid="graph-diff-steps"] [data-step="${id}"]`,
-  /** A symbol box of the graph, found by (part of) its id */
-  symbol: (name: string) => `${'[data-testid="graph-diff-svg"]'} g[data-symbol*="${name}"]`,
   diffPane: '[data-testid="diff-pane"]',
   diffFile: '[data-testid="diff-pane-file"]'
 }
@@ -324,9 +322,17 @@ async function graphShots(page: Page, symbolId: string | undefined): Promise<voi
 
   await page.locator(UI.step(STEP_ALL)).first().click()
   const symbol = page.locator(`${UI.graphSvg} g[data-symbol="${symbolId}"]`)
-  const found = (await symbol.count()) > 0
+  // "All changes" lays the graph out again: wait for the box rather than count at once
+  const found = await symbol
+    .first()
+    .waitFor({ timeout: 15_000 })
+    .then(
+      () => true,
+      () => false
+    )
   check(found, `the graph has a box for ${SYMBOL} (${symbolId})`)
-  await (found ? symbol : page.locator(UI.symbol(SYMBOL))).first().click()
+  if (!found) return
+  await symbol.first().click()
   const pane = page.locator(UI.diffPane)
   if (await visible(pane, 'clicking a symbol opens the diff pane')) {
     const shown = await until(
