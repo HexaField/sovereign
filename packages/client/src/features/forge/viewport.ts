@@ -91,9 +91,20 @@ export function fitRect(
 }
 
 /**
- * The opening view: the "now" divider a third of the way across, the
- * recent past to its left, at a readable scale, top lanes visible.
+ * Fit and the opening view: the rectangle as large as fits below a `top` band of screen (the
+ * region headers), centred across and held to the top, never past `maxScale` (a single card or a
+ * short stack should not blow up past full detail).
  */
-export function openingView(width: number, bounds: { minY: number }, scale = 0.75): Viewport {
-  return { scale, tx: width * 0.38, ty: 16 - bounds.minY * scale }
+export function fitView(
+  r: { minX: number; maxX: number; minY: number; maxY: number },
+  width: number,
+  height: number,
+  top = 0,
+  pad = 16,
+  maxScale = 1
+): Viewport {
+  const w = Math.max(1, r.maxX - r.minX)
+  const h = Math.max(1, r.maxY - r.minY)
+  const scale = clampScale(Math.min(maxScale, (width - 2 * pad) / w, (height - top - 2 * pad) / h))
+  return { scale, tx: (width - w * scale) / 2 - r.minX * scale, ty: top + pad - r.minY * scale }
 }

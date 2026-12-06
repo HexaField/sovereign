@@ -1,12 +1,12 @@
 // The canvas key: a button that opens the legend of what the canvas draws.
 
 import { createSignal, For, Show, type Component } from 'solid-js'
-import { KEY_ENTRIES, type KeyEntry } from './canvas-key.js'
+import { bandFill, KEY_ENTRIES, type KeyEntry } from './canvas-key.js'
 
 const Swatch: Component<{ e: KeyEntry }> = (p) => {
   const e = p.e
   if (e.look === 'fill') return <span class="inline-block h-2.5 w-2.5 rounded-full" style={{ background: e.color }} />
-  if (e.look === 'band') return <span class="inline-block h-3 w-5 rounded-sm" style={{ background: e.color }} />
+  if (e.look === 'band') return <span class="inline-block h-3 w-6 rounded-sm" style={{ background: bandFill(e) }} />
   if (e.look === 'corner')
     return (
       <span

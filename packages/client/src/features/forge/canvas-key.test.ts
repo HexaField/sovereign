@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { KEY_ENTRIES } from './canvas-key.js'
-import { CONFLICT_EDGE, NEEDED_SOONER, OUTSIDE_CARD, STATE_COLORS } from './style.js'
+import { bandFill, KEY_ENTRIES, keyTint } from './canvas-key.js'
+import { CONFLICT_EDGE, NEEDED_SOONER, OUTSIDE_CARD, REGION_TINTS, STATE_COLORS } from './style.js'
 
 describe('canvas key', () => {
   it('lists every card state with the colour the canvas fills it with', () => {
@@ -13,6 +13,20 @@ describe('canvas key', () => {
     expect(colorOf(/before a prerequisite/i)).toBe(CONFLICT_EDGE.color)
     expect(colorOf(/outside its milestone/i)).toBe(OUTSIDE_CARD.color)
     expect(colorOf(/needed sooner/i)).toBe(NEEDED_SOONER)
+  })
+
+  it('shows every milestone band tint, as the bands alternate on the canvas', () => {
+    const bands = KEY_ENTRIES.find((e) => /one band per milestone/i.test(e.label))!
+    expect(REGION_TINTS.length).toBeGreaterThan(1)
+    expect(bands.colors).toEqual(REGION_TINTS.map(keyTint))
+    const fill = bandFill(bands)
+    for (const c of bands.colors!) expect(fill).toContain(c)
+    expect(fill).toContain('transparent')
+  })
+
+  it('draws a one-tint band swatch as its plain colour', () => {
+    expect(bandFill({ color: 'red' })).toBe('red')
+    expect(keyTint('rgba(1,2,3,0.05)')).toBe('rgba(1,2,3,0.3)')
   })
 
   it('has no two entries with the same label', () => {

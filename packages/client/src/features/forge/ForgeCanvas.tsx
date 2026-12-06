@@ -13,7 +13,7 @@ import { loadCamera, saveCamera } from './camera.js'
 import { applyPositions, cardsInBox, movable, moveCards } from './positions.js'
 import { drawFrame, HEADER_H, type FrameInput } from './render.js'
 import type { Ruler } from './ruler.js'
-import { bandIndexOf, hitAt as sceneHitAt, isLit, type Scene } from './scene.js'
+import { bandIndexOf, focusBounds, hitAt as sceneHitAt, isLit, type Scene } from './scene.js'
 import { DEFAULT_PALETTE, type Palette } from './style.js'
 import { currentTheme } from '../theme/store.js'
 import {
@@ -28,8 +28,7 @@ import {
   type Tap
 } from './gesture.js'
 import {
-  fitRect,
-  openingView,
+  fitView,
   pan,
   screenRectText,
   screenToWorld,
@@ -80,30 +79,6 @@ function readPalette(el: Element): Palette {
     accent: v('--c-accent', DEFAULT_PALETTE.accent),
     past: DEFAULT_PALETTE.past
   }
-}
-
-/** Bounds of the cards in focus (and the past's bands), else of all drawn, else the whole layout. */
-export function focusBounds(s: Scene): { minX: number; maxX: number; minY: number; maxY: number } {
-  const box = (lit: boolean) => {
-    let minX = Infinity
-    let maxX = -Infinity
-    let minY = Infinity
-    let maxY = -Infinity
-    const add = (r: { x: number; y: number; w: number; h: number }): void => {
-      minX = Math.min(minX, r.x)
-      maxX = Math.max(maxX, r.x + r.w)
-      minY = Math.min(minY, r.y)
-      maxY = Math.max(maxY, r.y + r.h)
-    }
-    for (const id of s.visible) {
-      if (s.collapsed.bandOf.has(id) || (lit && s.dimmed.has(id))) continue
-      const p = s.layout.nodes.get(id)
-      if (p) add(p)
-    }
-    if (!lit || !s.dimmed.size) for (const b of s.collapsed.bands) add(b)
-    return Number.isFinite(minX) ? { minX, maxX, minY, maxY } : null
-  }
-  return box(true) ?? box(false) ?? s.layout.bounds
 }
 
 interface Drag {
@@ -209,10 +184,10 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
     schedule()
   }
 
-  /** The membrane's stored camera, or the opening view the first time. */
+  /** The membrane's stored camera, or the first time the open work fitted (as Fit does). */
   const place = (s: Scene): void => {
     placedFor = props.membrane()
-    vp = loadCamera(placedFor) ?? openingView(width, { minY: s.layout.bounds.minY - HEADER_H })
+    vp = loadCamera(placedFor) ?? fitView(focusBounds(s), width, height, HEADER_H)
     props.onViewport?.(vp, width, height)
   }
 
@@ -230,10 +205,7 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
     fit() {
       const s = props.scene()
       if (!s || !width) return
-      const b = focusBounds(s)
-      const fitted = fitRect({ ...b, minY: b.minY - HEADER_H }, width, height)
-      // A single node or a short stack should not blow up past full detail.
-      setVp(fitted.scale > 1 ? zoomAt(fitted, width / 2, height / 2, 1 / fitted.scale) : fitted)
+      setVp(fitView(focusBounds(s), width, height, HEADER_H))
     },
     viewport: () => vp,
     nudge(dx, dy) {

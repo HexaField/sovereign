@@ -20,6 +20,7 @@
 //   <prefix>-forge-canvas-outline-concepts.png Outline mode, Concepts axis
 //   <prefix>-forge-canvas-details.png         a node card's Details tab: milestone, "needed sooner"
 //   <prefix>-forge-canvas-key.png             the Key legend
+//   <prefix>-forge-canvas-kanban.png          the Kanban (milestone chips); the log lists each PR's structure state
 //
 // --baseline (a checkout from before the canvas by milestone): the same seed minus
 // what the base has no route for (places, positions), then the canvas fitted, the
@@ -248,6 +249,7 @@ interface Graph {
     label?: string
     state?: string
     milestone?: { id: string; source: string; neededSooner?: string }
+    structure?: { state: string; error?: string }
   }>
 }
 const graph = () => api<Graph>('GET', `/api/forge?membrane=${M}`)
@@ -561,6 +563,15 @@ async function run(): Promise<void> {
       // (g) The Key
       await page.locator(UI.key).first().click()
       if (await visible(page.locator(UI.keyLegend), 'the Key legend opens')) await shoot(page, 'key')
+      await page.keyboard.press('Escape')
+
+      // (h) The Kanban: its cards with their milestone chips, and each pull request's structure state
+      await page.locator(UI.mode('kanban')).first().click()
+      if (await visible(page.locator(UI.kanbanCard), 'the Kanban shows cards')) await shoot(page, 'kanban')
+      for (const n of (await graph()).nodes.filter((x) => x.structure))
+        console.log(
+          `  structure of ${n.id}: ${n.structure!.state}${n.structure!.error ? ` (${n.structure!.error})` : ''}`
+        )
     } finally {
       await ctx.close()
     }

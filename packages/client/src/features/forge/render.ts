@@ -181,11 +181,43 @@ function kindIcon(ctx: CanvasRenderingContext2D, kind: WorkNode['kind'], x: numb
   ctx.restore()
 }
 
-function nodeLabel(n: WorkNode, detail: Detail): string {
+/**
+ * An item card's text: its label, else its title. At full detail the number leads; zoomed out
+ * (compact) the text alone, so a card reads by its name as a tree card does.
+ */
+export function nodeLabel(n: Pick<WorkNode, 'number' | 'label' | 'title'>, detail: Detail): string {
   const num = n.number !== undefined ? `#${n.number}` : ''
-  const title = n.label || n.title
-  if (detail === 'compact') return num || title
-  return num ? `${num} ${title}` : title
+  const title = n.label || n.title || num
+  if (detail !== 'full') return title
+  return num && title !== num ? `${num} ${title}` : title
+}
+
+/** Text size of a card's name zoomed out (compact): larger than at full detail, on up to two lines. */
+export const COMPACT_TEXT_PX = 15
+
+/** Split `text` into at most `lines` lines no wider than `max`; the last one ends in … when text is left over. */
+export function wrapText(ctx: CanvasRenderingContext2D, text: string, max: number, lines: number): string[] {
+  const words = text.split(/\s+/).filter(Boolean)
+  const out: string[] = []
+  let i = 0
+  while (i < words.length && out.length < lines) {
+    let line = words[i++]
+    while (i < words.length && ctx.measureText(`${line} ${words[i]}`).width <= max) line += ` ${words[i++]}`
+    out.push(line)
+  }
+  if (!out.length) return []
+  const last = out.length - 1
+  out[last] = fitText(ctx, i < words.length ? `${out[last]} ${words.slice(i).join(' ')}` : out[last], max)
+  for (let k = 0; k < last; k++) out[k] = fitText(ctx, out[k], max)
+  return out
+}
+
+/** A card's name zoomed out: up to two lines, centred on the card's height, from `x` to `right`. */
+function compactName(ctx: CanvasRenderingContext2D, text: string, p: PlacedNode, x: number, right: number): void {
+  const lines = wrapText(ctx, text, right - x, 2)
+  const lh = COMPACT_TEXT_PX + 2
+  const top = p.y + p.h / 2 - ((lines.length - 1) * lh) / 2
+  lines.forEach((l, i) => ctx.fillText(l, x, top + i * lh))
 }
 
 /** "repo#N" without the owner, from the node or, when it is not loaded, its id. */
@@ -290,7 +322,8 @@ function drawNode(
 
   if (detail === 'dot') return !!ring?.pulse
 
-  kindIcon(ctx, n.kind, p.x + 10, p.y + 8, stateColor)
+  // Zoomed out the icon sits beside the name, on the card's middle.
+  kindIcon(ctx, n.kind, p.x + 10, detail === 'compact' ? p.y + p.h / 2 - 6 : p.y + 8, stateColor)
   ctx.textBaseline = 'middle'
   const right = p.x + p.w - 8
   // Badges from the right: CI dot, review state, category.
@@ -321,8 +354,13 @@ function drawNode(
     ctx.fillText(category.label, badgeX - w + 4, p.y + 14)
     badgeX -= w + 6
   }
-  ctx.font = planned ? `italic 500 12px ${FONT}` : `600 12px ${FONT}`
   ctx.fillStyle = dim ? DIMMED.color : planned ? palette.muted : palette.text
+  if (detail === 'compact') {
+    ctx.font = planned ? `italic 500 ${COMPACT_TEXT_PX}px ${FONT}` : `600 ${COMPACT_TEXT_PX}px ${FONT}`
+    compactName(ctx, nodeLabel(n, detail), p, p.x + 28, badgeX)
+    return !!ring?.pulse
+  }
+  ctx.font = planned ? `italic 500 12px ${FONT}` : `600 12px ${FONT}`
   ctx.fillText(fitText(ctx, nodeLabel(n, detail), badgeX - (p.x + 28)), p.x + 28, p.y + 14)
 
   if (detail === 'full') {
@@ -396,23 +434,28 @@ function drawStreamCard(
   ctx.fill()
   if (detail === 'dot') return
 
-  if (s.plan) kindIcon(ctx, 'plan', p.x + 10, p.y + 8, color)
+  const iy = detail === 'full' ? p.y + 8 : p.y + p.h / 2 - 6
+  if (s.plan) kindIcon(ctx, 'plan', p.x + 10, iy, color)
   else {
     ctx.beginPath()
-    ctx.moveTo(p.x + 16, p.y + 8)
-    ctx.lineTo(p.x + 22, p.y + 14)
-    ctx.lineTo(p.x + 16, p.y + 20)
-    ctx.lineTo(p.x + 10, p.y + 14)
+    ctx.moveTo(p.x + 16, iy)
+    ctx.lineTo(p.x + 22, iy + 6)
+    ctx.lineTo(p.x + 16, iy + 12)
+    ctx.lineTo(p.x + 10, iy + 6)
     ctx.closePath()
     ctx.fillStyle = color
     ctx.fill()
   }
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'left'
-  ctx.font = `600 12px ${FONT}`
   ctx.fillStyle = dim ? DIMMED.color : palette.text
+  if (detail !== 'full') {
+    ctx.font = `700 ${COMPACT_TEXT_PX}px ${FONT}`
+    compactName(ctx, s.name, p, p.x + 28, p.x + p.w - 8)
+    return
+  }
+  ctx.font = `600 12px ${FONT}`
   ctx.fillText(fitText(ctx, s.name, p.w - 36), p.x + 28, p.y + 14)
-  if (detail !== 'full') return
 
   const prog = f.scene.layout.tree.progress.get(p.id)
   const barX = p.x + 12

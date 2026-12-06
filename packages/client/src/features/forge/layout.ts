@@ -38,17 +38,17 @@ export const NODE_H = 44
 export const ROW_H = 60
 export const COL_W = 240
 /** Gap between the "now" divider and the first region. */
-export const NOW_GAP = 60
+export const NOW_GAP = 40
 /** Past nodes end at least this far left of the divider. */
 export const PAST_GAP = 24
-/** Space between two regions. */
-export const REGION_GAP = 160
+/** Space between two regions: a thin strip of the background, so the bands read apart. */
+export const REGION_GAP = 24
 /** Space inside a region's edges. */
-export const REGION_PAD = 40
+export const REGION_PAD = 24
 /** Space between a region's items and its goal tree. */
-export const TREE_GAP = 80
-/** A region is at least this wide. */
-export const MIN_REGION_W = 4 * COL_W
+export const TREE_GAP = 56
+/** A region is at least this wide: three cards, so its header (name, counts) has room. */
+export const MIN_REGION_W = 2 * COL_W + NODE_W
 /** Minimum horizontal space between two past units sharing a row. */
 export const UNIT_GAP = 16
 /** Minimum vertical space between two cards of one tree column. */

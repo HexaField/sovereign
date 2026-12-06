@@ -23,6 +23,24 @@ export interface KeyEntry {
   color: string
   look: 'fill' | 'outline' | 'line' | 'band' | 'corner' | 'faded'
   dash?: boolean
+  /** A band swatch of several tints side by side (the milestone bands alternate). */
+  colors?: string[]
+}
+
+/** A region tint strong enough to read as a small swatch. */
+export const keyTint = (tint: string): string => tint.replace(/[\d.]+\)$/, '0.3)')
+
+/** A band swatch's CSS background: its tint, or its tints side by side split by a thin gap, as on the canvas. */
+export function bandFill(e: Pick<KeyEntry, 'color' | 'colors'>): string {
+  const c = e.colors ?? []
+  if (c.length < 2) return e.color
+  const step = 100 / c.length
+  const stops: string[] = []
+  c.forEach((col, i) => {
+    if (i) stops.push(`transparent ${i * step - 6}% ${i * step + 6}%`)
+    stops.push(`${col} ${i ? i * step + 6 : 0}% ${i < c.length - 1 ? (i + 1) * step - 6 : 100}%`)
+  })
+  return `linear-gradient(90deg, ${stops.join(', ')})`
 }
 
 const STATE_LABELS: Record<WorkNodeState, string> = {
@@ -70,8 +88,9 @@ export const KEY_ENTRIES: KeyEntry[] = [
   { group: 'Regions', label: 'Left of NOW: the past, by close date', color: 'rgba(148,163,184,0.25)', look: 'band' },
   {
     group: 'Regions',
-    label: 'Right of NOW: one band per milestone, in order',
-    color: REGION_TINTS[0].replace(/[\d.]+\)$/, '0.3)'),
+    label: 'Right of NOW: one band per milestone, in order, tints alternating',
+    color: keyTint(REGION_TINTS[0]),
+    colors: REGION_TINTS.map(keyTint),
     look: 'band'
   }
 ]

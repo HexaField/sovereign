@@ -75,3 +75,50 @@ export const isLit = (scene: Scene, id: string): boolean => scene.visible.has(id
 /** The card under a world point that takes clicks: a faded card takes none (a click there pans). */
 export const hitAt = (scene: Scene, x: number, y: number): string | null =>
   scene.hit.at(x, y, (id) => !scene.dimmed.has(id))
+
+export interface Bounds {
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+}
+
+/**
+ * What Fit and the opening view frame: the open work. The lit cards right of NOW (items and tree
+ * cards, a past card never) and the whole width of each region holding one, so its band and header
+ * show. The past stays reachable by panning and History. With no lit card in a region: the lit
+ * cards (the past's bands included), else every drawn card, else the whole layout.
+ */
+export function focusBounds(s: Scene): Bounds {
+  const box = (pick: (id: string) => boolean, regions: boolean, bands: boolean): Bounds | null => {
+    let minX = Infinity
+    let maxX = -Infinity
+    let minY = Infinity
+    let maxY = -Infinity
+    const add = (x0: number, x1: number, y0: number, y1: number): void => {
+      minX = Math.min(minX, x0)
+      maxX = Math.max(maxX, x1)
+      minY = Math.min(minY, y0)
+      maxY = Math.max(maxY, y1)
+    }
+    const held = new Set<string>()
+    for (const id of s.visible) {
+      if (s.collapsed.bandOf.has(id) || !pick(id)) continue
+      const p = s.layout.nodes.get(id)
+      if (!p) continue
+      add(p.x, p.x + p.w, p.y, p.y + p.h)
+      if (p.region !== undefined) held.add(p.region)
+    }
+    if (!Number.isFinite(minX)) return null
+    if (regions) for (const r of s.layout.regions) if (held.has(r.id)) add(r.x0, r.x1, minY, maxY)
+    if (bands) for (const b of s.collapsed.bands) add(b.x, b.x + b.w, b.y, b.y + b.h)
+    return { minX, maxX, minY, maxY }
+  }
+  const inRegion = (id: string): boolean => s.layout.nodes.get(id)?.region !== undefined
+  return (
+    box((id) => isLit(s, id) && inRegion(id), true, false) ??
+    box((id) => isLit(s, id), false, !s.dimmed.size) ??
+    box(() => true, false, true) ??
+    s.layout.bounds
+  )
+}

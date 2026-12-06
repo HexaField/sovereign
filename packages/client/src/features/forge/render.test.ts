@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import type { WorkNode } from '@sovereign/core'
 import { computeLayout, OPEN_REGION, treeCardId, type Layout } from './layout.js'
-import { drawFrame, type FrameInput } from './render.js'
+import { detailFor } from './lod.js'
+import { COMPACT_TEXT_PX, drawFrame, nodeLabel, wrapText, type FrameInput } from './render.js'
 import { computeRuler } from './ruler.js'
 import { buildScene, hitAt, type Scene } from './scene.js'
 import {
@@ -196,6 +197,46 @@ describe('cards', () => {
     expect(draw(sceneOf(layout, [n]), n.id).texts()).toContain('#1 Short')
   })
 
+  it('zoomed out (compact), names an item card by its label, else its title, never by its number alone', () => {
+    const labelled = issue(R, 14, { title: 'Search by product name', label: 'Search' })
+    const titled = issue(R, 15, { title: 'Email a receipt' })
+    const nodes = [labelled, titled]
+    const layout = computeLayout({ nodes, edges: [], workstreams: [], now: NOW })
+    const p = layout.nodes.get(labelled.id)!
+    const scale = 0.5
+    expect(detailFor(scale)).toBe('compact')
+    const { texts, sets } = draw(sceneOf(layout, nodes, [], scale), {
+      tx: 300 - p.x * scale,
+      ty: 200 - p.y * scale,
+      scale
+    })
+    expect(texts()).toContain('Search')
+    expect(texts()).toContain('Email a receipt')
+    expect(texts()).not.toContain('#14')
+    expect(sets('font').some((f) => String(f).includes(`${COMPACT_TEXT_PX}px`))).toBe(true)
+  })
+
+  it('names an item by its number only when it has no title', () => {
+    expect(nodeLabel({ number: 7, title: '' }, 'compact')).toBe('#7')
+    expect(nodeLabel({ number: 7, title: '' }, 'full')).toBe('#7')
+    expect(nodeLabel({ number: 7, title: 'Fix', label: 'Short' }, 'full')).toBe('#7 Short')
+    expect(nodeLabel({ title: 'Plan' }, 'compact')).toBe('Plan')
+  })
+
+  it('wraps a name onto at most two lines, the last cut with …', () => {
+    const ctx = {
+      measureText: (s: string) => ({ width: s.length * 10 }),
+      font: '10px x'
+    } as unknown as CanvasRenderingContext2D
+    expect(wrapText(ctx, 'Checkout that holds stock', 130, 2)).toEqual(['Checkout that', 'holds stock'])
+    expect(wrapText(ctx, 'Checkout that holds stock', 120, 2)).toEqual(['Checkout', 'that holds …'])
+    expect(wrapText(ctx, 'Short', 120, 2)).toEqual(['Short'])
+    const cut = wrapText(ctx, 'one two three four five six seven', 90, 2)
+    expect(cut).toHaveLength(2)
+    expect(cut[1].endsWith('…')).toBe(true)
+    expect(wrapText(ctx, '', 90, 2)).toEqual([])
+  })
+
   it('draws a faded card grey, with no ring, and blurs it through the dim layer when given', () => {
     const n = change(R, 1, { ci: 'failing' })
     const layout = computeLayout({ nodes: [n], edges: [], workstreams: [], now: NOW })
@@ -234,7 +275,7 @@ describe('cards', () => {
     expect(layout.nodes.get(b.id)!.outside).toBe(true)
     const scene = sceneOf(layout, [a, b])
     const ruler = computeRuler(scene)
-    const { texts, sets } = draw(scene, a.id, { marks: ruler })
+    const { texts, sets } = draw(scene, a.id, { marks: ruler, skip: new Set([b.id]) })
     expect(texts()).toContain(String(ruler.priority.get(a.id)))
     expect(sets('fillStyle')).toContain(NEEDED_SOONER)
     expect(sets('strokeStyle')).not.toContain(OUTSIDE_CARD.color)
