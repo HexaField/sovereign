@@ -36,11 +36,18 @@ const ICONS: Record<ForgeMode, string> = {
   graph: 'M6 7a2 2 0 1 0 0-.01M18 5a2 2 0 1 0 0-.01M15 18a2 2 0 1 0 0-.01M7.8 7.6l8.4-2M7.4 8.5l6.2 8.2',
   // Three columns.
   kanban: 'M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z',
+  // Indented lines.
+  outline: 'M4 6h16M8 11h12M8 16h12M12 21h8',
   // A question mark in a speech bubble.
   decisions: 'M4 5h16v11H9l-4 4v-4H4zM10 9a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.3M12 14h.01'
 }
 const FILTER_ICON = 'M4 5h16l-6 7.5V19l-4-2v-4.5z'
-const LABELS: Record<ForgeMode, string> = { graph: 'Graph', kanban: 'Kanban', decisions: 'Decisions' }
+const LABELS: Record<ForgeMode, string> = {
+  graph: 'Graph',
+  kanban: 'Kanban',
+  outline: 'Outline',
+  decisions: 'Decisions'
+}
 
 const MobileBar: Component<MobileBarProps> = (props) => {
   const [menuOpen, setMenuOpen] = createSignal(false)
@@ -60,7 +67,7 @@ const MobileBar: Component<MobileBarProps> = (props) => {
       data-testid="forge-mobile-bar"
     >
       <div class="flex shrink-0" role="tablist" data-testid="forge-mode">
-        <For each={['graph', 'kanban', 'decisions'] as const}>
+        <For each={['graph', 'kanban', 'outline', 'decisions'] as const}>
           {(m) => (
             <button
               class="relative flex h-10 min-w-10 items-center justify-center gap-1 rounded px-2"

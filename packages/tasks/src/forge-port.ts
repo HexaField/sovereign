@@ -9,6 +9,7 @@ import type {
   ChangeState,
   ForgeView,
   NodeCategoryRecord,
+  NodePlaceRecord,
   PortTask,
   PortTaskStatus,
   RelatedEdgeRecord,
@@ -18,7 +19,7 @@ import type {
   WorkStream
 } from '@sovereign/core'
 import { epicStatusOf, parseRefKey } from '@sovereign/core'
-import type { ForgeMetaStore, RelatedEdge, StoredCategory } from './meta.js'
+import type { ForgeMetaStore, RelatedEdge, StoredCategory, StoredPlace } from './meta.js'
 import type { TaskService } from './service.js'
 import type { Task, TaskProvider } from './types.js'
 import { parsePlanKey, planKey, providerKey } from './types.js'
@@ -103,6 +104,7 @@ export function toPortTask(t: Task): PortTask {
     parentIds: t.parentTasks.map((p) => p.id),
     childIds: t.childTasks.map((c) => c.id),
     isStream: t.isStream,
+    ...(t.description ? { description: t.description } : {}),
     ...(status ? { status } : {}),
     createdAt: t.createdAt,
     updatedAt: t.updatedAt ?? t.createdAt
@@ -165,6 +167,18 @@ function toCategoryRecord(c: StoredCategory): NodeCategoryRecord {
     source: c.source,
     ...(c.reason ? { reason: c.reason } : {}),
     at: c.createdAt
+  }
+}
+
+function toPlaceRecord(p: StoredPlace): NodePlaceRecord {
+  return {
+    nodeId: p.nodeId,
+    source: p.source,
+    ...(p.concept ? { concept: p.concept } : {}),
+    ...(p.label ? { label: p.label } : {}),
+    ...(p.milestone ? { milestone: p.milestone } : {}),
+    ...(p.reason ? { reason: p.reason } : {}),
+    at: p.createdAt
   }
 }
 
@@ -345,6 +359,15 @@ export function createForgeTaskPort(deps: ForgeTaskPortDeps): TaskPort {
     async setCategory(membrane, nodeId, source, category, reason) {
       const c = meta.setCategory({ membrane, nodeId, source, category, ...(reason ? { reason } : {}) })
       return c ? toCategoryRecord(c) : null
+    },
+
+    async listPlaces(membrane) {
+      return meta.listPlaces(membrane).map(toPlaceRecord)
+    },
+
+    async setPlace(membrane, nodeId, source, patch, reason) {
+      const p = meta.setPlace({ membrane, nodeId, source, ...patch, ...(reason ? { reason } : {}) })
+      return p ? toPlaceRecord(p) : null
     },
 
     async listDecisions(membrane) {

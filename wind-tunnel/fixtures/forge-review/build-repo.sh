@@ -28,11 +28,13 @@ commit() { # <date> <message>
 
 git init -q -b main "$repo"
 cp -R "$here/base/." "$repo/"
+cp -R "$here/mental-models" "$repo/mental-models" # the concept tree (config forge.mentalModels); same on both sides
 commit '2026-11-02T09:00:00Z' 'Pantry: shelf and checkout'
 
 g checkout -qb feat/reservation-ledger
 g rm -qr .
 cp -R "$here/head/." "$repo/"
+cp -R "$here/mental-models" "$repo/mental-models"
 commit '2026-11-30T16:00:00Z' 'Reserve stock while an order is placed'
 
 g checkout -q main

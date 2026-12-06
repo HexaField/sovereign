@@ -255,6 +255,8 @@ export const defaults: SovereignConfig = {
     mentions: [],
     triage: {},
     membraneTriage: {},
+    milestones: {},
+    mentalModels: {},
     pollOpenMs: 120_000,
     pollAllMs: 600_000,
     windowDays: 21,

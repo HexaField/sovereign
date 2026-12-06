@@ -8,6 +8,7 @@
 //   RelatedEdge  forge-edge://<uuid>  rdf://type forge://RelatedEdge
 //   ForgeView    forge-view://<uuid>  rdf://type forge://ForgeView
 //   NodeCategory forge-category://<membrane>/<source>/<node id>  rdf://type forge://NodeCategory
+//   NodePlace    forge-place://<membrane>/<source>/<node or stream id>  rdf://type forge://NodePlace
 //   Decision     forge-decision://<membrane>/<uuid>  rdf://type forge://Decision
 //
 // Subtasks are one link per pair, parent → child: `forge://subtask`.
@@ -26,6 +27,7 @@ export const T = {
   RelatedEdge: 'forge://RelatedEdge',
   ForgeView: 'forge://ForgeView',
   NodeCategory: 'forge://NodeCategory',
+  NodePlace: 'forge://NodePlace',
   Decision: 'forge://Decision'
 } as const
 
@@ -60,6 +62,10 @@ export const P = {
   // NodeCategory (also membrane, source, reason, createdAt)
   node: 'forge://node',
   category: 'forge://category',
+  // NodePlace (also membrane, node, source, reason, createdAt); concept is JSON
+  concept: 'forge://concept',
+  label: 'forge://label',
+  milestone: 'forge://milestone',
   // Decision (also membrane, threadId, createdAt); options and origin are JSON
   question: 'forge://question',
   context: 'forge://context',
@@ -156,6 +162,19 @@ export const FORGE_SHACL_CLASSES: Record<string, object> = {
       scalar('node', P.node, true),
       scalar('category', P.category, true),
       scalar('source', P.source, true),
+      scalar('reason', P.reason),
+      scalar('created', P.createdAt, true)
+    ]
+  },
+  NodePlace: {
+    ...typed(T.NodePlace),
+    properties: [
+      scalar('membrane', P.membrane, true),
+      scalar('node', P.node, true),
+      scalar('source', P.source, true),
+      scalar('concept', P.concept),
+      scalar('label', P.label),
+      scalar('milestone', P.milestone),
       scalar('reason', P.reason),
       scalar('created', P.createdAt, true)
     ]

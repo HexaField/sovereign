@@ -389,6 +389,12 @@ describe('rethink runner', () => {
       enabled: true,
       identities: { github: 'hex-agent' },
       repos: { acme: [WIDGET] },
+      milestones: {
+        acme: [
+          { id: 'beta', name: 'Beta' },
+          { id: 'launch', name: 'Launch' }
+        ]
+      },
       rethink: { times: ['08:30'], maxJobs: 2, tokenBudget: 10_000 }
     }
     forge = createFakeForge()
@@ -636,7 +642,7 @@ describe('rethink runner', () => {
       expect.objectContaining({ from: nid(51), to: stream.id, source: 'rethink', accepted: true })
     ])
     await expect(runner.tool(rt, 'forge_depend', { ...dep, from: stream.id, to: nid(51) })).rejects.toMatchObject({
-      status: 400
+      status: 409
     })
     expect(await runner.tool(rt, 'forge_depend', { ...dep, reason: 'Gears shipped', remove: true })).toEqual({
       removed: true
@@ -699,6 +705,53 @@ describe('rethink runner', () => {
     expect(report).toContain(`### Categories\n\n- ${nid(51)}: future — moves the gear maths into a library`)
     expect(report).toContain(`- forge_categorize: ${nid(52)} is design by the user's choice`)
     expect(runner.runs('acme')[0].actions).toMatchObject({ categorize: 1, refused: 1 })
+  })
+
+  it('forge_place: fills what the user left, refuses a field the user set, rejects bad input, and lists it under Places', async () => {
+    const { runId } = (await service.rethink('acme')) as { runId: string }
+    const rt = runner.threadOf('acme')!
+    expect(sent[sent.length - 1].text).toContain(
+      '`forge_place { membrane, nodeId, concept?, label?, milestone?, reason }`'
+    )
+    const place = {
+      membrane: 'acme',
+      nodeId: nid(51),
+      label: 'Gear maths',
+      milestone: 'beta',
+      reason: 'needed for the beta'
+    }
+    expect(await runner.tool(rt, 'forge_place', place)).toEqual({ placed: true })
+    expect(await service.node('acme', nid(51))).toMatchObject({
+      label: 'Gear maths',
+      placeSource: 'rethink',
+      milestone: { id: 'beta', source: 'own' }
+    })
+    await expect(runner.tool(rt, 'forge_place', { ...place, milestone: 'nope' })).rejects.toMatchObject({ status: 400 })
+    await expect(
+      runner.tool(rt, 'forge_place', { membrane: 'acme', nodeId: nid(51), reason: 'x' })
+    ).rejects.toMatchObject({
+      status: 400
+    })
+    await expect(runner.tool(rt, 'forge_place', { ...place, reason: '' })).rejects.toMatchObject({ status: 400 })
+
+    await service.setPlace('acme', nid(52), { milestone: 'launch' }, 'user')
+    const refused = await runner.tool(rt, 'forge_place', { ...place, nodeId: nid(52), label: 'Mine' })
+    expect(refused).toEqual({
+      refused: `${nid(52)} has its milestone by the user's choice; rethink never overrides it`
+    })
+    // The label is rethink's to give.
+    expect(
+      await runner.tool(rt, 'forge_place', { ...place, nodeId: nid(52), milestone: undefined, label: 'Mine' })
+    ).toEqual({
+      placed: true
+    })
+
+    status(rt, 'working')
+    status(rt, 'idle')
+    const report = runner.report('acme', runId)!
+    expect(report).toContain(`### Places\n\n- ${nid(51)}: label “Gear maths”, milestone beta — needed for the beta`)
+    expect(report).toContain(`- forge_place: ${nid(52)} has its milestone by the user's choice`)
+    expect(runner.runs('acme')[0].actions).toMatchObject({ place: 2, refused: 1 })
   })
 
   it('a thread busy at the start goes idle once before the run turn', async () => {

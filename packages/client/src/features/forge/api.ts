@@ -2,6 +2,8 @@
 
 import type {
   AgentOverlay,
+  CanvasPosition,
+  ConceptRef,
   Decision,
   DecisionDelivery,
   EpicStatus,
@@ -17,6 +19,15 @@ import type { RethinkRuns, RethinkStart } from './rethink-model.js'
 import { windowQuery, type WindowRequest } from './window-model.js'
 
 type Fetch = typeof fetch
+
+/** The body of `PUT /api/forge/nodes/:id/place`. */
+export interface PlacePatch {
+  concept?: ConceptRef | null
+  label?: string | null
+  /** A milestone id of the membrane. */
+  milestone?: string | null
+  reason?: string
+}
 
 export class ForgeApiError extends Error {
   readonly status: number
@@ -104,6 +115,14 @@ export function createForgeApi(f: Fetch = (...a) => fetch(...a)) {
     /** The user's category of a node; null clears it, so the rules or rethink decide again. */
     setCategory: async (membrane: string, nodeId: string, category: WorkCategory | null): Promise<WorkNode> =>
       json(await send(`/api/forge/nodes/${enc(nodeId)}/category`, 'PUT', { membrane, category })),
+    /** Store where the user put canvas cards (a batch; each replaces that card's place). */
+    savePositions: async (membrane: string, positions: CanvasPosition[]): Promise<void> => {
+      await json(await send(`/api/forge/positions?membrane=${enc(membrane)}`, 'PUT', { positions }))
+    },
+    /** Forget stored places: those of `ids`, or all of the membrane's without. */
+    clearPositions: async (membrane: string, ids?: string[]): Promise<void> => {
+      await json(await send(`/api/forge/positions?membrane=${enc(membrane)}`, 'DELETE', ids ? { ids } : {}))
+    },
     /** Place a stream in the goal tree: under `parentId`, or at the top (null) as a goal. */
     setStreamParent: async (membrane: string, streamId: string, parentId: string | null): Promise<WorkStream> =>
       json(await send(`/api/forge/streams/${enc(streamId)}/parent`, 'POST', { membrane, parentId })),
@@ -121,6 +140,13 @@ export function createForgeApi(f: Fetch = (...a) => fetch(...a)) {
     },
     deleteEdge: async (e: Pick<WorkEdge, 'from' | 'to' | 'kind'>): Promise<void> => {
       await json(await send(`/api/forge/edges/${enc(e.from)}/${enc(e.to)}/${enc(e.kind)}`, 'DELETE'))
+    },
+    /** A planning field change of a node or a stream: absent leaves a field, null clears it. */
+    place: async (membrane: string, id: string, patch: PlacePatch): Promise<WorkNode | WorkStream> =>
+      json(await send(`/api/forge/nodes/${enc(id)}/place?membrane=${enc(membrane)}`, 'PUT', patch)),
+    /** `from` depends on `to` (the user's edge). The server answers 409 when it would close a loop. */
+    addDependency: async (membrane: string, from: string, to: string): Promise<void> => {
+      await json(await send('/api/forge/edges', 'POST', { membrane, kind: 'depends-on', from, to }))
     },
     /** The membrane's decisions; `status` 'all' gives open and resolved. */
     decisions: async (membrane: string, status: 'open' | 'resolved' | 'all' = 'all'): Promise<Decision[]> =>

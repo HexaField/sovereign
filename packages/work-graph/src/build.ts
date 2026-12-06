@@ -3,7 +3,10 @@
 
 import {
   refKey,
+  resolveMilestones,
   type ForgeFilters,
+  type ForgeMilestone,
+  type NodePlaceRecord,
   type ForgeRef,
   type ForgeView,
   type NodeCategoryRecord,
@@ -13,6 +16,7 @@ import {
   type Zone
 } from '@sovereign/core'
 import { applyCategories } from './category.js'
+import { applyPlaces, milestoneTags } from './place.js'
 import type { Plan } from './plans.js'
 import type { CachedChange, CachedIssue, PortTask, RelatedEdgeRecord, RepoCache } from './types.js'
 
@@ -23,6 +27,10 @@ export interface BuildInput {
   related: RelatedEdgeRecord[]
   /** Stored categories (rethink's, the user's); the rules fill in the rest. */
   categories?: NodeCategoryRecord[]
+  /** Stored places (concept, label, milestone tag), user's and rethink's. */
+  places?: NodePlaceRecord[]
+  /** The membrane's milestones in time order; each node gets `milestone` only when there are some. */
+  milestones?: ForgeMilestone[]
 }
 
 export interface BuiltGraph {
@@ -343,6 +351,7 @@ export function buildGraph(input: BuildInput): BuiltGraph {
       labels: [],
       workstreams: streamsOf(t),
       taskId: t.id,
+      ...(t.description ? { description: t.description } : {}),
       ...(t.state === 'paused' ? { paused: true } : {}),
       ...(t.transientState ? { status: t.transientState } : {}),
       createdAt: t.createdAt,
@@ -378,10 +387,26 @@ export function buildGraph(input: BuildInput): BuiltGraph {
   const end = (id: string, kind: WorkEdge['kind']) => nodes.has(id) || (kind === 'depends-on' && streams.has(id))
   const out = [...nodes.values()]
   applyCategories(out, input.categories ?? [])
-  return {
-    nodes: out,
-    edges: [...edges.values()].filter((e) => end(e.from, e.kind) && end(e.to, e.kind))
+  const places = input.places ?? []
+  applyPlaces(out, places)
+  const kept = [...edges.values()].filter((e) => end(e.from, e.kind) && end(e.to, e.kind))
+  if (input.milestones?.length) {
+    const resolved = resolveMilestones({
+      milestones: input.milestones,
+      nodes: out,
+      streams: input.tasks
+        .filter((t) => t.isStream)
+        .map((t) => ({ id: t.id, parentId: t.parentIds.find((p) => streams.has(p)) })),
+      tags: milestoneTags(places),
+      // The canvas's prerequisites: a dependency, and a change's base (another change, or the base branch).
+      edges: kept.filter((e) => e.kind === 'depends-on' || e.kind === 'base')
+    })
+    for (const n of out) {
+      const m = resolved.get(n.id)
+      if (m) n.milestone = m
+    }
   }
+  return { nodes: out, edges: kept }
 }
 
 // ── Window, view filters, search ─────────────────────────────────────

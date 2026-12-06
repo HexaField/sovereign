@@ -1,7 +1,7 @@
 // Made-up work-graph builders for the Forge tests. Repos, logins and titles
 // are fictional.
 
-import type { WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
+import type { ForgeMilestone, ResolvedMilestone, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
 import { DAY_MS } from './layout.js'
 
 export const NOW = Date.UTC(2026, 9, 16, 12, 0, 0)
@@ -115,6 +115,18 @@ export function edge(
 export function stream(id: string, name: string, over: Partial<WorkStream> = {}): WorkStream {
   return { id, name, membrane: 'demo', memberCount: 0, status: 'planned', ...over }
 }
+
+/** Three made-up milestones in time order. */
+export const MILESTONES: ForgeMilestone[] = [
+  { id: 'alpha', name: 'Alpha', note: 'First users' },
+  { id: 'beta', name: 'Beta' },
+  { id: 'launch', name: 'Launch' }
+]
+
+/** The node's milestone, as the work graph resolves it. */
+export const at = (milestone: string, over: Partial<ResolvedMilestone> = {}): Pick<WorkNode, 'milestone'> => ({
+  milestone: { id: milestone, source: 'own', ...over }
+})
 
 /** Fisher–Yates with a fixed LCG, so a "shuffled" input is reproducible. */
 export function shuffled<T>(list: T[], seed = 7): T[] {

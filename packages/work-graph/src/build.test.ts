@@ -174,7 +174,7 @@ describe('buildGraph', () => {
       }
     ]
     const tasks = [
-      task({ id: 't1', name: 'Decide the gate box' }),
+      task({ id: 't1', name: 'Decide the gate box', description: '### What\nPick a box.' }),
       task({ id: 't2', state: 'completed' }),
       task({ id: 't3', state: 'paused' })
     ]
@@ -195,8 +195,10 @@ describe('buildGraph', () => {
       zone: 'future',
       state: 'planned',
       forge: 'local',
-      title: 'Decide the gate box'
+      title: 'Decide the gate box',
+      description: '### What\nPick a box.'
     })
+    expect(g.nodes.find((n) => n.id === 'task:t2')).not.toHaveProperty('description')
     expect(zone('task:t2')).toBe('past')
     expect(g.nodes.find((n) => n.id === 'task:t3')).toMatchObject({ state: 'paused', zone: 'future' })
   })

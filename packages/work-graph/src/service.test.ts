@@ -620,13 +620,17 @@ describe('forge service', () => {
     )
 
     // Refused: itself, an end the membrane does not hold, a cycle
-    const refused = (from: string, to: string) =>
-      expect(service.depend('acme', { from, to, reason: 'x', source: 'user' })).rejects.toMatchObject({ status: 400 })
+    const refused = (from: string, to: string, status = 400) =>
+      expect(service.depend('acme', { from, to, reason: 'x', source: 'user' })).rejects.toMatchObject({ status })
     await refused(nid(WIDGET, 7), nid(WIDGET, 7))
     await refused(nid(WIDGET, 7), nid(WIDGET, 999))
     await refused('task://nope', nid(WIDGET, 7))
-    await refused(nid(WIDGET, 50), nid(WIDGET, 7))
-    await refused(nid(WIDGET, 51), next.id) // 51 ← first ← next
+    // A loop is a conflict with what is there: 409, and it names the path back
+    await refused(nid(WIDGET, 50), nid(WIDGET, 7), 409)
+    await refused(nid(WIDGET, 51), next.id, 409) // 51 ← first ← next
+    await expect(
+      service.depend('acme', { from: nid(WIDGET, 50), to: nid(WIDGET, 7), reason: 'x', source: 'user' })
+    ).rejects.toThrow(/would close a loop/)
 
     // It counts in blocked: #7 waits on the open #50
     await service.addMember(next.id, nid(WIDGET, 7), 'acme')

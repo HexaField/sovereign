@@ -20,7 +20,6 @@ export interface Palette {
   muted: string
   accent: string
   past: string
-  future: string
 }
 
 export const DEFAULT_PALETTE: Palette = {
@@ -30,8 +29,7 @@ export const DEFAULT_PALETTE: Palette = {
   text: '#e5e7eb',
   muted: '#8b93a1',
   accent: '#60a5fa',
-  past: 'rgba(148,163,184,0.05)',
-  future: 'rgba(168,85,247,0.05)'
+  past: 'rgba(148,163,184,0.05)'
 }
 
 export const STATE_COLORS: Record<WorkNodeState, string> = {
@@ -39,7 +37,7 @@ export const STATE_COLORS: Record<WorkNodeState, string> = {
   draft: '#9ca3af',
   merged: '#a855f7',
   closed: '#ef4444',
-  planned: '#f59e0b',
+  planned: '#d1d5db',
   done: '#a855f7',
   in_progress: '#3b82f6',
   paused: '#eab308',
@@ -176,7 +174,7 @@ const PURPLE = '#a855f7'
  * subtasks and `closes` on an open issue; dashed purple for `related`; a solid
  * red arrow for `depends-on`, from the dependent to what it needs.
  */
-export function edgeStyle(e: WorkEdge, to: WorkNode | undefined): EdgeStyle {
+export function edgeStyle(e: Pick<WorkEdge, 'kind'>, to: WorkNode | undefined): EdgeStyle {
   switch (e.kind) {
     case 'base':
       return { color: STACK_FRAME.color, dash: [], width: 2 }
@@ -212,6 +210,21 @@ export const TREE_LINK = { color: '#2dd4bf', width: 2 }
 
 /** An item → the card of its stream: the tree's teal, thin and faint, dashed when only related. */
 export const MEMBER_LINK = { color: '#2dd4bf', width: 1, alpha: 0.35, relatedDash: [4, 3] }
+
+/** A prerequisite drawn right of what needs it: the edge turns this red (shown, never enforced). */
+export const CONFLICT_EDGE = { color: '#ef4444', width: 2.5 }
+
+/** The corner mark of a card its milestone says is needed sooner. */
+export const NEEDED_SOONER = '#f59e0b'
+
+/** A card stored in another region than its milestone: a dashed amber border. */
+export const OUTSIDE_CARD = { color: '#f59e0b', dash: [2, 3] }
+
+/** A card out of focus: grey, faded, slightly blurred. */
+export const DIMMED = { color: '#6b7280', alpha: 0.3, blur: 1 }
+
+/** The milestone regions' tints, alternating left to right. */
+export const REGION_TINTS = ['rgba(168,85,247,0.06)', 'rgba(45,212,191,0.05)']
 
 export function initials(login: string): string {
   const parts = login.split(/[-_.\s]+/).filter(Boolean)

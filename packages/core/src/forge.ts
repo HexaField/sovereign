@@ -168,6 +168,8 @@ export interface WorkNode {
   /** Streams the node is related to but not owned by: the epics of plans that name it. */
   relatedStreams?: string[]
   taskId?: string
+  /** A task node's Markdown description. */
+  description?: string
   /** Its task is paused: the user set it aside. Hidden unless `filters.showPaused`. */
   paused?: boolean
   branch?: { head: string; base: string; ahead?: number; behind?: number; conflict?: boolean }
@@ -186,6 +188,14 @@ export interface WorkNode {
   /** Its category: the user's, else the rules', else rethink's. Absent: uncategorised. */
   category?: WorkCategory
   categorySource?: WorkCategorySource
+  /** Its mental-model page (user's choice, else rethink's). Absent: not placed yet. */
+  concept?: ConceptRef
+  /** A short phrase (2–6 words) for the outline and the canvas card; the title stays the fallback. */
+  label?: string
+  /** Who set `concept` and `label`. */
+  placeSource?: 'rethink' | 'user'
+  /** Its milestone, resolved by `resolveMilestones` (set by the work graph when the membrane has milestones). */
+  milestone?: ResolvedMilestone
 }
 
 /**
@@ -205,6 +215,81 @@ export interface NodeCategoryRecord {
   source: 'rethink' | 'user'
   reason?: string
   at: string
+}
+
+// ── Planning fields: concept, label, milestone, canvas position ───────────────────
+
+/** A mental-model page of a repo, or "no page fits" (the record's reason says why). */
+export type ConceptRef = { repo: string; page: string } | { none: true }
+
+/** The key of a concept page in filters and maps: "<repo>:<page path>". */
+export const conceptKey = (c: { repo: string; page: string }): string => `${c.repo}:${c.page}`
+
+/** One page of a mental-model folder. `id` is its path inside the folder ("perspectives/sync.md"). */
+export interface ConceptPage {
+  id: string
+  title: string
+  /** The parent page's id; null for the root (the folder's README). */
+  parent: string | null
+}
+
+/** A repo's mental-model tree at a ref, parsed from the folder's README index. */
+export interface ConceptTree {
+  repo: string
+  /** The commit the pages were read at. */
+  ref: string
+  pages: ConceptPage[]
+}
+
+/** A milestone of a membrane. The config lists them in time order (`forge.milestones[membrane]`). */
+export interface ForgeMilestone {
+  id: string
+  name: string
+  /** One line shown under the region title (who it is for, when). */
+  note?: string
+}
+
+/**
+ * Where a node's milestone comes from, first that applies: its own tag (`own`); the tag of its stream, a
+ * parent stream or its goal (`stream`); the earliest milestone of the items that need it (`needed-by`); the
+ * latest milestone of the items it needs (`needs`); else the last milestone (`default`).
+ */
+export type MilestoneSource = 'own' | 'stream' | 'needed-by' | 'needs' | 'default'
+
+export interface ResolvedMilestone {
+  id: string
+  source: MilestoneSource
+  /** `stream`: the stream or goal id that carries the tag; `needed-by` / `needs`: the node that decided it. */
+  from?: string
+  /** A tagged node that an item of an earlier milestone needs: that earlier milestone's id. */
+  neededSooner?: string
+}
+
+/**
+ * A stored planning record of a node or a stream (a stream's id is its task id). One record per id and
+ * source; precedence user > rethink per field. A field absent leaves it as it is; null clears it.
+ */
+export interface NodePlaceRecord {
+  nodeId: string
+  source: 'rethink' | 'user'
+  concept?: ConceptRef | null
+  label?: string | null
+  /** A milestone id of the membrane. */
+  milestone?: string | null
+  reason?: string
+  at: string
+}
+
+/**
+ * A card's place on the canvas, set by the user's drag (auto-placed cards store nothing).
+ * `id` is a node id, or "tree:<milestone id>:<stream id>" for a goal or stream card in a region.
+ * `region` is the milestone id; x and y are inside that region, in canvas units.
+ */
+export interface CanvasPosition {
+  id: string
+  region: string
+  x: number
+  y: number
 }
 
 /**
@@ -390,6 +475,8 @@ export interface WorkStream {
   plan?: string
   /** Its leaves over its whole subtree (sub-streams included); set by the work graph's `graph()`. */
   progress?: StreamProgress
+  /** The milestone tag stored on the stream itself (a goal or stream); its items inherit it. */
+  milestone?: string
 }
 
 /**
@@ -463,6 +550,8 @@ export interface ForgeFilters {
   showEmpty?: boolean
   /** Dim non-matching nodes instead of hiding them. */
   dim?: boolean
+  /** Selected concept pages (`conceptKey`): the client focuses on the nodes placed under them. */
+  concepts?: string[]
 }
 
 /** GET /api/forge response. */
@@ -481,6 +570,12 @@ export interface ForgeGraph {
   lastSyncAt?: string
   /** The membrane's forge login (the account Forge acts as); the client's "requested from me" filter matches it. */
   identity?: string
+  /** The membrane's milestones in time order (config `forge.milestones`); empty: the canvas has no regions. */
+  milestones?: ForgeMilestone[]
+  /** The concept trees of the membrane's mental-model folders (config `forge.mentalModels`). */
+  concepts?: ConceptTree[]
+  /** The user's stored canvas positions (nodes and tree cards). */
+  positions?: CanvasPosition[]
 }
 
 // ── Task port ──────────────────────────────────────────────────────────
@@ -541,6 +636,8 @@ export interface PortTask {
   childIds: string[]
   /** A WorkStream task. */
   isStream: boolean
+  /** A task-only task's Markdown description. */
+  description?: string
   status?: PortTaskStatus
   createdAt: string
   updatedAt: string
@@ -610,6 +707,19 @@ export interface TaskPort {
     category: WorkCategory | null,
     reason?: string
   ): Promise<NodeCategoryRecord | null>
+  /** The membrane's stored place records (concept, label, milestone), one per (node or stream, source). */
+  listPlaces(membrane: string): Promise<NodePlaceRecord[]>
+  /**
+   * Change one source's place record of a node or stream: a field absent stays, null clears it; the record
+   * goes when no field is left (null). `reason` replaces the record's reason when given.
+   */
+  setPlace(
+    membrane: string,
+    nodeId: string,
+    source: NodePlaceRecord['source'],
+    patch: Pick<NodePlaceRecord, 'concept' | 'label' | 'milestone'>,
+    reason?: string
+  ): Promise<NodePlaceRecord | null>
   /** The membrane's decisions, open and resolved. */
   listDecisions(membrane: string): Promise<Decision[]>
   getDecision(id: string): Promise<Decision | undefined>
@@ -693,6 +803,7 @@ export const FORGE_TOOLS = [
   'forge_supersede',
   'forge_depend',
   'forge_categorize',
+  'forge_place',
   'forge_stream_create',
   'forge_stream_rename',
   'forge_stream_status',

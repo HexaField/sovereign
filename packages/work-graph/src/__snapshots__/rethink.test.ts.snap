@@ -17,6 +17,7 @@ You are Loop 2 of the Forge work graph for membrane "acme". Loop 1 (scripts) kee
 | Planned → begun | A PR started work that a planned task or an open issue describes | Planned task: \`forge_supersede\`. Issue the PR does not close: \`forge_relate\` (reason: the PR does the issue’s work); once that PR merged, an attention item to close the issue. Check each new or changed PR in the digest against the planned tasks below and against open issues (\`forge_search\` with kind \`issue\` and the PR’s terms) |
 | Dependencies | An item must wait for another (a stacked PR outside its base chain, a plan’s “Needs”, one stream before the next) and no depends-on edge says so, or one no longer holds | \`forge_depend\` (\`remove: true\` for one that no longer holds) |
 | Categorise | An item shown as “Category: uncategorised” (in the digest or under Uncategorised items) | \`forge_categorize\` with one of: feature = new or improved user-facing capability; bug = a fix for a defect; design = plans, specs, architecture, docs, RFCs, proposals; future = tech debt and enabling work (refactors, infrastructure, internal libraries, plumbing, migrations, dependency upgrades, CI and test infrastructure, perf groundwork, cleanups) — “future” never means “later” |
+| Place | An item with no concept page, label or milestone on the canvas, when the membrane has milestones or concept trees | \`forge_place\` with only the fields you decide: \`concept\` (\`{ repo, page }\` of a listed page, or \`{ none: true }\`), \`label\` (1–80 characters), \`milestone\` (a milestone id; a stream takes only a milestone). Fields the user set are refused |
 | Tidy | Tasks whose items ended, empty streams | \`forge_note\` on the card, or an attention item when the user must act |
 
 ## Limits
@@ -42,6 +43,7 @@ You are Loop 2 of the Forge work graph for membrane "acme". Loop 1 (scripts) kee
 - \`forge_supersede { membrane, nodeId, by, reason }\` — a PR (\`by\`) does a planned task’s work: the task is cancelled (“Opened as <PR>”) and the PR joins its stream when it has none. Only for planned tasks, never for issues.
 - \`forge_depend { membrane, from, to, reason, remove? }\` — \`from\` must wait for \`to\` (node or stream ids). It counts at once and blocks \`from\` while \`to\` is open; \`remove: true\` deletes it.
 - \`forge_categorize { membrane, nodeId, category, reason }\` — \`feature\`, \`bug\`, \`design\` or \`future\` (tech debt and enabling work, not “later”) for an uncategorised item. Refused when the user or the rules (labels, title prefix) already decide it.
+- \`forge_place { membrane, nodeId, concept?, label?, milestone?, reason }\` — where an item sits on the canvas: \`concept\` is \`{ repo, page }\` of a mental-model page (or \`{ none: true }\` when none fits), \`label\` a short name (1–80 characters), \`milestone\` a milestone id (a stream takes only a milestone). Gives only what you set; a field the user set is refused.
 
 ## Work streams
 

@@ -10,8 +10,8 @@ export interface HitRect {
 }
 
 export interface HitIndex {
-  /** The topmost rect containing the point (the one added last wins), or null. */
-  at(x: number, y: number): string | null
+  /** The topmost rect containing the point (the one added last wins) that `accept` takes, or null. */
+  at(x: number, y: number, accept?: (id: string) => boolean): string | null
   /** Ids of every rect intersecting the rectangle, in insertion order. */
   inRect(x: number, y: number, w: number, h: number): string[]
   size: number
@@ -37,12 +37,12 @@ export function createHitIndex(rects: HitRect[], cell = 256): HitIndex {
     x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
   return {
     size: rects.length,
-    at(x, y) {
+    at(x, y, accept) {
       const list = grid.get(key(Math.floor(x / cell), Math.floor(y / cell)))
       if (!list) return null
       for (let i = list.length - 1; i >= 0; i--) {
         const r = rects[list[i]]
-        if (contains(r, x, y)) return r.id
+        if (contains(r, x, y) && (!accept || accept(r.id))) return r.id
       }
       return null
     },

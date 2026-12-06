@@ -6,7 +6,17 @@ import { addView, moveView, newViewId, removeView, seedView, shownViews, updateV
 import { computeLayout } from './layout.js'
 import { pickMembrane, threadChoices } from './membrane.js'
 import { RING_COLORS, edgeStyle, initials, reviewSummary, ringFor, ringLabel } from './style.js'
-import { MAX_SCALE, MIN_SCALE, fitRect, pan, screenToWorld, wheelFactor, worldToScreen, zoomAt } from './viewport.js'
+import {
+  MAX_SCALE,
+  MIN_SCALE,
+  fitRect,
+  pan,
+  screenRectText,
+  screenToWorld,
+  wheelFactor,
+  worldToScreen,
+  zoomAt
+} from './viewport.js'
 import { NOW, change, edge, issue } from './test-fixtures.js'
 
 const R = 'demo-org/engine'
@@ -16,6 +26,10 @@ describe('viewport', () => {
     const vp = { tx: 120, ty: -40, scale: 0.5 }
     const s = worldToScreen(vp, -800, 300)
     expect(screenToWorld(vp, s.x, s.y)).toEqual({ x: -800, y: 300 })
+  })
+
+  it('puts a world rectangle on screen in whole pixels', () => {
+    expect(screenRectText({ tx: 120, ty: -40, scale: 0.5 }, { x: 100, y: 300, w: 221, h: 61 })).toBe('170,110,111,31')
   })
 
   it('zooms about the cursor', () => {

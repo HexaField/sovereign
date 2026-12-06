@@ -101,6 +101,17 @@ describe('window model', () => {
     expect(s2.since).toBe(NOW - 2 * STEP)
   })
 
+  it('takes milestones and stored positions from a reply that has them, keeps them otherwise', () => {
+    const milestones = [{ id: 'alpha', name: 'Alpha' }]
+    const positions = [{ id: 'x', region: 'alpha', x: 1, y: 2 }]
+    const s1 = applyWindow(loaded(), graph([], { milestones, positions }), initialRequest(NOW))
+    expect(s1.milestones).toEqual(milestones)
+    expect(s1.positions).toEqual(positions)
+    const s2 = applyWindow(s1, graph([merged(R, 10, 30)]), widenRequest(s1)!)
+    expect(s2.milestones).toEqual(milestones)
+    expect(s2.positions).toEqual(positions)
+  })
+
   it('pins search results across trims and refetches; unpinning drops the out-of-window ones', () => {
     const s0 = loaded()
     const ancient = merged(R, 5, 400)
