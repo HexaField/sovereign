@@ -166,7 +166,7 @@ describe('outlineText', () => {
     const send = rows.find((r) => r.includes('Send local links'))!
     expect(send).toMatch(/^ {4}├── Send local links \.+ In review \(#1705\)$/)
     expect(send.length).toBe(78)
-    expect(rows.at(-1)).toBe('    └── Done (2)')
+    expect(rows[rows.length - 1]).toBe('    └── Done (2)')
   })
 
   it('cuts a name that does not fit', () => {
