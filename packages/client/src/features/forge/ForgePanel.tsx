@@ -302,7 +302,8 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
   /** A stream's canvas card: in the first region that draws it, else (not drawn) in the last region. */
   const cardIdOf = (streamId: string): string => {
     for (const [id, s] of layout().tree.cards) if (s.id === streamId) return id
-    return treeCardId(layout().regions.at(-1)!.id, streamId)
+    const regions = layout().regions
+    return treeCardId(regions[regions.length - 1].id, streamId)
   }
   // The stream card's "Focus the graph": pick that node in the Tree panel, so the canvas shows its subtree with it as the root.
   const focusGraphOn = (streamId: string): void => {
