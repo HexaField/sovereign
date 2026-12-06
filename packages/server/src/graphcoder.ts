@@ -153,7 +153,8 @@ export function createSovereignGitPort(git: GitCli, checkoutsDir: string): Sover
         path: dir,
         switchTo: async (to) => {
           assertRef(to)
-          await run(dir, ['checkout', '--quiet', '--detach', '--end-of-options', to, '--'])
+          // No --end-of-options: an older git checkout (2.39, Debian bookworm) reads it as a second ref; assertRef refuses a leading '-'
+          await run(dir, ['checkout', '--quiet', '--detach', to, '--'])
         },
         release: () =>
           (released ??= worktreeRemove(repo, dir).catch((err) => {
