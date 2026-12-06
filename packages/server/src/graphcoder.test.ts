@@ -60,6 +60,23 @@ describe('Sovereign GitPort', () => {
     ])
   })
 
+  it('gives the text diff between two commits, renames and trailing context lines intact', async () => {
+    const { repo, first, port } = setup()
+    git(repo, 'checkout', '-q', 'feature')
+    // settings that would change the prefixes must not reach the patch
+    git(repo, 'config', 'diff.mnemonicPrefix', 'true')
+    git(repo, 'config', 'diff.noprefix', 'true')
+    fs.writeFileSync(path.join(repo, 'b.ts'), 'export const b = 2\n\n')
+    git(repo, 'commit', '-qam', 'blank line')
+    const patch = await port.patch(repo, first, git(repo, 'rev-parse', 'HEAD'))
+    expect(patch).toContain('diff --git a/a.ts b/alpha.ts\n')
+    expect(patch).toContain('rename from a.ts\n')
+    expect(patch.endsWith('+export const b = 2\n+\n')).toBe(true)
+    expect(patch).not.toContain('main.ts')
+    await expect(port.patch(repo, '--output=x', 'feature')).rejects.toThrow(/Not a git ref/)
+    await expect(port.patch(repo, 'main', '-p')).rejects.toThrow(/Not a git ref/)
+  })
+
   it('resolves refs to commits and finds merge bases', async () => {
     const { repo, first, port } = setup()
     expect(await port.resolve(repo, 'main')).toBe(git(repo, 'rev-parse', 'main'))

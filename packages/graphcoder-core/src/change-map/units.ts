@@ -2,29 +2,16 @@
 // moves or removes, and per file the changed lines that lie outside all of
 // those symbols (or the whole file when none of its symbols changed).
 
+import type { ChangeUnit } from '../contract.js'
 import type { GraphNode, NodeKind } from '../graph.js'
-import { isTestPath } from '../hygiene.js'
+import { isTestPath, testCodeOf } from '../hygiene.js'
 import type { ChangedFile } from '../ports.js'
 import { byCodeUnit } from '../diff/compute.js'
 import { changedSymbols, groupBy } from '../structure/changes.js'
-import { testCodeOf, type StructureSide } from '../structure/compute.js'
+import type { StructureSide } from '../structure/compute.js'
 import { hunkLines } from '../structure/unified-diff.js'
 
-export interface ChangeUnit {
-  /** `<path>#<chain>[@kind[~n]]` for a symbol, `<path>` for a file; never holds whitespace */
-  id: string
-  kind: 'symbol' | 'file'
-  /** The head path; the base path of a removed symbol or a deleted file */
-  path: string
-  status: 'added' | 'changed' | 'moved' | 'removed' | 'file'
-  test: boolean
-  symbolKind?: NodeKind
-  name?: string
-  /** 1-based, on the side `path` is of */
-  line?: number
-  endLine?: number
-  signature?: string
-}
+export type { ChangeUnit }
 
 /** One side of the change: its index snapshot and its inline test code */
 export type ChangeUnitsSide = Pick<StructureSide, 'snapshot' | 'testRanges'>
@@ -37,8 +24,8 @@ export interface ChangeUnitsInput {
   files: readonly ChangedFile[]
 }
 
-/** The kinds whose name is part of the id of a symbol inside them */
-const CONTAINER_KINDS: ReadonlySet<NodeKind> = new Set([
+/** The kinds that hold symbols: their names are part of the ids of the symbols inside them */
+export const CONTAINER_KINDS: ReadonlySet<NodeKind> = new Set([
   'class',
   'struct',
   'interface',

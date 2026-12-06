@@ -76,6 +76,17 @@ export function createForgeRouter(service: ForgeService, requireAuth: Auth): Rou
     )
   )
 
+  // ?membrane=&node= — the description of a change or issue: { body }
+  router.get(
+    '/api/forge/body',
+    requireAuth,
+    handle((req) => {
+      const node = str(req.query.node)
+      if (!node) throw bad('node is required')
+      return service.body(requireMembrane(req), node)
+    })
+  )
+
   router.get(
     '/api/forge/search',
     requireAuth,

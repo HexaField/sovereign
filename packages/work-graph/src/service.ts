@@ -184,6 +184,11 @@ export interface ForgeService {
   ): Promise<{ ran: boolean; count: number; runId?: string }>
   /** A node of the membrane's full history (not only the window). */
   node(membrane: string, nodeId: string): Promise<WorkNode | undefined>
+  /**
+   * The description of a change or issue the membrane's caches hold, read from the forge now (the caches keep no
+   * text). Rejects with 404 for an unknown item and 403 for one whose author the membrane does not trust.
+   */
+  body(membrane: string, nodeId: string): Promise<{ body: string }>
   /** A suggested `related` edge between two nodes of the membrane (shown dashed until accepted). */
   relate(
     membrane: string,
@@ -469,6 +474,23 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     const issue = c.issues[ref.id]
     if (issue) return { sync, item: issue, ref: issue.ref }
     return undefined
+  }
+
+  async function body(membrane: string, nodeId: string): Promise<{ body: string }> {
+    const scope = scopeOf(membrane)
+    const missing = () => new ForgeError(`node not found: ${nodeId}`, 404)
+    const asked = parseRefKey(nodeId, 'change')
+    if (!asked) throw missing()
+    const found = itemOf(scope, nodeId)
+    // An author no reader of the repo trusts never entered the cache: only the sync that refused the item knows it
+    const inScope = scope.repos.find((r) => sameRepo(r, asked))
+    const author = found?.item.author ?? (inScope && syncs.get(repoKey(inScope))?.refused(nodeId))
+    if (author && !trustsIn(membrane)(author)) throw new ForgeError(untrustedMessage(asked.repo, asked.id, author), 403)
+    if (!found) throw missing()
+    const forge = forgeOf(found.ref)
+    const item = await (found.ref.kind === 'change' ? forge?.getChange?.(found.ref) : forge?.getIssue?.(found.ref))
+    if (!item) throw missing()
+    return { body: item.body }
   }
 
   async function identityFor(r: Pick<ForgeRepo, 'forge' | 'host'>): Promise<string | undefined> {
@@ -1401,6 +1423,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       return searchGraph(graph, q)
     },
 
+    body,
     overlay,
     sync,
     backfillStep,

@@ -3,7 +3,7 @@
 //
 //   GraphSource ← the code index: every checkout under the org roots that has a
 //                 codegraph index, kept fresh by code-index; opened read-only.
-//   GitPort     ← git (refs, merge bases, fetches, zero-context diffs) and
+//   GitPort     ← git (refs, merge bases, fetches, diffs) and
 //                 @sovereign/worktrees' worktree commands. Checkouts are
 //                 detached worktrees under <dataDir>/graphcoder/checkouts,
 //                 never inside the user's repo.
@@ -137,6 +137,30 @@ export function createSovereignGitPort(git: GitCli, checkoutsDir: string): Sover
           '--end-of-options',
           `${base}...${head}`
         ])
+      )
+    },
+
+    // Not through `run`: trimming would cut the context lines at the end of a patch
+    patch: async (repoPath, base, head) => {
+      assertRef(base)
+      assertRef(head)
+      return runGit(
+        repoPath,
+        [
+          '-c',
+          'core.quotePath=off',
+          'diff',
+          '-M',
+          '--no-color',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--src-prefix=a/',
+          '--dst-prefix=b/',
+          '--end-of-options',
+          base,
+          head
+        ],
+        { lane: 'background', timeoutMs: 60_000, maxBuffer: 256 * 1024 * 1024 }
       )
     },
 

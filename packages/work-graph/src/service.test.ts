@@ -215,7 +215,9 @@ describe('forge service', () => {
           reach: 2,
           parts: 1,
           tests: [],
-          violations: []
+          violations: [],
+          units: [],
+          graph: { symbols: [], edges: [] }
         }
       }
     })
