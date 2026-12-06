@@ -92,6 +92,10 @@ Shell edits (sed -i, heredoc rewrites, Python read-modify-write) fail silently a
 - **Thread history** (`GET /api/threads/:threadId/history`) comes from the chat routes, which mount before the threads routes. Its 5 s response cache drops a thread's entry on every `chat.turn` and `chat.message.sent`, so readers without an SSE stream still see new turns.
 - **Crons:** `GET /api/crons` renders each payload as `{kind: 'agentTurn', message, text}`, while the store keeps `{kind: 'sovereign.userMessage', threadKey, prompt, label}`. `PATCH /api/crons/:id` accepts either shape and rejects any other payload, so a read-modify-write round trip stays safe.
 
+## Pull request descriptions
+
+Every PR description follows `.claude/skills/reviewable-pr/SKILL.md`: What, Why and How, a change map, and a `<!-- change-map v1 -->` block that binds each change-map bullet to the code it describes. `graphcoder change-map check` must exit 0 on the current head before review and after every push. The Forge's Graph diff tab shows the PR step by step from that block. Claude Code loads the file as the `reviewable-pr` skill; other agents read it directly.
+
 ## Where the detail lives
 
 Each file holds the sections named here. Where a section spans several packages, it sits with the package that owns its entry point.
