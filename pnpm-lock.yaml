@@ -447,13 +447,12 @@ importers:
 
   packages/graphcoder-cli:
     dependencies:
-      '@sovereign/graphcoder-server':
-        specifier: workspace:*
-        version: link:../graphcoder-server
-    devDependencies:
       '@sovereign/graphcoder-core':
         specifier: workspace:*
         version: link:../graphcoder-core
+      '@sovereign/graphcoder-server':
+        specifier: workspace:*
+        version: link:../graphcoder-server
 
   packages/graphcoder-core: {}
 
