@@ -275,7 +275,14 @@ const NodeCard: Component<NodeCardProps> = (props) => {
           when={tab() === 'review'}
           fallback={
             <div class="flex min-h-0 flex-1 flex-col text-xs">
-              <GraphDiff data={review} step={step()} onStep={setStep} url={n().url} narrow={props.sheet} />
+              <GraphDiff
+                data={review}
+                node={n().structure}
+                step={step()}
+                onStep={setStep}
+                url={n().url}
+                narrow={props.sheet}
+              />
             </div>
           }
         >

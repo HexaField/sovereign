@@ -23,13 +23,28 @@ export const CARD_TABS: ReadonlyArray<{ id: CardTab; label: string }> = [
 
 const TAB_KEY = 'sovereign:forge:card-tab'
 
-/** A change whose structure is computed has tabs; every other node shows its card alone. */
-export const hasReviewTabs = (node: { kind: string; structure?: { state: string } }): boolean =>
-  node.kind === 'change' && node.structure?.state === 'ready'
+/** A change has tabs, whatever its structure: Review needs only the description. Every other node shows its card alone. */
+export const hasReviewTabs = (node: { kind: string }): boolean => node.kind === 'change'
 
 /** The tab a node's card shows: the chosen one, where the node has tabs. */
-export const shownTab = (node: { kind: string; structure?: { state: string } }, chosen: CardTab): CardTab =>
+export const shownTab = (node: { kind: string }, chosen: CardTab): CardTab =>
   hasReviewTabs(node) ? chosen : 'overview'
+
+const COMPUTING = 'Computing the graph. It shows here when it is ready.'
+
+/**
+ * Why the Graph diff tab has no graph: from the node's structure (`node`), then from the cache read once the node's is
+ * ready (`cached`). Empty when there is a graph to draw, or while the cache read loads.
+ */
+export function graphNotice(
+  node: { state: string; error?: string } | undefined,
+  cached: { state: string; error?: string } | undefined
+): string {
+  if (!node) return 'No graph: Sovereign computes one only for an open pull request in a repo it has a local copy of.'
+  const s = node.state === 'ready' ? cached : node
+  if (!s || s.state === 'ready') return ''
+  return s.state === 'failed' ? `Could not compute the graph: ${s.error}` : COMPUTING
+}
 
 export function loadCardTab(): CardTab {
   try {

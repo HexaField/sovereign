@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   bindingStatus,
+  graphNotice,
   hasReviewTabs,
   hunkHits,
   parsePatch,
@@ -21,13 +22,28 @@ const ids = (list: Array<{ id: string }>) => list.map((s) => s.id)
 const hunkStarts = (list: Array<{ newStart: number }>) => list.map((h) => h.newStart)
 
 describe('card tabs', () => {
-  it('shows tabs only for a change with a ready structure', () => {
-    expect(hasReviewTabs({ kind: 'change', structure: { state: 'ready' } })).toBe(true)
-    expect(hasReviewTabs({ kind: 'change', structure: { state: 'computing' } })).toBe(false)
-    expect(hasReviewTabs({ kind: 'change' })).toBe(false)
-    expect(hasReviewTabs({ kind: 'issue', structure: { state: 'ready' } })).toBe(false)
+  it('shows tabs for every change, whatever its structure; other nodes show the card alone', () => {
+    expect(hasReviewTabs({ kind: 'change' })).toBe(true)
+    expect(hasReviewTabs({ kind: 'issue' })).toBe(false)
     expect(shownTab({ kind: 'issue' }, 'graph')).toBe('overview')
-    expect(shownTab({ kind: 'change', structure: { state: 'ready' } }, 'graph')).toBe('graph')
+    expect(shownTab({ kind: 'change' }, 'graph')).toBe('graph')
+  })
+})
+
+describe('graph notice', () => {
+  it('says why there is no graph yet, and nothing once there is one or while it loads', () => {
+    expect(graphNotice(undefined, undefined)).toMatch(/only for an open pull request/)
+    expect(graphNotice({ state: 'computing' }, undefined)).toMatch(/^Computing the graph/)
+    expect(graphNotice({ state: 'failed', error: 'no commit' }, undefined)).toBe(
+      'Could not compute the graph: no commit'
+    )
+    expect(graphNotice({ state: 'ready' }, undefined)).toBe('')
+    expect(graphNotice({ state: 'ready' }, { state: 'computing' })).toMatch(/^Computing the graph/)
+    expect(graphNotice({ state: 'ready' }, { state: 'none' })).toMatch(/^Computing the graph/)
+    expect(graphNotice({ state: 'ready' }, { state: 'failed', error: 'gone' })).toBe(
+      'Could not compute the graph: gone'
+    )
+    expect(graphNotice({ state: 'ready' }, { state: 'ready' })).toBe('')
   })
 })
 
