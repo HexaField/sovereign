@@ -260,6 +260,32 @@ export const defaults: SovereignConfig = {
     windowDays: 21,
     rethink: { times: ['08:30', '17:30'], maxJobs: 6, tokenBudget: 200_000, harness: 'devin' }
   },
+  // llama.cpp servers run as systemd user units. A server whose unit does not
+  // exist shows as not set up until a model is loaded onto it.
+  localModels: {
+    registry: '~/.local/share/llama.cpp/models.json',
+    servers: [
+      {
+        id: 'main',
+        label: 'Main model',
+        port: 9090,
+        unit: 'llama-server.service',
+        memoryMax: '32G',
+        conflicts: ['llama-server-rocmfpx.service']
+      },
+      { id: 'voice', label: 'Voice model', port: 9091, unit: 'llama-server-qwen3-8b.service', protected: true },
+      { id: 'embeddings', label: 'Embeddings', port: 9092, unit: 'llama-embeddings.service', protected: true }
+    ],
+    rules: {
+      sizeFactor: 1.5,
+      keepRamFreeGiB: 40,
+      gttHeadroomGiB: 3,
+      gttReserveGiB: 4,
+      bigModelGiB: 10,
+      soloModelGiB: 50
+    },
+    loadTimeoutSec: 600
+  },
   graphcoder: {
     enabled: false
   },

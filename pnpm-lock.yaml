@@ -497,6 +497,31 @@ importers:
         specifier: ^5.0.6
         version: 5.0.6
 
+  packages/local-models:
+    dependencies:
+      '@sovereign/config':
+        specifier: workspace:*
+        version: link:../config
+      '@sovereign/core':
+        specifier: workspace:*
+        version: link:../core
+      '@sovereign/primitives':
+        specifier: workspace:*
+        version: link:../primitives
+      express:
+        specifier: ^5.2.1
+        version: 5.2.1
+    devDependencies:
+      '@types/express':
+        specifier: ^5.0.6
+        version: 5.0.6
+      '@types/supertest':
+        specifier: ^7.2.0
+        version: 7.2.0
+      supertest:
+        specifier: ^7.2.2
+        version: 7.2.2
+
   packages/meetings:
     dependencies:
       '@sovereign/core':
@@ -739,6 +764,9 @@ importers:
       '@sovereign/issues':
         specifier: workspace:*
         version: link:../issues
+      '@sovereign/local-models':
+        specifier: workspace:*
+        version: link:../local-models
       '@sovereign/meetings':
         specifier: workspace:*
         version: link:../meetings

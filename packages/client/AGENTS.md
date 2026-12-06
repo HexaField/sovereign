@@ -20,6 +20,15 @@ While speech-to-text streams, the transcript shows in the thread as an outlined 
 - **Play aloud** (`speak.ts`): `POST /api/voice/speak` with this tab's `deviceId` and device name. 202 `{ utterance }`: the audio arrives over the socket like any reply. 200: the server could not reach this device, so the response carries the audio. 409: muted.
 - Under vitest the queue runs against a fake player (`tts-queue.test.ts`); wind-tunnel s50 covers the server's half.
 
+## System → Local models (`features/system/LocalModelsTab.tsx`)
+
+Servers, memory left, Start / Stop / Load model and adding a new model file. The rules and API are in `packages/local-models/AGENTS.md`.
+
+- Every decision (status words, what the picker offers, when to ask first) is pure in `local-models.ts`; the component only draws. Put new rules there.
+- The server's reasons show as they are, so they stay short and plain. A locked server gets no Stop and no Load model.
+- Live updates come from the `local-models` WS channel, with a 5 s poll while the tab is visible.
+- Browser check: `./wind-tunnel/run.sh --ui --ui-script local-models-shots`.
+
 ## Thread settings: the agent pickers (`chat/RoutePicker.tsx`)
 
 The route rules and API are in `packages/agent-backend/src/harness/AGENTS.md` (Agent routes). In the UI:

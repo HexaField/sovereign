@@ -10,6 +10,8 @@ const TIMEOUT_MS = 2000
 export interface EndpointModels {
   /** Ask each of these endpoints whose answer is older than the cache window. Never rejects. */
   refresh(endpoints: Record<string, ModelEndpoint>): Promise<void>
+  /** Forget when the endpoints were asked, so the next refresh asks again. */
+  invalidate(): void
   /** The last answers: endpoint name → model ids. */
   known(): Record<string, string[]>
 }
@@ -58,6 +60,9 @@ export function createEndpointModels(deps: {
             return entry.pending
           })
       )
+    },
+    invalidate() {
+      for (const [name, entry] of cache) cache.set(name, { url: entry.url, at: -CACHE_MS, models: entry.models })
     },
     known: () => Object.fromEntries([...cache].map(([name, e]) => [name, e.models]))
   }

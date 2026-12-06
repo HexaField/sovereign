@@ -54,6 +54,10 @@ Real-time architecture view showing every module, its subscriptions, and event f
 
 A native agent core built on the Claude Agent SDK — no external bridge. Durable session store, multi-agent orchestration, an in-process cron scheduler, and a Sovereign MCP server that exposes workspace tools (sessions, agents, planning, meetings, orgs, notifications) to the agent. Entity events trigger autonomous agent work; notification events surface for user response. Sessions resume automatically after a restart, and a personality compiler assembles the agent's system prompt from per-concern Markdown source files.
 
+### Local Models
+
+Start, stop and swap llama.cpp model servers from System → Local models, with memory checks before every load. Servers and limits are set under `localModels` in the config (`registry`, `servers`, `rules`, `loadTimeoutSec`); see `packages/local-models/AGENTS.md`.
+
 ### Context Management
 
 A `PostToolUse` hook filters every tool result before it enters the model's context window: large outputs get trimmed, a repeat of a block already in context gets a short stub, and signature blocks get stripped, all in real time through the SDK's `updatedToolOutput` field. After an SDK compaction the filter forgets what it saw, so a re-read comes back whole. The SDK's own compaction does the rest; Sovereign never rewrites a session transcript. Local-LLM threads run their own pruning strategies (`packages/agent-backend/src/context-strategies/`) before each turn. The System → Context tab reports cache use, compactions and what the filter saved.

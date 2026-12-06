@@ -28,6 +28,7 @@
     "@sovereign/graphcoder-core": "workspace:*",
     "@sovereign/graphcoder-server": "workspace:*",
     "@sovereign/issues": "workspace:*",
+    "@sovereign/local-models": "workspace:*",
     "@sovereign/meetings": "workspace:*",
     "@sovereign/membranes": "workspace:*",
     "@sovereign/notifications": "workspace:*",

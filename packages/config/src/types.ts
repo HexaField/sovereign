@@ -60,6 +60,47 @@ export interface HarnessProfile {
   overflow?: string
 }
 
+/** One llama.cpp server run as a systemd user unit (packages/local-models). */
+export interface LocalModelServer {
+  id: string
+  label: string
+  /** The port it listens on, on this machine. */
+  port: number
+  /** The systemd user unit, e.g. `llama-server.service`. */
+  unit: string
+  /** Shown, and startable, but never stopped or given another model. Default false. */
+  protected?: boolean
+  /** The unit's MemoryMax, written as a drop-in (MemorySwapMax is always 0). Default `32G`. */
+  memoryMax?: string
+  /** Units that must not run beside this one (`Conflicts=`). */
+  conflicts?: string[]
+}
+
+/** The memory checks before a model server starts (packages/local-models/src/rules.ts). */
+export interface LocalModelRules {
+  /** A model's expected size is its file times this, plus its KV cache. */
+  sizeFactor: number
+  /** RAM that must stay available after the model's expected size. */
+  keepRamFreeGiB: number
+  /** The file plus this much GPU memory (GTT)... */
+  gttHeadroomGiB: number
+  /** ...must fit into the free GTT less this much. */
+  gttReserveGiB: number
+  /** A model file over this is big: only one server with a big model runs at a time. */
+  bigModelGiB: number
+  /** A model file over this runs with no other model server beside it. */
+  soloModelGiB: number
+}
+
+export interface LocalModelsConfig {
+  /** llama.cpp model registry (`models.json`). `~/` is the home folder. */
+  registry: string
+  servers: LocalModelServer[]
+  rules: LocalModelRules
+  /** How long a server may take to answer after a start or a load. */
+  loadTimeoutSec: number
+}
+
 export interface SovereignConfig {
   server: {
     port: number
@@ -459,6 +500,8 @@ export interface SovereignConfig {
       jobsFile?: Record<string, string>
     }
   }
+  /** Local model servers the UI turns on and off and loads (packages/local-models). */
+  localModels: LocalModelsConfig
   /**
    * Graphcoder (packages/graphcoder-*): code structure of every indexed
    * checkout. Read at boot: the router mounts only when enabled.

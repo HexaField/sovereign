@@ -24,8 +24,8 @@ vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: () => Promise.resolve({
 import { SYSTEM_TABS } from './SystemView.jsx'
 
 describe('SystemView SYSTEM_TABS', () => {
-  it('has 8 tabs', () => {
-    expect(SYSTEM_TABS).toHaveLength(8)
+  it('has 9 tabs', () => {
+    expect(SYSTEM_TABS).toHaveLength(9)
   })
 
   it('every tab has id, label, and component', () => {
@@ -46,5 +46,6 @@ describe('SystemView SYSTEM_TABS', () => {
     expect(ids).toContain('activity')
     expect(ids).toContain('config')
     expect(ids).toContain('jobs')
+    expect(ids).toContain('models')
   })
 })
