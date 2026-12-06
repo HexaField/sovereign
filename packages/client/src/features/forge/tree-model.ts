@@ -10,6 +10,7 @@ import type { ForgeFilters, StreamProgress, WorkNode, WorkStream } from '@sovere
 import { leafState } from '@sovereign/core/forge'
 import { orderEpics, pickedEpics, shownEpics, shownStatuses, type EpicRow } from './epics-model.js'
 import { EPIC_STATUS_LABELS } from './style.js'
+import { conceptButtonLabel } from './concept-model.js'
 
 /** Names from the goal down to the stream ("Closed beta", "Auth"); a parent cycle stops at the first repeat. */
 export function streamPath(streams: WorkStream[], id: string): string[] {
@@ -126,14 +127,19 @@ export function progressLabel(p: StreamProgress | undefined): string {
   return p && p.total ? `${p.done}/${p.total}` : ''
 }
 
-/** "Tree (12)"; "Tree (2/12)" while two are picked; "Tree: Active, Paused (7)" while statuses select. */
+/**
+ * "Tree (12)"; "Tree (2/12)" while two are picked; "Tree: Active, Paused (7)" while statuses select;
+ * " · Concepts (2 picked)" added while concept pages are picked.
+ */
 export function treeButtonLabel(f: ForgeFilters, streams: WorkStream[]): string {
   const shown = shownEpics(f, streams).length
   const picked = pickedEpics(f, streams).length
-  if (picked) return `Tree (${picked}/${shown})`
-  if (f.epicStatus?.length)
-    return `Tree: ${shownStatuses(f)
-      .map((s) => EPIC_STATUS_LABELS[s])
-      .join(', ')} (${shown})`
-  return `Tree (${shown})`
+  const goals = picked
+    ? `Tree (${picked}/${shown})`
+    : f.epicStatus?.length
+      ? `Tree: ${shownStatuses(f)
+          .map((s) => EPIC_STATUS_LABELS[s])
+          .join(', ')} (${shown})`
+      : `Tree (${shown})`
+  return f.concepts?.length ? `${goals} · ${conceptButtonLabel(f)}` : goals
 }

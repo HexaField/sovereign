@@ -1,25 +1,63 @@
-// State words — pure. One plain word for where a node stands, derived from what it already carries, and the
-// roll-up of a stream's items. The Outline and its text use them.
+// State words — pure. The one vocabulary of node states: a plain word for where a node stands, derived from
+// what it already carries, its colour (the canvas card's stripe and icon, the Kanban card's bar, the Key),
+// the one attention mark (what needs the user), and the roll-up of a stream's items. The canvas, the
+// Outline, the Kanban, the node card and the Key all name states through this module.
 
 import type { WorkNode } from '@sovereign/core'
 import { leafState } from '@sovereign/core/forge'
 
 export type StateWord =
-  | 'Done'
-  | 'Closed'
-  | 'Approved'
-  | 'In review'
-  | 'Draft'
-  | 'In progress'
   | 'Not started'
+  | 'In progress'
+  | 'Draft'
+  | 'In review'
+  | 'Approved'
   | 'Paused'
   | 'Decision open'
+  | 'Done'
+  | 'Closed'
+
+/** Every state word, in the order of progress (the Key lists them so). */
+export const STATE_WORDS: readonly StateWord[] = [
+  'Not started',
+  'In progress',
+  'Draft',
+  'In review',
+  'Approved',
+  'Paused',
+  'Decision open',
+  'Done',
+  'Closed'
+]
+
+/** Each state's colour. */
+export const STATE_COLORS: Record<StateWord, string> = {
+  'Not started': '#d1d5db',
+  'In progress': '#3b82f6',
+  Draft: '#9ca3af',
+  'In review': '#22c55e',
+  Approved: '#06b6d4',
+  Paused: '#eab308',
+  'Decision open': '#f97316',
+  Done: '#a855f7',
+  Closed: '#6b7280'
+}
 
 export interface NodeState {
   word: StateWord
   /** The node's checks fail: shown after the word as "CI red". */
   ciRed: boolean
 }
+
+/** The colour of a node's state. */
+export const stateColor = (n: WorkNode, decisionOpen = false): string => STATE_COLORS[nodeState(n, decisionOpen).word]
+
+/** The one attention outline: what needs the user. Its colour and what it means. */
+export const ATTENTION = { color: '#ef4444', label: 'Needs you: CI failed or changes requested' }
+
+/** Open work whose CI failed or whose reviewer asked for changes: it needs the user. */
+export const needsAttention = (n: WorkNode): boolean =>
+  leafState(n) === 'open' && (n.ci === 'failing' || n.reviewers.some((r) => r.state === 'changes_requested'))
 
 /** Where a node stands. `decisionOpen`: an open decision names this node. */
 export function nodeState(n: WorkNode, decisionOpen = false): NodeState {

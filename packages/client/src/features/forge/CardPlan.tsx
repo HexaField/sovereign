@@ -1,15 +1,19 @@
-// The Details tab of a node card: the planning fields. Milestone (with where it comes from), concept page, label,
-// what the node depends on (with an add box that offers only what closes no loop) and what needs it.
+// The Plan section of a node card's Overview: where the node sits in the plan. Category, the node of the goal
+// tree it is in, milestone (with where it comes from), concept page, label, what it depends on (with an add box
+// that offers only what closes no loop) and what needs it.
 
 import { createMemo, createSignal, For, Show, type Component, type JSX } from 'solid-js'
-import type { ConceptTree, ForgeMilestone, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
+import type { ConceptTree, ForgeMilestone, WorkCategory, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
 import type { ForgeApi } from './api.js'
+import { categoryChoices, taskSection } from './card-model.js'
 import { conceptChoices, conceptFromValue, conceptValue } from './concept-model.js'
-import { dependencyCandidates, dependsOn, milestoneInfo, neededBy, type DependencyItem } from './details-model.js'
+import { dependencyCandidates, dependsOn, milestoneSource, neededBy, type DependencyItem } from './details-model.js'
+import { EpicStatusSelect } from './EpicStatusSelect.js'
 import { MilestoneField } from './MilestoneField.js'
 import { nodeState, stateText } from './state-words.js'
+import { placeOptions } from './tree-model.js'
 
-export interface CardDetailsProps {
+export interface CardPlanProps {
   node: WorkNode
   nodesById: Map<string, WorkNode>
   edges: WorkEdge[]
@@ -17,7 +21,10 @@ export interface CardDetailsProps {
   milestones: ForgeMilestone[]
   concepts: ConceptTree[]
   membrane: string
-  api: Pick<ForgeApi, 'place' | 'addDependency' | 'deleteEdge'>
+  api: Pick<
+    ForgeApi,
+    'place' | 'addDependency' | 'deleteEdge' | 'setCategory' | 'addMember' | 'removeMember' | 'setStreamStatus'
+  >
   onFocus: (id: string) => void
   /** Something changed server-side: refetch. */
   onChanged: () => void
@@ -25,8 +32,9 @@ export interface CardDetailsProps {
 
 const field = { 'border-color': 'var(--c-border)', background: 'var(--c-bg)', color: 'var(--c-text)' }
 const muted = { color: 'var(--c-text-muted)' }
+const btn = 'rounded border px-2 py-0.5 text-xs transition-colors hover:opacity-80 disabled:opacity-40'
 
-export const CardDetails: Component<CardDetailsProps> = (props) => {
+export const CardPlan: Component<CardPlanProps> = (props) => {
   const n = () => props.node
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
@@ -45,9 +53,20 @@ export const CardDetails: Component<CardDetailsProps> = (props) => {
     }
   }
 
-  const milestone = createMemo(() =>
-    n().milestone ? milestoneInfo(n().milestone!, props.milestones, props.nodesById, props.streams) : undefined
-  )
+  // ── Category (the user's choice beats the rules and rethink; null clears it) ──
+  const category = createMemo(() => categoryChoices(n()))
+  const setCategory = (c: WorkCategory | null) => run(() => props.api.setCategory(props.membrane, n().id, c))
+
+  // ── In node: the one node of the goal tree it belongs to ('' takes it out) ──
+  const task = createMemo(() => taskSection(n(), props.streams, props.edges, props.nodesById))
+  const setOwner = (id: string) =>
+    run(async () => {
+      if (id) await props.api.addMember(id, n().id)
+      // The server moves a PR or issue out of its old stream itself; other nodes may sit in several, so drop the rest.
+      const moved = id && (n().kind === 'change' || n().kind === 'issue')
+      if (!moved) for (const old of n().workstreams) if (old !== id) await props.api.removeMember(old, n().id)
+    })
+
   const choices = createMemo(() => conceptChoices(props.concepts))
   const conceptNow = () => conceptValue(n())
   const known = () => !conceptNow() || conceptNow() === '#none' || choices().some((c) => c.value === conceptNow())
@@ -70,7 +89,7 @@ export const CardDetails: Component<CardDetailsProps> = (props) => {
       <dt class="pt-0.5" style={muted}>
         {label}
       </dt>
-      {/* min-w-0: a long option or warning wraps or shrinks instead of widening the card past its edge. */}
+      {/* min-w-0: a long option wraps or shrinks instead of widening the card past its edge. */}
       <dd class="min-w-0">{content}</dd>
     </>
   )
@@ -122,23 +141,89 @@ export const CardDetails: Component<CardDetailsProps> = (props) => {
   )
 
   return (
-    <div class="flex flex-col gap-2" data-testid="forge-card-details">
+    <div class="flex flex-col" data-testid="forge-card-plan">
+      <div class="mt-3 mb-1 text-[10px] font-semibold tracking-wider uppercase" style={muted}>
+        Plan
+      </div>
       <Show when={error()}>
-        <div style={{ color: 'var(--c-error, #ef4444)' }} data-testid="forge-card-details-error">
+        <div style={{ color: 'var(--c-error, #ef4444)' }} data-testid="forge-card-plan-error">
           {error()}
         </div>
       </Show>
-      <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2" data-testid="forge-card-details-grid">
+      <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2" data-testid="forge-card-plan-grid">
+        {row(
+          'Category',
+          <div class="flex flex-wrap items-center gap-1.5">
+            <select
+              class="max-w-full min-w-0 rounded border px-1 py-0.5 text-xs"
+              style={field}
+              value={category().value}
+              disabled={busy()}
+              onChange={(e) => e.currentTarget.value && void setCategory(e.currentTarget.value as WorkCategory)}
+              data-testid="forge-card-category"
+            >
+              <Show when={!category().value}>
+                <option value="">Uncategorised</option>
+              </Show>
+              <For each={category().options}>{(o) => <option value={o.value}>{o.label}</option>}</For>
+            </select>
+            <span style={muted}>{category().source}</span>
+            <Show when={category().canClear}>
+              <button
+                class={btn}
+                style={field}
+                disabled={busy()}
+                onClick={() => void setCategory(null)}
+                title="Clear your choice: the rules or rethink decide again"
+                data-testid="forge-card-category-clear"
+              >
+                Clear
+              </button>
+            </Show>
+          </div>
+        )}
+        <Show when={task().options.length || task().owner}>
+          {row(
+            'In node',
+            <div class="flex items-center gap-1" title="Move to… the one node of the goal tree this item belongs to">
+              <select
+                class="min-w-0 flex-1 rounded border px-1 py-0.5 text-xs"
+                style={field}
+                value={task().owner?.id ?? ''}
+                disabled={busy()}
+                onChange={(e) => void setOwner(e.currentTarget.value)}
+                data-testid="forge-card-epic"
+              >
+                <option value="">{task().epic ? 'Top level (a goal)' : 'None'}</option>
+                <Show when={task().owner && !task().options.some((s) => s.id === task().owner!.id)}>
+                  <option value={task().owner!.id}>{task().owner!.name}</option>
+                </Show>
+                {/* A tree node (a plan's stream) moves under another node: never under its own subtree. */}
+                <For each={placeOptions(props.streams, task().epic?.id)}>
+                  {(o) => <option value={o.id}>{o.label}</option>}
+                </For>
+              </select>
+              <Show when={task().owner && props.streams.find((s) => s.id === task().owner!.id)}>
+                {(owner) => (
+                  <EpicStatusSelect
+                    status={owner().status}
+                    disabled={busy()}
+                    onChange={(s) => void run(() => props.api.setStreamStatus(props.membrane, owner().id, s))}
+                  />
+                )}
+              </Show>
+            </div>
+          )}
+        </Show>
         <Show when={props.milestones.length}>
           {row(
             'Milestone',
             <MilestoneField
               milestones={props.milestones}
               value={n().milestone?.id ?? ''}
-              emptyLabel="Not set"
-              source={milestone()?.source}
-              warning={milestone()?.warning}
-              canClear={!!milestone()?.own}
+              noneLabel="Not scheduled"
+              noneDisabled={n().milestone?.source === 'stream'}
+              source={n().milestone ? milestoneSource(n().milestone!, props.streams) : undefined}
               disabled={busy()}
               onSet={(m) => void run(() => props.api.place(props.membrane, n().id, { milestone: m }))}
               testid="forge-card-milestone"
@@ -237,4 +322,4 @@ export const CardDetails: Component<CardDetailsProps> = (props) => {
   )
 }
 
-export default CardDetails
+export default CardPlan

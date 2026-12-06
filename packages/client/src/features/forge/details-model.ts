@@ -1,45 +1,13 @@
-// The Details tab — pure. Where a node's milestone comes from, in words; what it depends on and what needs it;
-// and which nodes it may newly depend on (those that would not close a loop).
+// The node card's Plan section — pure. Where a node's milestone comes from, in words; what it depends on and
+// what needs it; and which nodes it may newly depend on (those that would not close a loop).
 
-import type { ForgeMilestone, ResolvedMilestone, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
+import type { ResolvedMilestone, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
 import { leafState } from '@sovereign/core/forge'
 import { shortRef } from './card-model.js'
 
-export interface MilestoneInfo {
-  /** The milestone's name, or its id when the config no longer lists it. */
-  name: string
-  /** Why it is that one, in words: "own tag", "from stream Auth", "needed by #12 (Open beta)", "needs #9", "default". */
-  source: string
-  /** The warning for a tagged item that an earlier milestone needs; empty otherwise. */
-  warning: string
-  /** The user's own tag is what sets it (so "Clear" has something to clear). */
-  own: boolean
-}
-
-export function milestoneInfo(
-  m: ResolvedMilestone,
-  milestones: ForgeMilestone[],
-  nodesById: Map<string, WorkNode>,
-  streams: WorkStream[]
-): MilestoneInfo {
-  const nameOf = (id: string): string => milestones.find((x) => x.id === id)?.name ?? id
-  const from = m.from ? nodesById.get(m.from) : undefined
-  const fromRef = from ? shortRef(from) : (m.from ?? 'another item')
-  const fromMilestone = from?.milestone ? ` (${nameOf(from.milestone.id)})` : ''
-  const source = {
-    own: 'own tag',
-    stream: `from stream ${streams.find((s) => s.id === m.from)?.name ?? from?.title ?? 'its stream'}`,
-    'needed-by': `needed by ${fromRef}${fromMilestone}`,
-    needs: `needs ${fromRef}${fromMilestone}`,
-    default: 'default'
-  }[m.source]
-  return {
-    name: nameOf(m.id),
-    source,
-    warning: m.neededSooner ? `Needed sooner: something in ${nameOf(m.neededSooner)} needs it.` : '',
-    own: m.source === 'own'
-  }
-}
+/** Where a node's milestone comes from, in words: "own tag", or "from Auth" (the stream whose tag it takes). */
+export const milestoneSource = (m: ResolvedMilestone, streams: Pick<WorkStream, 'id' | 'name'>[]): string =>
+  m.source === 'own' ? 'own tag' : `from ${streams.find((s) => s.id === m.from)?.name ?? 'its stream'}`
 
 export interface DependencyItem {
   /** The node at the other end; undefined when it is not loaded (a stream, or outside the window). */

@@ -49,7 +49,6 @@ import {
 } from './graphs.js'
 import { coalesce, pickScope, scopeKey, scopeMembranes, type MembraneMeta, type MembraneScope } from './membrane.js'
 import { parseForgeMode, type ForgeMode, type PanelMode } from './kanban-model.js'
-import { loadAxis, saveAxis, type Axis } from './concept-model.js'
 import { useDismiss } from './dismiss.js'
 import { wsStore } from '../../ws/index.js'
 import { setActiveView } from '../nav/store.js'
@@ -109,18 +108,6 @@ const ForgeView: Component = () => {
   const pickMode = (next: ForgeMode): void => {
     setMode(next)
     writeLs(LS_MODE, next)
-  }
-  // The axis (Goals | Concepts) is kept per membrane.
-  const [axes, setAxes] = createSignal<Record<string, Axis>>({})
-  const axis = (): Axis => {
-    const m = membrane()
-    return m ? (axes()[m] ?? loadAxis(m)) : 'goals'
-  }
-  const pickAxis = (next: Axis): void => {
-    const m = membrane()
-    if (!m) return
-    setAxes((a) => ({ ...a, [m]: next }))
-    saveAxis(m, next)
   }
   /** What a graph panel draws in the current mode (Decisions has no panel). */
   const panelMode = (): PanelMode => {
@@ -644,36 +631,6 @@ const ForgeView: Component = () => {
               )}
             </For>
           </div>
-          <Show when={membrane()}>
-            <div class="flex" role="tablist" data-testid="forge-axis">
-              <For
-                each={[
-                  { axis: 'goals' as const, label: 'Goals' },
-                  { axis: 'concepts' as const, label: 'Concepts' }
-                ]}
-              >
-                {(a, i) => (
-                  <button
-                    class={`border px-2 py-0.5 text-xs transition-colors hover:bg-[var(--c-hover-bg)] ${i() === 0 ? 'rounded-l' : "-ml-px rounded-r"}`}
-                    style={{
-                      ...btnStyle,
-                      ...(axis() === a.axis
-                        ? { color: 'var(--c-accent)', 'border-color': 'var(--c-accent)', 'z-index': 1 }
-                        : {})
-                    }}
-                    role="tab"
-                    aria-selected={axis() === a.axis}
-                    onClick={() => pickAxis(a.axis)}
-                    title={a.axis === 'goals' ? 'Group work by goal' : 'Group work by mental-model page'}
-                    data-testid={`forge-axis-${a.axis}`}
-                  >
-                    {a.label}
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-
           <span class="flex-1" />
           <Show when={notice()}>
             <span class="text-xs" style={{ color: 'var(--c-text-muted)' }} data-testid="forge-notice">
@@ -811,7 +768,6 @@ const ForgeView: Component = () => {
                             if (i() === 0) setPanelControls(() => c)
                           }}
                           mode={panelMode()}
-                          axis={axis()}
                           openDecisionNodes={decisionNodes()}
                           focusRequest={() => (i() === 0 ? focusRequest() : null)}
                         />

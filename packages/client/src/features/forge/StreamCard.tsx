@@ -9,7 +9,8 @@ import { EpicStatusSelect } from './EpicStatusSelect.js'
 import type { ForgeApi } from './api.js'
 import { shortRef } from './card-model.js'
 import { epicSource } from './epics-model.js'
-import { EPIC_STATUS_COLORS, STATE_COLORS } from './style.js'
+import { stateColor } from './state-words.js'
+import { EPIC_STATUS_COLORS } from './style.js'
 import { placeOptions, progressLabel, streamCard } from './tree-model.js'
 
 export interface StreamCardProps {
@@ -155,8 +156,7 @@ const StreamCard: Component<StreamCardProps> = (props) => {
                   <MilestoneField
                     milestones={props.milestones!}
                     value={s().milestone ?? ''}
-                    emptyLabel="Not set"
-                    canClear={!!s().milestone}
+                    noneLabel={s().parentId ? 'Not set: from its parent' : 'Not scheduled'}
                     disabled={busy()}
                     onSet={setMilestone}
                     testid="forge-stream-card-milestone"
@@ -224,7 +224,7 @@ const StreamCard: Component<StreamCardProps> = (props) => {
                       onClick={() => props.onOpen(n.id, 'item')}
                       data-testid="forge-stream-card-item"
                     >
-                      <span class="h-2 w-2 shrink-0 rounded-full" style={{ background: STATE_COLORS[n.state] }} />
+                      <span class="h-2 w-2 shrink-0 rounded-full" style={{ background: stateColor(n) }} />
                       <span class="min-w-0 flex-1 truncate" style={{ color: 'var(--c-accent)' }}>
                         {shortRef(n)} {n.number !== undefined ? n.title : ''}
                       </span>

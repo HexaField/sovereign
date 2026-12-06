@@ -11,7 +11,6 @@ import {
   conceptRows,
   conceptValue,
   intersectFocus,
-  parseAxis,
   toggleConcept
 } from './concept-model.js'
 
@@ -37,14 +36,6 @@ const nodes = [
   task('e'),
   change('org/app', 1, { concept: at('auth.md') })
 ]
-
-describe('axis', () => {
-  it('defaults to goals', () => {
-    expect(parseAxis(null)).toBe('goals')
-    expect(parseAxis('concepts')).toBe('concepts')
-    expect(parseAxis('x')).toBe('goals')
-  })
-})
 
 describe('conceptRows', () => {
   it('lists pages in index order with counts over each subtree, then the special rows', () => {
@@ -81,10 +72,10 @@ describe('conceptFocus', () => {
   })
 
   it('toggles a pick on and off', () => {
-    const on = toggleConcept({ dim: true }, 'k')
-    expect(on).toEqual({ dim: true, concepts: ['k'] })
+    const on = toggleConcept({ repos: ['r'] }, 'k')
+    expect(on).toEqual({ repos: ['r'], concepts: ['k'] })
     expect(toggleConcept(toggleConcept(on, 'j'), 'k').concepts).toEqual(['j'])
-    expect(toggleConcept(on, 'k')).toEqual({ dim: true })
+    expect(toggleConcept(on, 'k')).toEqual({ repos: ['r'] })
   })
 
   it('intersects two focuses', () => {

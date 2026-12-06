@@ -9,7 +9,7 @@ import { NodeCardBox, sideBoxClass, sideBoxStyle } from './NodeCardBox.js'
 import type { ThreadChoice } from './NodeCard.js'
 import TreePanel, { type TreePanelProps } from './TreePanel.js'
 import type { ForgeApi } from './api.js'
-import { DIRECTION_VEC, keyDirection, walkEdge } from './edge-walk.js'
+import { keyDirection, walkEdge } from './edge-walk.js'
 import { EPIC_STATUSES } from '@sovereign/core/forge'
 import { EPIC_STATUS_COLORS, EPIC_STATUS_LABELS } from './style.js'
 import {
@@ -25,7 +25,7 @@ import {
 } from './epics-model.js'
 import KanbanBoard from './KanbanBoard.js'
 import OutlineView from './OutlineView.js'
-import { conceptButtonLabel, conceptFocus, conceptPages, intersectFocus, type Axis } from './concept-model.js'
+import { conceptFocus, conceptPages, intersectFocus } from './concept-model.js'
 import { kanbanCards, type PanelMode } from './kanban-model.js'
 import { activeFilterCount, applyFilters, filterOptions, stableOptions, type FilterOptions } from './filters.js'
 import { viewFilters } from './graphs.js'
@@ -75,8 +75,6 @@ export interface ForgePanelProps {
   narrow?: boolean
   /** Phone layout: hands the top bar this panel's filter count, sheet, tree and ⋯ items. */
   onMobileControls?: (c: PanelControls | null) => void
-  /** Goals (default) or Concepts: which tree the Tree panel and the Outline use, and whether concept picks focus. */
-  axis?: Axis
   /** Nodes an open decision names (their state word reads "Decision open"). */
   openDecisionNodes?: Set<string>
 }
@@ -156,14 +154,13 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
     pausedStreams: pausedStreams(filters(), win().workstreams)
   }))
   const filtered = createMemo(() => applyFilters(nodes(), filters(), filterCtx()))
-  const focus = createMemo(() => {
-    const goals = epicFocus(filters(), win().workstreams, nodes(), layout().edges)
-    // Concept picks only count in the Concepts axis (the Tree panel is where they are made).
-    return props.axis === 'concepts'
-      ? intersectFocus(goals, conceptFocus(filters(), win().concepts ?? [], nodes()))
-      : goals
-  })
-  const visibility = createMemo(() => panelVisibility(filtered(), focus(), filters().dim))
+  const focus = createMemo(() =>
+    intersectFocus(
+      epicFocus(filters(), win().workstreams, nodes(), layout().edges),
+      conceptFocus(filters(), win().concepts ?? [], nodes())
+    )
+  )
+  const visibility = createMemo(() => panelVisibility(filtered(), focus()))
   const kanban = createMemo(() =>
     props.mode === 'kanban'
       ? kanbanCards({
@@ -369,18 +366,8 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
       else if (filters().text) setFilters({ ...props.view.filters, text: undefined })
       return
     }
+    // The arrows (with or without Alt) walk the edges from the selected node.
     const dir = keyDirection(e.key)
-    // The arrows nudge the picked cards (shift: further); with alt, or on a card that stays put, they walk the edges.
-    const step = e.shiftKey ? 48 : 8
-    if (
-      dir &&
-      !e.altKey &&
-      props.mode === 'graph' &&
-      canvas?.nudge(DIRECTION_VEC[dir][0] * step, DIRECTION_VEC[dir][1] * step)
-    ) {
-      e.preventDefault()
-      return
-    }
     const cur = selected()
     if (dir && cur) {
       e.preventDefault()
@@ -419,10 +406,7 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
           loading: loading()
         }),
       error: error,
-      treeLabel: () =>
-        props.axis === 'concepts'
-          ? conceptButtonLabel(props.view.filters)
-          : treeButtonLabel(props.view.filters, win().workstreams),
+      treeLabel: () => treeButtonLabel(props.view.filters, win().workstreams),
       openTree: () => setTreeOpen(true),
       history,
       historyDisabled: () => !!win().exhausted,
@@ -445,7 +429,6 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
       onFocusNode={focusNode}
       onOpenThread={props.onOpenThread}
       controlled={p.controlled}
-      axis={props.axis}
       concepts={win().concepts}
     />
   )
@@ -535,11 +518,6 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
                       · {r().late.size} before a prerequisite
                     </span>
                   </Show>
-                  <Show when={r().outside}>
-                    <span style={{ color: 'var(--c-warning, #f59e0b)' }} data-testid="forge-ruler-outside">
-                      · {r().outside} outside its milestone
-                    </span>
-                  </Show>
                 </span>
               )}
             </Show>
@@ -611,7 +589,6 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
           </Show>
           <Show when={props.mode === 'outline'}>
             <OutlineView
-              axis={props.axis ?? 'goals'}
               scope={props.view.title}
               selectedId={selected}
               onSelect={focusNode}

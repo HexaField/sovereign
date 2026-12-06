@@ -7,7 +7,7 @@ import type { PlacedNode } from './layout.js'
 export type Direction = 'left' | 'right' | 'up' | 'down'
 
 /** A direction as a unit step (screen axes: y grows down). */
-export const DIRECTION_VEC: Record<Direction, [number, number]> = {
+const DIRECTION_VEC: Record<Direction, [number, number]> = {
   left: [-1, 0],
   right: [1, 0],
   up: [0, -1],

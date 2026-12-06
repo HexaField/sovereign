@@ -1,34 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { ForgeMilestone, WorkNode } from '@sovereign/core'
-import { canDepend, dependencyCandidates, dependsOn, milestoneInfo, neededBy } from './details-model.js'
+import { canDepend, dependencyCandidates, dependsOn, milestoneSource, neededBy } from './details-model.js'
 import { change, edge, stream, task } from './test-fixtures.js'
 
-const milestones: ForgeMilestone[] = [
-  { id: 'closed', name: 'Closed beta' },
-  { id: 'open', name: 'Open beta' }
-]
-const pr = change('org/app', 12, { milestone: { id: 'open', source: 'own' } })
-const byId = new Map<string, WorkNode>([[pr.id, pr]])
-const streams = [stream('s1', 'Auth')]
-
-describe('milestoneInfo', () => {
-  it('says where each milestone comes from', () => {
-    const info = (m: Parameters<typeof milestoneInfo>[0]) => milestoneInfo(m, milestones, byId, streams)
-    expect(info({ id: 'open', source: 'own' })).toMatchObject({ name: 'Open beta', source: 'own tag', own: true })
-    expect(info({ id: 'open', source: 'stream', from: 's1' }).source).toBe('from stream Auth')
-    expect(info({ id: 'open', source: 'needed-by', from: pr.id }).source).toBe('needed by app#12 (Open beta)')
-    expect(info({ id: 'open', source: 'needs', from: pr.id }).source).toBe('needs app#12 (Open beta)')
-    expect(info({ id: 'open', source: 'default' })).toMatchObject({ source: 'default', own: false })
-  })
-
-  it('warns when something of an earlier milestone needs it', () => {
-    const i = milestoneInfo({ id: 'open', source: 'own', neededSooner: 'closed' }, milestones, byId, streams)
-    expect(i.warning).toBe('Needed sooner: something in Closed beta needs it.')
-    expect(milestoneInfo({ id: 'open', source: 'own' }, milestones, byId, streams).warning).toBe('')
-  })
-
-  it('falls back to the id for a milestone the config dropped', () => {
-    expect(milestoneInfo({ id: 'gone', source: 'default' }, milestones, byId, streams).name).toBe('gone')
+describe('milestoneSource', () => {
+  it('says the milestone is its own tag, or names the stream it comes from', () => {
+    const streams = [stream('s1', 'Auth')]
+    expect(milestoneSource({ id: 'open', source: 'own' }, streams)).toBe('own tag')
+    expect(milestoneSource({ id: 'open', source: 'stream', from: 's1' }, streams)).toBe('from Auth')
+    expect(milestoneSource({ id: 'open', source: 'stream', from: 'gone' }, streams)).toBe('from its stream')
   })
 })
 

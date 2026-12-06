@@ -17,15 +17,8 @@ const done = issue(R, 5, { ...at('alpha'), state: 'closed' })
 const nodes = [a, b, c, d, done]
 const edges = [edge(a, b, 'depends-on')]
 
-function ruler(dimmed: WorkNode[] = [], positions = [{ id: c.id, region: 'alpha', x: 0, y: 400 }]) {
-  const layout = computeLayout({
-    nodes,
-    edges,
-    workstreams: [goal, sub, other],
-    now: NOW,
-    milestones: MILESTONES,
-    positions
-  })
+function ruler(dimmed: WorkNode[] = []) {
+  const layout = computeLayout({ nodes, edges, workstreams: [goal, sub, other], now: NOW, milestones: MILESTONES })
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const scene = buildScene(layout, byId, new Set(byId.keys()), new Set(dimmed.map((n) => n.id)), 1)
   return { layout, byId, r: computeRuler(scene) }
@@ -42,11 +35,10 @@ describe('isConflict', () => {
 })
 
 describe('computeRuler', () => {
-  it('counts goals, cards before a prerequisite and cards outside their milestone', () => {
+  it('counts goals and cards before a prerequisite', () => {
     const { r } = ruler()
     expect(r.goals).toBe(2)
     expect([...r.late]).toEqual([a.id])
-    expect(r.outside).toBe(1)
   })
 
   it('numbers the open cards in each region left to right, skipping done work', () => {
@@ -55,7 +47,9 @@ describe('computeRuler', () => {
     const alpha = [...layout.nodes.values()]
       .filter((p) => p.region === 'alpha' && r.priority.has(p.id))
       .sort((x, y) => r.priority.get(x.id)! - r.priority.get(y.id)!)
-    expect(alpha.map((p) => p.id).sort()).toEqual([a.id, c.id].sort())
+    expect(alpha.map((p) => p.id)).toEqual([a.id])
+    // Each region counts from 1: beta holds c and d.
+    expect([r.priority.get(c.id), r.priority.get(d.id)].sort()).toEqual([1, 2])
     expect(alpha.map((p) => r.priority.get(p.id))).toEqual(alpha.map((_, i) => i + 1))
     for (let i = 1; i < alpha.length; i++) expect(alpha[i].x).toBeGreaterThanOrEqual(alpha[i - 1].x)
     expect(r.inFocus.get('alpha')).toBe(alpha.length)
@@ -66,7 +60,6 @@ describe('computeRuler', () => {
     const { r } = ruler([b, c, d])
     expect(r.goals).toBe(1)
     expect(r.late.size).toBe(0)
-    expect(r.outside).toBe(0)
     expect(r.priority.has(b.id)).toBe(false)
     expect(r.inFocus.get('launch')).toBeUndefined()
   })

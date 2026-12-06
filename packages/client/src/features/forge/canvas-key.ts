@@ -1,28 +1,14 @@
-// The canvas legend — pure: what each colour, outline and line means, from the same constants
-// the renderer draws with, so the key cannot drift from the canvas.
+// The canvas legend — pure: exactly what the canvas draws, from the same constants the renderer
+// draws with, so the key cannot drift from the canvas.
 
-import type { WorkNodeState } from '@sovereign/core'
-import {
-  CHANGES_REQUESTED_RING,
-  CONFLICT_EDGE,
-  DIMMED,
-  edgeStyle,
-  MEMBER_LINK,
-  NEEDED_SOONER,
-  OUTSIDE_CARD,
-  REGION_TINTS,
-  RELATED_CARD,
-  RING_COLORS,
-  STATE_COLORS,
-  TREE_LINK
-} from './style.js'
+import { ATTENTION, STATE_COLORS, STATE_WORDS } from './state-words.js'
+import { AGENT_PULSE, CONFLICT_EDGE, DIMMED, GOAL_CARD, PREREQUISITE_EDGE, REGION_TINTS } from './style.js'
 
 export interface KeyEntry {
   group: 'States' | 'Outlines' | 'Lines' | 'Regions'
   label: string
   color: string
-  look: 'fill' | 'outline' | 'line' | 'band' | 'corner' | 'faded'
-  dash?: boolean
+  look: 'fill' | 'outline' | 'line' | 'band' | 'faded'
   /** A band swatch of several tints side by side (the milestone bands alternate). */
   colors?: string[]
 }
@@ -43,52 +29,33 @@ export function bandFill(e: Pick<KeyEntry, 'color' | 'colors'>): string {
   return `linear-gradient(90deg, ${stops.join(', ')})`
 }
 
-const STATE_LABELS: Record<WorkNodeState, string> = {
-  open: 'Open',
-  in_progress: 'In progress',
-  draft: 'Draft',
-  paused: 'Paused',
-  planned: 'Planned (title in italics)',
-  merged: 'Merged',
-  done: 'Done',
-  closed: 'Closed',
-  cancelled: 'Cancelled'
-}
+/** The words a canvas card can show: the canvas knows no decisions, so never "Decision open". */
+export const CANVAS_STATES = STATE_WORDS.filter((w) => w !== 'Decision open')
 
 export const KEY_ENTRIES: KeyEntry[] = [
-  ...(Object.keys(STATE_LABELS) as WorkNodeState[]).map(
-    (s): KeyEntry => ({ group: 'States', label: STATE_LABELS[s], color: STATE_COLORS[s], look: 'fill' })
+  ...CANVAS_STATES.map(
+    (w): KeyEntry => ({
+      group: 'States',
+      label: w === 'Not started' ? 'Not started (planned: title in italics)' : w,
+      color: STATE_COLORS[w],
+      look: 'fill'
+    })
   ),
-  { group: 'Outlines', label: 'Agents working on it (pulses)', color: RING_COLORS.agent, look: 'outline' },
-  { group: 'Outlines', label: 'CI failed', color: RING_COLORS['ci-failed'], look: 'outline' },
-  { group: 'Outlines', label: 'CI running', color: RING_COLORS['ci-running'], look: 'outline' },
-  { group: 'Outlines', label: 'Reviewed', color: RING_COLORS.reviewed, look: 'outline' },
-  { group: 'Outlines', label: 'Changes requested', color: CHANGES_REQUESTED_RING.color, look: 'outline', dash: true },
-  {
-    group: 'Outlines',
-    label: 'Related to the stream, not in it',
-    color: RELATED_CARD.color,
-    look: 'outline',
-    dash: true
-  },
-  { group: 'Outlines', label: 'Placed outside its milestone', color: OUTSIDE_CARD.color, look: 'outline', dash: true },
-  { group: 'Outlines', label: 'Goal or stream card', color: TREE_LINK.color, look: 'outline' },
-  { group: 'Outlines', label: 'Needed sooner than its milestone', color: NEEDED_SOONER, look: 'corner' },
+  { group: 'Outlines', label: ATTENTION.label, color: ATTENTION.color, look: 'outline' },
+  { group: 'Outlines', label: 'Agents working on it (pulses)', color: AGENT_PULSE, look: 'outline' },
+  { group: 'Outlines', label: 'Goal card: its progress in the region', color: GOAL_CARD, look: 'outline' },
   { group: 'Outlines', label: 'Out of focus (no clicks)', color: DIMMED.color, look: 'faded' },
   {
     group: 'Lines',
-    label: 'Depends on (arrow to what it needs)',
-    color: edgeStyle({ kind: 'depends-on' }, undefined).color,
+    label: 'Prerequisite (depends on, or stacked on): arrow to what it needs',
+    color: PREREQUISITE_EDGE.color,
     look: 'line'
   },
   { group: 'Lines', label: 'Before a prerequisite (move it right)', color: CONFLICT_EDGE.color, look: 'line' },
-  { group: 'Lines', label: 'Stacked on (base)', color: edgeStyle({ kind: 'base' }, undefined).color, look: 'line' },
-  { group: 'Lines', label: 'Child card to parent card', color: TREE_LINK.color, look: 'line' },
-  { group: 'Lines', label: 'Item to its stream card', color: MEMBER_LINK.color, look: 'line' },
   { group: 'Regions', label: 'Left of NOW: the past, by close date', color: 'rgba(148,163,184,0.25)', look: 'band' },
   {
     group: 'Regions',
-    label: 'Right of NOW: one band per milestone, in order, tints alternating',
+    label: 'Right of NOW: one band per milestone, in order, then Not scheduled',
     color: keyTint(REGION_TINTS[0]),
     colors: REGION_TINTS.map(keyTint),
     look: 'band'

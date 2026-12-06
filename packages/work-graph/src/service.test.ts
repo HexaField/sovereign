@@ -189,7 +189,7 @@ describe('forge service', () => {
   it('serves the plan node behind every shown stream, whatever the view filters (it frames the tree)', async () => {
     await service.sync('acme')
     await service.putViews('acme', [
-      { id: 'mine', membrane: 'acme', title: 'Mine', repos: [], filters: { repos: [WIDGET], zones: ['present'] } }
+      { id: 'mine', membrane: 'acme', title: 'Mine', repos: [], filters: { repos: [WIDGET] } }
     ])
     const g = await service.graph('acme', { view: 'mine' })
     const plan = 'plan:acme-org/widget/sprockets.md'
@@ -197,6 +197,17 @@ describe('forge service', () => {
     expect(g.nodes.map((n) => n.id)).toContain(plan)
     // Items still follow the view: the gadget change is filtered out
     expect(g.nodes.map((n) => n.id)).not.toContain(nid(GADGET, 9))
+  })
+
+  it('loads a view that still carries retired filter keys, and drops them on save', async () => {
+    const old = { repos: [WIDGET], zones: ['present'], states: ['open'], dim: true } as never
+    const saved = await service.putViews('acme', [
+      { id: 'old', membrane: 'acme', title: 'Old', repos: [], filters: old }
+    ])
+    expect(saved[0].filters).toEqual({ repos: [WIDGET] })
+    expect((await service.getViews('acme'))[0].filters).toEqual({ repos: [WIDGET] })
+    await service.sync('acme')
+    expect((await service.graph('acme', { view: 'old' })).nodes.length).toBeGreaterThan(0)
   })
 
   it('asks the injected structureOf for every open change of a checked-out repo once per head, and carries the answer', async () => {

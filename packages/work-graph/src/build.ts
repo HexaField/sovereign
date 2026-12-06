@@ -397,9 +397,7 @@ export function buildGraph(input: BuildInput): BuiltGraph {
       streams: input.tasks
         .filter((t) => t.isStream)
         .map((t) => ({ id: t.id, parentId: t.parentIds.find((p) => streams.has(p)) })),
-      tags: milestoneTags(places),
-      // The canvas's prerequisites: a dependency, and a change's base (another change, or the base branch).
-      edges: kept.filter((e) => e.kind === 'depends-on' || e.kind === 'base')
+      tags: milestoneTags(places)
     })
     for (const n of out) {
       const m = resolved.get(n.id)
@@ -445,8 +443,6 @@ export function matchesFilters(n: WorkNode, f: ForgeFilters, ctx: { me?: string;
   if (repos && !(n.repo && repos.has(n.repo.toLowerCase()))) return false
   if (f.kinds?.length && !f.kinds.includes(n.kind)) return false
   if (f.categories?.length && !(n.category && f.categories.includes(n.category))) return false
-  if (f.states?.length && !f.states.includes(n.state)) return false
-  if (f.zones?.length && !f.zones.includes(n.zone)) return false
   const authors = lower(f.authors)
   if (authors && !(n.author && authors.has(n.author.toLowerCase()))) return false
   const assignees = lower(f.assignees)
@@ -468,7 +464,7 @@ export function matchesFilters(n: WorkNode, f: ForgeFilters, ctx: { me?: string;
   return true
 }
 
-/** A view's base filter: its repos, then its filters but its epics. `dim` keeps every node (the client dims). */
+/** A view's base filter: its repos, then its filters but its epics. */
 export function applyView(
   g: BuiltGraph,
   view: ForgeView | undefined,
@@ -484,7 +480,6 @@ export function applyView(
     if (!n.repo && filters.repos) return matchesFilters(n, { ...filters, repos: undefined }, ctx)
     return matchesFilters(n, filters, ctx)
   }
-  if (filters.dim) return g
   const nodes = g.nodes.filter(keep)
   return { nodes, edges: edgesAmong(g.edges, nodes) }
 }

@@ -114,6 +114,7 @@ describe('labels', () => {
     expect(treeButtonLabel({}, all)).toBe('Tree (5)')
     expect(treeButtonLabel({ workstreams: ['g'] }, all)).toBe('Tree (1/5)')
     expect(treeButtonLabel({ epicStatus: ['active'] }, all)).toBe('Tree: Active (5)')
+    expect(treeButtonLabel({ concepts: ['a', 'b'] }, all)).toBe('Tree (5) · Concepts (2 picked)')
   })
 })
 

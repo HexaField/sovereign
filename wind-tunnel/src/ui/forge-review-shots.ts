@@ -188,7 +188,7 @@ async function seedPlanning(): Promise<void> {
       id: string
       label?: string
       placeSource?: string
-      milestone?: { id: string; source: string; neededSooner?: string }
+      milestone?: { id: string; source: string }
     }>
   }>('GET', `/api/forge?membrane=${M}`)
   check(
@@ -205,8 +205,8 @@ async function seedPlanning(): Promise<void> {
   check(pr?.milestone?.id === 'closed-beta' && pr.milestone.source === 'own', 'the pull request is in the closed beta')
   check(g.nodes.find((n) => n.id === ISSUE(3))?.milestone?.id === 'launch', 'the issue is tagged launch')
   check(
-    g.nodes.find((n) => n.id === ISSUE(4))?.milestone?.source === 'default',
-    'an untagged issue takes the last milestone'
+    g.nodes.some((n) => n.id === ISSUE(4)) && g.nodes.find((n) => n.id === ISSUE(4))!.milestone === undefined,
+    'an untagged issue has no milestone (Not scheduled)'
   )
   check(g.positions.length === 1, 'the stored position is served')
 }
