@@ -56,6 +56,20 @@ RUN mkdir -p /app/.wt-fixtures/graphcoder && \
     git checkout -q main && \
     /app/packages/graphcoder-server/node_modules/.bin/codegraph init .
 
+# Forge review fixture (src/ui/forge-review-shots.ts): one pull request as two
+# commits with fixed shas (wind-tunnel/fixtures/forge-review/build-repo.sh).
+# The checkout alone sits in org/, the folder the script makes an org of. Its
+# origin URL names a GitHub repo, which Forge discovery reads; insteadOf sends
+# git's fetches to the bare copy beside the org, so none leaves the container.
+RUN fixture=/app/.wt-fixtures/forge-review && url=https://github.com/acme-labs/pantry.git && \
+    bash wind-tunnel/fixtures/forge-review/build-repo.sh $fixture/org/pantry && \
+    git clone -q --bare $fixture/org/pantry $fixture/origin/pantry.git && \
+    cd $fixture/org/pantry && \
+    git remote add origin $url && \
+    git config url.$fixture/origin/pantry.git.insteadOf $url && \
+    git fetch -q origin && \
+    /app/packages/graphcoder-server/node_modules/.bin/codegraph init .
+
 # ── Runtime stage ────────────────────────────────────────────────────
 FROM node:22-bookworm-slim
 

@@ -128,7 +128,9 @@ describe('concept impact', () => {
         { id: 'a::near', file: 'a', depth: 1 },
         { id: 'b::far', file: 'b', depth: 3 }
       ],
-      violations: []
+      violations: [],
+      units: [],
+      graph: { symbols: [], edges: [] }
     }
     const d = conceptDetail(s, touch({ tests: ['b::far'], files: ['rust-executor/src/agent/session.rs'] }))
     expect(d.symbols.map((g) => [g.key, g.items.map((i) => i.name)])).toEqual([['added', ['open']]])

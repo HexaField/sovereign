@@ -22,6 +22,11 @@ import {
   taskSection
 } from './card-model.js'
 import { StructureSection } from '../graphcoder/StructureSection.js'
+import { ReviewTab } from './review/ReviewTab.js'
+import { GraphDiff } from './review/GraphDiff.js'
+import { createGraphcoderApi, type GraphcoderApi } from '../graphcoder/api.js'
+import { createReviewData } from './review/review-data.js'
+import { CARD_TABS, hasReviewTabs, shownTab, type CardTab } from './review/review-model.js'
 import { EpicStatusSelect } from './EpicStatusSelect.js'
 import { cardRethinkItems } from './rethink-model.js'
 import type { ForgeApi } from './api.js'
@@ -54,12 +59,17 @@ export interface NodeCardProps {
   onOpenThread: (id: string) => void
   /** Something changed server-side (stream membership, edge, assignment): refetch. */
   onChanged: () => void
+  /** The chosen tab of a change card; nodes without tabs show their card whatever it is. */
+  tab?: CardTab
+  onTab?: (tab: CardTab) => void
+  graphcoder?: GraphcoderApi
 }
 
 const sectionTitle = 'mb-1 mt-3 text-[10px] font-semibold tracking-wider uppercase'
 const muted = { color: 'var(--c-text-muted)' }
 const btn = 'rounded border px-2 py-0.5 text-xs transition-colors hover:opacity-80 disabled:opacity-40'
 const btnStyle = { 'border-color': 'var(--c-border)', color: 'var(--c-text)', background: 'var(--c-bg)' }
+const defaultGraphcoder = createGraphcoderApi()
 
 const NodeCard: Component<NodeCardProps> = (props) => {
   const n = () => props.node
@@ -148,10 +158,26 @@ const NodeCard: Component<NodeCardProps> = (props) => {
       props.onChanged()
     })
 
+  // ── Tabs (a change with a computed structure) ──
+  const tab = createMemo(() => shownTab(n(), props.tab ?? 'overview'))
+  const review = createReviewData({
+    node: n,
+    membrane: () => props.membrane,
+    tab,
+    forge: props.api,
+    graphcoder: () => props.graphcoder ?? defaultGraphcoder
+  })
+  /** The selected review step; it stays across tabs while the card is open */
+  const [step, setStep] = createSignal('')
+  const size = (): string => {
+    if (props.sheet) return 'min-h-0 w-full flex-1'
+    return tab() === 'overview' ? 'w-[360px] rounded-lg border shadow-xl' : 'h-full w-full'
+  }
+
   return (
     <div
       data-testid="forge-card"
-      class={`flex max-h-full flex-col overflow-hidden ${props.sheet ? "min-h-0 w-full flex-1" : "w-[360px] rounded-lg border shadow-xl"}`}
+      class={`flex max-h-full flex-col overflow-hidden ${size()}`}
       style={{ background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)', color: 'var(--c-text)' }}
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
@@ -216,7 +242,53 @@ const NodeCard: Component<NodeCardProps> = (props) => {
         </button>
       </div>
 
-      <div class="overflow-y-auto px-3 pb-3 text-xs">
+      <Show when={hasReviewTabs(n())}>
+        <div class="flex shrink-0 gap-1 border-b px-2" style={{ 'border-color': 'var(--c-border)' }} role="tablist">
+          <For each={CARD_TABS}>
+            {(t) => (
+              <button
+                role="tab"
+                aria-selected={tab() === t.id}
+                class="-mb-px border-b-2 px-2.5 py-1.5 text-[12.5px]"
+                classList={{ 'font-semibold': tab() === t.id }}
+                style={{
+                  'border-color': tab() === t.id ? 'var(--c-accent)' : 'transparent',
+                  color: tab() === t.id ? 'var(--c-text)' : 'var(--c-text-muted)'
+                }}
+                onClick={() => props.onTab?.(t.id)}
+                data-testid={`forge-card-tab-${t.id}`}
+              >
+                {t.label}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={tab() !== 'overview'}>
+        <Show when={error()}>
+          <div class="px-3 py-1 text-xs" style={{ color: 'var(--c-error, #ef4444)' }}>
+            {error()}
+          </div>
+        </Show>
+        <Show
+          when={tab() === 'review'}
+          fallback={
+            <div class="flex min-h-0 flex-1 flex-col text-xs">
+              <GraphDiff data={review} step={step()} onStep={setStep} url={n().url} narrow={props.sheet} />
+            </div>
+          }
+        >
+          <ReviewTab body={review.body()} />
+        </Show>
+      </Show>
+
+      {/* Hidden, not removed, under the other tabs: its forms and loaded parts stay. */}
+      <div
+        class="overflow-y-auto px-3 pb-3 text-xs"
+        classList={{ hidden: tab() !== 'overview' }}
+        data-testid="forge-card-overview"
+      >
         <Show when={n().url}>
           <a
             href={n().url}
@@ -328,7 +400,7 @@ const NodeCard: Component<NodeCardProps> = (props) => {
           </Show>
         </dl>
 
-        <Show when={n().structure}>{(s) => <StructureSection structure={s()} />}</Show>
+        <Show when={n().structure}>{(s) => <StructureSection structure={s()} api={props.graphcoder} />}</Show>
 
         <Show when={groups().length}>
           <div class={sectionTitle} style={muted}>

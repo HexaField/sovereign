@@ -84,6 +84,9 @@ export function createForgeApi(f: Fetch = (...a) => fetch(...a)) {
       if (!res.ok) await json(res)
       return res.text()
     },
+    /** A change's PR description. 403 when its author is not trusted. */
+    body: async (membrane: string, node: string): Promise<{ body: string }> =>
+      json(await f(`/api/forge/body?membrane=${enc(membrane)}&node=${enc(node)}`)),
     assign: async (body: AssignBody): Promise<{ taskId: string; threadId: string }> =>
       json(await send('/api/forge/assign', 'POST', body)),
     views: async (membrane: string): Promise<ForgeView[]> =>
