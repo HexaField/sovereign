@@ -622,7 +622,7 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
                 streams: tree().streams,
                 pages: conceptPages(win().concepts ?? []),
                 milestones: win().milestones,
-                positions: win().positions,
+                placed: layout().nodes,
                 decisionOpen: props.openDecisionNodes
               })}
             />

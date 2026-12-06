@@ -89,21 +89,17 @@ describe('outlineLines, goals', () => {
 })
 
 describe('priorityOrder', () => {
-  it('orders by region, then x, then y; unplaced nodes follow, newest first', () => {
+  it('follows the canvas: x, then y; nodes the canvas does not place follow, newest first', () => {
     const a = task('a', { updatedAt: iso(9) })
     const b = task('b', { updatedAt: iso(8) })
     const c = task('c', { updatedAt: iso(7) })
     const d = task('d', { updatedAt: iso(1) })
-    const ms = [
-      { id: 'one', name: 'One' },
-      { id: 'two', name: 'Two' }
-    ]
-    const positions = [
-      { id: a.id, region: 'two', x: 0, y: 0 },
-      { id: b.id, region: 'one', x: 50, y: 0 },
-      { id: c.id, region: 'one', x: 10, y: 5 }
-    ]
-    expect(priorityOrder([a, b, c, d], positions, ms).map((n) => n.id)).toEqual([c.id, b.id, a.id, d.id])
+    const placed = new Map([
+      [a.id, { x: 900, y: 0 }],
+      [b.id, { x: 50, y: 0 }],
+      [c.id, { x: 10, y: 5 }]
+    ])
+    expect(priorityOrder([a, b, c, d], placed).map((n) => n.id)).toEqual([c.id, b.id, a.id, d.id])
   })
 
   it('falls back to the update order with no positions', () => {

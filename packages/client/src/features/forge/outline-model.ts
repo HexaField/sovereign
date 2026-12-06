@@ -3,7 +3,7 @@
 // `label …… State (#1705, we#472)`; done items fold under their parent as "Done (n)" until opened; open items
 // stand in priority order. `outlineText` writes the same tree as plain text for a post or a roadmap note.
 
-import type { CanvasPosition, ForgeMilestone, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
+import type { ForgeMilestone, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
 import { leafState } from '@sovereign/core/forge'
 import {
   CONCEPT_NONE,
@@ -50,7 +50,8 @@ export interface OutlineInput {
   /** Concepts axis: the pages, depth first. */
   pages: ConceptPageLine[]
   milestones?: ForgeMilestone[]
-  positions?: CanvasPosition[]
+  /** Where the canvas layout puts each card (`layout().nodes`): the priority order. */
+  placed?: Map<string, { x: number; y: number }>
   /** Nodes an open decision names. */
   decisionOpen?: Set<string>
   /** Folds the user opened: stream ids and page keys. */
@@ -58,31 +59,24 @@ export interface OutlineInput {
 }
 
 /**
- * The nodes in priority order, sooner first: by the region their stored position sits in (milestones in config
- * order), then x, then y. A node with no stored position follows, newest update first. The canvas owns the real
- * order; this is the one function to replace when it exposes it.
+ * The nodes in priority order, sooner first: the canvas's order, by x then y on the laid-out canvas (the
+ * milestone regions run left to right, so x orders the regions too). A node the canvas does not place
+ * follows, newest update first.
  */
 export function priorityOrder(
   nodes: WorkNode[],
-  positions: CanvasPosition[] = [],
-  milestones: ForgeMilestone[] = []
+  placed: Map<string, { x: number; y: number }> = new Map()
 ): WorkNode[] {
-  const at = new Map(positions.map((p) => [p.id, p]))
-  const region = (id: string): number =>
-    Math.max(
-      0,
-      milestones.findIndex((m) => m.id === id)
-    )
   const byTime = (a: WorkNode, b: WorkNode): number =>
     b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)
-  const placed = nodes.filter((n) => at.has(n.id))
-  const rest = nodes.filter((n) => !at.has(n.id)).sort(byTime)
-  placed.sort((a, b) => {
-    const pa = at.get(a.id)!
-    const pb = at.get(b.id)!
-    return region(pa.region) - region(pb.region) || pa.x - pb.x || pa.y - pb.y || byTime(a, b)
+  const on = nodes.filter((n) => placed.has(n.id))
+  const rest = nodes.filter((n) => !placed.has(n.id)).sort(byTime)
+  on.sort((a, b) => {
+    const pa = placed.get(a.id)!
+    const pb = placed.get(b.id)!
+    return pa.x - pb.x || pa.y - pb.y || byTime(a, b)
   })
-  return [...placed, ...rest]
+  return [...on, ...rest]
 }
 
 /** "#1705" in the home repo (the one most items live in), "we#472" in another; a task shows its linked PRs'. */
@@ -126,7 +120,7 @@ export function outlineLines(input: OutlineInput): OutlineLine[] {
   const decision = (id: string): boolean => input.decisionOpen?.has(id) ?? false
   const home = homeRepo(input.nodes)
   const msName = new Map((input.milestones ?? []).map((m) => [m.id, m.name]))
-  const order = (list: WorkNode[]): WorkNode[] => priorityOrder(list, input.positions, input.milestones)
+  const order = (list: WorkNode[]): WorkNode[] => priorityOrder(list, input.placed)
   /** Leaves the filters show; cancelled ones count for nothing. */
   const items = input.nodes.filter(
     (n) => input.shown.has(n.id) && leafState(n) !== undefined && leafState(n) !== 'cancelled'
