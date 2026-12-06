@@ -2,6 +2,7 @@
 
 import type {
   AgentOverlay,
+  CanvasPosition,
   ConceptRef,
   Decision,
   DecisionDelivery,
@@ -114,6 +115,14 @@ export function createForgeApi(f: Fetch = (...a) => fetch(...a)) {
     /** The user's category of a node; null clears it, so the rules or rethink decide again. */
     setCategory: async (membrane: string, nodeId: string, category: WorkCategory | null): Promise<WorkNode> =>
       json(await send(`/api/forge/nodes/${enc(nodeId)}/category`, 'PUT', { membrane, category })),
+    /** Store where the user put canvas cards (a batch; each replaces that card's place). */
+    savePositions: async (membrane: string, positions: CanvasPosition[]): Promise<void> => {
+      await json(await send(`/api/forge/positions?membrane=${enc(membrane)}`, 'PUT', { positions }))
+    },
+    /** Forget stored places: those of `ids`, or all of the membrane's without. */
+    clearPositions: async (membrane: string, ids?: string[]): Promise<void> => {
+      await json(await send(`/api/forge/positions?membrane=${enc(membrane)}`, 'DELETE', ids ? { ids } : {}))
+    },
     /** Place a stream in the goal tree: under `parentId`, or at the top (null) as a goal. */
     setStreamParent: async (membrane: string, streamId: string, parentId: string | null): Promise<WorkStream> =>
       json(await send(`/api/forge/streams/${enc(streamId)}/parent`, 'POST', { membrane, parentId })),

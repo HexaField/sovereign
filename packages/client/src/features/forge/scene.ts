@@ -29,14 +29,22 @@ export function buildScene(
   /** Streams drawn only as context (an ancestor of what the tree shows): their cards fade. */
   contextStreams: Set<string> = new Set()
 ): Scene {
-  // Goal-tree cards always show, undimmed but for context ancestors: the tree is the frame the focus
-  // and filters work inside (a plan card is a plan node the filters or the focus would otherwise hide).
+  // Tree cards always show. With nothing faded each is lit (but for context ancestors); with a
+  // focus, a card is lit only when an item in focus feeds it, directly or through a sub-card.
   if (layout.tree.cards.size) {
+    const lit = new Set<string>()
+    if (dimmed.size) {
+      const parent = new Map(layout.tree.links.map((l) => [l.from, l.to]))
+      for (const p of layout.nodes.values()) {
+        if (!p.card || !visible.has(p.id) || dimmed.has(p.id)) continue
+        for (let c: string | undefined = p.card; c !== undefined && !lit.has(c); c = parent.get(c)) lit.add(c)
+      }
+    }
     visible = new Set(visible)
     dimmed = new Set(dimmed)
     for (const [id, s] of layout.tree.cards) {
       visible.add(id)
-      if (contextStreams.has(s.id)) dimmed.add(id)
+      if (contextStreams.has(s.id) || (dimmed.size && !lit.has(id))) dimmed.add(id)
       else dimmed.delete(id)
     }
   }
@@ -60,3 +68,10 @@ export function anchorOf(scene: Scene, id: string): { x: number; y: number; w: n
   if (b !== undefined) return scene.collapsed.bands[b]
   return scene.layout.nodes.get(id) ?? null
 }
+
+/** A card drawn and in focus: the cards the ruler counts, Fit frames and the user can pick. */
+export const isLit = (scene: Scene, id: string): boolean => scene.visible.has(id) && !scene.dimmed.has(id)
+
+/** The card under a world point that takes clicks: a faded card takes none (a click there pans). */
+export const hitAt = (scene: Scene, x: number, y: number): string | null =>
+  scene.hit.at(x, y, (id) => !scene.dimmed.has(id))

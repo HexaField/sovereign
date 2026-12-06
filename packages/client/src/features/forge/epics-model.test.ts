@@ -30,7 +30,7 @@ import {
   withSubEpics
 } from './epics-model.js'
 import { applyFilters, clearFilters, hasActiveFilters, pausable } from './filters.js'
-import { streamCardId } from './layout.js'
+import { treeCardId } from './layout.js'
 import { change, edge, issue, merged, NOW, shuffled, stream, task } from './test-fixtures.js'
 import { treeButtonLabel } from './tree-model.js'
 
@@ -300,7 +300,10 @@ describe('paused', () => {
     const planStream = stream('ps', 'Plan', { plan: 'plan:demo/x.md' })
     const open = change(R, 4)
     const byId = new Map([open, merged(R, 5, 1)].map((n) => [n.id, n]))
-    expect(canvasMenuTarget(streamCardId('o'), [other, planStream], byId)).toEqual({ kind: 'stream', stream: other })
+    expect(canvasMenuTarget(treeCardId('alpha', 'o'), [other, planStream], byId)).toEqual({
+      kind: 'stream',
+      stream: other
+    })
     expect(canvasMenuTarget('plan:demo/x.md', [other, planStream], byId)).toEqual({
       kind: 'stream',
       stream: planStream

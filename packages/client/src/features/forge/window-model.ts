@@ -39,7 +39,8 @@ export interface WindowState {
   syncOff?: boolean
   lastSyncAt?: string
   identity?: string
-  /** The membrane's milestones, concept trees and stored canvas positions, as the last graph served them. */
+  /** The membrane's milestones (the canvas regions, in order; none: one open region), concept trees and the
+   * user's stored canvas positions, as the last graph served them. */
   milestones?: ForgeMilestone[]
   concepts?: ConceptTree[]
   positions?: CanvasPosition[]
