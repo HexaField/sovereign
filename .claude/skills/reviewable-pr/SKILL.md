@@ -33,7 +33,7 @@ Each unit must belong to exactly one review step. The change-map block in the de
    graphcoder change-map list --repo <checkout> --base <base branch or sha> --head <head sha or branch>
    ```
 
-   It prints the units by file. In the Sovereign repo, run the CLI as `node packages/graphcoder-cli/dist/index.js` after `pnpm --filter @sovereign/graphcoder-cli build`. The command fetches nothing: fetch the base and head first. It indexes both sides in a scratch worktree, so it takes seconds on a small repo and longer on a large one.
+   It prints the units by file. The CLI lives in the Sovereign repo: run it as `node <sovereign checkout>/packages/graphcoder-cli/dist/index.js` after `pnpm --filter @sovereign/graphcoder-cli build` there. `--repo` may point at any git repository, not only Sovereign. The command fetches nothing: fetch the base and head first. It indexes both sides in a scratch worktree, so it takes seconds on a small repo and longer on a large one.
 
 2. **Group the units.** Decide the single idea of the PR, then the few groups that a reviewer should read in order: the core idea first, then the layers that follow from it, then clients and callers, then tests and docs. Each group has bullets. A bullet names one file or a tight set of files, or a few symbols, and says what changed in terms of types, functions and behaviour. A step should be small enough to review in one sitting.
 
