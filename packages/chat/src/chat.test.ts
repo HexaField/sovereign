@@ -320,6 +320,47 @@ describe('§2.4 Chat Module (Server)', () => {
     expect(idleEvents).toHaveLength(5)
   })
 
+  // One release per delivered message: a turn ends once, however many events say so.
+  for (const order of [
+    ['idle', 'reply'],
+    ['reply', 'idle']
+  ] as const) {
+    it(`releases one queued message when turn one ends with ${order.join(' then ')}`, async () => {
+      const { threadId, sessionKey } = await chatModule.handleSessionCreate()
+      const turns: string[] = []
+      chatModule.chatEvents.on('chat.turn', (d: any) => turns.push(d.turn.content))
+      for (const text of ['one', 'two', 'three']) await chatModule.handleSend(threadId, text)
+      const sent = () => vi.mocked(backend.sendMessage).mock.calls.map((c) => c[1])
+      expect(sent()).toEqual(['one'])
+
+      const end = {
+        idle: () => emitBackendEvent(backend, 'chat.status', { sessionKey, status: 'idle' }),
+        reply: () =>
+          emitBackendEvent(backend, 'chat.turn', {
+            sessionKey,
+            turn: { role: 'assistant', content: 'reply one', timestamp: 1, workItems: [], thinkingBlocks: [] }
+          })
+      }
+      for (const signal of order) end[signal]()
+      await new Promise((r) => setImmediate(r))
+
+      expect(sent()).toEqual(['one', 'two'])
+      expect(chatModule.getQueueSnapshot(threadId).map((m) => m.text)).toEqual(['three'])
+      expect(turns).toEqual(['one', 'reply one', 'two'])
+    })
+  }
+
+  it('a system turn during a run (compaction, hook output) releases no queued message', async () => {
+    const { threadId, sessionKey } = await chatModule.handleSessionCreate()
+    for (const text of ['one', 'two']) await chatModule.handleSend(threadId, text)
+    emitBackendEvent(backend, 'chat.turn', {
+      sessionKey,
+      turn: { role: 'system', content: 'Compacted', timestamp: 1, workItems: [], thinkingBlocks: [] }
+    })
+    await new Promise((r) => setImmediate(r))
+    expect(backend.sendMessage).toHaveBeenCalledTimes(1)
+  })
+
   it('MUST proxy chat.work events to subscribed clients via WS', async () => {
     const { threadId, sessionKey } = await chatModule.handleSessionCreate()
     const work = { type: 'tool_call' as const, name: 'test', timestamp: 1 }
