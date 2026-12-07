@@ -131,7 +131,8 @@ function loadDraft(threadKey: string): void {
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data && typeof data.text === 'string') {
-        _setInputValue(data.text)
+        // An answer that arrives after a thread switch must not fill the next thread's input.
+        if ((currentThreadKey?.() ?? threadKey) === threadKey) _setInputValue(data.text)
         try {
           localStorage.setItem(draftKey(threadKey), data.text)
         } catch {
@@ -372,6 +373,8 @@ function pruneOutgoing(): void {
 }
 
 let outgoingSeq = 0
+/** After the server took a message, how long its queue item or turn may still be on the way. */
+const SETTLE_MS = 5000
 
 /**
  * Send a chat message. POST to /api/chat/send → server enqueues into the
@@ -417,7 +420,7 @@ export async function sendMessage(
       : null
   if (local) setOutgoing((prev) => [...prev, local])
   const dropLocal = () => {
-    if (local) setOutgoing((prev) => prev.filter((o) => o.id !== local.id))
+    if (local && outgoing().includes(local)) setOutgoing((prev) => prev.filter((o) => o !== local))
   }
 
   let body: Record<string, unknown> = {
@@ -426,32 +429,28 @@ export async function sendMessage(
     origin: opts?.origin ?? clientOrigin('text')
   }
   if (opts?.immediate) body.immediate = true
-  if (attachments?.length) {
-    // Upload files to server, then send path references.
-    const formData = new FormData()
-    for (const f of attachments) formData.append('files', f)
-    const uploadRes = await apiFetch('/api/uploads', { method: 'POST', body: formData }).catch((err) => {
-      dropLocal()
-      throw err
-    })
-    if (!uploadRes.ok) {
-      dropLocal()
-      throw new Error(`File upload failed: ${uploadRes.status}`)
-    }
-    const { files: uploaded } = (await uploadRes.json()) as {
-      files: { name: string; path: string; size: number; mediaType: string }[]
-    }
-    body = { ...body, attachments: uploaded.map((u) => ({ name: u.name, path: u.path, mediaType: u.mediaType })) }
-  }
 
   try {
+    if (attachments?.length) {
+      // Upload files to server, then send path references.
+      const formData = new FormData()
+      for (const f of attachments) formData.append('files', f)
+      const uploadRes = await apiFetch('/api/uploads', { method: 'POST', body: formData })
+      if (!uploadRes.ok) throw new Error(`File upload failed: ${uploadRes.status}`)
+      const { files: uploaded } = (await uploadRes.json()) as {
+        files: { name: string; path: string; size: number; mediaType: string }[]
+      }
+      body = { ...body, attachments: uploaded.map((u) => ({ name: u.name, path: u.path, mediaType: u.mediaType })) }
+    }
     const res = await apiFetch('/api/chat/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    // The SSE `queue` and `turn` events take over from the outgoing entry.
+    // The SSE `queue` and `turn` events take over from the outgoing entry. A
+    // send the server ignored as a duplicate gets neither, so the entry goes.
+    if (local) setTimeout(dropLocal, SETTLE_MS)
     setSendError(null)
   } catch (err) {
     dropLocal()
@@ -584,6 +583,8 @@ function connectSSE(threadKey: string): void {
     eventSource = null
   }
   const generation = ++historyGeneration
+  // A page of older messages in flight is now stale, and will not clear this.
+  setLoadingMore(false)
   if (!threadKey) return
   /** This connection's answers apply only while it is the open one. */
   const current = () => generation === historyGeneration
@@ -687,7 +688,9 @@ function connectSSE(threadKey: string): void {
   eventSource = new EventSource(url)
   lastSSESeq = 0
 
-  // §R.3 SSE sequence gap detection
+  // §R.3 SSE sequence gap detection. The server numbers every event of a
+  // connection, so every listener below counts its event: one it skips reads as
+  // a gap, and the reconcile can drop a message the transcript does not hold yet.
   function checkSeq(e: Event): boolean {
     const me = e as MessageEvent
     if (me.lastEventId) {
@@ -878,6 +881,7 @@ function connectSSE(threadKey: string): void {
 
   // ── compacting ──
   eventSource.addEventListener('compacting', (e) => {
+    checkSeq(e)
     const data = JSON.parse((e as MessageEvent).data)
     setCompacting(data.active)
   })
@@ -890,6 +894,7 @@ function connectSSE(threadKey: string): void {
   // (survives reload via server-side SSE replay); `retryAfterMs` shows the
   // rate-limit countdown.
   eventSource.addEventListener('error', (e) => {
+    checkSeq(e) // a connection loss carries no number
     const me = e as MessageEvent
     if (!me.data) {
       disconnected = true
@@ -910,6 +915,7 @@ function connectSSE(threadKey: string): void {
 
   // ── backend-status ──
   eventSource.addEventListener('backend-status', (e) => {
+    checkSeq(e)
     const data = JSON.parse((e as MessageEvent).data)
     setBackendStatus(data.status as ConnectionStatus)
   })
@@ -918,6 +924,7 @@ function connectSSE(threadKey: string): void {
   // Sent on SSE connect and again on every queue mutation. Drives the
   // visible "pending" / "sending" / "failed" bubbles in the UI.
   eventSource.addEventListener('queue', (e) => {
+    checkSeq(e)
     const data = JSON.parse((e as MessageEvent).data)
     if (data.threadKey && data.threadKey !== threadKey) return
     const items: QueuedMessage[] = Array.isArray(data.items) ? data.items : []

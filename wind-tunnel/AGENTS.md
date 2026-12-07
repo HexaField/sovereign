@@ -61,6 +61,8 @@ The images skip the client build unless `WITH_CLIENT=1` (compose: `SWT_WITH_CLIE
 
 **Performance budgets** (`--ui-script perf-budgets`) traces timed input on the real client with `measure` and `checkBudgets` from `packages/browser` (`packages/browser/AGENTS.md`, Budgets): a pointer sweep over the rows of the header's thread picker (30 seeded threads) and a wheel scroll of the 10 MB seeded conversation. It asserts counts and only reports times. `BUDGETS` holds the limits: measure first, then leave headroom. It uses the Chromium that `packages/browser` pins, not `SWT_CHROMIUM`, so run `pnpm install` at the repo root first. After a client change that raises a count on purpose, change the limit in the same commit. A new interaction also needs a check that it did something: a wheel that scrolls nothing passes every count.
 
+**Chat switching and sending** (`--ui-script chat-send-history-shots`) holds or fails single browser requests (history, simple conversation, draft, send, upload) and has the mock hold a reply, then checks the pane's loading, empty and failed states, that late answers for a thread left stay off screen, that each send shows exactly one user bubble (pending, then the server's copy), and the queue box. It blocks the service worker, which would answer past the gates. Send each message text once per thread: the server drops a repeat for a few seconds, and the checks count bubbles by text.
+
 **Synthetic touch drags** (`src/ui/split-shots.ts`, `thread-files-shots.ts`): space the CDP `touchMove` events out (about 20 ms) and rest before `touchEnd`. Moves sent back to back read as a flick, and headless Chromium then swallows the next tap, also on a page with no app code.
 
 ## Architecture

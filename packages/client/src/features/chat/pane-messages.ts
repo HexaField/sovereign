@@ -30,6 +30,19 @@ export interface PaneMessages {
   historyState: HistoryState
 }
 
+// One message object per turn and per entry. The list is keyed by object, so a
+// new object for an unchanged turn would mount its bubble again and close its
+// open work section each time the queue or a pending message changes.
+export const messageOf = new WeakMap<ParsedTurn | SimpleConversationEntry, ChatMessage>()
+
+function kept<K extends ParsedTurn | SimpleConversationEntry>(key: K, make: (key: K) => ChatMessage): ChatMessage {
+  let message = messageOf.get(key)
+  if (!message) messageOf.set(key, (message = make(key)))
+  return message
+}
+
+const turnMessage = (turn: ParsedTurn): ChatMessage => ({ turn, pending: turn.pending })
+
 /** A simple-conversation entry as a chat message. */
 export function simpleEntryMessage(entry: SimpleConversationEntry): ChatMessage {
   return {
@@ -49,11 +62,12 @@ export function paneMessages(input: PaneInput): PaneMessages {
     (turn): ChatMessage => ({ turn, pending: true })
   )
   const full = (): PaneMessages => ({
-    messages: [...input.turns.map((t): ChatMessage => ({ turn: t, pending: t.pending })), ...pending],
+    messages: [...input.turns.map((t) => kept(t, turnMessage)), ...pending],
     historyState: input.historyState
   })
   if (!input.simple) return full()
   if (input.simpleLoading) return { messages: pending, historyState: 'loading' }
   if (input.simpleEntries.length === 0) return full()
-  return { messages: [...input.simpleEntries.map(simpleEntryMessage), ...pending], historyState: 'loaded' }
+  const entries = input.simpleEntries.map((e) => kept(e, simpleEntryMessage))
+  return { messages: [...entries, ...pending], historyState: 'loaded' }
 }

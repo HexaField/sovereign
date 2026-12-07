@@ -54,7 +54,7 @@ function pendingTurn(content: string, timestamp: number): ParsedTurn {
 /**
  * The pending user bubbles to show after `turns`: the server queue's waiting and sending messages, then this
  * client's messages that the server does not show yet. Failed queue items stay in the queue drawer, which has
- * their retry and cancel buttons.
+ * their retry and cancel buttons, and so do Sovereign's own system notices: the user did not send them.
  */
 export function pendingUserTurns(
   turns: ParsedTurn[],
@@ -63,7 +63,7 @@ export function pendingUserTurns(
   threadKey: string
 ): ParsedTurn[] {
   const fromQueue = queue
-    .filter((q) => q.status !== 'failed' && !inTurns(q, turns))
+    .filter((q) => q.status !== 'failed' && q.synthRole !== 'system' && !inTurns(q, turns))
     .map((q) => pendingTurn(q.text, q.timestamp))
   const local = outgoing
     .filter((o) => o.threadKey === threadKey && !acknowledged(o, turns, queue))

@@ -214,6 +214,8 @@ It checks that the header badge (a compact count pill) reads 3, that the panel l
 
 `./wind-tunnel/run.sh --ui --ui-script perf-budgets` asserts performance budgets on two interactions of the client: the pointer sweeping the rows of the header's thread picker, and the wheel scrolling a long conversation. It prints the input timing, the main thread times and the counts, and fails when a count passes its limit (elements per style recalculation and per input event, recalculations and layouts per frame, forced layouts, DOM nodes and their growth). Times are printed, not asserted. A run keeps its Chrome traces in `wind-tunnel/.screenshots/traces/`. It takes no screenshots, has no `--baseline` mode, and uses the Chromium that `packages/browser` pins (`pnpm install` at the repo root).
 
+`./wind-tunnel/run.sh --ui --ui-script chat-send-history-shots` checks the chat pane on a thread switch (loading, empty, failed with Try again; late history and drafts of a thread left) and a sent message's bubble: idle, failed send and upload, busy with a queued message and a waiting cron notice, a repeated send, the first message of the presence thread, the simple view with "Send now", and the phone. Shots: `<prefix>-chat-{loading,load-failed,pending-idle,send-failed,pending-busy,queue-open,after-dispatch,simple-send-now,mobile-pending}.png`. It has no `--baseline` mode.
+
 ## Isolation (HARD RULE)
 
 The wind tunnel runs **only inside Docker containers**. No `--native` mode exists. The runner refuses any `--sovereign-url` pointing at port 5801 (production). Scenarios must never interact with the live production Sovereign instance.

@@ -25,6 +25,19 @@ const local = { id: 'out-1', threadKey: 'main', text: 'just sent', sentAt: 9, ba
 const texts = (input: PaneInput) => paneMessages(input).messages.map((m) => [m.turn.content, !!m.pending])
 
 describe('what the chat pane shows', () => {
+  // The list is keyed by object: a new object mounts the bubble again and closes its open work section.
+  it('keeps the message of an unchanged turn or entry when a message is sent', () => {
+    const turns = [user('hi', 1)]
+    const simpleEntries = [{ role: 'user' as const, text: 'hi', modality: 'text', timestamp: '2026-01-01T00:00:00Z' }]
+    for (const view of [
+      { ...base, turns },
+      { ...base, turns, simple: true, simpleEntries }
+    ]) {
+      const before = paneMessages(view).messages[0]
+      expect(paneMessages({ ...view, outgoing: [local] }).messages[0]).toBe(before)
+    }
+  })
+
   it('says the conversation is loading, not empty, while its history loads', () => {
     const pane = paneMessages({ ...base, historyState: 'loading' })
     expect(chatPaneState(pane.messages, pane.historyState)).toBe('loading')

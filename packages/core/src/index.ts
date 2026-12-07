@@ -44,6 +44,10 @@ export interface QueuedMessage {
    *  Used by the presence thread to choose a reply tool; absent on normal
    *  text sends. See `plans/presence-thread-spec.md`. */
   origin?: import('./message-origin.js').MessageOrigin
+  /** `system` for a notice Sovereign sends itself (cron, subagent report,
+   *  restart continuation): its turn is a system turn, and the client shows no
+   *  user bubble while it waits. */
+  synthRole?: 'user' | 'system'
 }
 
 /**

@@ -27,6 +27,11 @@ const sent = (text: string, baseline = 0, threadKey = 'main'): OutgoingMessage =
 const shown = (turns: ParsedTurn[]) => turns.map((t) => [t.content, t.pending])
 
 describe('pendingUserTurns: the user sees a message the moment it is sent', () => {
+  it("leaves a waiting system notice out: it is not the user's message", () => {
+    const notice: QueuedMessage = { ...queued('[Cron] check', 10), synthRole: 'system' }
+    expect(pendingUserTurns([], [notice], [], 'main')).toEqual([])
+  })
+
   it('shows a message the server has not answered for yet', () => {
     const turns = [user('hi', 1), reply('hello', 2)]
     expect(shown(pendingUserTurns(turns, [], [sent('next')], 'main'))).toEqual([['next', true]])

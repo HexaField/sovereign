@@ -326,6 +326,53 @@ export function createChatModule(
     return `[${deviceName ? `${origin.modality}:${deviceName}` : origin.modality}]\n${text}`
   }
 
+  /**
+   * The backend took a queued message. The synthetic turn puts it in the
+   * conversation (the JSONL history is the authoritative record), then the item
+   * leaves the queue — in that order, so a client sees the turn before the empty
+   * queue — and `chat.message.sent` reports it to everything else.
+   */
+  function delivered(item: QueuedMessage, via: TurnOrigin): void {
+    const { id, threadId, text, origin } = item
+    attachmentSidecar.delete(id)
+    const turnPayload = {
+      role: item.synthRole ?? ('user' as const),
+      content: text,
+      timestamp: item.timestamp,
+      workItems: [],
+      thinkingBlocks: [],
+      ...(origin ? { origin: { modality: origin.modality } } : {})
+    }
+    if (wsHandler) {
+      wsHandler.broadcastToChannel('chat', { type: 'chat.turn', threadId, turn: turnPayload })
+    }
+    chatEvents.emit('chat.turn', { threadId, turn: turnPayload })
+    messageQueue.removeSent(id)
+
+    const sentAt = Date.now()
+    const sentPayload = { threadId, text, timestamp: sentAt, queueId: id, via, ...(origin ? { origin } : {}) }
+    bus.emit({
+      type: 'chat.message.sent',
+      timestamp: new Date(sentAt).toISOString(),
+      source: 'chat',
+      payload: sentPayload
+    })
+    chatEvents.emit('chat.message.sent', sentPayload)
+  }
+
+  /** A queued message the backend refused: it stays in the queue, failed, to retry or cancel. */
+  function refused(item: QueuedMessage, err: unknown): void {
+    const errMsg = err instanceof Error ? err.message : String(err)
+    console.error(`[chat] queue send failed for ${item.threadId} (${item.id}): ${errMsg}`)
+    messageQueue.markFailed(item.id, errMsg)
+    // Surface the error to clients via chat.error too — keeps existing UI behaviour.
+    const errorData = { threadId: item.threadId, error: errMsg, retryAfterMs: 5000 }
+    if (wsHandler) {
+      wsHandler.broadcastToChannel('chat', { type: 'chat.error', ...errorData })
+    }
+    chatEvents.emit('chat.error', errorData)
+  }
+
   /** Attempt to send the head of the queue for a thread if no send is
    * already in flight and the head is in 'queued' status. */
   async function pumpQueue(threadId: string): Promise<void> {
@@ -352,7 +399,6 @@ export function createChatModule(
     // backend's sendMessage signature is (key, text, attachments?) and tests
     // that assert on call arity must not see a spurious `undefined` third arg.
     const queuedAttachments = attachmentSidecar.get(head.id)
-    attachmentSidecar.delete(head.id)
 
     // The turn this send starts: the backend may report busy before sendMessage resolves.
     const via = viaById.get(head.id) ?? viaOf(head.origin ? { origin: head.origin } : undefined)
@@ -372,61 +418,14 @@ export function createChatModule(
         ...(queuedAttachments?.length ? [queuedAttachments] : ([] as []))
       )
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err)
-      console.error(`[chat] queue send failed for ${threadId} (${head.id}): ${errMsg}`)
       dispatching.delete(threadId)
       unsent()
       inFlightByThread.delete(threadId)
-      messageQueue.markFailed(head.id, errMsg)
-      // Surface the error to clients via chat.error too — keeps existing UI behaviour.
-      const errorData = { threadId, error: errMsg, retryAfterMs: 5000 }
-      if (wsHandler) {
-        wsHandler.broadcastToChannel('chat', { type: 'chat.error', ...errorData })
-      }
-      chatEvents.emit('chat.error', errorData)
+      refused(head, err)
       return
     }
 
-    // ── Single source of truth: the queue item leaves as soon as the
-    // backend accepts it. The synthetic user turn provides immediate
-    // visual feedback; the JSONL history is the authoritative record.
-    // No 'sending' items linger in the persisted queue. ──
-
-    // Synthesize a chat.turn so clients render the user message in
-    // history immediately — emit BEFORE removeSent so the SSE order
-    // is: user turn → queue empty, giving a clean visual handover.
-    const synthRole = synthRoleById.get(head.id) ?? 'user'
-    synthRoleById.delete(head.id)
-    const turnPayload = {
-      role: synthRole,
-      content: head.text,
-      timestamp: head.timestamp,
-      workItems: [],
-      thinkingBlocks: [],
-      ...(head.origin ? { origin: { modality: head.origin.modality } } : {})
-    }
-    if (wsHandler) {
-      wsHandler.broadcastToChannel('chat', { type: 'chat.turn', threadId, turn: turnPayload })
-    }
-    chatEvents.emit('chat.turn', { threadId, turn: turnPayload })
-    messageQueue.removeSent(head.id)
-
-    const sentAt = Date.now()
-    const sentPayload = {
-      threadId,
-      text: head.text,
-      timestamp: sentAt,
-      queueId: head.id,
-      via,
-      ...(head.origin ? { origin: head.origin } : {})
-    }
-    bus.emit({
-      type: 'chat.message.sent',
-      timestamp: new Date(sentAt).toISOString(),
-      source: 'chat',
-      payload: sentPayload
-    })
-    chatEvents.emit('chat.message.sent', sentPayload)
+    delivered(head, via)
     // Unless the backend's busy status already opened it (and maybe closed it).
     if (dispatching.get(threadId) === turnStart) dispatching.delete(threadId)
     if (!turnStart.opened) openTurn(threadId, via, turnStart)
@@ -1052,13 +1051,6 @@ export function createChatModule(
 
   // deriveSessionKey is imported at module level from ./derive-session-key.js
 
-  // Per-queue-item synth role. Most sends are user-driven; cron injections
-  // tag their item id here as `'system'` so completeInFlight emits a
-  // matching live chat.turn. Persisted out-of-band (in-memory only) — losing
-  // the map on restart just means a re-queued cron message is rendered as a
-  // user turn one time, which is the original behaviour.
-  const synthRoleById = new Map<string, 'user' | 'system'>()
-
   async function handleSend(
     threadIdOrLabel: string,
     text: string,
@@ -1099,7 +1091,7 @@ export function createChatModule(
     // Enqueue. The queue change listener will broadcast the new snapshot.
     // Then attempt to pump the queue — if the agent is idle this fires
     // immediately; if not, it'll fire when chat.status → 'idle' arrives.
-    const queued = messageQueue.enqueue(threadId, text, opts?.origin ? { origin: opts.origin } : undefined)
+    const queued = messageQueue.enqueue(threadId, text, { origin: opts?.origin, synthRole: opts?.synthRole })
 
     // Stash binary attachments in the transient sidecar keyed by the queue
     // item's id. pumpQueue retrieves them at dispatch time and passes them to
@@ -1107,9 +1099,6 @@ export function createChatModule(
     // backend so we skip storing for them.
     if (attachments?.length && !queued.deduplicated) {
       attachmentSidecar.set(queued.id, attachments)
-    }
-    if (opts?.synthRole && !queued.deduplicated) {
-      synthRoleById.set(queued.id, opts.synthRole)
     }
     if (!queued.deduplicated) viaById.set(queued.id, viaOf(opts))
     // A new message is activity. A system notice (restart continuation, watcher
@@ -1125,8 +1114,8 @@ export function createChatModule(
       })
     }
 
-    // Immediate mode: bypass the queue gate and force-send right now.
-    // Falls back to normal queue pump if force-send fails.
+    // Immediate mode: bypass the queue gate and force-send right now. A send
+    // the backend refuses stays in the queue as failed.
     if (opts?.immediate && !queued.deduplicated) {
       const sent = await forceSend(queued.id)
       if (sent) return
@@ -1265,43 +1254,30 @@ export function createChatModule(
       setMapping(threadId, sessionKey)
     }
 
-    // Snapshot the item data before removing it from the queue.
-    const text = found.text
-    const origin = found.origin
-    const timestamp = found.timestamp
-
-    // Remove from the Sovereign queue. The queue-change listener
-    // broadcasts the updated snapshot to clients automatically.
-    messageQueue.cancel(id)
-
-    // Synthesize a user turn so the message appears in chat history
-    // immediately — same pattern as completeInFlight.
-    const turnPayload = {
-      role: 'user' as const,
-      content: text,
-      timestamp,
-      workItems: [] as unknown[],
-      thinkingBlocks: [] as unknown[],
-      ...(origin ? { origin: { modality: origin.modality } } : {})
-    }
-    if (wsHandler) {
-      wsHandler.broadcastToChannel('chat', { type: 'chat.turn', threadId, turn: turnPayload })
-    }
-    chatEvents.emit('chat.turn', { threadId, turn: turnPayload })
+    const attachments = attachmentSidecar.get(id)
+    const via = viaById.get(id) ?? viaOf(found.origin ? { origin: found.origin } : undefined)
+    viaById.delete(id)
+    messageQueue.markSending(id)
 
     // Send directly to the backend — bypasses the inFlightByThread gate.
     // For Claude Code: pushes into the live InputPump (genuine mid-turn
     // injection). For local-llm: appends to the backend's internal
     // pendingQueue (processed as the next turn after the current one).
-    const unsent = runCause.sent(threadId, isClientOrigin(origin))
+    const unsent = runCause.sent(threadId, isClientOrigin(found.origin))
     try {
-      await backend.sendMessage(sessionKey, taggedText(threadId, text, origin))
+      await backend.sendMessage(
+        sessionKey,
+        taggedText(threadId, found.text, found.origin),
+        ...(attachments?.length ? [attachments] : ([] as []))
+      )
     } catch (err) {
       unsent()
-      const errMsg = err instanceof Error ? err.message : String(err)
-      console.error(`[chat] force-send failed for ${threadId} (${id}): ${errMsg}`)
+      refused(found, err)
       return false
     }
+    delivered(found, via)
+    // A turn that ended while this item headed the queue pumped nothing.
+    if (!inFlightByThread.has(threadId)) void pumpQueue(threadId)
 
     return true
   }
