@@ -11,7 +11,8 @@ import { mentionSubscription, startWaker } from './waker.js'
 
 const DID = 'did:key:z6MkHex'
 const ALEX = 'did:key:z6MkAlex'
-const AT = '2026-10-28T01:02:03.000Z'
+/** When the fake links are written: after the waker first watched the perspective, so their mentions are news. */
+const AT = new Date(Date.now() + 60 * 60_000).toISOString()
 
 /** A link as a model row carries it under `__links`. */
 const link = (target: string, author = ALEX, valid = true) => ({
@@ -499,5 +500,84 @@ describe('the messages before a mention', () => {
   it('a template from config applies to the next wake, no restart', async () => {
     const { woken } = await wakeOnce({ template: 'PING {address} by {author}: {body}', contextMessages: 0 })
     expect(woken[0].text).toBe(`PING msg://new by ${ALEX}: Hex, join?`)
+  })
+})
+
+describe('the history of a perspective first watched', () => {
+  const WEEKS_AGO = new Date(Date.now() - 21 * 24 * 60 * 60_000).toISOString()
+  const LONG_AGO = new Date(Date.now() - 90 * 24 * 60 * 60_000).toISOString()
+  const neighbourhood = [{ uuid: 'n-1', sharedUrl: 'neighbourhood://a' }]
+  const tempFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'waker-')), 'ad4m-watched.json')
+  const saved = (file: string) => JSON.parse(fs.readFileSync(file, 'utf-8'))
+  /** A text row whose link was written at `at`; `null` leaves the link without a timestamp. */
+  const dated = (id: string, at: string | null) => ({
+    id,
+    text: 'Hex, ping',
+    __links: { text: [{ ...link(lit('Hex, ping')), timestamp: at ?? undefined }] }
+  })
+  const addresses = (emitted: Array<{ type: string; payload: any }>) =>
+    mentionsOf(emitted).map((m) => m.context.messageAddress)
+
+  it('takes mentions that sync in after the join, dated before the first watch, as delivered history', async () => {
+    const file = tempFile()
+    const log = vi.spyOn(console, 'log')
+    // A freshly joined neighbourhood opens empty; its links arrive as updates.
+    const { emitted } = fixture(neighbourhood, file)
+    await settle()
+    textProxy().push({ instances: [dated('msg://synced-1', WEEKS_AGO), dated('msg://synced-2', WEEKS_AGO)] })
+    await settle()
+    expect(emitted.filter((e) => e.type.startsWith('ad4m.'))).toEqual([])
+    expect(saved(file).seenMessages['mention-n-1']).toEqual(['msg://synced-1', 'msg://synced-2'])
+    const lines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('as history'))
+    expect(lines).toEqual(['[ad4m] waker: mention-n-1: 2 mention(s) older than the first watch taken as history'])
+    log.mockRestore()
+  })
+
+  it('wakes on a mention dated after the first watch, also in a batch with old ones', async () => {
+    const { emitted } = fixture(neighbourhood)
+    await settle()
+    textProxy().push({ instances: [dated('msg://synced', WEEKS_AGO), dated('msg://new', AT)] })
+    await settle()
+    expect(addresses(emitted)).toEqual(['msg://new'])
+    expect(emitted.filter((e) => e.type === 'ad4m.perspective.mention')).toHaveLength(1)
+  })
+
+  it('wakes on a mention written while down on a perspective watched long before', async () => {
+    const file = tempFile()
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        watched: [],
+        seenMessages: { 'mention-n-1': ['msg://seen'] },
+        textHistoryRead: ['mention-n-1'],
+        watchedSince: { 'n-1': LONG_AGO }
+      })
+    )
+    const { emitted } = fixture(neighbourhood, file, [dated('msg://down', WEEKS_AGO)])
+    await settle()
+    expect(addresses(emitted)).toEqual(['msg://down'])
+  })
+
+  it('wakes on a mention with no timestamp, or one that does not parse', async () => {
+    const { emitted } = fixture(neighbourhood)
+    await settle()
+    textProxy().push({ instances: [dated('msg://undated', null), dated('msg://garbled', 'some day')] })
+    await settle()
+    expect(addresses(emitted)).toEqual(['msg://undated', 'msg://garbled'])
+  })
+
+  it('keeps the first watch time across a restart and a later subscribe', async () => {
+    const file = tempFile()
+    const first = fixture(neighbourhood, file)
+    await settle()
+    const since = saved(file).watchedSince['n-1']
+    expect(new Date(since).toISOString()).toBe(since)
+    first.watcher.watchPerspective('n-1', 'my-thread')
+    await settle()
+    expect(saved(file).watchedSince['n-1']).toBe(since)
+
+    fixture(neighbourhood, file)
+    await settle()
+    expect(saved(file).watchedSince).toEqual({ 'n-1': since })
   })
 })
