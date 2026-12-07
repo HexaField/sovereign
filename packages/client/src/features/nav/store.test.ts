@@ -85,7 +85,7 @@ describe('§3.5 Nav Store', () => {
     })
 
     it('setActiveAgentTab switches tabs', () => {
-      const tabs: AgentTab[] = ['overview', 'forest', 'forge', 'system']
+      const tabs: AgentTab[] = ['overview', 'forge', 'system']
       for (const tab of tabs) {
         setActiveAgentTab(tab)
         expect(activeAgentTab()).toBe(tab)

@@ -1,8 +1,7 @@
 // Tests for makePresenceAwareAppendResolver — verifies PRESENCE_INTERNAL.md,
-// PRESENCE_GATEWAY.md, PRESENCE_MEMORY.md and PRESENCE_KNOWLEDGE.md are
-// appended to the correct presence-thread sessions (internal gets its own
-// file + memory + knowledge; gateway gets its own file + knowledge; normal
-// threads get nothing).
+// PRESENCE_GATEWAY.md and PRESENCE_MEMORY.md are appended to the correct
+// presence-thread sessions (internal gets its own file + memory; gateway
+// gets its own file; normal threads get nothing).
 
 import { describe, it, expect, beforeEach } from 'vitest'
 import fs from 'node:fs'
@@ -36,46 +35,38 @@ describe('makePresenceAwareAppendResolver', () => {
     dir = mkTmp()
   })
 
-  it('appends presence personality + memory + knowledge for the internal session', () => {
+  it('appends presence personality + memory for the internal session', () => {
     const internalFile = path.join(dir, 'PRESENCE_INTERNAL.md')
     const memoryFile = path.join(dir, 'PRESENCE_MEMORY.md')
-    const knowledgeFile = path.join(dir, 'PRESENCE_KNOWLEDGE.md')
     fs.writeFileSync(internalFile, '## presence personality')
     fs.writeFileSync(memoryFile, '## presence memory')
-    fs.writeFileSync(knowledgeFile, '## knowledge graph')
     const resolver = makePresenceAwareAppendResolver(undefined, makeThreadManager(), {
       internalThreadId: () => PRESENCE_ID,
       gatewayThreadId: () => GATEWAY_ID,
       internalFile,
-      memoryFile,
-      knowledgeFile
+      memoryFile
     })
     const presenceText = resolver?.(PRESENCE_ID)
     expect(presenceText).toContain('presence personality')
     expect(presenceText).toContain('presence memory')
-    expect(presenceText).toContain('knowledge graph')
   })
 
-  it('appends the gateway file and knowledge, not the internal files, for the gateway session', () => {
+  it('appends the gateway file, not the internal files, for the gateway session', () => {
     const internalFile = path.join(dir, 'PRESENCE_INTERNAL.md')
     const gatewayFile = path.join(dir, 'PRESENCE_GATEWAY.md')
     const memoryFile = path.join(dir, 'PRESENCE_MEMORY.md')
-    const knowledgeFile = path.join(dir, 'PRESENCE_KNOWLEDGE.md')
     fs.writeFileSync(internalFile, '## presence personality')
     fs.writeFileSync(gatewayFile, '## gateway personality')
     fs.writeFileSync(memoryFile, '## presence memory')
-    fs.writeFileSync(knowledgeFile, '## knowledge graph')
     const resolver = makePresenceAwareAppendResolver(undefined, makeThreadManager(), {
       internalThreadId: () => PRESENCE_ID,
       gatewayThreadId: () => GATEWAY_ID,
       internalFile,
       gatewayFile,
-      memoryFile,
-      knowledgeFile
+      memoryFile
     })
     const gatewayText = resolver?.(GATEWAY_ID)
     expect(gatewayText).toContain('gateway personality')
-    expect(gatewayText).toContain('knowledge graph')
     expect(gatewayText).not.toContain('presence personality')
     expect(gatewayText).not.toContain('presence memory')
     expect(resolver?.(PRESENCE_ID)).not.toContain('gateway personality')
@@ -83,14 +74,11 @@ describe('makePresenceAwareAppendResolver', () => {
 
   it('returns undefined for a normal thread', () => {
     const internalFile = path.join(dir, 'PRESENCE_INTERNAL.md')
-    const knowledgeFile = path.join(dir, 'PRESENCE_KNOWLEDGE.md')
     fs.writeFileSync(internalFile, '## presence personality')
-    fs.writeFileSync(knowledgeFile, '## knowledge graph')
     const resolver = makePresenceAwareAppendResolver(undefined, makeThreadManager(), {
       internalThreadId: () => PRESENCE_ID,
       gatewayThreadId: () => GATEWAY_ID,
-      internalFile,
-      knowledgeFile
+      internalFile
     })
     expect(resolver?.(NORMAL_ID)).toBeUndefined()
   })
@@ -100,8 +88,7 @@ describe('makePresenceAwareAppendResolver', () => {
       internalThreadId: () => PRESENCE_ID,
       gatewayThreadId: () => GATEWAY_ID,
       internalFile: path.join(dir, 'missing.md'),
-      memoryFile: path.join(dir, 'missing2.md'),
-      knowledgeFile: path.join(dir, 'missing3.md')
+      memoryFile: path.join(dir, 'missing2.md')
     })
     expect(() => resolver?.(PRESENCE_ID)).not.toThrow()
     expect(resolver?.(PRESENCE_ID)).toBeUndefined()
@@ -109,27 +96,12 @@ describe('makePresenceAwareAppendResolver', () => {
 
   it('does NOT append presence files when internalThreadId returns null', () => {
     const internalFile = path.join(dir, 'PRESENCE_INTERNAL.md')
-    const knowledgeFile = path.join(dir, 'PRESENCE_KNOWLEDGE.md')
     fs.writeFileSync(internalFile, 'X')
-    fs.writeFileSync(knowledgeFile, 'Y')
     const resolver = makePresenceAwareAppendResolver(undefined, makeThreadManager(), {
       internalThreadId: () => null,
       gatewayThreadId: () => null,
-      internalFile,
-      knowledgeFile
+      internalFile
     })
     expect(resolver?.(PRESENCE_ID)).toBeUndefined()
-  })
-
-  it('appends knowledge to gateway even when internal files are absent', () => {
-    const knowledgeFile = path.join(dir, 'PRESENCE_KNOWLEDGE.md')
-    fs.writeFileSync(knowledgeFile, '## knowledge graph')
-    const resolver = makePresenceAwareAppendResolver(undefined, makeThreadManager(), {
-      internalThreadId: () => PRESENCE_ID,
-      gatewayThreadId: () => GATEWAY_ID,
-      knowledgeFile
-    })
-    const gatewayText = resolver?.(GATEWAY_ID)
-    expect(gatewayText).toContain('knowledge graph')
   })
 })

@@ -114,12 +114,7 @@ import {
 } from '@sovereign/work-graph'
 import { createTimelineRouter, createTimelineService, registerTimelineChannel } from '@sovereign/timeline'
 import { createAd4mService } from '@sovereign/ad4m'
-import {
-  createPresenceModule,
-  createAd4mPoster,
-  bootstrapKnowledgeGraph,
-  createSimpleConversation
-} from '@sovereign/presence'
+import { createPresenceModule, createAd4mPoster, createSimpleConversation } from '@sovereign/presence'
 import {
   createTaskService,
   createForgePersistence,
@@ -128,7 +123,6 @@ import {
   createTaskRoutes,
   createItemOwnership
 } from '@sovereign/tasks'
-import { createForestRoutes } from './forest/routes.js'
 import { createDashboardRoutes } from './dashboard/routes.js'
 import { createMeetingsService } from '@sovereign/meetings'
 import { createSpeakerService } from '@sovereign/meetings'
@@ -435,61 +429,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     ad4mService.mountRoutes(app)
   }
 
-  // Knowledge graph bootstrap — register the AD4M perspective + SHACL
-  // models at startup, replacing the manual LLM-driven bootstrap that
-  // PRESENCE.md previously instructed. Perspective name derives from
-  // identity.agentName; schemas come from the membrane-local file.
-  let teardownKnowledgeGraph: (() => void) | undefined
-  if (ad4mService) {
-    const schemasFile = path.join(configDir, 'membranes', 'personal', 'knowledge-graph-schemas.json')
-    if (fs.existsSync(schemasFile)) {
-      teardownKnowledgeGraph = bootstrapKnowledgeGraph({
-        ad4m: ad4mService.client(),
-        agentName: cfg.identity.agentName,
-        schemasFile,
-        dataDir: path.join(dataDir, 'presence'),
-        memoryFile: path.join(configDir, 'PRESENCE_MEMORY.md')
-      })
-    }
-  }
-
-  // Forest — knowledge graph 3D visualisation index
-  {
-    const ad4mClient = ad4mService?.client() ?? null
-    app.use(
-      createForestRoutes({
-        dataDir,
-        ad4m: ad4mClient
-          ? {
-              listPerspectives: async () => {
-                const c = ad4mClient.getClient()
-                if (!c) return []
-                const perspectives = await c.perspective.all()
-                return perspectives.map((p: any) => ({ uuid: p.uuid, name: p.name }))
-              },
-              queryLinks: async (
-                perspectiveUuid: string,
-                opts?: { source?: string; predicate?: string; target?: string }
-              ) => {
-                const c = ad4mClient.getClient()
-                if (!c) return []
-                // queryLinks returns LinkExpression[] — data lives in .data
-                const raw = await (c.perspective as any).queryLinks(perspectiveUuid, opts ?? {})
-                if (!Array.isArray(raw)) return []
-                return raw.map((le: any) => ({
-                  source: le.data?.source ?? le.source ?? '',
-                  predicate: le.data?.predicate ?? le.predicate ?? '',
-                  target: le.data?.target ?? le.target ?? '',
-                  timestamp: le.timestamp ?? '',
-                  author: le.author ?? ''
-                }))
-              }
-            }
-          : null
-      })
-    )
-  }
-
   // Boot-time resume summary, populated after the resume sweep finishes.
   // Exposed on /api/dashboard/resume-summary (R19) so the UI can render the
   // "Last restart resumed N sessions" tile.
@@ -567,7 +506,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const presenceInternalFile = path.join(configDir, 'PRESENCE_INTERNAL.md')
   const presenceGatewayFile = path.join(configDir, 'PRESENCE_GATEWAY.md')
   const presenceMemoryFile = path.join(configDir, 'PRESENCE_MEMORY.md')
-  const presenceKnowledgeFile = path.join(configDir, 'PRESENCE_KNOWLEDGE.md')
 
   // ── Task service ────────────────────────────────────────────────────
   // Tasks (and Forge views + related edges) live in the `sovereign-forge`
@@ -640,8 +578,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     decisions: decisionMcpDeps,
     presenceInternalFile,
     presenceGatewayFile,
-    presenceMemoryFile,
-    presenceKnowledgeFile
+    presenceMemoryFile
   })
   app.use(createSchedulerRoutes(scheduler, cronService))
 
@@ -1803,7 +1740,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       systemRoutes.dispose().catch(() => {})
       localModels.dispose()
       systemModule.dispose()
-      teardownKnowledgeGraph?.()
       eventStream.dispose()
       presenceOrchestrator.destroy()
       presenceWs.destroy()

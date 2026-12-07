@@ -93,10 +93,6 @@ export interface AgentBackendWiringInput {
   /** Path to PRESENCE_MEMORY.md — appended to the session prompt for the
    *  presence thread only. */
   presenceMemoryFile?: string
-  /** Path to PRESENCE_KNOWLEDGE.md — appended to the session prompt for
-   *  BOTH presence threads (internal + gateway). Carries the AD4M knowledge
-   *  graph schema, tools reference, and usage patterns. */
-  presenceKnowledgeFile?: string
 }
 
 export interface AgentBackendWiringResult {
@@ -190,11 +186,9 @@ export function makeMembraneAppendResolver(
  * Wraps the membrane append resolver so that presence sessions get extra
  * prompt layers on top of the membrane context:
  *
- *  - **Internal thread** — PRESENCE_INTERNAL.md + PRESENCE_MEMORY.md + PRESENCE_KNOWLEDGE.md + health summary
- *  - **Gateway thread**  — PRESENCE_GATEWAY.md + PRESENCE_KNOWLEDGE.md
+ *  - **Internal thread** — PRESENCE_INTERNAL.md + PRESENCE_MEMORY.md + health summary
+ *  - **Gateway thread**  — PRESENCE_GATEWAY.md
  *
- * The knowledge file carries the AD4M knowledge-graph schema and usage
- * patterns; both threads need it so either can read/write the graph.
  * See plans/presence-thread-spec.md (R3).
  *
  * The health summary injects startup service status into the internal
@@ -209,7 +203,6 @@ export function makePresenceAwareAppendResolver(
     internalFile?: string
     gatewayFile?: string
     memoryFile?: string
-    knowledgeFile?: string
   },
   /** Late-bound resolver for global subagent defaults (resolved at call time,
    *  not wiring time, so config changes take effect without a restart). */
@@ -251,19 +244,6 @@ export function makePresenceAwareAppendResolver(
     if (threadKey && gatewayId && threadKey === gatewayId && presence.gatewayFile) {
       try {
         const txt = fs.readFileSync(presence.gatewayFile, 'utf-8').trim()
-        if (txt) parts.push(txt)
-      } catch {
-        /* missing — skip silently */
-      }
-    }
-
-    // Both presence threads (internal + gateway) get the knowledge layer.
-    const isPresenceThread =
-      threadKey != null &&
-      ((internalId != null && threadKey === internalId) || (gatewayId != null && threadKey === gatewayId))
-    if (isPresenceThread && presence.knowledgeFile) {
-      try {
-        const txt = fs.readFileSync(presence.knowledgeFile, 'utf-8').trim()
         if (txt) parts.push(txt)
       } catch {
         /* missing — skip silently */
@@ -551,8 +531,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
               gatewayThreadId: () => input.presence?.gatewayThreadId() ?? null,
               internalFile: input.presenceInternalFile,
               gatewayFile: input.presenceGatewayFile,
-              memoryFile: input.presenceMemoryFile,
-              knowledgeFile: input.presenceKnowledgeFile
+              memoryFile: input.presenceMemoryFile
             },
             subagentDefaults,
             () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
@@ -586,8 +565,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
               gatewayThreadId: () => input.presence?.gatewayThreadId() ?? null,
               internalFile: input.presenceInternalFile,
               gatewayFile: input.presenceGatewayFile,
-              memoryFile: input.presenceMemoryFile,
-              knowledgeFile: input.presenceKnowledgeFile
+              memoryFile: input.presenceMemoryFile
             },
             subagentDefaults,
             () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
