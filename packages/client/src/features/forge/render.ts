@@ -9,27 +9,23 @@ import { NODE_H, type PlacedNode, type Rect } from './layout.js'
 import { detailFor, type Detail } from './lod.js'
 import { isConflict, type Ruler } from './ruler.js'
 import { anchorOf, type Scene } from './scene.js'
+import { ATTENTION, needsAttention, nodeState, STATE_COLORS, stateColor, stateText } from './state-words.js'
 import {
+  AGENT_PULSE,
+  agentsWorking,
   CI_COLORS,
-  EPIC_STATUS_COLORS,
-  PAIRED_COLOR,
-  RELATED_CARD,
-  REVIEW_COLORS,
-  REVIEW_GLYPHS,
-  STACK_FRAME,
-  STATE_COLORS,
-  edgeStyle,
-  initials,
-  reviewSummary,
-  ringFor,
-  CHANGES_REQUESTED_RING,
   CONFLICT_EDGE,
   DIMMED,
-  MEMBER_LINK,
-  NEEDED_SOONER,
-  OUTSIDE_CARD,
+  EPIC_STATUS_COLORS,
+  GOAL_CARD,
+  initials,
+  PAIRED_COLOR,
+  PREREQUISITE_EDGE,
   REGION_TINTS,
-  TREE_LINK,
+  REVIEW_COLORS,
+  REVIEW_GLYPHS,
+  reviewSummary,
+  STACK_FRAME,
   type Palette
 } from './style.js'
 import { progressLabel } from './tree-model.js'
@@ -68,11 +64,9 @@ export interface FrameStats {
   nodesDrawn: number
   edgesDrawn: number
   bandsDrawn: number
-  treeLinksDrawn: number
-  memberLinksDrawn: number
   /** Frames behind PR stacks with two or more members on screen. */
   stacksDrawn: number
-  /** A visible ring pulses: the caller keeps animating. */
+  /** A visible agent outline pulses: the caller keeps animating. */
   animating: boolean
 }
 
@@ -253,26 +247,30 @@ function drawNode(
   const selected = f.selectedId === p.id || !!f.selection?.has(p.id)
   const hover = f.hoverId === p.id
   const planned = n.state === 'planned'
-  const stateColor = dim ? DIMMED.color : (STATE_COLORS[n.state] ?? palette.muted)
-  const ring = dim ? null : ringFor(n, f.overlays.get(p.id))
+  const state = nodeState(n)
+  const color = dim ? DIMMED.color : STATE_COLORS[state.word]
+  const pulsing = !dim && agentsWorking(f.overlays.get(p.id))
+  const attention = !dim && needsAttention(n)
 
-  if (ring?.color) {
-    const pulse = ring.pulse ? 0.5 + 0.5 * Math.sin(f.time / 260) : 1
+  // The outlines: the agent pulse (blue, the one outline that is not attention), then the red
+  // attention outline (CI failed or changes requested) inside it.
+  if (pulsing) {
+    const pulse = 0.5 + 0.5 * Math.sin(f.time / 260)
     ctx.save()
-    ctx.strokeStyle = ring.color
-    ctx.globalAlpha = ring.pulse ? 0.35 + 0.65 * pulse : 1
-    ctx.lineWidth = ring.pulse ? 2 + 2 * pulse : 2.5
+    ctx.strokeStyle = AGENT_PULSE
+    ctx.globalAlpha = 0.35 + 0.65 * pulse
+    ctx.lineWidth = 2 + 2 * pulse
     ctx.setLineDash([])
-    roundRect(ctx, p.x - 4, p.y - 4, p.w + 8, p.h + 8, 10)
+    roundRect(ctx, p.x - 6, p.y - 6, p.w + 12, p.h + 12, 11)
     ctx.stroke()
     ctx.restore()
   }
-  if (ring?.changesRequested) {
+  if (attention) {
     ctx.save()
-    ctx.strokeStyle = CHANGES_REQUESTED_RING.color
+    ctx.strokeStyle = ATTENTION.color
     ctx.lineWidth = 2.5
-    ctx.setLineDash(CHANGES_REQUESTED_RING.dash)
-    roundRect(ctx, p.x - 4, p.y - 4, p.w + 8, p.h + 8, 10)
+    ctx.setLineDash([])
+    roundRect(ctx, p.x - 3, p.y - 3, p.w + 6, p.h + 6, 9)
     ctx.stroke()
     ctx.restore()
   }
@@ -280,50 +278,20 @@ function drawNode(
   roundRect(ctx, p.x, p.y, p.w, p.h, 7)
   ctx.fillStyle = palette.raised
   ctx.fill()
-  const outside = p.outside && !dim
-  ctx.setLineDash(
-    outside
-      ? OUTSIDE_CARD.dash
-      : p.related
-        ? RELATED_CARD.dash
-        : n.state === 'draft' || n.kind === 'plan' || n.kind === 'task'
-          ? [4, 3]
-          : []
-  )
-  ctx.lineWidth = selected ? 2 : outside ? 1.5 : 1
-  ctx.strokeStyle = selected
-    ? palette.accent
-    : hover
-      ? palette.text
-      : outside
-        ? OUTSIDE_CARD.color
-        : p.related && !dim
-          ? RELATED_CARD.color
-          : palette.border
-  ctx.stroke()
   ctx.setLineDash([])
+  ctx.lineWidth = selected ? 2 : 1
+  ctx.strokeStyle = selected ? palette.accent : hover ? palette.text : palette.border
+  ctx.stroke()
 
   // State stripe.
-  ctx.fillStyle = stateColor
+  ctx.fillStyle = color
   roundRect(ctx, p.x, p.y, 4, p.h, 2)
   ctx.fill()
 
-  // Needed sooner than its milestone: an amber corner.
-  if (n.milestone?.neededSooner && !dim) {
-    ctx.fillStyle = NEEDED_SOONER
-    ctx.beginPath()
-    ctx.moveTo(p.x + p.w - 12, p.y)
-    ctx.lineTo(p.x + p.w - 3, p.y)
-    ctx.quadraticCurveTo(p.x + p.w, p.y, p.x + p.w, p.y + 3)
-    ctx.lineTo(p.x + p.w, p.y + 12)
-    ctx.closePath()
-    ctx.fill()
-  }
-
-  if (detail === 'dot') return !!ring?.pulse
+  if (detail === 'dot') return pulsing
 
   // Zoomed out the icon sits beside the name, on the card's middle.
-  kindIcon(ctx, n.kind, p.x + 10, detail === 'compact' ? p.y + p.h / 2 - 6 : p.y + 8, stateColor)
+  kindIcon(ctx, n.kind, p.x + 10, detail === 'compact' ? p.y + p.h / 2 - 6 : p.y + 8, color)
   ctx.textBaseline = 'middle'
   const right = p.x + p.w - 8
   // Badges from the right: CI dot, review state, category.
@@ -358,7 +326,7 @@ function drawNode(
   if (detail === 'compact') {
     ctx.font = planned ? `italic 500 ${COMPACT_TEXT_PX}px ${FONT}` : `600 ${COMPACT_TEXT_PX}px ${FONT}`
     compactName(ctx, nodeLabel(n, detail), p, p.x + 28, badgeX)
-    return !!ring?.pulse
+    return pulsing
   }
   ctx.font = planned ? `italic 500 12px ${FONT}` : `600 12px ${FONT}`
   ctx.fillText(fitText(ctx, nodeLabel(n, detail), badgeX - (p.x + 28)), p.x + 28, p.y + 14)
@@ -395,14 +363,12 @@ function drawNode(
       ctx.font = `600 9px ${FONT}`
       sx += pill(ctx, String(rank), sx + ctx.measureText(String(rank)).width + 8, p.y + p.h - 12, palette.accent)
     }
-    const sub = [n.paused ? 'Paused' : '', n.repo?.split('/').pop(), n.branch?.head, n.status]
-      .filter(Boolean)
-      .join(' · ')
+    const sub = [stateText(state), n.repo?.split('/').pop(), n.branch?.head, n.status].filter(Boolean).join(' · ')
     ctx.font = `11px ${FONT}`
     ctx.fillStyle = dim ? DIMMED.color : palette.muted
     ctx.fillText(fitText(ctx, sub, ax - sx), sx, p.y + p.h - 12)
   }
-  return !!ring?.pulse
+  return pulsing
 }
 
 /**
@@ -427,7 +393,7 @@ function drawStreamCard(
   ctx.fill()
   ctx.setLineDash([])
   ctx.lineWidth = selected ? 2.5 : 1.5
-  ctx.strokeStyle = selected ? palette.accent : hover ? palette.text : dim ? palette.border : TREE_LINK.color
+  ctx.strokeStyle = selected ? palette.accent : hover ? palette.text : dim ? palette.border : GOAL_CARD
   ctx.stroke()
   ctx.fillStyle = color
   roundRect(ctx, p.x, p.y, 4, p.h, 2)
@@ -475,7 +441,7 @@ function drawStreamCard(
   const labelX = barX + barW + 8
   ctx.fillText(label, labelX, barY + 2.5)
   if (prog?.blocked) {
-    ctx.fillStyle = dim ? DIMMED.color : NEEDED_SOONER
+    ctx.fillStyle = dim ? DIMMED.color : palette.muted
     ctx.fillText(`⛔${prog.blocked}`, labelX + ctx.measureText(label).width + 8, barY + 2.5)
   }
 }
@@ -484,15 +450,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
   const { scene, vp, width, height, dpr, palette } = f
   const { layout } = scene
   const detail = detailFor(vp.scale)
-  const stats: FrameStats = {
-    nodesDrawn: 0,
-    edgesDrawn: 0,
-    bandsDrawn: 0,
-    treeLinksDrawn: 0,
-    memberLinksDrawn: 0,
-    stacksDrawn: 0,
-    animating: false
-  }
+  const stats: FrameStats = { nodesDrawn: 0, edgesDrawn: 0, bandsDrawn: 0, stacksDrawn: 0, animating: false }
   // A drag draws its cards (`only`) over a base drawn once without them (`skip`).
   const { only, skip } = f
   const drawsCard = (id: string): boolean => (only ? only.has(id) : !skip?.has(id))
@@ -540,7 +498,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
       if (b.y < view.y || b.y > vy1 || b.x1 < view.x || b.x0 > vx1) continue
       const n = scene.nodesById.get(b.nodeId)
       ctx.globalAlpha = faded(b.nodeId) ? 0.2 : 0.8
-      ctx.strokeStyle = faded(b.nodeId) ? DIMMED.color : n ? STATE_COLORS[n.state] : palette.muted
+      ctx.strokeStyle = faded(b.nodeId) ? DIMMED.color : n ? stateColor(n) : palette.muted
       ctx.lineWidth = 2
       ctx.beginPath()
       ctx.moveTo(b.x0, b.y)
@@ -599,13 +557,10 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
   }
   ctx.globalAlpha = 1
 
-  // Edges. A constant width on screen at every zoom; zoomed out to dots,
-  // `references` (the bulk of a busy repo) only for highlighted nodes, so the
-  // structure stays readable. A prerequisite right of its needer draws red.
-  const zoomedOut = detail === 'dot'
+  // Prerequisite lines, an arrow into what is needed, at a constant width on screen at every zoom.
+  // One drawn right of its needer turns red.
   for (const e of layout.edges) {
     const hot = f.highlight?.has(e.from) || f.highlight?.has(e.to)
-    if (zoomedOut && e.kind === 'references' && !hot) continue
     if (!drawsLine(e.from, e.to)) continue
     const a = anchorOf(scene, e.from)
     const b = anchorOf(scene, e.to)
@@ -613,12 +568,11 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
     if (offView(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x + a.w, b.x + b.w), Math.max(a.y + a.h, b.y + b.h)))
       continue
     const fade = faded(e.from) || faded(e.to)
-    const base = edgeStyle(e, scene.nodesById.get(e.to))
-    const s = !fade && isConflict(e, layout.nodes, scene.nodesById) ? { ...base, ...CONFLICT_EDGE } : base
-    ctx.globalAlpha = fade ? 0.12 : hot ? 1 : 0.55
+    const s = !fade && isConflict(e, layout.nodes, scene.nodesById) ? CONFLICT_EDGE : PREREQUISITE_EDGE
+    ctx.globalAlpha = fade ? 0.12 : hot ? 1 : 0.7
     ctx.strokeStyle = fade ? DIMMED.color : s.color
     ctx.lineWidth = (hot ? s.width + 1 : s.width) / vp.scale
-    ctx.setLineDash(s.dash.map((d) => d / vp.scale))
+    ctx.setLineDash([])
     // Leave from the side facing the other end.
     const forward = b.x >= a.x + a.w
     const backward = b.x + b.w <= a.x
@@ -636,52 +590,17 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
     ctx.moveTo(x1, y1)
     ctx.bezierCurveTo(x1 + dx, y1 + dy, cx, cy, x2, y2)
     ctx.stroke()
-    if (s.arrow) {
-      const len = 9 / vp.scale
-      const t = Math.atan2(y2 - cy, x2 - cx)
-      ctx.setLineDash([])
-      ctx.fillStyle = ctx.strokeStyle
-      ctx.beginPath()
-      ctx.moveTo(x2, y2)
-      ctx.lineTo(x2 - len * Math.cos(t - 0.45), y2 - len * Math.sin(t - 0.45))
-      ctx.lineTo(x2 - len * Math.cos(t + 0.45), y2 - len * Math.sin(t + 0.45))
-      ctx.closePath()
-      ctx.fill()
-    }
+    const len = 9 / vp.scale
+    const t = Math.atan2(y2 - cy, x2 - cx)
+    ctx.fillStyle = ctx.strokeStyle
+    ctx.beginPath()
+    ctx.moveTo(x2, y2)
+    ctx.lineTo(x2 - len * Math.cos(t - 0.45), y2 - len * Math.sin(t - 0.45))
+    ctx.lineTo(x2 - len * Math.cos(t + 0.45), y2 - len * Math.sin(t + 0.45))
+    ctx.closePath()
+    ctx.fill()
     stats.edgesDrawn++
   }
-  ctx.setLineDash([])
-  ctx.globalAlpha = 1
-
-  // Item → its stream's card, then child card → parent card: teal, faded with their cards.
-  const link = (from: string, to: string, alpha: number, dash: number[]): boolean => {
-    const a = layout.nodes.get(from)
-    const b = layout.nodes.get(to)
-    if (!a || !b || !drawsLine(from, to)) return false
-    const x1 = a.x + a.w
-    const y1 = a.y + a.h / 2
-    const x2 = b.x
-    const y2 = b.y + b.h / 2
-    if (offView(x1, y1, x2, y2)) return false
-    ctx.globalAlpha = faded(from) || faded(to) ? alpha * 0.25 : alpha
-    ctx.setLineDash(dash.map((d) => d / vp.scale))
-    const dx = Math.max(20, Math.abs(x2 - x1) / 2) * (x2 >= x1 ? 1 : -1)
-    ctx.beginPath()
-    ctx.moveTo(x1, y1)
-    ctx.bezierCurveTo(x1 + dx, y1, x2 - dx, y2, x2, y2)
-    ctx.stroke()
-    return true
-  }
-  ctx.strokeStyle = MEMBER_LINK.color
-  ctx.lineWidth = MEMBER_LINK.width / vp.scale
-  for (const m of layout.tree.members) {
-    if (!scene.visible.has(m.from) || scene.collapsed.bandOf.has(m.from)) continue
-    if (link(m.from, m.to, MEMBER_LINK.alpha, m.related ? MEMBER_LINK.relatedDash : [])) stats.memberLinksDrawn++
-  }
-  ctx.strokeStyle = TREE_LINK.color
-  ctx.lineWidth = TREE_LINK.width / vp.scale
-  for (const t of layout.tree.links) if (link(t.from, t.to, 0.85, [])) stats.treeLinksDrawn++
-  ctx.setLineDash([])
   ctx.globalAlpha = 1
 
   // Bands (zoomed out past).
@@ -807,7 +726,7 @@ function drawRegionHeaders(ctx: CanvasRenderingContext2D, f: FrameInput): void {
     ctx.fillStyle = palette.bg
     ctx.fillRect(sx0, 0, sx1 - sx0, HEADER_H)
     ctx.globalAlpha = 1
-    ctx.fillStyle = TREE_LINK.color
+    ctx.fillStyle = GOAL_CARD
     ctx.fillRect(sx0, HEADER_H - 2, sx1 - sx0, 2)
     const max = sx1 - sx0 - 16
     const x = sx0 + 8

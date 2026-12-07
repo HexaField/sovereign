@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { change, merged, task } from './test-fixtures.js'
-import { nodeState, stateText, streamState } from './state-words.js'
+import {
+  needsAttention,
+  nodeState,
+  STATE_COLORS,
+  STATE_WORDS,
+  stateColor,
+  stateText,
+  streamState
+} from './state-words.js'
 
 const rev = (state: 'approved' | 'changes_requested' | 'requested') => [{ login: 'sam', state }]
 
@@ -33,6 +41,24 @@ describe('nodeState', () => {
     expect(red).toEqual({ word: 'In review', ciRed: true })
     expect(stateText(red)).toBe('In review, CI red')
     expect(nodeState(merged('a/b', 8, 1, { ci: 'failing' })).ciRed).toBe(false)
+  })
+})
+
+describe('colours and attention', () => {
+  it('gives every state word a colour, and a node its state word colour', () => {
+    for (const w of STATE_WORDS) expect(STATE_COLORS[w]).toMatch(/^#[0-9a-f]{6}$/)
+    expect(new Set(Object.values(STATE_COLORS)).size).toBe(STATE_WORDS.length)
+    expect(stateColor(change('a/b', 2, { state: 'draft' }))).toBe(STATE_COLORS.Draft)
+    expect(stateColor(task('t'), true)).toBe(STATE_COLORS['Decision open'])
+  })
+
+  it('needs the user only for open work with failed CI or changes requested', () => {
+    expect(needsAttention(change('a/b', 1, { ci: 'failing' }))).toBe(true)
+    expect(needsAttention(change('a/b', 2, { reviewers: rev('changes_requested') }))).toBe(true)
+    expect(needsAttention(change('a/b', 3, { ci: 'pending' }))).toBe(false)
+    expect(needsAttention(change('a/b', 4, { state: 'draft' }))).toBe(false)
+    expect(needsAttention(change('a/b', 5, { reviewers: rev('approved') }))).toBe(false)
+    expect(needsAttention(merged('a/b', 6, 1, { ci: 'failing' }))).toBe(false)
   })
 })
 

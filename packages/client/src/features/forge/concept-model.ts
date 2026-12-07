@@ -1,32 +1,11 @@
-// The axis and the concept outline — pure. The axis (Goals | Concepts) decides which tree the Tree panel shows
-// and how the Outline groups. In Concepts the Tree panel lists the mental-model pages with their open/all
-// counts, and a pick (`filters.concepts`) focuses the canvas, Kanban and Outline on the nodes placed under it.
+// The concept outline — pure. `Axis` (Goals | Concepts) names the Tree panel's two tabs and the Outline's two
+// groupings. The Concepts tab lists the mental-model pages with their open/all counts, and a pick
+// (`filters.concepts`) focuses the canvas, Kanban and Outline on the nodes placed under it, whichever tab is open.
 
 import type { ConceptRef, ConceptTree, ForgeFilters, WorkNode } from '@sovereign/core'
 import { conceptKey, leafState } from '@sovereign/core/forge'
 
 export type Axis = 'goals' | 'concepts'
-
-export const parseAxis = (v: string | null | undefined): Axis => (v === 'concepts' ? 'concepts' : 'goals')
-
-const axisKey = (membrane: string): string => `sovereign:forge:axis:${membrane}`
-
-/** The membrane's axis, as the browser stored it. */
-export function loadAxis(membrane: string): Axis {
-  try {
-    return parseAxis(localStorage.getItem(axisKey(membrane)))
-  } catch {
-    return 'goals'
-  }
-}
-
-export function saveAxis(membrane: string, axis: Axis): void {
-  try {
-    localStorage.setItem(axisKey(membrane), axis)
-  } catch {
-    /* storage is full or blocked: the axis lasts until the page reloads */
-  }
-}
 
 /** Nodes whose concept is "no page fits". */
 export const CONCEPT_NONE = '#none'

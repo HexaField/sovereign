@@ -51,11 +51,9 @@ describe('matchesFilters', () => {
     expect(ids({ repos: [R] })).toEqual([1, 3, 4])
     expect(ids({ repos: [R, R2] })).toEqual([1, 2, 3, 4])
     expect(ids({ repos: [R], authors: ['alex'] })).toEqual([1, 3])
-    expect(ids({ states: ['merged'] })).toEqual([3])
     expect(ids({ kinds: ['issue'] })).toEqual([4])
     expect(ids({ kinds: ['change'] })).toEqual([1, 2, 3])
-    expect(ids({ kinds: ['change'], states: ['merged'] })).toEqual([3])
-    expect(ids({ zones: ['future'] })).toEqual([4])
+    expect(ids({ kinds: ['change'], authors: ['alex'] })).toEqual([1, 3])
     expect(ids({ labels: ['perf'] })).toEqual([1, 4])
     expect(ids({ assignees: ['hexbot'] })).toEqual([1])
     expect(ids({ reviewers: ['robin'] })).toEqual([2])
@@ -106,17 +104,15 @@ describe('matchesFilters', () => {
 })
 
 describe('applyFilters', () => {
-  it('hides non-matching nodes by default', () => {
+  it('hides non-matching nodes', () => {
     const r = applyFilters(all, { repos: [R2] }, ctx)
     expect([...r.visible]).toEqual([b.id])
-    expect(r.dimmed.size).toBe(0)
   })
 
-  it('dims instead of hiding in dim mode', () => {
-    const r = applyFilters(all, { repos: [R2], dim: true }, ctx)
-    expect(r.visible.size).toBe(4)
-    expect([...r.dimmed].sort()).toEqual([a.id, c.id, d.id].sort())
-    expect([...r.matched]).toEqual([b.id])
+  it('ignores the retired keys of an old saved view (states, zones, dim)', () => {
+    const old = { repos: [R2], states: ['merged'], zones: ['past'], dim: true } as never
+    expect([...applyFilters(all, old, ctx).visible]).toEqual([b.id])
+    expect(hasActiveFilters({ states: ['merged'], zones: ['past'] } as never)).toBe(false)
   })
 })
 
@@ -130,11 +126,11 @@ describe('filter editing', () => {
     expect(f).toEqual({})
   })
 
-  it('hasActiveFilters ignores dim alone; clear keeps dim', () => {
-    expect(hasActiveFilters({ dim: true })).toBe(false)
+  it('hasActiveFilters ignores display toggles; clear keeps them', () => {
+    expect(hasActiveFilters({ showPaused: true })).toBe(false)
     expect(hasActiveFilters({ text: '  ' })).toBe(false)
     expect(hasActiveFilters({ requestedFromMe: true })).toBe(true)
-    expect(clearFilters({ repos: [R], dim: true })).toEqual({ dim: true })
+    expect(clearFilters({ repos: [R], showPaused: true })).toEqual({ showPaused: true })
     expect(clearFilters({ repos: [R] })).toEqual({})
     // The epic selection goes; the neighbours preference stays.
     expect(clearFilters({ workstreams: ['s1'], epicNeighbours: false })).toEqual({ epicNeighbours: false })
@@ -147,7 +143,8 @@ describe('filter editing', () => {
       { value: R2, label: R2, count: 1 }
     ])
     expect(o).not.toHaveProperty('workstreams')
-    expect(o.zones.map((z) => z.value)).toEqual(['past', 'present', 'future'])
+    expect(o).not.toHaveProperty('states')
+    expect(o).not.toHaveProperty('zones')
     expect(o.labels[0]).toEqual({ value: 'perf', label: 'perf', count: 2 })
     // The Type menu: PRs first, then issues, with plural labels
     expect(o.kinds).toEqual([
@@ -172,7 +169,7 @@ describe('filter editing', () => {
     expect(nodes.filter((n) => matchesFilters(n, {}, ctx))).toHaveLength(4)
     expect(hasActiveFilters({ categories: ['bug'] })).toBe(true)
     expect(toggleFilterValue(toggleFilterValue({}, 'categories', 'bug'), 'categories', 'bug')).toEqual({})
-    expect(clearFilters({ categories: ['bug'], dim: true })).toEqual({ dim: true })
+    expect(clearFilters({ categories: ['bug'], showEmpty: true })).toEqual({ showEmpty: true })
     // The chip group: all four, always, in one order, with counts.
     expect(filterOptions(nodes).categories).toEqual([
       { value: 'feature', label: 'feature', count: 1 },
@@ -210,11 +207,12 @@ describe('stableOptions', () => {
     expect(next.authors[2].count).toBe(0)
   })
 
-  it('splits the chips: Repo, Type, State, Assignee shown; Zone, Author, Reviewer, Label behind More', () => {
-    expect(PRIMARY_MENUS.map((m) => m.label)).toEqual(['Repo', 'Type', 'State', 'Assignee'])
-    expect(MORE_MENUS.map((m) => m.label)).toEqual(['Zone', 'Author', 'Reviewer', 'Label'])
-    expect(moreActiveCount({ repos: [R], labels: ['ui', 'perf'], zones: ['past'] })).toBe(3)
-    expect(moreActiveCount({ repos: [R] })).toBe(0)
+  it('splits the menus: Repo and Assignee shown; Type, Author, Reviewer, Label and the toggles behind More', () => {
+    expect(PRIMARY_MENUS.map((m) => m.label)).toEqual(['Repo', 'Assignee'])
+    expect(MORE_MENUS.map((m) => m.label)).toEqual(['Type', 'Author', 'Reviewer', 'Label'])
+    expect(moreActiveCount({ repos: [R], kinds: ['issue'], labels: ['ui', 'perf'] })).toBe(3)
+    expect(moreActiveCount({ orphans: true, agent: 'any', updatedWithinDays: 7, showPaused: true })).toBe(4)
+    expect(moreActiveCount({ repos: [R], assignees: ['alex'], categories: ['bug'] })).toBe(0)
   })
 })
 

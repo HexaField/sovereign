@@ -7,6 +7,7 @@
 
 import path from 'node:path'
 import {
+  canvasRegionIds,
   conceptKey,
   defaultWorkPrompt,
   EPIC_STATUSES,
@@ -17,6 +18,7 @@ import {
   stateOfEpicStatus,
   trustedAuthorsOf,
   WORK_CATEGORIES,
+  withoutRetiredFilters,
   type CanvasPosition,
   type Change,
   type ConceptRef,
@@ -1622,7 +1624,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
           membrane,
           title: String(v.title ?? id),
           repos: Array.isArray(v.repos) ? v.repos.filter((r) => typeof r === 'string') : [],
-          filters: v.filters && typeof v.filters === 'object' ? v.filters : {},
+          filters: v.filters && typeof v.filters === 'object' ? withoutRetiredFilters(v.filters) : {},
           ...(typeof v.height === 'number' ? { height: v.height } : {})
         }
       })
@@ -1721,7 +1723,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
           'a work stream takes a milestone only; its items show the concept and label of their own',
           400
         )
-      if (!stream) await nodeIn(membrane, id)
+      const before = stream ? undefined : (await nodeIn(membrane, id)).node.milestone?.id
       const clean: PlacePatch = {}
       if (patch.milestone !== undefined) {
         const known = milestonesOf(membrane)
@@ -1761,8 +1763,17 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
           )
       }
       await deps.tasks.setPlace(membrane, id, source, clean, reason?.trim() || undefined)
+      if (!stream) {
+        const node = (await nodeIn(membrane, id)).node
+        // A node that changes milestone lands in its new region: its stored canvas place is dropped.
+        if (node.milestone?.id !== before)
+          updateFile(membrane, (f) => {
+            if (f.positions?.some((p) => p.id === id)) f.positions = f.positions.filter((p) => p.id !== id)
+          })
+        emit('forge.updated', { membrane })
+        return node
+      }
       emit('forge.updated', { membrane })
-      if (!stream) return (await nodeIn(membrane, id)).node
       const milestone = milestoneTags(await deps.tasks.listPlaces(membrane))[id]
       const { milestone: _old, ...rest } = await streamOf(membrane, id)
       return milestonesOf(membrane).some((m) => m.id === milestone) ? { ...rest, milestone } : rest
@@ -1771,8 +1782,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     async setPositions(membrane, positions) {
       scopeOf(membrane)
       if (!Array.isArray(positions)) throw new ForgeError('positions must be a list', 400)
-      const regions = milestonesOf(membrane).map((m) => m.id)
-      if (!regions.length) regions.push('open')
+      const regions = canvasRegionIds(milestonesOf(membrane))
       const valid: CanvasPosition[] = positions.map((p: Partial<CanvasPosition> | null) => {
         if (!p || typeof p.id !== 'string' || !p.id) throw new ForgeError('every position needs an id', 400)
         if (typeof p.region !== 'string' || !regions.includes(p.region))

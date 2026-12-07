@@ -194,7 +194,7 @@ export interface WorkNode {
   label?: string
   /** Who set `concept` and `label`. */
   placeSource?: 'rethink' | 'user'
-  /** Its milestone, resolved by `resolveMilestones` (set by the work graph when the membrane has milestones). */
+  /** Its milestone, resolved by `resolveMilestones` (own tag, else its stream's). Absent: untagged, "Not scheduled". */
   milestone?: ResolvedMilestone
 }
 
@@ -251,18 +251,15 @@ export interface ForgeMilestone {
 
 /**
  * Where a node's milestone comes from, first that applies: its own tag (`own`); the tag of its stream, a
- * parent stream or its goal (`stream`); the earliest milestone of the items that need it (`needed-by`); the
- * latest milestone of the items it needs (`needs`); else the last milestone (`default`).
+ * parent stream or its goal (`stream`). Neither: the node is untagged ("Not scheduled", no milestone).
  */
-export type MilestoneSource = 'own' | 'stream' | 'needed-by' | 'needs' | 'default'
+export type MilestoneSource = 'own' | 'stream'
 
 export interface ResolvedMilestone {
   id: string
   source: MilestoneSource
-  /** `stream`: the stream or goal id that carries the tag; `needed-by` / `needs`: the node that decided it. */
+  /** `stream`: the stream or goal id that carries the tag. */
   from?: string
-  /** A tagged node that an item of an earlier milestone needs: that earlier milestone's id. */
-  neededSooner?: string
 }
 
 /**
@@ -282,8 +279,9 @@ export interface NodePlaceRecord {
 
 /**
  * A card's place on the canvas, set by the user's drag (auto-placed cards store nothing).
- * `id` is a node id, or "tree:<milestone id>:<stream id>" for a goal or stream card in a region.
- * `region` is the milestone id; x and y are inside that region, in canvas units.
+ * `id` is a node id, or "tree:<region id>:<goal id>" for a goal card in a region.
+ * `region` is a milestone id, `UNSCHEDULED_REGION`, or `OPEN_REGION` when the membrane has no milestones;
+ * x and y are inside that region, in canvas units.
  */
 export interface CanvasPosition {
   id: string
@@ -291,6 +289,15 @@ export interface CanvasPosition {
   x: number
   y: number
 }
+
+/** The one canvas region of a membrane without milestones: "Open work". */
+export const OPEN_REGION = 'open'
+/** The canvas region after the last milestone, for untagged work: "Not scheduled". */
+export const UNSCHEDULED_REGION = 'unscheduled'
+
+/** The canvas region ids of a membrane: its milestones then "Not scheduled", or the one "Open work". */
+export const canvasRegionIds = (milestones: Array<{ id: string }>): string[] =>
+  milestones.length ? [...milestones.map((m) => m.id), UNSCHEDULED_REGION] : [OPEN_REGION]
 
 /**
  * The structure of a change as its node carries it: state and the numbers a card shows. The full structure
@@ -521,8 +528,6 @@ export interface ForgeFilters {
   kinds?: WorkNodeKind[]
   /** Categories to show; an uncategorised node passes no category filter. */
   categories?: WorkCategory[]
-  states?: WorkNodeState[]
-  zones?: Zone[]
   authors?: string[]
   assignees?: string[]
   reviewers?: string[]
@@ -548,10 +553,18 @@ export interface ForgeFilters {
   showPaused?: boolean
   /** Show plan epics that own no items (none in their subtree, no hand-made node below); default hidden. */
   showEmpty?: boolean
-  /** Dim non-matching nodes instead of hiding them. */
-  dim?: boolean
   /** Selected concept pages (`conceptKey`): the client focuses on the nodes placed under them. */
   concepts?: string[]
+}
+
+/** Filter keys that saved views may still carry from older releases: ignored on load, dropped on save. */
+export const RETIRED_FILTER_KEYS = ['states', 'zones', 'dim'] as const
+
+/** The filters without the retired keys. */
+export function withoutRetiredFilters(f: ForgeFilters): ForgeFilters {
+  const out = { ...f } as Record<string, unknown>
+  for (const k of RETIRED_FILTER_KEYS) delete out[k]
+  return out as ForgeFilters
 }
 
 /** GET /api/forge response. */

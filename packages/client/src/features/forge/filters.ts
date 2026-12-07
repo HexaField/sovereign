@@ -1,5 +1,5 @@
 // Filters — pure. Values within one filter OR together; filters AND together.
-// Non-matching nodes hide, or dim when `dim` is set. Selected epics
+// Non-matching nodes hide (a focus dims, see focus.ts). Selected epics
 // (`workstreams`) are not a filter here: they focus the canvas (streamFocus,
 // epics-model.ts), so their members' neighbours can show too.
 
@@ -18,12 +18,8 @@ export interface FilterContext {
 }
 
 export interface FilterResult {
-  /** Nodes drawn at all. */
+  /** Nodes that pass every filter: the ones drawn at all. */
   visible: Set<string>
-  /** Drawn faded (dim mode only). */
-  dimmed: Set<string>
-  /** Nodes that pass every filter. */
-  matched: Set<string>
 }
 
 const some = <T>(want: T[] | undefined, have: T[]): boolean => !want?.length || have.some((v) => want.includes(v))
@@ -76,8 +72,6 @@ export function matchesFilters(n: WorkNode, f: ForgeFilters, ctx: FilterContext)
   if (!one(f.kinds, n.kind)) return false
   // An uncategorised node passes no category filter.
   if (!one(f.categories, n.category)) return false
-  if (!one(f.states, n.state)) return false
-  if (!one(f.zones, n.zone)) return false
   if (!one(f.authors, n.author)) return false
   if (!some(f.assignees, n.assignees)) return false
   if (
@@ -106,25 +100,17 @@ export function matchesFilters(n: WorkNode, f: ForgeFilters, ctx: FilterContext)
 
 export function applyFilters(nodes: WorkNode[], f: ForgeFilters, ctx: FilterContext): FilterResult {
   // Paused work is hidden, not dimmed: the user set it aside
-  const live = nodes.filter((n) => !isPausedOut(n, f, ctx))
-  const matched = new Set<string>()
-  for (const n of live) if (matchesFilters(n, f, ctx)) matched.add(n.id)
-  if (f.dim) {
-    const visible = new Set(live.map((n) => n.id))
-    const dimmed = new Set([...visible].filter((id) => !matched.has(id)))
-    return { visible, dimmed, matched }
-  }
-  return { visible: new Set(matched), dimmed: new Set(), matched }
+  const visible = new Set<string>()
+  for (const n of nodes) if (!isPausedOut(n, f, ctx) && matchesFilters(n, f, ctx)) visible.add(n.id)
+  return { visible }
 }
 
-/** True when the filters narrow anything (dim alone does not). */
+/** True when the filters narrow anything. */
 export function hasActiveFilters(f: ForgeFilters): boolean {
   return (
     !!f.repos?.length ||
     !!f.kinds?.length ||
     !!f.categories?.length ||
-    !!f.states?.length ||
-    !!f.zones?.length ||
     !!f.authors?.length ||
     !!f.assignees?.length ||
     !!f.reviewers?.length ||
@@ -143,8 +129,6 @@ export type ListFilterKey =
   | 'repos'
   | 'kinds'
   | 'categories'
-  | 'states'
-  | 'zones'
   | 'authors'
   | 'assignees'
   | 'reviewers'
@@ -162,10 +146,9 @@ export function toggleFilterValue(f: ForgeFilters, key: ListFilterKey, value: st
   return out as ForgeFilters
 }
 
-/** Drop every filter and the epic selection; the display toggles (dim, paused, empty plans, epic neighbours, owned + related) stay. */
+/** Drop every filter and the epic selection; the display toggles (paused, empty plans, epic neighbours, owned + related) stay. */
 export function clearFilters(f: ForgeFilters): ForgeFilters {
   return {
-    ...(f.dim ? { dim: true } : {}),
     ...(f.showPaused ? { showPaused: true } : {}),
     ...(f.showEmpty ? { showEmpty: true } : {}),
     ...(f.epicNeighbours === false ? { epicNeighbours: false } : {}),
@@ -184,8 +167,6 @@ export interface FilterOptions {
   kinds: FilterOption[]
   /** All four categories, always, in WORK_CATEGORIES order (the chip group next to Type). */
   categories: FilterOption[]
-  states: FilterOption[]
-  zones: FilterOption[]
   authors: FilterOption[]
   assignees: FilterOption[]
   reviewers: FilterOption[]
@@ -211,8 +192,6 @@ export function filterOptions(nodes: WorkNode[]): FilterOptions {
     repos: tally(),
     kinds: tally(),
     categories: tally(),
-    states: tally(),
-    zones: tally(),
     authors: tally(),
     assignees: tally(),
     reviewers: tally(),
@@ -225,8 +204,6 @@ export function filterOptions(nodes: WorkNode[]): FilterOptions {
     add(t.repos, n.repo)
     add(t.kinds, n.kind)
     add(t.categories, n.category)
-    add(t.states, n.state)
-    add(t.zones, n.zone)
     add(t.authors, n.author)
     for (const a of new Set(n.assignees)) add(t.assignees, a)
     for (const r of new Set(n.reviewers.map((x) => x.login))) add(t.reviewers, r)
@@ -249,10 +226,6 @@ export function filterOptions(nodes: WorkNode[]): FilterOptions {
       label: CATEGORY_LABELS[c].short,
       count: t.categories.get(c) ?? 0
     })),
-    states: list(t.states),
-    zones: ['past', 'present', 'future']
-      .filter((z) => t.zones.has(z))
-      .map((z) => ({ value: z, label: z, count: t.zones.get(z)! })),
     authors: list(t.authors),
     assignees: list(t.assignees),
     reviewers: list(t.reviewers),
@@ -260,60 +233,40 @@ export function filterOptions(nodes: WorkNode[]): FilterOptions {
   }
 }
 
-const OPTION_KEYS: OptionKey[] = [
-  'repos',
-  'kinds',
-  'categories',
-  'states',
-  'zones',
-  'authors',
-  'assignees',
-  'reviewers',
-  'labels'
-]
+const OPTION_KEYS: OptionKey[] = ['repos', 'kinds', 'categories', 'authors', 'assignees', 'reviewers', 'labels']
 
 export interface FilterMenu {
   key: OptionKey
   label: string
 }
 
-/** The chips always shown; the rest wait behind "More". */
+/** The menus always shown (beside the text box and the category chips); the rest wait behind "More". */
 export const PRIMARY_MENUS: FilterMenu[] = [
   { key: 'repos', label: 'Repo' },
-  { key: 'kinds', label: 'Type' },
-  { key: 'states', label: 'State' },
   { key: 'assignees', label: 'Assignee' }
 ]
 export const MORE_MENUS: FilterMenu[] = [
-  { key: 'zones', label: 'Zone' },
+  { key: 'kinds', label: 'Type' },
   { key: 'authors', label: 'Author' },
   { key: 'reviewers', label: 'Reviewer' },
   { key: 'labels', label: 'Label' }
 ]
 
-/** How many values are selected in the chips behind "More" (shown on the chip). */
+/** How many filters behind "More" are set (shown on the chip): each picked value and each toggle counts one. */
 export function moreActiveCount(f: ForgeFilters): number {
-  return MORE_MENUS.reduce((n, m) => n + ((f[m.key] as string[] | undefined)?.length ?? 0), 0)
+  let n = MORE_MENUS.reduce((n, m) => n + ((f[m.key] as string[] | undefined)?.length ?? 0), 0)
+  for (const on of [f.requestedFromMe, f.orphans, f.agent, f.updatedWithinDays, f.showPaused, f.showEmpty]) if (on) n++
+  return n
 }
 
 /** The list filters a FilterBar sets (Repo … Label, and the category chips). */
-const BAR_LIST_KEYS: OptionKey[] = [
-  'repos',
-  'kinds',
-  'categories',
-  'states',
-  'assignees',
-  'zones',
-  'authors',
-  'reviewers',
-  'labels'
-]
+const BAR_LIST_KEYS: OptionKey[] = ['repos', 'kinds', 'categories', 'assignees', 'authors', 'reviewers', 'labels']
 
 /**
  * The phone Filters button's badge: everything the FilterBar sets away from
  * its default. Each picked list value counts one, and so does each toggle
  * (Requested from me, Not in a tree, Agent, Updated, the text filter,
- * Paused, Empty plans, Dim instead). Tree picks and status chips belong to
+ * Paused, Empty plans). Tree picks and status chips belong to
  * the Tree panel, not the sheet, and do not count.
  */
 export function activeFilterCount(f: ForgeFilters): number {
@@ -327,8 +280,7 @@ export function activeFilterCount(f: ForgeFilters): number {
     f.updatedWithinDays,
     f.text?.trim(),
     f.showPaused,
-    f.showEmpty,
-    f.dim
+    f.showEmpty
   ])
     if (on) n++
   return n

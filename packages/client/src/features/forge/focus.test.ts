@@ -26,9 +26,10 @@ describe('canvasVisibility', () => {
     expect(t.dimmed).toEqual(new Set([a.id, b.id]))
   })
 
-  it('still hides by state; nothing dims without a focus', () => {
-    const v = canvasVisibility(nodes, { states: ['open'] }, ctx, null)
-    expect(v.visible).toEqual(new Set([a.id, b.id]))
+  it('still hides by a filter; nothing dims without a focus', () => {
+    const other = issue('demo-org/web', 4, { title: 'Web' })
+    const v = canvasVisibility([...nodes, other], { repos: [R] }, ctx, null)
+    expect(v.visible).toEqual(new Set([a.id, b.id, c.id]))
     expect(v.focus).toBeNull()
     expect(v.dimmed.size).toBe(0)
   })

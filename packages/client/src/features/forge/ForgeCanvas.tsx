@@ -1,8 +1,7 @@
 // The Forge canvas: a 2D <canvas> with wheel zoom, drag pan and (touch)
 // pinch zoom and double-tap zoom. Only the user moves the camera (pan, zoom,
 // Fit); it is kept per membrane. A mouse or pen drags cards inside their
-// regions (shift-click and a shift-drag box pick several; the arrow keys
-// nudge them). Redraws only when an input changes (one rAF per change), keeps
+// regions (shift-click and a shift-drag box pick several). Redraws only when an input changes (one rAF per change), keeps
 // animating only while a visible agent ring pulses, and draws at the device
 // pixel ratio. A drag redraws only its cards and their lines over a base
 // drawn once without them.
@@ -42,8 +41,6 @@ export interface CanvasHandle {
   /** Fit the cards in focus. */
   fit(): void
   viewport(): Viewport
-  /** Move the picked cards by (dx, dy) world px; false when none of them moves. */
-  nudge(dx: number, dy: number): boolean
   /** Drop the shift-picked cards; false when none were picked. */
   clearSelection(): boolean
 }
@@ -191,7 +188,7 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
     props.onViewport?.(vp, width, height)
   }
 
-  /** The cards a nudge or drag of `id` moves: the shift-picked ones with it, else it alone. */
+  /** The cards a drag of `id` moves: the shift-picked ones with it, else it alone. */
   const moving = (s: Scene, ids: Iterable<string>): Map<string, { x: number; y: number }> => {
     const from = new Map<string, { x: number; y: number }>()
     for (const id of ids) {
@@ -208,18 +205,6 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
       setVp(fitView(focusBounds(s), width, height, HEADER_H))
     },
     viewport: () => vp,
-    nudge(dx, dy) {
-      const s = props.scene()
-      const sel = props.selectedId()
-      if (!s || !props.onMove) return false
-      const from = moving(s, selection.size ? selection : sel ? [sel] : [])
-      if (!from.size) return false
-      const positions = moveCards(s.layout, from, dx, dy)
-      applyPositions(s.layout, positions)
-      props.onMove(positions)
-      schedule()
-      return true
-    },
     clearSelection() {
       if (!selection.size) return false
       selection = new Set()

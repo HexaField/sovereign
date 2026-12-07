@@ -1,7 +1,9 @@
-// The Outline mode: the work as a text tree, `label …… State (#1705, we#472)`, in the Goals or the Concepts axis.
+// The Outline mode: the work as a text tree, `label …… State (#1705, we#472)`, grouped by goal or by concept (a
+// toggle in its header).
 // Done items fold under their parent; a line opens its node card; "Copy as text" copies the tree.
 
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js'
+import { AxisTabs } from './AxisTabs.js'
 import type { Axis } from './concept-model.js'
 import {
   itemCount,
@@ -13,7 +15,6 @@ import {
 } from './outline-model.js'
 
 export interface OutlineViewProps {
-  axis: Axis
   /** What the outline shows, apart from which folds are open (this view keeps those). */
   input: () => Omit<OutlineInput, 'openFolds' | 'axis'>
   /** Heads the copied text: the membrane or view name. */
@@ -25,9 +26,10 @@ export interface OutlineViewProps {
 const muted = { color: 'var(--c-text-muted)' }
 
 const OutlineView: Component<OutlineViewProps> = (props) => {
+  const [axis, setAxis] = createSignal<Axis>('goals')
   const [openFolds, setOpenFolds] = createSignal<Set<string>>(new Set())
   const [copied, setCopied] = createSignal<'' | 'done' | 'failed'>('')
-  const lines = createMemo(() => outlineLines({ ...props.input(), axis: props.axis, openFolds: openFolds() }))
+  const lines = createMemo(() => outlineLines({ ...props.input(), axis: axis(), openFolds: openFolds() }))
 
   const toggle = (key: string): void => {
     const next = new Set(openFolds())
@@ -37,7 +39,7 @@ const OutlineView: Component<OutlineViewProps> = (props) => {
 
   const copy = async (): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(outlineText(outlineTitle(props.axis), props.scope, lines()))
+      await navigator.clipboard.writeText(outlineText(outlineTitle(axis()), props.scope, lines()))
       setCopied('done')
     } catch {
       setCopied('failed')
@@ -60,7 +62,8 @@ const OutlineView: Component<OutlineViewProps> = (props) => {
         class="flex shrink-0 items-center gap-2 border-b px-3 py-1 text-xs"
         style={{ 'border-color': 'var(--c-border)' }}
       >
-        <span class="font-semibold">{outlineTitle(props.axis)}</span>
+        <AxisTabs value={axis()} onChange={setAxis} testid="forge-outline-by" />
+        <span class="font-semibold">{outlineTitle(axis())}</span>
         <span style={muted} data-testid="forge-outline-count">
           {itemCount(lines())} items
         </span>

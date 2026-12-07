@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   bindingStatus,
   graphNotice,
-  cardTabsOf,
+  CARD_TABS,
   hasReviewTabs,
   isWideTab,
   hunkHits,
@@ -24,18 +24,16 @@ const ids = (list: Array<{ id: string }>) => list.map((s) => s.id)
 const hunkStarts = (list: Array<{ newStart: number }>) => list.map((h) => h.newStart)
 
 describe('card tabs', () => {
-  it('shows four tabs for every change, whatever its structure; other nodes have Overview and Details', () => {
+  it('gives every change Overview, Review and Graph diff; other nodes show only the Overview', () => {
     expect(hasReviewTabs({ kind: 'change' })).toBe(true)
-    expect(hasReviewTabs({ kind: 'issue' })).toBe(false)
-    expect(cardTabsOf({ kind: 'change' }).map((t) => t.id)).toEqual(['overview', 'review', 'graph', 'details'])
-    for (const kind of ['issue', 'task', 'plan', 'branch'])
-      expect(cardTabsOf({ kind }).map((t) => t.id)).toEqual(['overview', 'details'])
+    for (const kind of ['issue', 'task', 'plan', 'branch']) expect(hasReviewTabs({ kind })).toBe(false)
+    expect(CARD_TABS.map((t) => t.label)).toEqual(['Overview', 'Review', 'Graph diff'])
     expect(shownTab({ kind: 'issue' }, 'graph')).toBe('overview')
-    expect(shownTab({ kind: 'task' }, 'details')).toBe('details')
     expect(shownTab({ kind: 'change' }, 'graph')).toBe('graph')
-    expect(shownTab({ kind: 'change' }, 'details')).toBe('details')
+    // A tab stored before the Details tab went away shows the Overview.
+    expect(shownTab({ kind: 'change' }, 'details' as never)).toBe('overview')
     expect(isWideTab('graph') && isWideTab('review')).toBe(true)
-    expect(isWideTab('details') || isWideTab('overview')).toBe(false)
+    expect(isWideTab('overview')).toBe(false)
   })
 })
 

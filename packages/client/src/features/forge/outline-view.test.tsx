@@ -43,13 +43,12 @@ const work: WorkNode[] = [
   merged('org/app', 1600, 4, { workstreams: ['s'], concept: at('sync.md') })
 ]
 
-function mountOutline(axis: 'goals' | 'concepts') {
+function mountOutline() {
   const picked: string[] = []
   root = document.body.appendChild(document.createElement('div'))
   dispose = render(
     () => (
       <OutlineView
-        axis={axis}
         scope="Demo"
         selectedId={() => null}
         onSelect={(i) => picked.push(i)}
@@ -69,7 +68,7 @@ function mountOutline(axis: 'goals' | 'concepts') {
 
 describe('OutlineView', () => {
   it('draws the state of affairs with dotted leaders and the item count', () => {
-    mountOutline('goals')
+    mountOutline()
     expect(id('forge-outline')!.textContent).toContain('State of affairs')
     expect(all('forge-outline-item').map((l) => l.textContent)).toEqual([
       expect.stringContaining('Send local links'),
@@ -79,19 +78,19 @@ describe('OutlineView', () => {
     expect(all('forge-outline-item')[0].textContent).toContain('In review (#1705)')
   })
 
-  it('names an item’s milestone once', () => {
+  it('names an item’s milestone once, and none for an untagged item', () => {
     const n = change('org/app', 1705, { workstreams: ['s'], milestone: { id: 'beta', source: 'own' } })
+    const loose = task('t9', { workstreams: ['s'] })
     root = document.body.appendChild(document.createElement('div'))
     dispose = render(
       () => (
         <OutlineView
-          axis="goals"
           scope="Demo"
           selectedId={() => null}
           onSelect={() => {}}
           input={() => ({
-            nodes: [n],
-            shown: new Set([n.id]),
+            nodes: [n, loose],
+            shown: new Set([n.id, loose.id]),
             edges: [],
             streams: [goal, sync],
             pages: [],
@@ -104,10 +103,13 @@ describe('OutlineView', () => {
     const text = all('forge-outline-item')[0].textContent ?? ''
     expect(text).toContain('In review (#1705) · Open beta')
     expect(text.split('Open beta')).toHaveLength(2)
+    const untagged = all('forge-outline-item')[1].textContent ?? ''
+    expect(untagged).toContain('Task t9')
+    expect(untagged).not.toContain('·')
   })
 
   it('folds done work until the fold is clicked', () => {
-    mountOutline('goals')
+    mountOutline()
     expect(all('forge-outline-fold').map((l) => l.textContent)).toEqual([expect.stringContaining('Done (1)')])
     expect(id('forge-outline')!.textContent).not.toContain('Change 1600')
     click(id('forge-outline-fold'))
@@ -116,13 +118,16 @@ describe('OutlineView', () => {
   })
 
   it('opens the node when its line is clicked', () => {
-    const picked = mountOutline('goals')
+    const picked = mountOutline()
     click(all('forge-outline-item')[0])
     expect(picked).toEqual([work[0].id])
   })
 
-  it('groups by page in the Concepts axis', () => {
-    mountOutline('concepts')
+  it('groups by goal, and by page once the Concepts toggle is clicked', () => {
+    mountOutline()
+    expect(id('forge-outline-by-goals')!.getAttribute('aria-selected')).toBe('true')
+    click(id('forge-outline-by-concepts'))
+    expect(id('forge-outline-by-concepts')!.getAttribute('aria-selected')).toBe('true')
     expect(id('forge-outline')!.textContent).toContain('Work by concept')
     expect(all('forge-outline-group').map((l) => l.textContent)).toEqual([
       expect.stringContaining('Overview'),
@@ -131,7 +136,7 @@ describe('OutlineView', () => {
   })
 
   it('copies the tree as text', async () => {
-    mountOutline('goals')
+    mountOutline()
     const written: string[] = []
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: async (t: string) => void written.push(t) },

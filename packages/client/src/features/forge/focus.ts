@@ -33,5 +33,5 @@ export function canvasVisibility(
 ): CanvasVisibility {
   const hidden = applyFilters(nodes, { ...f, text: undefined }, ctx)
   const focus = intersectFocus(picked, textFocus(f, nodes, ctx))
-  return { ...panelVisibility(hidden, focus, true), focus }
+  return { ...panelVisibility(hidden, focus), focus }
 }

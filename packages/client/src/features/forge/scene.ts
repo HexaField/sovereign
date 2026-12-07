@@ -29,17 +29,12 @@ export function buildScene(
   /** Streams drawn only as context (an ancestor of what the tree shows): their cards fade. */
   contextStreams: Set<string> = new Set()
 ): Scene {
-  // Tree cards always show. With nothing faded each is lit (but for context ancestors); with a
-  // focus, a card is lit only when an item in focus feeds it, directly or through a sub-card.
+  // Goal cards always show. With nothing faded each is lit (but for context ancestors); with a
+  // focus, a card is lit only when an item of its goal in its region is in focus.
   if (layout.tree.cards.size) {
     const lit = new Set<string>()
-    if (dimmed.size) {
-      const parent = new Map(layout.tree.links.map((l) => [l.from, l.to]))
-      for (const p of layout.nodes.values()) {
-        if (!p.card || !visible.has(p.id) || dimmed.has(p.id)) continue
-        for (let c: string | undefined = p.card; c !== undefined && !lit.has(c); c = parent.get(c)) lit.add(c)
-      }
-    }
+    if (dimmed.size)
+      for (const p of layout.nodes.values()) if (p.card && visible.has(p.id) && !dimmed.has(p.id)) lit.add(p.card)
     visible = new Set(visible)
     dimmed = new Set(dimmed)
     for (const [id, s] of layout.tree.cards) {

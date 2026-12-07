@@ -132,9 +132,9 @@ describe('forge planning data', () => {
       expect(g.nodes.every((n) => n.milestone === undefined)).toBe(true)
     })
 
-    it('resolves each node: the last milestone by default, its stream tag, its own tag', async () => {
+    it('resolves each node: untagged by default, its stream tag, its own tag', async () => {
       await service.sync('acme')
-      expect((await nodeOf(50)).milestone).toEqual({ id: 'launch', source: 'default' })
+      expect((await nodeOf(50)).milestone).toBeUndefined()
       const goal = await service.createStream('acme', 'Gears')
       await service.addMember(goal.id, nid(50), 'acme')
       await service.addMember(goal.id, nid(51), 'acme')
@@ -144,25 +144,17 @@ describe('forge planning data', () => {
       expect((await nodeOf(51)).milestone).toEqual({ id: 'closed', source: 'own' })
     })
 
-    it('a prerequisite of an earlier milestone makes a tagged item neededSooner', async () => {
+    it('a prerequisite or a base branch takes no milestone from the items that need it', async () => {
       await service.sync('acme')
-      await place(nid(50), { milestone: 'launch' })
       await place(nid(51), { milestone: 'closed' })
       await request(app)
         .post(`/api/forge/edges?${q()}`)
         .send({ kind: 'depends-on', from: nid(51), to: nid(50) })
         .expect(200)
-      expect((await nodeOf(50)).milestone).toEqual({ id: 'launch', source: 'own', neededSooner: 'closed' })
-    })
-
-    it('a base branch takes the earliest milestone of the open changes on it, not the last', async () => {
-      await service.sync('acme')
-      await place(nid(50), { milestone: 'open' })
-      await place(nid(51), { milestone: 'closed' })
       const g = await graph()
+      expect(g.nodes.find((n) => n.id === nid(50))!.milestone).toBeUndefined()
       const dev = g.nodes.find((n) => n.kind === 'branch' && n.title === 'dev')!
-      expect(g.edges.filter((e) => e.kind === 'base' && e.to === dev.id)).toHaveLength(2)
-      expect(dev.milestone).toEqual({ id: 'closed', source: 'needed-by', from: nid(51) })
+      expect(dev.milestone).toBeUndefined()
     })
   })
 
@@ -193,7 +185,7 @@ describe('forge planning data', () => {
       const cleared = (await place(nid(50), { concept: null, milestone: null })).body as WorkNode
       expect(cleared.concept).toBeUndefined()
       expect(cleared.label).toBe('Slipping teeth')
-      expect(cleared.milestone).toEqual({ id: 'launch', source: 'default' })
+      expect(cleared.milestone).toBeUndefined()
       expect((await place(nid(50), { label: null })).body.placeSource).toBeUndefined()
       expect(await port.listPlaces('acme')).toEqual([])
     })
@@ -315,6 +307,34 @@ describe('forge planning data', () => {
         expect((await putPositions(bad)).status).toBe(400)
       expect((await putPositions([p(nid(51), 'closed', 1, 1), p(nid(50), 'nowhere', 1, 1)])).status).toBe(400)
       expect((await graph()).positions).toEqual([])
+    })
+
+    it('takes "unscheduled" as a region when the membrane has milestones', async () => {
+      expect((await putPositions([p(nid(50), 'unscheduled', 1, 2)])).status).toBe(200)
+      expect((await putPositions([p(nid(50), 'unscheduled', 1, 2)], 'plain')).status).toBe(400)
+    })
+
+    it('a milestone change of a node (user or rethink) drops its stored place, and only its own', async () => {
+      await service.sync('acme')
+      await putPositions([
+        p(nid(50), 'unscheduled', 1, 2),
+        p(nid(51), 'closed', 3, 4),
+        p('tree:closed:g', 'closed', 5, 6)
+      ])
+      await place(nid(50), { label: 'Teeth' })
+      expect((await graph()).positions!.map((x) => x.id)).toContain(nid(50))
+      events = []
+      await place(nid(50), { milestone: 'open' })
+      expect(events.map((e) => e.type)).toContain('forge.updated')
+      expect((await graph()).positions!.map((x) => x.id)).toEqual([nid(51), 'tree:closed:g'])
+      await service.setPlace('acme', nid(51), { milestone: 'launch' }, 'rethink')
+      expect((await graph()).positions!.map((x) => x.id)).toEqual(['tree:closed:g'])
+      await putPositions([p(nid(50), 'open', 1, 2)])
+      // The same milestone again is no change: the place stays.
+      await place(nid(50), { milestone: 'open' })
+      expect((await graph()).positions!.map((x) => x.id)).toContain(nid(50))
+      await place(nid(50), { milestone: null })
+      expect((await graph()).positions!.map((x) => x.id)).toEqual(['tree:closed:g'])
     })
 
     it('a membrane with no milestones has one region, "open"', async () => {

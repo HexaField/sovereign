@@ -6,6 +6,7 @@ import {
   NODE_W,
   OPEN_REGION,
   REGION_PAD,
+  UNSCHEDULED_REGION,
   blockWidth,
   branchAliases,
   chainColumns,
@@ -185,7 +186,7 @@ describe('computeLayout', () => {
     expect(r).toMatchObject({ open: 13, done: 5 })
   })
 
-  it('puts open work in the region of its milestone, regions in milestone order; none or unknown goes last', () => {
+  it('puts open work in the region of its milestone, regions in milestone order; untagged work in Not scheduled', () => {
     const a = issue(CORE, 1, at('alpha'))
     const b = issue(CORE, 2, at('beta'))
     const c = issue(CORE, 3, at('launch'))
@@ -199,16 +200,25 @@ describe('computeLayout', () => {
       now: NOW,
       milestones: MILESTONES
     })
-    expect(l.regions.map((r) => r.id)).toEqual(['alpha', 'beta', 'launch'])
+    expect(l.regions.map((r) => r.id)).toEqual(['alpha', 'beta', 'launch', UNSCHEDULED_REGION])
+    expect(l.regions[3].name).toBe('Not scheduled')
     expect(l.regions[0].note).toBe('First users')
     expect(l.regions[0].x1).toBeLessThan(l.regions[1].x0)
     expect(l.regions[1].x1).toBeLessThan(l.regions[2].x0)
+    expect(l.regions[2].x1).toBeLessThan(l.regions[3].x0)
     const region = (n: WorkNode) => l.nodes.get(n.id)!.region
-    expect([a, b, c, loose, gone].map(region)).toEqual(['alpha', 'beta', 'launch', 'launch', 'launch'])
+    expect([a, b, c, loose, gone].map(region)).toEqual([
+      'alpha',
+      'beta',
+      'launch',
+      UNSCHEDULED_REGION,
+      UNSCHEDULED_REGION
+    ])
     expect(l.regions.map((r) => [r.open, r.done])).toEqual([
       [1, 1],
       [1, 0],
-      [3, 0]
+      [1, 0],
+      [2, 0]
     ])
     noOverlaps(l)
   })
@@ -234,17 +244,17 @@ describe('computeLayout', () => {
     expect(l.branches.filter((b) => g.stack.some((n) => n.id === b.nodeId))).toEqual([])
   })
 
-  it('an item of a stream the canvas does not draw belongs to its repo, with no link to a card', () => {
+  it('an item of a stream the canvas does not draw belongs to its repo, with no goal card', () => {
     const goal = stream('g', 'Goal')
     const a = issue(CORE, 1, { workstreams: ['d'] })
     const b = issue(CORE, 2, { workstreams: ['g'] })
     const l = computeLayout({ nodes: [a, b], edges: [], workstreams: [goal], now: NOW })
-    expect(l.nodes.get(a.id)!.group).toBe(`repo:${CORE}`)
-    expect(l.nodes.get(b.id)!.group).toBe('stream:g')
-    expect(l.tree.members).toEqual([{ from: b.id, to: treeCardId(OPEN_REGION, 'g') }])
+    expect(l.nodes.get(a.id)!).toMatchObject({ group: `repo:${CORE}` })
+    expect(l.nodes.get(a.id)!.card).toBeUndefined()
+    expect(l.nodes.get(b.id)!).toMatchObject({ group: 'stream:g', card: treeCardId(OPEN_REGION, 'g') })
   })
 
-  it('links a related node to the epic only with Owned + related, marked related; the owner wins', () => {
+  it('puts a related node in the stream’s goal only with Owned + related; the owner wins', () => {
     const g = sampleGraph()
     const other = stream('z-other', 'Z other', { status: 'active' })
     const rel = { ...g.coreOpen, relatedStreams: ['s-stack'] }
@@ -254,28 +264,22 @@ describe('computeLayout', () => {
 
     const owned = computeLayout(input)
     expect(owned.nodes.get(rel.id)).toMatchObject({ group: `repo:${CORE}` })
-    expect(owned.nodes.get(rel.id)).not.toHaveProperty('related')
-    expect(owned.tree.members.some((m) => m.from === rel.id)).toBe(false)
+    expect(owned.nodes.get(rel.id)!.card).toBeUndefined()
 
     const withRelated = computeLayout({ ...input, related: true })
-    expect(withRelated.nodes.get(rel.id)).toMatchObject({ group: 'stream:s-stack', related: true })
-    expect(withRelated.tree.members).toContainEqual({
-      from: rel.id,
-      to: treeCardId(OPEN_REGION, 's-stack'),
-      related: true
+    expect(withRelated.nodes.get(rel.id)).toMatchObject({
+      group: 'stream:s-stack',
+      card: treeCardId(OPEN_REGION, 's-stack')
     })
     expect(withRelated.nodes.get(ownedRel.id)).toMatchObject({ group: 'stream:z-other' })
-    expect(withRelated.nodes.get(ownedRel.id)).not.toHaveProperty('related')
   })
 
-  it('links an item to its stream card unless an item of its own stream needs it', () => {
+  it('gives every item of a goal its goal card, and draws only prerequisite edges', () => {
     const g = sampleGraph()
     const l = computeLayout({ ...g, now: NOW })
     const card = treeCardId(OPEN_REGION, 's-stack')
-    // The stack's last part and t2 carry the links; the parts and t1 below them are needed by their stream.
-    expect(l.tree.members.map((m) => m.from).sort()).toEqual([g.stack[5].id, g.tasks[1].id].sort())
-    for (const m of l.tree.members) expect(m.to).toBe(card)
     for (const n of [...g.stack, ...g.tasks]) expect(l.nodes.get(n.id)!.card).toBe(card)
+    expect(new Set(l.edges.map((e) => e.kind))).toEqual(new Set(['base', 'depends-on']))
   })
 
   it('never overlaps two nodes, or a node and a branch line', () => {
@@ -324,18 +328,23 @@ describe('computeLayout', () => {
       branch: { head: 'feat/x', base: 'dev' }
     }
     const i = issue(CORE, 9)
-    const l = computeLayout({ nodes: [c, br, i], edges: [edge(br, i, 'references')], workstreams: [], now: NOW })
+    const l = computeLayout({ nodes: [c, br, i], edges: [edge(br, i, 'depends-on')], workstreams: [], now: NOW })
     expect(l.nodes.has(br.id)).toBe(false)
     expect(l.alias.get(br.id)).toBe(c.id)
-    expect(l.edges).toEqual([expect.objectContaining({ from: c.id, to: i.id, kind: 'references' })])
+    expect(l.edges).toEqual([expect.objectContaining({ from: c.id, to: i.id, kind: 'depends-on' })])
   })
 
-  it('drops edges whose ends are not loaded, and duplicate edges', () => {
+  it('drops edges whose ends are not loaded, duplicate edges and edges that are no prerequisite', () => {
     const a = change(CORE, 1)
     const b = issue(CORE, 2)
     const l = computeLayout({
       nodes: [a, b],
-      edges: [edge(a, b, 'closes'), edge(a, b, 'closes'), edge(a, 'github:github.com/x/y#1', 'references')],
+      edges: [
+        edge(a, b, 'depends-on'),
+        edge(a, b, 'depends-on'),
+        edge(a, b, 'closes'),
+        edge(a, 'github:github.com/x/y#1', 'depends-on')
+      ],
       workstreams: [],
       now: NOW
     })
@@ -360,13 +369,12 @@ describe('stored positions', () => {
       milestones: MILESTONES,
       positions
     })
-    expect(l.nodes.get(a.id)).toMatchObject({ x: bAuto.x, y: bAuto.y, stored: true })
-    expect(l.nodes.get(a.id)).not.toHaveProperty('outside')
+    expect(l.nodes.get(a.id)).toMatchObject({ x: bAuto.x, y: bAuto.y })
     expect(rectsOverlap(l.nodes.get(a.id)!, l.nodes.get(b.id)!)).toBe(false)
     noOverlaps(l)
   })
 
-  it('marks a card stored in another region than its milestone as outside; drops a stale region', () => {
+  it('ignores a place stored in another region than the item’s milestone', () => {
     const [a, b, c] = nodes()
     const positions = [
       { id: a.id, region: 'launch', x: 0, y: 0 },
@@ -380,9 +388,9 @@ describe('stored positions', () => {
       milestones: MILESTONES,
       positions
     })
-    expect(l.nodes.get(a.id)).toMatchObject({ region: 'launch', x: l.regions[2].x0, outside: true })
+    expect(l.nodes.get(a.id)).toMatchObject({ region: 'alpha' })
     expect(l.nodes.get(c.id)).toMatchObject({ region: 'beta' })
-    expect(l.nodes.get(c.id)).not.toHaveProperty('stored')
+    for (const n of [a, c]) expect(l.nodes.get(n.id)).not.toHaveProperty('stored')
   })
 
   it('widens a region to hold a card stored past its right edge', () => {
@@ -404,7 +412,7 @@ describe('stored positions', () => {
       milestones: MILESTONES,
       positions: [{ id, region: 'beta', x: 500, y: 300 }]
     })
-    expect(l.nodes.get(id)).toMatchObject({ x: l.regions[1].x0 + 500, y: 300, stored: true })
+    expect(l.nodes.get(id)).toMatchObject({ x: l.regions[1].x0 + 500, y: 300 })
   })
 })
 
@@ -429,61 +437,48 @@ function treeGraph() {
   return { nodes, edges, workstreams: [e, b, g, c, a], milestones: MILESTONES, planA, inA, inB, inC, inC2, doneC }
 }
 
-describe('goal tree per region', () => {
-  it('gives each region the cards of the streams that hold its work, and their ancestors', () => {
+describe('goal cards per region', () => {
+  it('gives each region one card per goal with work there; a goal with none stands in its own milestone', () => {
     const t = treeGraph()
     const l = computeLayout({ ...t, now: NOW })
-    const ids = [...l.tree.cards.keys()].sort()
-    expect(ids).toEqual(
-      [
-        treeCardId('alpha', 'g'),
-        treeCardId('alpha', 'a'),
-        treeCardId('alpha', 'c'),
-        treeCardId('beta', 'g'),
-        treeCardId('beta', 'b'),
-        treeCardId('beta', 'e')
-      ].sort()
+    expect([...l.tree.cards.keys()].sort()).toEqual(
+      [treeCardId('alpha', 'g'), treeCardId('beta', 'g'), treeCardId('beta', 'e')].sort()
     )
-    expect(streamOfCard(treeCardId('alpha', 'c'))).toBe('c')
+    // Streams below a goal get no card.
+    for (const s of ['a', 'b', 'c'])
+      for (const r of ['alpha', 'beta']) expect(l.nodes.has(treeCardId(r, s))).toBe(false)
+    expect(streamOfCard(treeCardId('alpha', 'g'))).toBe('g')
     expect(streamOfCard(t.inA.id)).toBeNull()
     // The plan of a drawn stream is its document, not an item.
     expect(l.nodes.has(t.planA.id)).toBe(false)
+    for (const n of [t.inA, t.inC, t.inC2]) expect(l.nodes.get(n.id)!.card).toBe(treeCardId('alpha', 'g'))
   })
 
-  it('stands the tree right of its region’s items, roots furthest right, linked child → parent', () => {
+  it('stands the goal card right of its region’s items, at the mean row of them', () => {
     const t = treeGraph()
     const l = computeLayout({ ...t, now: NOW })
-    const p = (s: string) => l.nodes.get(treeCardId('alpha', s))!
-    expect(p('g').x - p('a').x).toBe(COL_W)
-    expect(p('a').x - p('c').x).toBe(COL_W)
-    for (const n of [t.inA, t.inC, t.inC2]) expect(l.nodes.get(n.id)!.x + NODE_W).toBeLessThan(p('c').x)
-    expect(p('g').x + p('g').w).toBeLessThanOrEqual(l.regions[0].x1)
-    expect(l.tree.links).toContainEqual({ from: treeCardId('alpha', 'c'), to: treeCardId('alpha', 'a') })
-    expect(l.tree.links).toContainEqual({ from: treeCardId('beta', 'b'), to: treeCardId('beta', 'g') })
-  })
-
-  it('sits a card at the mean row of its items and child cards', () => {
-    const t = treeGraph()
-    const l = computeLayout({ ...t, now: NOW })
-    const y = (id: string) => l.nodes.get(id)!.y
-    expect(y(treeCardId('alpha', 'c'))).toBe(y(t.inC2.id)) // only inC2 sits in column 0
-    expect(y(treeCardId('alpha', 'a'))).toBe((y(t.inA.id) + y(treeCardId('alpha', 'c'))) / 2)
+    const card = l.nodes.get(treeCardId('alpha', 'g'))!
+    const items = [t.inA, t.inC, t.inC2].map((n) => l.nodes.get(n.id)!)
+    for (const p of items) expect(p.x + NODE_W).toBeLessThan(card.x)
+    expect(card.x + card.w).toBeLessThanOrEqual(l.regions[0].x1)
+    expect(card.y).toBeCloseTo(items.reduce((s, p) => s + p.y, 0) / items.length)
+    expect(card).toMatchObject({ stream: 'g', region: 'alpha' })
   })
 
   it('counts each card’s progress over its region only, done work included', () => {
     const t = treeGraph()
     const l = computeLayout({ ...t, now: NOW })
-    expect(l.tree.progress.get(treeCardId('alpha', 'c'))).toEqual({ done: 1, total: 3, blocked: 1 })
     expect(l.tree.progress.get(treeCardId('alpha', 'g'))).toEqual({ done: 1, total: 4, blocked: 1 })
     expect(l.tree.progress.get(treeCardId('beta', 'g'))).toEqual({ done: 0, total: 1, blocked: 0 })
+    expect(l.tree.progress.get(treeCardId('beta', 'e'))).toEqual({ done: 0, total: 0, blocked: 0 })
   })
 
-  it('a depends-on edge with a stream or plan end joins the stream’s card in the other end’s region', () => {
+  it('a depends-on edge with a stream or plan end joins its goal’s card in the other end’s region', () => {
     const t = treeGraph()
-    const edges = [...t.edges, edge(t.inB, 'a', 'depends-on'), edge(t.inC, t.planA, 'references')]
+    const edges = [...t.edges, edge(t.inB, 'a', 'depends-on'), edge(t.inC, t.planA, 'depends-on')]
     const l = computeLayout({ ...t, edges, now: NOW })
-    expect(l.edges).toContainEqual(expect.objectContaining({ from: t.inB.id, to: treeCardId('alpha', 'a') }))
-    expect(l.edges).toContainEqual(expect.objectContaining({ from: t.inC.id, to: treeCardId('alpha', 'a') }))
+    expect(l.edges).toContainEqual(expect.objectContaining({ from: t.inB.id, to: treeCardId('beta', 'g') }))
+    expect(l.edges).toContainEqual(expect.objectContaining({ from: t.inC.id, to: treeCardId('alpha', 'g') }))
   })
 
   it('lines up a goal’s blocks on one row across regions', () => {
@@ -499,10 +494,9 @@ describe('goal tree per region', () => {
     expect(l.nodes.get(nodes[7].id)!.y).toBe(rowY(3))
   })
 
-  it('draws no tree without streams', () => {
+  it('draws no goal card without streams', () => {
     const l = computeLayout({ nodes: [issue(CORE, 1)], edges: [], workstreams: [], now: NOW })
     expect(l.tree.cards.size).toBe(0)
-    expect(l.tree.links).toEqual([])
   })
 })
 

@@ -1,24 +1,27 @@
-// UI lane: the Forge canvas by milestone — regions, goal trees, the ruler, focus,
-// stored positions, the Concepts axis, the Outline mode, the node card's Details
-// tab and the Key — in a browser at 1600x1000.
+// UI lane: the Forge canvas by milestone — regions (Not scheduled among them), goal
+// cards, the ruler, focus, stored positions, the Tree panel's Concepts tab, the
+// Outline in both groupings, the node card's Plan section and the Key — in a
+// browser at 1600x1000.
 //
 // Seeds a small pantry shop through the wind tunnel's own API, on the membrane
 // `forge-review` (repo acme-labs/pantry, three milestones and the concept tree of
 // fixtures/forge-review/mental-models in docker/config.json; the checkout is built
 // into the image by docker/sovereign.Dockerfile, the org is made over it here):
-// two goals with five streams, fifteen open issues and pull requests spread over
-// the milestones, one merged pull request and one closed issue in the past, five
-// depends-on edges (one prerequisite in a later milestone than what needs it), a
-// stream milestone, concept places and labels, and one stored position outside its
-// milestone. Shots:
+// two goals with five streams, seventeen open issues and pull requests spread over
+// the milestones (two untagged in untagged streams: Not scheduled), one merged pull
+// request and one closed issue in the past, five depends-on edges (one
+// prerequisite in a later milestone than what needs it), a stream milestone,
+// concept places and labels. A stored position is dropped when its item's
+// milestone changes. Shots:
 //
 //   <prefix>-forge-canvas-fit.png             the canvas fitted: regions, headers, trees, ruler
 //   <prefix>-forge-canvas-focus.png           a stream picked: the rest dimmed
 //   <prefix>-forge-canvas-dragged.png         a card dragged, after a reload (the stored place)
-//   <prefix>-forge-canvas-concepts.png        Concepts axis, Tree panel's concept outline, a page picked
-//   <prefix>-forge-canvas-outline-goals.png   Outline mode, Goals axis
-//   <prefix>-forge-canvas-outline-concepts.png Outline mode, Concepts axis
-//   <prefix>-forge-canvas-details.png         a node card's Details tab: milestone, "needed sooner"
+//   <prefix>-forge-canvas-unscheduled.png     the Not scheduled region, zoomed in
+//   <prefix>-forge-canvas-concepts.png        the Tree panel's Concepts tab, a page picked
+//   <prefix>-forge-canvas-outline-goals.png   Outline mode, grouped by goal
+//   <prefix>-forge-canvas-outline-concepts.png Outline mode, grouped by concept
+//   <prefix>-forge-canvas-plan.png            a node card's Overview with its Plan section
 //   <prefix>-forge-canvas-key.png             the Key legend
 //   <prefix>-forge-canvas-kanban.png          the Kanban (milestone chips); the log lists each PR's structure state
 //
@@ -47,24 +50,23 @@ const UI = {
   card: '[data-testid="forge-card"]',
   cardClose: '[data-testid="forge-card-close"]',
   mode: (m: string) => `[data-testid="forge-mode-${m}"]`,
-  axis: (a: string) => `[data-testid="forge-axis-${a}"]`,
+  treeTab: (a: string) => `[data-testid="forge-tree-tab-${a}"]`,
+  outlineBy: (a: string) => `[data-testid="forge-outline-by-${a}"]`,
   treeToggle: '[data-testid="forge-tree-toggle"]',
   treeNode: '[data-testid="forge-tree-node"]',
   conceptRow: '[data-testid="forge-concepts-row"]',
   outline: '[data-testid="forge-outline"]',
   ruler: '[data-testid="forge-ruler"]',
   rulerLate: '[data-testid="forge-ruler-late"]',
-  rulerOutside: '[data-testid="forge-ruler-outside"]',
   key: '[data-testid="forge-key"]',
   keyLegend: '[data-testid="forge-key-legend"]',
-  detailsTab: '[data-testid="forge-card-tab-details"]',
-  details: '[data-testid="forge-card-details"]',
+  plan: '[data-testid="forge-card-plan"]',
   milestone: '[data-testid="forge-card-milestone"]',
   streamCard: '[data-testid="forge-stream-card"]',
   streamFocus: '[data-testid="forge-stream-card-focus"]'
 }
 
-/** localStorage keys the Forge view reads (membrane, board mode, axis) */
+/** localStorage keys the Forge view reads (membrane, board mode) */
 const STORE = { membrane: 'sovereign:forge:membrane', mode: 'sovereign:forge:mode' }
 
 // ── The seed ────────────────────────────────────────────────────────────
@@ -82,7 +84,7 @@ interface Item {
   kind: 'issue' | 'pr'
   title: string
   stream: string
-  /** Own milestone tag; none: the stream's, else the last */
+  /** Own milestone tag; none: the stream's, else Not scheduled */
   milestone?: Milestone
   concept?: string
   label?: string
@@ -208,7 +210,10 @@ const ITEMS: Item[] = [
     stream: 'Reservations',
     milestone: 'launch',
     concept: 'stock/shelves.md'
-  }
+  },
+  // Not scheduled: no tag of its own, none on its stream
+  { n: 25, kind: 'issue', title: 'Gift cards at checkout', stream: 'Checkout flow', concept: 'orders/checkout.md' },
+  { n: 26, kind: 'issue', title: 'Saved shopping lists', stream: 'Search' }
 ]
 /** depends-on: [needer, prerequisite]. #13 (closed beta) needs #21 (launch): drawn before its prerequisite. */
 const DEPENDS: Array<[number, number]> = [
@@ -220,10 +225,12 @@ const DEPENDS: Array<[number, number]> = [
 ]
 /** The needer whose prerequisite sits in a later milestone, and that prerequisite */
 const LATE = 13
-const SOONER = 21
-/** The item stored in another region than its milestone (launch), and the card the drag moves */
-const OUTSIDE = 24
+const LATER = 21
+/** The item whose stored position goes when its milestone changes, and the card the drag moves */
+const RETAGGED = 24
 const DRAGGED = 22
+/** Untagged items in untagged streams: the Not scheduled region */
+const UNTAGGED = [25, 26]
 const FOCUS_STREAM = 'Search'
 const CONCEPT = 'Search'
 
@@ -248,7 +255,7 @@ interface Graph {
     id: string
     label?: string
     state?: string
-    milestone?: { id: string; source: string; neededSooner?: string }
+    milestone?: { id: string; source: string }
     structure?: { state: string; error?: string }
   }>
 }
@@ -310,7 +317,7 @@ async function seed(): Promise<void> {
     await api('POST', `/api/forge/edges?membrane=${M}`, { kind: 'depends-on', from: id(needer), to: id(prereq) })
   if (baseline) return
 
-  // The places and one stored position (the new routes)
+  // The places (the new routes)
   const place = (nodeId: string, body: object) =>
     api('PUT', `/api/forge/nodes/${encodeURIComponent(nodeId)}/place?membrane=${M}`, body)
   for (const [stream, milestone] of Object.entries(STREAM_MILESTONE)) await place(streamIds.get(stream)!, { milestone })
@@ -322,9 +329,17 @@ async function seed(): Promise<void> {
     }
     if (Object.keys(body).length) await place(id(i.n), body)
   }
+  // A stored position goes when its item's milestone changes.
   await api('PUT', `/api/forge/positions?membrane=${M}`, {
-    positions: [{ id: id(OUTSIDE), region: 'open-beta', x: 24, y: 520 }]
+    positions: [{ id: id(RETAGGED), region: 'launch', x: 24, y: 520 }]
   })
+  const storedOf = async () => (await graph()).positions?.some((p) => p.id === id(RETAGGED)) ?? false
+  check(await storedOf(), 'the stored position is served')
+  await place(id(RETAGGED), { milestone: 'launch' })
+  check(await storedOf(), 'the same milestone keeps the stored position')
+  await place(id(RETAGGED), { milestone: 'open-beta' })
+  check(!(await storedOf()), 'a milestone change drops the stored position')
+  await place(id(RETAGGED), { milestone: 'launch' })
   await checkSeed(streamIds)
 }
 
@@ -345,13 +360,15 @@ async function checkSeed(streamIds: Map<string, string>): Promise<void> {
     node(15)?.milestone?.id === 'open-beta' && node(15)?.milestone?.source !== 'own',
     'an untagged item takes its stream milestone'
   )
-  check(node(SOONER)?.milestone?.neededSooner === 'closed-beta', `#${SOONER} is needed sooner (by the closed beta)`)
-  check(gr.positions?.length === 1, 'the stored position is served')
+  check(
+    UNTAGGED.every((n) => node(n) && node(n)!.milestone === undefined),
+    'an item with no tag on itself or its streams has no milestone'
+  )
   // A loop is refused: #21 depending on #13 would close one.
   const loop = await fetch(`${base}/api/forge/edges?membrane=${M}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ kind: 'depends-on', from: id(SOONER), to: id(LATE) })
+    body: JSON.stringify({ kind: 'depends-on', from: id(LATER), to: id(LATE) })
   })
   check(loop.status >= 400, `a depends-on loop is refused (${loop.status})`)
   check(streamIds.size === 7, 'two goals and five streams')
@@ -460,7 +477,6 @@ async function run(): Promise<void> {
       if (!baseline) {
         await visible(page.locator(UI.ruler), 'the ruler shows')
         check(await page.locator(UI.rulerLate).first().isVisible(), 'the ruler counts a card before its prerequisite')
-        check(await page.locator(UI.rulerOutside).first().isVisible(), 'the ruler counts a card outside its milestone')
       }
       await shoot(page, 'fit')
 
@@ -483,7 +499,25 @@ async function run(): Promise<void> {
       await page.getByTestId('forge-tree-clear').first().click()
       await page.keyboard.press('Escape')
 
-      // (c) Drag a card, reload: it stays (the API holds its place).
+      // (c) The Not scheduled region: zoom in on an untagged card (from Fit: the focus moved the camera).
+      await fit(page)
+      await selectOnCanvas(page, id(UNTAGGED[0]))
+      const u = await selectedRect(page)
+      check(!!u, 'an untagged card is drawn')
+      await page
+        .locator(UI.cardClose)
+        .first()
+        .click()
+        .catch(() => undefined)
+      if (u) {
+        const box = (await page.locator(UI.canvas).first().boundingBox())!
+        await page.mouse.move(box.x + u.x + u.w / 2, box.y + u.y + u.h / 2)
+        for (let i = 0; i < 2; i++) await page.mouse.wheel(0, -150)
+        await shoot(page, 'unscheduled')
+      }
+      await fit(page)
+
+      // (d) Drag a card, reload: it stays (the API holds its place).
       await selectOnCanvas(page, id(DRAGGED))
       const r = await selectedRect(page)
       check(!!r, 'the canvas reports the selected card')
@@ -522,14 +556,17 @@ async function run(): Promise<void> {
         await shoot(page, 'dragged')
       }
 
-      // (d) The Concepts axis, its outline in the Tree panel, a page picked.
-      await page.locator(UI.axis('concepts')).first().click()
+      // (e) The Tree panel's Concepts tab, a page picked.
       await page.locator(UI.treeToggle).first().click()
+      await page.locator(UI.treeTab('concepts')).first().click()
       const concept = page.locator(UI.conceptRow).filter({ hasText: CONCEPT }).first()
       if (await visible(concept, `the concept outline lists ${CONCEPT}`)) await concept.click()
       await fit(page)
       // Fit can take the focus off the panel; the shot shows the outline beside the canvas.
-      if (!(await page.locator(UI.conceptRow).first().isVisible())) await page.locator(UI.treeToggle).first().click()
+      if (!(await page.locator(UI.conceptRow).first().isVisible())) {
+        await page.locator(UI.treeToggle).first().click()
+        await page.locator(UI.treeTab('concepts')).first().click()
+      }
       await shoot(page, 'concepts')
       // Clear the pick, so the Concepts outline below lists every page.
       await page
@@ -539,20 +576,20 @@ async function run(): Promise<void> {
         .catch(() => undefined)
       await page.keyboard.press('Escape')
 
-      // (e) Outline mode in both axes
+      // (f) Outline mode, grouped by goal, then by concept
       await page.locator(UI.mode('outline')).first().click()
-      if (await visible(page.locator(UI.outline), 'the outline shows (Concepts)')) await shoot(page, 'outline-concepts')
-      await page.locator(UI.axis('goals')).first().click()
-      if (await visible(page.locator(UI.outline), 'the outline shows (Goals)')) await shoot(page, 'outline-goals')
+      if (await visible(page.locator(UI.outline), 'the outline shows (by goal)')) await shoot(page, 'outline-goals')
+      await page.locator(UI.outlineBy('concepts')).first().click()
+      if (await visible(page.locator(UI.outline), 'the outline shows (by concept)'))
+        await shoot(page, 'outline-concepts')
 
-      // (f) The Details tab of the prerequisite needed sooner
+      // (g) The Overview's Plan section of an item whose prerequisite comes later
       await page.locator(UI.mode('graph')).first().click()
-      await selectOnCanvas(page, id(SOONER))
-      await page.locator(UI.detailsTab).first().click()
-      if (await visible(page.locator(UI.details), 'the Details tab shows')) {
-        const warning = page.getByTestId('forge-card-milestone-warning')
-        check(await warning.first().isVisible(), 'the Details tab says the item is needed sooner')
-        await shoot(page, 'details')
+      await selectOnCanvas(page, id(LATE))
+      if (await visible(page.locator(UI.plan), 'the Overview shows the Plan section')) {
+        check(await page.locator(UI.milestone).first().isVisible(), 'the Plan section shows the milestone')
+        check((await page.getByTestId('forge-card-tab-details').count()) === 0, 'the card has no Details tab')
+        await shoot(page, 'plan')
       }
       await page
         .locator(UI.cardClose)
@@ -560,12 +597,12 @@ async function run(): Promise<void> {
         .click()
         .catch(() => undefined)
 
-      // (g) The Key
+      // (h) The Key
       await page.locator(UI.key).first().click()
       if (await visible(page.locator(UI.keyLegend), 'the Key legend opens')) await shoot(page, 'key')
       await page.keyboard.press('Escape')
 
-      // (h) The Kanban: its cards with their milestone chips, and each pull request's structure state
+      // (i) The Kanban: its cards with their milestone chips, and each pull request's structure state
       await page.locator(UI.mode('kanban')).first().click()
       if (await visible(page.locator(UI.kanbanCard), 'the Kanban shows cards')) await shoot(page, 'kanban')
       for (const n of (await graph()).nodes.filter((x) => x.structure))

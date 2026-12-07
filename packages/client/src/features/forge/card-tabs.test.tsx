@@ -124,19 +124,18 @@ async function until(ready: () => unknown): Promise<void> {
 }
 
 describe('change card tabs', () => {
-  it('appear for a change; other nodes have Overview and Details only', () => {
+  it('appear for a change; other nodes show the Overview with no tab bar', () => {
     mount()
     expect([...root.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
       'Overview',
       'Review',
-      'Graph diff',
-      'Details'
+      'Graph diff'
     ])
     dispose!()
     document.body.innerHTML = ''
     localStorage.setItem('sovereign:forge:card-tab', 'graph')
     const { calls } = mount({ ...change, kind: 'issue', structure: undefined } as WorkNode)
-    expect([...root.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual(['Overview', 'Details'])
+    expect(root.querySelectorAll('[role="tab"]')).toHaveLength(0)
     expect(id('forge-card-box')!.className).not.toContain('inset-0')
     expect(id('forge-card-overview')!.classList.contains('hidden')).toBe(false)
     expect(calls).toEqual([])

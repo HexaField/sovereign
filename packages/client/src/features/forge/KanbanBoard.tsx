@@ -7,16 +7,8 @@ import type { AgentOverlay, ForgeMilestone } from '@sovereign/core'
 import { ReachBadge } from '../graphcoder/ReachBadge.js'
 import { categoryBadge } from './card-model.js'
 import { KANBAN_COLUMNS, type KanbanCard, type KanbanColumn, type KanbanPair } from './kanban-model.js'
-import {
-  CHANGES_REQUESTED_RING,
-  CI_COLORS,
-  REVIEW_COLORS,
-  REVIEW_GLYPHS,
-  STATE_COLORS,
-  reviewSummary,
-  ringFor,
-  ringLabel
-} from './style.js'
+import { ATTENTION, needsAttention, nodeState, STATE_COLORS, stateText } from './state-words.js'
+import { AGENT_PULSE, agentsWorking, CI_COLORS, REVIEW_COLORS, REVIEW_GLYPHS, reviewSummary } from './style.js'
 
 export interface KanbanBoardProps {
   columns: Map<KanbanColumn, KanbanCard[]>
@@ -63,7 +55,9 @@ const Card: Component<{
   milestoneName?: string
 }> = (props) => {
   const n = () => props.card.node
-  const ring = () => ringFor(props.card.node, props.overlay)
+  const state = () => nodeState(n())
+  const attention = () => needsAttention(n())
+  const working = () => agentsWorking(props.overlay)
   const review = () => reviewSummary(n())
   const ci = () => (n().ci ? CI_COLORS[n().ci!] : null)
   const category = () => categoryBadge(n())
@@ -77,8 +71,8 @@ const Card: Component<{
         'border-color': props.selectedId === n().id ? 'var(--c-accent)' : 'var(--c-border)',
         background: 'var(--c-bg-raised, var(--c-bg))',
         color: 'var(--c-text)',
-        'box-shadow': ring()?.color ? `inset 3px 0 0 ${ring()!.color}` : undefined,
-        outline: ring()?.changesRequested ? `2px dotted ${CHANGES_REQUESTED_RING.color}` : undefined,
+        'box-shadow': `inset 3px 0 0 ${STATE_COLORS[state().word]}`,
+        outline: attention() ? `2px solid ${ATTENTION.color}` : working() ? `2px solid ${AGENT_PULSE}` : undefined,
         'outline-offset': '1px'
       }}
       onClick={() => props.onSelect(n().id)}
@@ -87,7 +81,7 @@ const Card: Component<{
         e.preventDefault()
         props.onSelect(n().id)
       }}
-      title={ring() ? ringLabel(ring()!) : undefined}
+      title={attention() ? ATTENTION.label : working() ? 'Agents working on it' : undefined}
       data-testid="forge-kanban-card"
       data-node={n().id}
     >
@@ -116,9 +110,9 @@ const Card: Component<{
         <Show when={n().author}>
           <span>@{n().author}</span>
         </Show>
-        <Show when={n().state === 'draft'}>
-          <span>draft</span>
-        </Show>
+        <span style={{ color: STATE_COLORS[state().word] }} data-testid="forge-kanban-state">
+          {stateText(state())}
+        </span>
         <Show when={review()}>{(r) => <span style={{ color: REVIEW_COLORS[r()] }}>{REVIEW_LABELS[r()]}</span>}</Show>
         <Show when={n().branch?.conflict}>
           <span style={{ color: 'var(--c-error, #ef4444)' }}>conflict</span>
@@ -169,9 +163,7 @@ const Card: Component<{
                       {row.ref}
                     </span>
                     <span class="min-w-0 flex-1 truncate">{row.node.title}</span>
-                    <Show when={row.node.state === 'draft'}>
-                      <span style={{ color: 'var(--c-text-muted)' }}>draft</span>
-                    </Show>
+                    <span style={{ color: STATE_COLORS[nodeState(row.node).word] }}>{nodeState(row.node).word}</span>
                     <Show when={review()}>
                       {(r) => (
                         <span style={{ color: REVIEW_COLORS[r()] }} title={REVIEW_LABELS[r()]}>

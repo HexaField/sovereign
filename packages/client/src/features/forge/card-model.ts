@@ -98,7 +98,8 @@ export function categoryChoices(n: Pick<WorkNode, 'category' | 'categorySource'>
     options: WORK_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c].long })),
     /** Only the user's own choice clears; the rules and rethink are not overrides. */
     canClear: n.categorySource === 'user',
-    source: n.categorySource ? SOURCE_LABELS[n.categorySource] : 'uncategorised'
+    /** Who set it; empty while uncategorised (the select already says so). */
+    source: n.categorySource ? SOURCE_LABELS[n.categorySource] : ''
   }
 }
 

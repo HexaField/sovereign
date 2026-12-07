@@ -5,16 +5,8 @@ import { detailFor } from './lod.js'
 import { COMPACT_TEXT_PX, drawFrame, nodeLabel, wrapText, type FrameInput } from './render.js'
 import { computeRuler } from './ruler.js'
 import { buildScene, hitAt, type Scene } from './scene.js'
-import {
-  CONFLICT_EDGE,
-  DEFAULT_PALETTE,
-  DIMMED,
-  NEEDED_SOONER,
-  OUTSIDE_CARD,
-  REGION_TINTS,
-  STATE_COLORS,
-  edgeStyle
-} from './style.js'
+import { ATTENTION, STATE_COLORS, stateColor } from './state-words.js'
+import { AGENT_PULSE, CONFLICT_EDGE, DEFAULT_PALETTE, DIMMED, PREREQUISITE_EDGE, REGION_TINTS } from './style.js'
 import { progressLabel } from './tree-model.js'
 import { MILESTONES, NOW, at, change, edge, issue, merged, plan, stream, task } from './test-fixtures.js'
 
@@ -71,7 +63,7 @@ function draw(scene: Scene, at: string | FrameInput['vp'], extra: Partial<FrameI
 
 // At scale 0.5 with tx 400 the 1200-px view spans world x −800…1600: the past and the first region.
 function frame(nodes: WorkNode[], vp = { tx: 400, ty: 20, scale: 0.5 }, dpr = 2) {
-  const edges = [edge(nodes[1], nodes[0], 'base'), edge(nodes[1], nodes[2], 'references')]
+  const edges = [edge(nodes[1], nodes[0], 'base'), edge(nodes[1], nodes[2], 'depends-on')]
   const layout = computeLayout({ nodes, edges, workstreams: [], now: NOW })
   const scene = sceneOf(layout, nodes, [], vp.scale)
   const overlays = new Map([
@@ -95,11 +87,9 @@ describe('drawFrame', () => {
     expect(stats.edgesDrawn).toBe(2)
   })
 
-  it('keeps edges one screen width at any zoom, and drops references when zoomed out to dots', () => {
-    const { sets, stats } = frame(nodes, { tx: 400, ty: 20, scale: 0.2 })
-    expect(stats.edgesDrawn).toBe(1)
-    const base = edgeStyle(edge(nodes[1], nodes[0], 'base'), nodes[0])
-    expect(sets('lineWidth')).toContain(base.width / 0.2)
+  it('keeps edges one screen width at any zoom', () => {
+    const { sets } = frame(nodes, { tx: 400, ty: 20, scale: 0.2 })
+    expect(sets('lineWidth')).toContain(PREREQUISITE_EDGE.width / 0.2)
   })
 
   it('culls nodes and edges outside the viewport', () => {
@@ -109,14 +99,14 @@ describe('drawFrame', () => {
     expect(stats.edgesDrawn).toBe(0)
   })
 
-  it('dashes reference edges and keeps base edges solid', () => {
-    const { calls } = frame(nodes)
-    const dashes = calls.filter((c) => c.name === 'setLineDash').map((c) => (c.args[0] as number[]).length)
-    expect(dashes).toContain(0)
-    expect(dashes).toContain(2)
+  it('draws every prerequisite line solid, in one colour, with an arrowhead', () => {
+    const { sets, calls, stats } = frame(nodes)
+    expect(stats.edgesDrawn).toBe(2)
+    expect(sets('strokeStyle')).toContain(PREREQUISITE_EDGE.color)
+    expect(calls.filter((c) => c.name === 'closePath').length).toBeGreaterThanOrEqual(2)
   })
 
-  it('keeps animating while a visible ring pulses', () => {
+  it('keeps animating while a visible agent pulse runs', () => {
     expect(frame(nodes).stats.animating).toBe(true)
     expect(frame(nodes, { tx: -100_000, ty: 20, scale: 1 }).stats.animating).toBe(false)
   })
@@ -157,17 +147,18 @@ describe('regions', () => {
       issue(R, 5)
     ]
     const layout = computeLayout({ nodes, edges: [], workstreams: [], now: NOW, milestones: MILESTONES })
-    expect(layout.regions.map((r) => r.name)).toEqual(['Alpha', 'Beta', 'Launch'])
+    expect(layout.regions.map((r) => r.name)).toEqual(['Alpha', 'Beta', 'Launch', 'Not scheduled'])
     // Fit the three regions on screen.
     const scale = 1200 / (layout.bounds.maxX + 200)
     const { texts, sets } = draw(sceneOf(layout, nodes, [], scale), { tx: 100, ty: 50, scale })
     const t = texts()
     expect(t.indexOf('Alpha')).toBeLessThan(t.indexOf('Beta'))
     expect(t.indexOf('Beta')).toBeLessThan(t.indexOf('Launch'))
+    expect(t.indexOf('Launch')).toBeLessThan(t.indexOf('Not scheduled'))
     expect(t).toContain('First users')
-    // Alpha two, Beta one, Launch two: the planned one and the one with no milestone (the last region).
-    expect(t.filter((x) => x === '2 open · 0 done')).toHaveLength(2)
-    expect(t).toContain('1 open · 0 done')
+    // Alpha two; Beta, Launch (the planned one) and Not scheduled (the untagged one) one each.
+    expect(t.filter((x) => x === '2 open · 0 done')).toHaveLength(1)
+    expect(t.filter((x) => x === '1 open · 0 done')).toHaveLength(3)
     expect(sets('fillStyle')).toEqual(expect.arrayContaining(REGION_TINTS))
   })
 
@@ -183,10 +174,10 @@ describe('regions', () => {
 
 describe('cards', () => {
   it('draws a planned item with a light grey stripe and its title in muted italics', () => {
-    const n = issue(R, 1, { state: 'planned', title: 'Later' })
+    const n = task('later', { state: 'planned', title: 'Later' })
     const layout = computeLayout({ nodes: [n], edges: [], workstreams: [], now: NOW })
     const { sets } = draw(sceneOf(layout, [n]), n.id)
-    expect(STATE_COLORS.planned).toBe('#d1d5db')
+    expect(STATE_COLORS['Not started']).toBe('#d1d5db')
     expect(sets('fillStyle')).toContain('#d1d5db')
     expect(sets('font').some((f) => String(f).startsWith('italic'))).toBe(true)
   })
@@ -237,13 +228,14 @@ describe('cards', () => {
     expect(wrapText(ctx, '', 90, 2)).toEqual([])
   })
 
-  it('draws a faded card grey, with no ring, and blurs it through the dim layer when given', () => {
+  it('draws a faded card grey, with no outline, and blurs it through the dim layer when given', () => {
     const n = change(R, 1, { ci: 'failing' })
     const layout = computeLayout({ nodes: [n], edges: [], workstreams: [], now: NOW })
     const scene = sceneOf(layout, [n], [n.id])
     const plain = draw(scene, n.id)
     expect(plain.sets('fillStyle')).toContain(DIMMED.color)
-    expect(plain.sets('fillStyle')).not.toContain(STATE_COLORS.open)
+    expect(plain.sets('fillStyle')).not.toContain(stateColor(n))
+    expect(plain.sets('strokeStyle')).not.toContain(ATTENTION.color)
     expect(plain.sets('globalAlpha')).toContain(DIMMED.alpha)
     expect(plain.calls.some((c) => c.name === 'drawImage')).toBe(false)
     const layer = recordingContext()
@@ -261,26 +253,35 @@ describe('cards', () => {
     expect(hitAt(sceneOf(layout, [n], [n.id]), p.x + 5, p.y + 5)).toBeNull()
   })
 
-  it('draws the priority on the second line, the needed-sooner corner and the outside-its-milestone border', () => {
-    const a = issue(R, 1, at('beta', { neededSooner: 'alpha' }))
-    const b = issue(R, 2, at('beta'))
-    const layout = computeLayout({
-      nodes: [a, b],
-      edges: [],
-      workstreams: [],
-      now: NOW,
-      milestones: MILESTONES,
-      positions: [{ id: b.id, region: 'alpha', x: 300, y: 0 }]
-    })
-    expect(layout.nodes.get(b.id)!.outside).toBe(true)
-    const scene = sceneOf(layout, [a, b])
+  it('draws the state word and the priority on the second line, the stripe in the state colour', () => {
+    const a = issue(R, 1, at('beta'))
+    const layout = computeLayout({ nodes: [a], edges: [], workstreams: [], now: NOW, milestones: MILESTONES })
+    const scene = sceneOf(layout, [a])
     const ruler = computeRuler(scene)
-    const { texts, sets } = draw(scene, a.id, { marks: ruler, skip: new Set([b.id]) })
+    const { texts, sets } = draw(scene, a.id, { marks: ruler })
+    expect(texts().some((t) => t.startsWith('Not started'))).toBe(true)
     expect(texts()).toContain(String(ruler.priority.get(a.id)))
-    expect(sets('fillStyle')).toContain(NEEDED_SOONER)
-    expect(sets('strokeStyle')).not.toContain(OUTSIDE_CARD.color)
-    const outside = draw(scene, b.id, { marks: ruler, skip: new Set([a.id]) })
-    expect(outside.sets('strokeStyle')).toContain(OUTSIDE_CARD.color)
+    expect(sets('fillStyle')).toContain(stateColor(a))
+  })
+
+  it('outlines in red only a card whose CI failed or with changes requested; pulses blue while agents work', () => {
+    const failing = change(R, 1, { ci: 'failing' })
+    const asked = change(R, 2, { reviewers: [{ login: 'a', state: 'changes_requested' }] })
+    const plain = change(R, 3, { ci: 'pending', state: 'draft' })
+    const nodes = [failing, asked, plain]
+    const layout = computeLayout({ nodes, edges: [], workstreams: [], now: NOW })
+    const scene = sceneOf(layout, nodes)
+    const one = (n: WorkNode, extra: Partial<FrameInput> = {}) =>
+      draw(scene, n.id, { skip: new Set(nodes.filter((x) => x !== n).map((x) => x.id)), ...extra })
+    expect(one(failing).sets('strokeStyle')).toContain(ATTENTION.color)
+    expect(one(asked).sets('strokeStyle')).toContain(ATTENTION.color)
+    expect(one(plain).sets('strokeStyle')).not.toContain(ATTENTION.color)
+    expect(one(plain).sets('strokeStyle')).not.toContain(AGENT_PULSE)
+    const working = one(plain, {
+      overlays: new Map([[plain.id, { nodeId: plain.id, subagents: [{ key: 'k', label: 's', startedAt: 0 }] }]])
+    })
+    expect(working.sets('strokeStyle')).toContain(AGENT_PULSE)
+    expect(working.stats.animating).toBe(true)
   })
 
   it('draws a prerequisite placed right of its needer as a red conflict edge', () => {
@@ -356,17 +357,17 @@ describe('category badge', () => {
   })
 })
 
-describe('depends-on edges', () => {
-  it('end in an arrowhead at what the dependent needs; related edges do not', () => {
+describe('prerequisite edges', () => {
+  it('draws depends-on and stacked-on as arrows; other kinds draw no line', () => {
     const a = issue(R, 1)
     const b = issue(R, 2)
-    const arrows = (kind: 'depends-on' | 'related') => {
+    const lines = (kind: 'depends-on' | 'related' | 'references') => {
       const layout = computeLayout({ nodes: [a, b], edges: [edge(a, b, kind)], workstreams: [], now: NOW })
-      const { stats, calls } = draw(sceneOf(layout, [a, b]), a.id)
-      expect(stats.edgesDrawn).toBe(1)
-      return calls.filter((c) => c.name === 'closePath').length
+      return draw(sceneOf(layout, [a, b]), a.id).stats.edgesDrawn
     }
-    expect(arrows('depends-on')).toBe(arrows('related') + 1)
+    expect(lines('depends-on')).toBe(1)
+    expect(lines('related')).toBe(0)
+    expect(lines('references')).toBe(0)
   })
 })
 
@@ -419,7 +420,6 @@ describe('goal tree cards', () => {
   const nodes = [p, inA, doneA]
   const layout = computeLayout({ nodes, edges: [], workstreams: [goal, auth], now: NOW })
   const gCard = treeCardId(OPEN_REGION, 'g')
-  const aCard = treeCardId(OPEN_REGION, 'a')
 
   it('the scene always shows tree cards: lit while an item in focus feeds them, faded otherwise', () => {
     const s = sceneOf(layout, nodes, [p.id])
@@ -432,14 +432,13 @@ describe('goal tree cards', () => {
     expect(hitAt(none, card.x + 5, card.y + 5)).toBeNull()
   })
 
-  it('draws a card with its name and its progress inside the region, a link to its parent and links from items', () => {
+  it('draws only the goal’s card, with its name and its progress in the region, and no lines to it', () => {
     const scene = sceneOf(layout, nodes)
     const { texts, stats } = draw(scene, gCard)
     expect(texts()).toContain('Closed beta')
-    expect(texts()).toContain('Auth')
+    expect(texts()).not.toContain('Auth')
+    expect(layout.nodes.has(treeCardId(OPEN_REGION, 'a'))).toBe(false)
     expect(texts()).toContain(progressLabel(layout.tree.progress.get(gCard)))
-    expect(stats.treeLinksDrawn).toBe(1)
-    expect(layout.tree.members.map((m) => m.to)).toEqual(layout.tree.members.map(() => aCard))
-    expect(stats.memberLinksDrawn).toBe(layout.tree.members.length)
+    expect(stats.edgesDrawn).toBe(0)
   })
 })

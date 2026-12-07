@@ -7,16 +7,6 @@ const Swatch: Component<{ e: KeyEntry }> = (p) => {
   const e = p.e
   if (e.look === 'fill') return <span class="inline-block h-2.5 w-2.5 rounded-full" style={{ background: e.color }} />
   if (e.look === 'band') return <span class="inline-block h-3 w-6 rounded-sm" style={{ background: bandFill(e) }} />
-  if (e.look === 'corner')
-    return (
-      <span
-        class="inline-block h-3 w-5 rounded-sm border"
-        style={{
-          'border-color': 'var(--c-border)',
-          background: `linear-gradient(225deg, ${e.color} 0 30%, transparent 30%)`
-        }}
-      />
-    )
   if (e.look === 'faded')
     return (
       <span
@@ -24,14 +14,8 @@ const Swatch: Component<{ e: KeyEntry }> = (p) => {
         style={{ 'border-color': e.color, background: e.color, opacity: 0.35, filter: 'blur(0.5px)' }}
       />
     )
-  if (e.look === 'line')
-    return <span class="inline-block w-5" style={{ 'border-top': `2px ${e.dash ? 'dashed' : 'solid'} ${e.color}` }} />
-  return (
-    <span
-      class="inline-block h-3 w-5 rounded-sm"
-      style={{ border: `1.5px ${e.dash ? 'dashed' : 'solid'} ${e.color}` }}
-    />
-  )
+  if (e.look === 'line') return <span class="inline-block w-5" style={{ 'border-top': `2px solid ${e.color}` }} />
+  return <span class="inline-block h-3 w-5 rounded-sm" style={{ border: `1.5px solid ${e.color}` }} />
 }
 
 const CanvasKey: Component = () => {
