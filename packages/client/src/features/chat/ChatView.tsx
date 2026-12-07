@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show, onCleanup, onMount } from 'solid-js'
+import { createEffect, createSignal, For, Match, Show, Switch, onCleanup, onMount } from 'solid-js'
 import type { WorkItem, AgentStatus, AskUserQuestionResult } from '@sovereign/core'
 import { parseAskUserQuestionResult, isAskUserQuestionToolName } from '@sovereign/core/ask-user-question'
 import type { ChatMessage } from './types.js'
@@ -20,7 +20,8 @@ import {
   serverQueue,
   sendError,
   agentError,
-  prefillProgress
+  prefillProgress,
+  type HistoryState
 } from './store.js'
 import { QueueIndicator } from './QueueIndicator.js'
 import { VoiceDraftBubble } from './VoiceDraftBubble.js'
@@ -89,6 +90,10 @@ export interface ChatViewProps {
   /** When 'summary', hides pagination, cron banners, and work sections
    *  — shows only message bubbles and live status indicators. */
   mode?: 'full' | 'summary'
+  /** Whether `messages` has loaded. Absent: it has. */
+  historyState?: HistoryState
+  /** Load the history again after it failed. */
+  onRetryHistory?: () => void
 }
 
 /**
@@ -259,6 +264,18 @@ export function isEmptyState(messages: ChatMessage[]): boolean {
   return messages.length === 0
 }
 
+/** What the message list shows: the messages, or with none, whether they are still loading, failed to load, or
+ *  the thread has none ("Start a conversation"). */
+export function chatPaneState(
+  messages: ChatMessage[],
+  history: HistoryState | undefined
+): 'messages' | 'loading' | 'failed' | 'empty' {
+  if (!isEmptyState(messages)) return 'messages'
+  if (history === 'loading') return 'loading'
+  if (history === 'failed') return 'failed'
+  return 'empty'
+}
+
 /** Scroll threshold in px - if within this distance from bottom, auto-scroll is active */
 export const SCROLL_THRESHOLD = 80
 
@@ -387,15 +404,36 @@ export function ChatView(props: ChatViewProps) {
         {/* Cron Results Banner — hidden in summary mode */}
         {props.mode !== 'summary' && <CronResultsBanner />}
 
-        {/* Empty state */}
-        {isEmptyState(props.messages) && (
-          <div class="flex h-full items-center justify-center">
+        {/* No messages: loading, failed to load, or a thread with none */}
+        <Show when={chatPaneState(props.messages, props.historyState) !== 'messages'}>
+          <div class="flex h-full items-center justify-center" data-testid="chat-pane-state">
             <div class="text-center" style={{ color: 'var(--c-text-muted)' }}>
-              <ChatIcon class="h-8 w-8" />
-              <div class="mt-2 text-sm">Start a conversation</div>
+              <Switch>
+                <Match when={chatPaneState(props.messages, props.historyState) === 'loading'}>
+                  <div class="text-sm">
+                    Loading conversation<span class="thinking-dots">…</span>
+                  </div>
+                </Match>
+                <Match when={chatPaneState(props.messages, props.historyState) === 'failed'}>
+                  <div class="text-sm">Couldn't load this conversation.</div>
+                  <Show when={props.onRetryHistory}>
+                    <button
+                      class="mt-2 cursor-pointer rounded border px-3 py-1 text-xs"
+                      style={{ background: 'transparent', color: 'var(--c-text)', 'border-color': 'var(--c-border)' }}
+                      onClick={() => props.onRetryHistory?.()}
+                    >
+                      Try again
+                    </button>
+                  </Show>
+                </Match>
+                <Match when={chatPaneState(props.messages, props.historyState) === 'empty'}>
+                  <ChatIcon class="h-8 w-8" />
+                  <div class="mt-2 text-sm">Start a conversation</div>
+                </Match>
+              </Switch>
             </div>
           </div>
-        )}
+        </Show>
 
         {/* Message list with date separators */}
         <For each={props.messages}>

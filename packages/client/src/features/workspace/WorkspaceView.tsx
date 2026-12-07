@@ -50,14 +50,22 @@ import {
   retryCountdownSeconds,
   sendMessage,
   abortChat,
-  initChatStore
+  initChatStore,
+  serverQueue,
+  outgoing,
+  historyState,
+  reloadHistory
 } from '../chat/store.js'
+import { paneMessages } from '../chat/pane-messages.js'
 import { threadKey } from '../threads/store.js'
 import { createDesktopLayout } from '../../lib/media-query.js'
 import { wsStore } from '../../ws/index.js'
 import { draftsStore } from '../drafts/index.js'
-import type { ChatMessage } from '../chat/types.js'
-import { showSimpleView, simpleConversationEntries } from '../chat/simple-conversation-store.js'
+import {
+  showSimpleView,
+  simpleConversationEntries,
+  simpleConversationLoading
+} from '../chat/simple-conversation-store.js'
 
 const ChatSkeleton: Component = () => (
   <div class="flex flex-1 flex-col gap-3 p-4" style={{ opacity: '0.4' }}>
@@ -328,21 +336,6 @@ const SidebarReopenButton: Component<{ onClick: () => void }> = (props) => {
 
 // §3.5 — The chat pane of the split
 
-/** Convert simple conversation entries to ChatMessage[] for the summary view.
- *  Shared across all chat rendering paths. */
-function summaryMessages(): ChatMessage[] {
-  return simpleConversationEntries().map((entry) => ({
-    turn: {
-      role: entry.role === 'hex' ? ('assistant' as const) : ('user' as const),
-      content: entry.text,
-      timestamp: new Date(entry.timestamp).getTime(),
-      workItems: [],
-      thinkingBlocks: [],
-      origin: entry.modality !== 'text' ? { modality: entry.modality } : undefined
-    }
-  }))
-}
-
 /** Mounted once per layout and kept while the pane is closed, so the draft and the scroll position stay. */
 const ChatPane: Component = () => {
   // Init chat store for the active thread
@@ -351,14 +344,19 @@ const ChatPane: Component = () => {
     onCleanup(() => cleanup?.())
   })
 
-  // Build messages from turns — switches to summary view when toggled
-  const messages = createMemo((): ChatMessage[] =>
-    turns().map((t) => ({
-      turn: t,
-      pending: t.pending
-    }))
+  // The conversation (or its simple view), then the user's messages the server does not show yet.
+  const pane = createMemo(() =>
+    paneMessages({
+      turns: turns(),
+      queue: serverQueue(),
+      outgoing: outgoing(),
+      threadKey: threadKey(),
+      historyState: historyState(),
+      simple: showSimpleView(),
+      simpleEntries: simpleConversationEntries(),
+      simpleLoading: simpleConversationLoading()
+    })
   )
-  const displayMessages = createMemo((): ChatMessage[] => (showSimpleView() ? summaryMessages() : messages()))
   const simple = () => showSimpleView()
 
   return (
@@ -378,7 +376,9 @@ const ChatPane: Component = () => {
         >
           <div class="relative flex min-h-0 flex-1 flex-col">
             <ChatView
-              messages={displayMessages()}
+              messages={pane().messages}
+              historyState={pane().historyState}
+              onRetryHistory={reloadHistory}
               streamingHtml={simple() ? '' : streamingHtml()}
               agentStatus={agentStatus()}
               liveWork={simple() ? [] : liveWork()}

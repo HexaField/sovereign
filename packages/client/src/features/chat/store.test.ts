@@ -38,8 +38,14 @@ import {
   mergeLiveWorkItems,
   ttsDeliveredTurns,
   clientOrigin,
+  historyState,
+  outgoing,
+  reloadHistory,
+  syncChatThread,
+  serverQueue,
   _resetState
 } from './store.js'
+import { pendingUserTurns } from './outgoing.js'
 import type { ParsedTurn, WorkItem } from '@sovereign/core'
 
 function createMockWs() {
@@ -724,5 +730,170 @@ describe('a thread whose event stream drops and comes back', () => {
 
     expect(turns().map((t) => t.content)).toEqual(['first'])
     expect(liveWork()).toEqual([])
+  })
+})
+
+describe('switching threads and sending messages', () => {
+  class FakeEventSource {
+    static last: FakeEventSource
+    private listeners = new Map<string, (e: unknown) => void>()
+    constructor() {
+      FakeEventSource.last = this
+    }
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      this.listeners.set(type, fn)
+    }
+    close() {}
+    emit(type: string, data?: unknown) {
+      this.listeners.get(type)?.(data === undefined ? {} : { data: JSON.stringify(data) })
+    }
+  }
+
+  const said = (role: 'user' | 'assistant', content: string, timestamp: number): ParsedTurn => ({
+    role,
+    content,
+    timestamp,
+    workItems: [],
+    thinkingBlocks: []
+  })
+
+  /** Each thread's history answers when the test resolves it. */
+  let answers: Map<string, (turns: ParsedTurn[]) => void>
+  let failHistory: boolean
+  let sendStatus: number
+  let releaseSend: () => void
+  let key: ReturnType<typeof createSignal<string>>
+  let cleanup: (() => void) | void
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    answers = new Map()
+    failHistory = false
+    sendStatus = 200
+    releaseSend = () => {}
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubGlobal('fetch', (url: string) => {
+      const thread = /\/api\/threads\/([^/]+)\/history$/.exec(url)?.[1]
+      if (thread) {
+        if (failHistory) return Promise.reject(new TypeError('Failed to fetch'))
+        return new Promise<Response>((resolve) =>
+          answers.set(thread, (turns) => resolve(new Response(JSON.stringify({ turns }))))
+        )
+      }
+      if (url.endsWith('/api/chat/send')) {
+        return new Promise<Response>((resolve) => {
+          releaseSend = () => resolve(new Response('{}', { status: sendStatus }))
+        })
+      }
+      return Promise.resolve(new Response('{}'))
+    })
+    _resetState()
+    key = createSignal('alpha')
+    cleanup = initChatStore(key[0], createMockWs() as any)
+  })
+
+  afterEach(() => {
+    if (cleanup) cleanup()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  /** Open a thread the way the picker, the overview list, Cmd+K and folders all do: by changing the thread key. */
+  const open = (thread: string) => {
+    key[1](thread)
+    syncChatThread()
+  }
+
+  it('says the conversation is loading, not empty, until its history answers', async () => {
+    expect(historyState()).toBe('loading')
+    answers.get('alpha')!([said('user', 'hi', 1)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(historyState()).toBe('loaded')
+    expect(turns().map((t) => t.content)).toEqual(['hi'])
+  })
+
+  it('reports an empty thread as loaded with no turns', async () => {
+    answers.get('alpha')!([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(historyState()).toBe('loaded')
+    expect(turns()).toEqual([])
+  })
+
+  it("never shows a slow thread's history in the thread opened after it", async () => {
+    open('beta')
+    open('gamma')
+    expect(historyState()).toBe('loading')
+    answers.get('gamma')!([said('user', 'gamma message', 1)])
+    await vi.advanceTimersByTimeAsync(0)
+    // Beta's history answers late, after the user has moved on to gamma.
+    answers.get('beta')!([said('user', 'beta message', 2)])
+    answers.get('alpha')!([said('user', 'alpha message', 3)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(turns().map((t) => t.content)).toEqual(['gamma message'])
+    expect(historyState()).toBe('loaded')
+  })
+
+  it('says the history failed after every retry, and loads it on Try again', async () => {
+    cleanup?.()
+    failHistory = true
+    _resetState()
+    cleanup = initChatStore(key[0], createMockWs() as any)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(historyState()).toBe('failed')
+
+    failHistory = false
+    reloadHistory()
+    expect(historyState()).toBe('loading')
+    answers.get('alpha')!([said('user', 'hi', 1)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(historyState()).toBe('loaded')
+    expect(turns().map((t) => t.content)).toEqual(['hi'])
+  })
+
+  it('shows a sent message at once, and once only after the server confirms it', async () => {
+    answers.get('alpha')!([said('user', 'hi', 1), said('assistant', 'hello', 2)])
+    await vi.advanceTimersByTimeAsync(0)
+
+    const sending = sendMessage('are you there?')
+    const pending = () => pendingUserTurns(turns(), serverQueue(), outgoing(), 'alpha').map((t) => t.content)
+    // Before the POST answers.
+    expect(pending()).toEqual(['are you there?'])
+
+    // The agent is busy: the server queues the message.
+    const item = { id: 'q1', threadId: 'alpha', text: 'are you there?', timestamp: 50, status: 'queued' }
+    FakeEventSource.last.emit('queue', { threadKey: 'alpha', items: [item] })
+    releaseSend()
+    await sending
+    expect(outgoing()).toEqual([])
+    expect(pending()).toEqual(['are you there?'])
+
+    // Dispatch: the item is sending, then its user turn arrives before it leaves the queue.
+    FakeEventSource.last.emit('queue', { threadKey: 'alpha', items: [{ ...item, status: 'sending' }] })
+    expect(pending()).toEqual(['are you there?'])
+    FakeEventSource.last.emit('turn', { turn: said('user', 'are you there?', 50) })
+    expect(pending()).toEqual([])
+    FakeEventSource.last.emit('queue', { threadKey: 'alpha', items: [] })
+    expect(pending()).toEqual([])
+    expect(turns().filter((t) => t.content === 'are you there?')).toHaveLength(1)
+  })
+
+  it('takes the message back off the screen when the send fails', async () => {
+    answers.get('alpha')!([])
+    await vi.advanceTimersByTimeAsync(0)
+    sendStatus = 500
+    const sending = sendMessage('lost in transit')
+    expect(outgoing().map((o) => o.text)).toEqual(['lost in transit'])
+    releaseSend()
+    await sending
+    expect(outgoing()).toEqual([])
+  })
+
+  it('does not carry a pending message into the next thread', () => {
+    void sendMessage('for alpha only')
+    open('beta')
+    expect(outgoing()).toEqual([])
   })
 })
