@@ -7,17 +7,17 @@ import { getPresenceGatewayThreadId } from '../threads/presence-helper.js'
 // `workspace` — multi-agent / multi-thread workspace with sidebar, file
 // browser, and per-membrane thread picker.
 //
-// `agent` — agent-wide views: overview dashboard, knowledge forest, forge
+// `agent` — agent-wide views: overview dashboard, forge
 // (the work graph) and system status. The presence thread opens in the
 // workspace like any other thread; settings live in the header's Service
 // Health popover.
 export type NavView = 'workspace' | 'agent'
 
 // --- Agent-context tabs (visible when activeView === 'agent') ---
-export type AgentTab = 'overview' | 'forest' | 'forge' | 'system'
+export type AgentTab = 'overview' | 'forge' | 'system'
 
 const VALID_NAV_VIEWS: NavView[] = ['workspace', 'agent']
-const VALID_AGENT_TABS: AgentTab[] = ['overview', 'forest', 'forge', 'system']
+const VALID_AGENT_TABS: AgentTab[] = ['overview', 'forge', 'system']
 /** Tab ids from older builds, still found in bookmarks and URLs. */
 const LEGACY_AGENT_TABS: Record<string, AgentTab> = { tasks: 'forge' }
 const DEFAULT_AGENT_TAB: AgentTab = 'overview'

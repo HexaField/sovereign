@@ -20,7 +20,6 @@ const ThreadDecisions = lazy(() => import('../forge/ThreadDecisions.js'))
 
 const AGENT_TAB_DEFS: Array<{ tab: AgentTab; label: string }> = [
   { tab: 'overview', label: 'Overview' },
-  { tab: 'forest', label: 'Forest' },
   { tab: 'forge', label: 'Forge' },
   { tab: 'system', label: 'System' }
 ]

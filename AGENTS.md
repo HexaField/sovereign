@@ -114,7 +114,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `packages/forges/AGENTS.md` — the `Forge` interface, GitHub adapter, transport, discovery.
 - `packages/graphcoder-core/AGENTS.md` — all of Graphcoder (core, server, CLI, ports, structure, concept map). Spans three packages and the server's composition root; the other two packages point here.
 - `packages/notifications/AGENTS.md` — rule and agent notifications, web push, the thread link, the client contract.
-- `packages/presence/AGENTS.md` — presence threads, prompt layers, knowledge graph, simple conversation.
+- `packages/presence/AGENTS.md` — presence threads, prompt layers, simple conversation.
 - `packages/scheduler/AGENTS.md` — crons and their routes.
 - `packages/server/AGENTS.md` — shutdown rule, supervisor directives, single-instance lock, one managing unit, PDF export, request guard, data stores.
 - `packages/server/src/hazards/AGENTS.md` — hazard monitor.
