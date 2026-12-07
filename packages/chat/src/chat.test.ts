@@ -911,6 +911,54 @@ describe('§2.4 Chat Module (Server)', () => {
       expect(ok).toBe(true)
       expect(backend.sendMessage).toHaveBeenCalledWith(sessionKey, 'will fail')
     })
+
+    /** The roles of the user-visible turns broadcast with this text. */
+    const turnsSaying = (text: string) =>
+      vi
+        .mocked(wsHandler.broadcastToChannel)
+        .mock.calls.map(([, msg]) => msg as any)
+        .filter((msg) => msg.type === 'chat.turn' && msg.turn.content === text)
+        .map((msg) => msg.turn.role)
+
+    // The simple view, voice replies and thread presence read the sent message from this event.
+    it('MUST report a force-sent message as sent, like a queued one', async () => {
+      const { threadId } = await chatModule.handleSessionCreate()
+      await chatModule.handleSend(threadId, 'first')
+      await chatModule.handleSend(threadId, 'right now', undefined, { immediate: true })
+      const sent = vi
+        .mocked(bus.emit)
+        .mock.calls.map(([event]) => event)
+        .filter((e) => e.type === 'chat.message.sent')
+        .map((e) => (e.payload as { text: string }).text)
+      expect(sent).toEqual(['first', 'right now'])
+    })
+
+    it('MUST pass the attachments of a force-sent message to the backend', async () => {
+      const { threadId, sessionKey } = await chatModule.handleSessionCreate()
+      const files = [{ name: 'a.png', mediaType: 'image/png', data: Buffer.from('x') }]
+      await chatModule.handleSend(threadId, 'look at this', files, { immediate: true })
+      expect(backend.sendMessage).toHaveBeenCalledWith(sessionKey, 'look at this', files)
+    })
+
+    it('MUST keep a message the backend refused as failed, not show it as sent', async () => {
+      const { threadId } = await chatModule.handleSessionCreate()
+      vi.mocked(backend.sendMessage).mockRejectedValueOnce(new Error('backend down'))
+      await chatModule.handleSend(threadId, 'urgent', undefined, { immediate: true })
+      expect(chatModule.getQueueSnapshot(threadId)).toMatchObject([
+        { text: 'urgent', status: 'failed', error: 'backend down' }
+      ])
+      expect(turnsSaying('urgent')).toEqual([])
+    })
+
+    it('MUST keep a waiting system notice marked as one, in the queue and when force-sent', async () => {
+      const { threadId } = await chatModule.handleSessionCreate()
+      await chatModule.handleSend(threadId, 'first')
+      await chatModule.handleSend(threadId, 'cron notice', undefined, { synthRole: 'system' })
+      const [item] = chatModule.getQueueSnapshot(threadId)
+      expect(item).toMatchObject({ text: 'cron notice', synthRole: 'system' })
+      await chatModule.forceSend(item!.id)
+      expect(turnsSaying('cron notice')).toEqual(['system'])
+    })
   })
 
   describe('stuck-status recovery', () => {

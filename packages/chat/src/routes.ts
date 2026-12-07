@@ -396,8 +396,10 @@ export function createChatRoutes(
       res.setHeader('Content-Type', 'application/json')
       res.setHeader('ETag', etag)
       res.send(json)
-    } catch {
-      res.json({ turns: [], hasMore: false })
+    } catch (err) {
+      // Not an empty history: the client says it could not load, and offers a retry.
+      console.error(`[chat] history read failed for ${threadId}:`, (err as Error).message)
+      res.status(500).json({ error: (err as Error).message })
     }
   })
 

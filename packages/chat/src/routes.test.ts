@@ -36,6 +36,21 @@ describe('GET /api/threads/:threadId/history — response cache', () => {
     // Inside the cache window: the new turn must show.
     expect(await read()).toHaveLength(2)
   })
+
+  // 200 with no turns would tell the client the thread is empty.
+  it('answers an error when the backend cannot read the history', async () => {
+    const chatModule = { chatEvents: new EventEmitter(), resolveSessionKey: (id: string) => id } as any
+    const backend = {
+      getHistory: async () => {
+        throw new Error('unreadable transcript')
+      }
+    } as any
+    const app = express()
+    app.use(createChatRoutes(chatModule, backend, tempDir()))
+    server = app.listen(0)
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/threads/t1/history`)
+    expect(res.status).toBe(500)
+  })
 })
 
 describe('POST /api/chat/send — contextOnly', () => {

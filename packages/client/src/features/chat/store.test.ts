@@ -43,6 +43,10 @@ import {
   reloadHistory,
   syncChatThread,
   serverQueue,
+  sendError,
+  loadOlderPage,
+  loadingMore,
+  setHasMoreHistory,
   _resetState
 } from './store.js'
 import { pendingUserTurns } from './outgoing.js'
@@ -744,8 +748,9 @@ describe('switching threads and sending messages', () => {
       this.listeners.set(type, fn)
     }
     close() {}
-    emit(type: string, data?: unknown) {
-      this.listeners.get(type)?.(data === undefined ? {} : { data: JSON.stringify(data) })
+    emit(type: string, data?: unknown, id?: number) {
+      const lastEventId = id === undefined ? '' : String(id)
+      this.listeners.get(type)?.(data === undefined ? {} : { data: JSON.stringify(data), lastEventId })
     }
   }
 
@@ -762,6 +767,8 @@ describe('switching threads and sending messages', () => {
   let failHistory: boolean
   let sendStatus: number
   let releaseSend: () => void
+  let answerDraft: (text: string) => void
+  let answerOlder: (turns: unknown[]) => void
   let key: ReturnType<typeof createSignal<string>>
   let cleanup: (() => void) | void
 
@@ -782,6 +789,18 @@ describe('switching threads and sending messages', () => {
           answers.set(thread, (turns) => resolve(new Response(JSON.stringify({ turns }))))
         )
       }
+      // An older page, and the draft of a thread: they answer when the test says.
+      if (url.includes('/history?')) {
+        return new Promise<Response>((resolve) => {
+          answerOlder = (turns) => resolve(new Response(JSON.stringify({ turns })))
+        })
+      }
+      if (url.includes('/api/chat/draft?thread=alpha')) {
+        return new Promise<Response>((resolve) => {
+          answerDraft = (text) => resolve(new Response(JSON.stringify({ text })))
+        })
+      }
+      if (url.endsWith('/api/uploads')) return Promise.resolve(new Response('{}', { status: 500 }))
       if (url.endsWith('/api/chat/send')) {
         return new Promise<Response>((resolve) => {
           releaseSend = () => resolve(new Response('{}', { status: sendStatus }))
@@ -889,6 +908,77 @@ describe('switching threads and sending messages', () => {
     releaseSend()
     await sending
     expect(outgoing()).toEqual([])
+  })
+
+  it('counts every numbered event, so a queue update is not read as a gap', async () => {
+    const warn = vi.spyOn(console, 'warn')
+
+    // The server numbers every event of a connection.
+    const events: Array<[string, unknown]> = [
+      ['backend-status', { status: 'connected' }],
+      ['queue', { items: [] }],
+      ['replay-end', { items: 0 }],
+      ['queue', { items: [] }],
+      ['status', { status: 'working' }],
+      ['compacting', { active: false }],
+      ['stream', { text: 'a' }],
+      ['error', { error: 'one send failed' }],
+      ['status', { status: 'idle' }],
+      ['backend-status', { status: 'connected' }],
+      ['status', { status: 'idle' }]
+    ]
+    events.forEach(([type, data], i) => FakeEventSource.last.emit(type, data, i + 1))
+
+    expect(warn.mock.calls.flat().filter((line) => String(line).includes('SSE gap'))).toEqual([])
+  })
+
+  it('drops a pending message the server never shows, such as a duplicate it ignored', async () => {
+    answers.get('alpha')!([])
+    await vi.advanceTimersByTimeAsync(0)
+    FakeEventSource.last.emit('queue', {
+      threadKey: 'alpha',
+      items: [{ id: 'q1', threadId: 'alpha', text: 'again', timestamp: 50, status: 'queued' }]
+    })
+    const sending = sendMessage('again')
+    releaseSend()
+    await sending
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(outgoing()).toEqual([])
+  })
+
+  it('says so when the attachments could not be uploaded', async () => {
+    await sendMessage('see attached', [new File(['x'], 'a.txt')])
+    expect(outgoing()).toEqual([])
+    expect(sendError()).toBe('File upload failed: 500')
+  })
+
+  it('can load older messages again after a reload overtook a page in flight', async () => {
+    answers.get('alpha')!([said('user', 'hi', 5)])
+    await vi.advanceTimersByTimeAsync(0)
+    setHasMoreHistory(true)
+    loadOlderPage()
+    expect(loadingMore()).toBe(true)
+    reloadHistory()
+    expect(loadingMore()).toBe(false)
+  })
+
+  it("never shows a left thread's older page in the thread opened after it", async () => {
+    answers.get('alpha')!([said('user', 'alpha newest', 5)])
+    await vi.advanceTimersByTimeAsync(0)
+    setHasMoreHistory(true)
+    loadOlderPage()
+    open('beta')
+    answers.get('beta')!([said('user', 'beta message', 6)])
+    answerOlder([said('user', 'alpha older', 1)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(turns().map((t) => t.content)).toEqual(['beta message'])
+  })
+
+  it("keeps a left thread's late draft out of the input", async () => {
+    open('beta')
+    answerDraft('a draft of alpha')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputValue()).toBe('')
   })
 
   it('does not carry a pending message into the next thread', () => {
