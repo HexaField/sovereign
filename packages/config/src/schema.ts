@@ -600,6 +600,33 @@ export const schema = {
       },
       additionalProperties: false
     },
+    embeddings: {
+      type: 'object',
+      properties: {
+        index: {
+          type: 'object',
+          properties: {
+            enabled: { type: 'boolean' },
+            intervalMinutes: { type: 'number', minimum: 1 },
+            sources: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  collection: { type: 'string', minLength: 1 },
+                  root: { type: 'string' },
+                  globs: { type: 'array', items: { type: 'string' } }
+                },
+                required: ['collection', 'root', 'globs'],
+                additionalProperties: false
+              }
+            }
+          },
+          additionalProperties: false
+        }
+      },
+      additionalProperties: false
+    },
     graphcoder: {
       type: 'object',
       properties: {

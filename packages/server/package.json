@@ -22,6 +22,7 @@
     "@sovereign/config": "workspace:*",
     "@sovereign/core": "workspace:*",
     "@sovereign/drafts": "workspace:*",
+    "@sovereign/embeddings": "workspace:*",
     "@sovereign/files": "workspace:*",
     "@sovereign/forges": "workspace:*",
     "@sovereign/git": "workspace:*",

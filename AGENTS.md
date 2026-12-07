@@ -109,6 +109,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `packages/client/src/features/forge/AGENTS.md` — Forge client: Tree panel, goal tree on the canvas, Kanban, phone layout, gestures, Decisions views.
 - `packages/code-edit/AGENTS.md` — symbol edit tools (`mcp__code__edit`), their gotchas.
 - `packages/code-index/AGENTS.md` — keeping codegraph indexes in step with files.
+- `packages/embeddings/AGENTS.md` — local vector store, score, chunk limits, the background notes indexer and its `embeddings.index` config.
 - `packages/files/AGENTS.md` — file watcher (inotify limits and watch caps, ignored names, inode rule).
 - `packages/local-models/AGENTS.md` — local model servers (start, stop, load), memory rules, locked servers, `localModels` config.
 - `packages/forges/AGENTS.md` — the `Forge` interface, GitHub adapter, transport, discovery.

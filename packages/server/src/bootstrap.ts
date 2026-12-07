@@ -86,6 +86,7 @@ import { wireBusLogging } from '@sovereign/system'
 import { registerDefaultModules } from '@sovereign/system'
 import { createLocalModels, createLocalModelsRoutes, registerLocalModelsWs } from '@sovereign/local-models'
 import { createNotifications } from '@sovereign/notifications'
+import { createEmbeddingsIndexer } from './embeddings-indexer.js'
 import { createNotificationRoutes } from '@sovereign/notifications'
 import {
   createPresenceTracker,
@@ -1695,6 +1696,16 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     log: (message) => console.log(`[local-models] ${message}`)
   })
   app.use(createLocalModelsRoutes(localModels))
+  // Notes → local vector store (embeddings_search): first run a minute after boot, then on an interval.
+  const stopEmbeddingsIndexer = createEmbeddingsIndexer({
+    configDir,
+    dbPath: path.join(dataDir, 'embeddings.db'),
+    getConfig: () => (configStore.get() as SovereignConfig).embeddings.index,
+    log: {
+      info: (m) => console.log(m),
+      warn: (m) => console.warn(m)
+    }
+  }).start()
   registerLocalModelsWs(wsHandler, bus)
   registerEventsChannel(wsHandler, eventStream)
   wireBusLogging(bus, logsChannel)
@@ -1802,6 +1813,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       statusAggregator.destroy()
       systemRoutes.dispose().catch(() => {})
       localModels.dispose()
+      stopEmbeddingsIndexer()
       systemModule.dispose()
       teardownKnowledgeGraph?.()
       eventStream.dispose()

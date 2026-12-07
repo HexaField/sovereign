@@ -59,6 +59,8 @@ export class VectorStore {
 
     // Enable WAL for concurrent reads during writes
     this.db.exec('PRAGMA journal_mode = WAL')
+    // The server's background indexer and the agent tools open the same file.
+    this.db.exec('PRAGMA busy_timeout = 5000')
 
     this.initSchema()
   }
@@ -81,22 +83,49 @@ export class VectorStore {
 
       CREATE INDEX IF NOT EXISTS idx_documents_source
         ON documents(source);
+
+      -- Content hash of each file the background indexer has indexed.
+      CREATE TABLE IF NOT EXISTS source_hashes (
+        source TEXT PRIMARY KEY,
+        collection TEXT NOT NULL,
+        hash TEXT NOT NULL
+      );
     `)
 
-    // vec0 virtual tables can't use IF NOT EXISTS — catch the error
-    try {
-      this.db.exec(
-        `CREATE VIRTUAL TABLE vec_documents USING vec0(
-          id TEXT PRIMARY KEY,
-          embedding float[${this.dimensions}]
-        )`
-      )
-    } catch (err) {
-      // Table already exists — ignore
-      if (!(err instanceof Error) || !err.message.includes('already exists')) {
+    // vec0 virtual tables can't use IF NOT EXISTS. The metric must be cosine:
+    // vec0 defaults to L2, and `score = 1 - distance` is only a similarity for cosine.
+    const existing = this.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'vec_documents'").get() as
+      | { sql: string }
+      | undefined
+    if (!existing) {
+      this.createVecTable()
+    } else if (!/distance_metric\s*=\s*cosine/i.test(existing.sql)) {
+      // Older db: rebuild the table as cosine, keeping every stored vector.
+      const rows = this.db.prepare('SELECT id, embedding FROM vec_documents').all() as Array<{
+        id: string
+        embedding: Uint8Array
+      }>
+      this.db.exec('BEGIN')
+      try {
+        this.db.exec('DROP TABLE vec_documents')
+        this.createVecTable()
+        const ins = this.db.prepare('INSERT INTO vec_documents (id, embedding) VALUES (?, ?)')
+        for (const r of rows) ins.run(r.id, r.embedding)
+        this.db.exec('COMMIT')
+      } catch (err) {
+        this.db.exec('ROLLBACK')
         throw err
       }
     }
+  }
+
+  private createVecTable(): void {
+    this.db.exec(
+      `CREATE VIRTUAL TABLE vec_documents USING vec0(
+        id TEXT PRIMARY KEY,
+        embedding float[${this.dimensions}] distance_metric=cosine
+      )`
+    )
   }
 
   /** Insert a document with its embedding into a collection. */
@@ -188,61 +217,47 @@ export class VectorStore {
   ): SearchResult[] {
     const limit = opts.limit ?? 10
 
-    // sqlite-vec KNN query — fetch extra to allow for post-filtering
-    const vecStmt = this.db.prepare(`
-      SELECT id, distance
-      FROM vec_documents
-      WHERE embedding MATCH ?
-      ORDER BY distance
-      LIMIT ?
-    `)
-    const vecResults = vecStmt.all(new Uint8Array(new Float32Array(queryEmbedding).buffer), limit * 3) as Array<{
-      id: string
-      distance: number
-    }>
+    // vec0 scans every vector anyway. With a collection or source filter,
+    // rank all of them and filter in the join: a fixed over-fetch returns
+    // too few rows once other collections hold the nearest vectors.
+    const filtered = Boolean(opts.collection || opts.source)
+    const k = filtered ? this.count() : limit
+    if (k === 0) return []
 
-    if (vecResults.length === 0) return []
-
-    // Fetch document metadata for matched IDs, applying collection/source filters
-    const placeholders = vecResults.map(() => '?').join(',')
-    let filterClause = `id IN (${placeholders})`
-    const params: (string | number | Uint8Array | null)[] = vecResults.map((r) => r.id)
-
+    const where: string[] = []
+    const params: (string | number | Uint8Array)[] = [new Uint8Array(new Float32Array(queryEmbedding).buffer), k]
     if (opts.collection) {
-      filterClause += ' AND collection = ?'
+      where.push('d.collection = ?')
       params.push(opts.collection)
     }
     if (opts.source) {
-      filterClause += ' AND source = ?'
+      where.push('d.source = ?')
       params.push(opts.source)
     }
+    params.push(limit)
 
-    const docStmt = this.db.prepare(`SELECT id, content, source, metadata FROM documents WHERE ${filterClause}`)
-    const docs = docStmt.all(...params) as Array<{
-      id: string
-      content: string
-      source: string
-      metadata: string
-    }>
+    const rows = this.db
+      .prepare(
+        `WITH knn AS (
+           SELECT id, distance FROM vec_documents WHERE embedding MATCH ? AND k = ?
+         )
+         SELECT d.id, d.content, d.source, d.metadata, knn.distance
+         FROM knn JOIN documents d ON d.id = knn.id
+         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+         ORDER BY knn.distance
+         LIMIT ?`
+      )
+      .all(...params) as Array<{ id: string; content: string; source: string; metadata: string; distance: number }>
 
-    const docMap = new Map(docs.map((d) => [d.id, d]))
-
-    const results: SearchResult[] = []
-    for (const vr of vecResults) {
-      const doc = docMap.get(vr.id)
-      if (!doc) continue // filtered out by collection/source
-      results.push({
-        id: vr.id,
-        content: doc.content,
-        source: doc.source,
-        metadata: JSON.parse(doc.metadata),
-        distance: vr.distance,
-        // Cosine similarity: distance from sqlite-vec cosine = 1 - similarity
-        score: 1 - vr.distance
-      })
-    }
-
-    return results.slice(0, limit)
+    return rows.map((r) => ({
+      id: r.id,
+      content: r.content,
+      source: r.source,
+      metadata: JSON.parse(r.metadata),
+      distance: r.distance,
+      // The vec table uses cosine distance, so similarity = 1 - distance.
+      score: 1 - r.distance
+    }))
   }
 
   /** Delete a document by ID. */
@@ -256,6 +271,46 @@ export class VectorStore {
       this.db.exec('ROLLBACK')
       throw err
     }
+  }
+
+  /** Delete every chunk of a source and its stored hash. Returns the number of chunks removed. */
+  deleteBySource(source: string): number {
+    const ids = this.db.prepare('SELECT id FROM documents WHERE source = ?').all(source) as Array<{ id: string }>
+    this.db.exec('BEGIN')
+    try {
+      const delVec = this.db.prepare('DELETE FROM vec_documents WHERE id = ?')
+      for (const { id } of ids) delVec.run(id)
+      this.db.prepare('DELETE FROM documents WHERE source = ?').run(source)
+      this.db.prepare('DELETE FROM source_hashes WHERE source = ?').run(source)
+      this.db.exec('COMMIT')
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
+    return ids.length
+  }
+
+  /** The content hash recorded for a source by the background indexer, or null. */
+  getSourceHash(source: string): string | null {
+    const row = this.db.prepare('SELECT hash FROM source_hashes WHERE source = ?').get(source) as
+      | { hash: string }
+      | undefined
+    return row?.hash ?? null
+  }
+
+  setSourceHash(source: string, collection: string, hash: string): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO source_hashes (source, collection, hash) VALUES (?, ?, ?)')
+      .run(source, collection, hash)
+  }
+
+  /** Sources the background indexer has hashed, in the given collections. */
+  listHashedSources(collections: string[]): string[] {
+    if (collections.length === 0) return []
+    const rows = this.db
+      .prepare(`SELECT source FROM source_hashes WHERE collection IN (${collections.map(() => '?').join(',')})`)
+      .all(...collections) as Array<{ source: string }>
+    return rows.map((r) => r.source)
   }
 
   /** Delete all documents in a collection. */

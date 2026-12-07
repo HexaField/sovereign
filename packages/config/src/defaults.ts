@@ -262,6 +262,23 @@ export const defaults: SovereignConfig = {
     windowDays: 21,
     rethink: { times: ['08:30', '17:30'], maxJobs: 6, tokenBudget: 200_000, harness: 'devin' }
   },
+  embeddings: {
+    index: {
+      enabled: true,
+      intervalMinutes: 30,
+      sources: [
+        { collection: 'daily-notes', root: '.', globs: ['memory/*.md'] },
+        { collection: 'plans', root: '.', globs: ['membranes/*/plans/**/*.md'] },
+        {
+          collection: 'research',
+          root: '.',
+          globs: ['membranes/*/research/**/*.md', 'membranes/*/research_notes/**/*.md', 'research_notes/**/*.md']
+        },
+        { collection: 'membranes', root: '.', globs: ['membranes/*/CONTEXT.md'] },
+        { collection: 'memory', root: '.', globs: ['MEMORY.md'] }
+      ]
+    }
+  },
   // llama.cpp servers run as systemd user units. A server whose unit does not
   // exist shows as not set up until a model is loaded onto it.
   localModels: {

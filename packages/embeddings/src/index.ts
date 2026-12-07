@@ -2,3 +2,5 @@ export { embedText, embedBatch, embedHealthCheck, type EmbedOptions, type EmbedR
 export { VectorStore, type Document, type SearchResult, type StoreOptions } from './store.js'
 export { chunkText, chunkFile, type Chunk, type ChunkOptions } from './chunker.js'
 export { indexText, search, type IndexTextOptions } from './indexer.js'
+export { syncSources, resolveSourceFiles, type SyncSource, type SyncResult } from './sync.js'
+export { chunkMarkdown } from './chunker.js'

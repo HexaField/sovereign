@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { createRequire } from 'node:module'
 import { VectorStore } from './store.js'
 
 function tmpDb(): string {
@@ -89,6 +91,18 @@ describe('VectorStore', () => {
     expect(results.every((r) => r.source === 'a.txt')).toBe(true)
   })
 
+  it('finds a collection when other collections hold all the nearest vectors', () => {
+    const query = randomEmbedding()
+    store.insertMany(
+      'coll-b',
+      Array.from({ length: 20 }, (_, i) => ({ id: `b${i}`, content: `B ${i}`, source: 'b.txt', embedding: query }))
+    )
+    store.insert('coll-a', { id: 'a1', content: 'In collection A', source: 'a.txt', embedding: randomEmbedding() })
+
+    const results = store.search(query, { collection: 'coll-a', limit: 1 })
+    expect(results.map((r) => r.id)).toEqual(['a1'])
+  })
+
   it('batch inserts documents', () => {
     const docs = Array.from({ length: 50 }, (_, i) => ({
       id: `doc${i}`,
@@ -158,5 +172,69 @@ describe('VectorStore', () => {
     const doc = store.get('dup')
     expect(doc!.content).toBe('v2')
     expect(store.count('test')).toBe(1)
+  })
+})
+
+describe('VectorStore score and source bookkeeping', () => {
+  let store: VectorStore
+  let dbPath: string
+  const unit = (i: number): number[] => Array.from({ length: 768 }, (_, k) => (k === i ? 1 : 0))
+  const scaled = (v: number[], f: number): number[] => v.map((x) => x * f)
+
+  beforeEach(() => {
+    dbPath = tmpDb()
+    store = new VectorStore({ dbPath })
+  })
+  afterEach(() => {
+    store.close()
+    fs.rmSync(path.dirname(dbPath), { recursive: true, force: true })
+  })
+
+  it('scores cosine similarity whatever the vector length', () => {
+    store.insert('c', { id: 'same', content: 'a', source: 's', embedding: scaled(unit(0), 3) })
+    store.insert('c', { id: 'orth', content: 'b', source: 's', embedding: unit(1) })
+    const half = unit(0).map((x, k) => x + (k === 1 ? 1 : 0))
+    store.insert('c', { id: 'half', content: 'c', source: 's', embedding: half })
+    const byId = Object.fromEntries(store.search(unit(0), { limit: 3 }).map((r) => [r.id, r.score]))
+    expect(byId.same).toBeCloseTo(1, 4)
+    expect(byId.orth).toBeCloseTo(0, 4)
+    expect(byId.half).toBeCloseTo(Math.SQRT1_2, 4)
+  })
+
+  it('migrates a db created with the L2 vector table, keeping its vectors', () => {
+    store.insert('c', { id: 'a', content: 'a', source: 's', embedding: unit(0) })
+    store.close()
+    // Recreate the pre-fix schema: L2 vec table.
+    const raw = new DatabaseSync(dbPath, { allowExtension: true })
+    raw.loadExtension(createRequire(import.meta.url)('sqlite-vec').getLoadablePath())
+    const blob = (raw.prepare('SELECT embedding FROM vec_documents WHERE id = ?').get('a') as { embedding: Uint8Array })
+      .embedding
+    raw.exec('DROP TABLE vec_documents')
+    raw.exec('CREATE VIRTUAL TABLE vec_documents USING vec0(id TEXT PRIMARY KEY, embedding float[768])')
+    raw.prepare('INSERT INTO vec_documents (id, embedding) VALUES (?, ?)').run('a', blob)
+    raw.close()
+    store = new VectorStore({ dbPath })
+    const [hit] = store.search(scaled(unit(0), 2))
+    expect(hit.id).toBe('a')
+    expect(hit.score).toBeCloseTo(1, 4)
+  })
+
+  it('deletes every chunk of a source and leaves others', () => {
+    store.insert('c', { id: 'a1', content: 'a', source: '/n/a.md', embedding: unit(0) })
+    store.insert('c', { id: 'a2', content: 'a', source: '/n/a.md', embedding: unit(1) })
+    store.insert('c', { id: 'b1', content: 'b', source: '/n/b.md', embedding: unit(2) })
+    expect(store.deleteBySource('/n/a.md')).toBe(2)
+    expect(store.count()).toBe(1)
+    expect(store.search(unit(0), { limit: 5 }).map((r) => r.id)).toEqual(['b1'])
+  })
+
+  it('keeps a hash per source and forgets it with the source', () => {
+    store.setSourceHash('/n/a.md', 'c', 'h1')
+    expect(store.getSourceHash('/n/a.md')).toBe('h1')
+    store.setSourceHash('/n/a.md', 'c', 'h2')
+    store.setSourceHash('/n/b.md', 'd', 'h3')
+    expect(store.listHashedSources(['c'])).toEqual(['/n/a.md'])
+    store.deleteBySource('/n/a.md')
+    expect(store.getSourceHash('/n/a.md')).toBeNull()
   })
 })

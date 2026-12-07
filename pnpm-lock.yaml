@@ -746,6 +746,9 @@ importers:
       '@sovereign/drafts':
         specifier: workspace:*
         version: link:../drafts
+      '@sovereign/embeddings':
+        specifier: workspace:*
+        version: link:../embeddings
       '@sovereign/files':
         specifier: workspace:*
         version: link:../files
