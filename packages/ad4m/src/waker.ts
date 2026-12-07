@@ -183,6 +183,14 @@ interface PersistedFile {
    * its mention query alone does not wake on every old text match once its text query opens.
    */
   textHistoryRead?: string[]
+  /**
+   * Per perspective uuid, when the waker first subscribed to it (ISO). A mention dated before
+   * it is history: a freshly joined neighbourhood opens empty and its old links sync in as
+   * updates, which the SDK reports as new. A file from before this field gets "now" at the
+   * first subscribe after the upgrade, so once only, a mention written while the waker was
+   * down for that restart, and dated before it, is taken as history.
+   */
+  watchedSince?: Record<string, string>
 }
 
 function loadPersisted(file: string): PersistedFile {
@@ -193,7 +201,12 @@ function loadPersisted(file: string): PersistedFile {
       const id = key.startsWith('mention-') ? key : `mention-${key}`
       seen[id] = [...new Set([...(seen[id] ?? []), ...ids])]
     }
-    return { watched: data.watched ?? [], seenMessages: seen, textHistoryRead: data.textHistoryRead ?? [] }
+    return {
+      watched: data.watched ?? [],
+      seenMessages: seen,
+      textHistoryRead: data.textHistoryRead ?? [],
+      watchedSince: data.watchedSince ?? {}
+    }
   } catch {
     return { watched: [], seenMessages: {}, textHistoryRead: [] }
   }
@@ -307,6 +320,7 @@ export function startWaker(
   for (const e of persisted.watched) userWatches.set(e.uuid, { ...e, autoDiscovered: false })
   let seen = persisted.seenMessages
   const textHistoryRead = new Set(persisted.textHistoryRead)
+  const watchedSince: Record<string, string> = persisted.watchedSince ?? {}
 
   let manager: WakerSubscriptionManager | null = null
   /**
@@ -327,7 +341,8 @@ export function startWaker(
     savePersisted(watchedFile, {
       watched: [...userWatches.values()].map(({ uuid, threadKey, label }) => ({ uuid, threadKey, label })),
       seenMessages: seen,
-      textHistoryRead: [...textHistoryRead]
+      textHistoryRead: [...textHistoryRead],
+      watchedSince
     })
   }
 
@@ -355,10 +370,17 @@ export function startWaker(
         const wake = resolveWake(opts.wake?.())
         const entry = entryOf(sub.perspective)
         if (!entry || !mentions?.length) return true
-        const missing = mentions.filter((m) => !textOf(result, m.address)).map((m) => m.address)
+        // No timestamp, or one that does not parse, compares false: no evidence that it is old.
+        const since = Date.parse(watchedSince[sub.perspective])
+        const news = mentions.filter((m) => !(Date.parse(m.timestamp ?? '') < since))
+        const old = mentions.length - news.length
+        if (old) logger.info(`waker: ${sub.id}: ${old} mention(s) older than the first watch taken as history`)
+        // `true` below also for the old ones: the SDK records them as delivered.
+        if (!news.length) return true
+        const missing = news.filter((m) => !textOf(result, m.address)).map((m) => m.address)
         // `lastClient`, not `client`: a call on a replaced SDK client opens it a new socket.
         const fetched = await textsOf(lastClient!, sub.perspective, missing)
-        for (const m of mentions) {
+        for (const m of news) {
           const body = textOf(result, m.address) ?? textOf(fetched, m.address)
           const previous = await previousOf(lastClient!, sub.perspective, m.parents[0], m.address, wake.contextMessages)
           emitBusEvent(bus, 'ad4m.perspective.mention', { uuid: sub.perspective, ...m, body })
@@ -383,6 +405,10 @@ export function startWaker(
     if (!manager || !identity) return
     const sub = mentionSubscription(uuid, identity)
     if (textHistoryRead.has(sub.id)) sub.textHistoryRead = true
+    if (!watchedSince[uuid]) {
+      watchedSince[uuid] = new Date().toISOString()
+      persistState()
+    }
     requested.add(uuid)
     manager.subscribe(sub).catch((e) => logger.warn(`waker: ${e?.message ?? e}`))
   }
