@@ -512,6 +512,24 @@ export interface SovereignConfig {
   }
   /** Local model servers the UI turns on and off and loads (packages/local-models). */
   localModels: LocalModelsConfig
+  /** Local semantic index over the user's notes (packages/embeddings). */
+  embeddings: {
+    index: {
+      /** Run the background indexer inside the server. */
+      enabled: boolean
+      /** Minutes between runs; the first run follows boot by a minute. */
+      intervalMinutes: number
+      /** Files to index. A file is indexed once; the first source that matches it owns it. */
+      sources: Array<{
+        /** Collection the matched files go into. */
+        collection: string
+        /** Directory the globs are relative to; a relative path is relative to the config dir. */
+        root: string
+        /** Glob patterns relative to `root`. */
+        globs: string[]
+      }>
+    }
+  }
   /**
    * Graphcoder (packages/graphcoder-*): code structure of every indexed
    * checkout. Read at boot: the router mounts only when enabled.

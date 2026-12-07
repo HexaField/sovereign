@@ -120,3 +120,57 @@ export function chunkFile(filePath: string, content: string, opts: ChunkOptions 
     text: `File: ${filePath}\n\n${c.text}`
   }))
 }
+
+/** Chunk size for markdown notes: the embed server takes at most 512 tokens per input. */
+export const MARKDOWN_CHUNK_SIZE = 1000
+
+const HEADING = /^#{1,6}\s/
+
+/**
+ * Chunk markdown notes. A heading starts a section; a section that does not fit
+ * is split between lines (bullets stay whole), and each part repeats the
+ * section's heading so a chunk is meaningful alone. A line longer than the size
+ * is cut hard. No chunk exceeds `chunkSize` characters.
+ */
+export function chunkMarkdown(text: string, opts: { chunkSize?: number } = {}): Chunk[] {
+  const size = opts.chunkSize ?? MARKDOWN_CHUNK_SIZE
+  const chunks: Chunk[] = []
+  let pos = 0
+  let heading = ''
+  let body: string[] = []
+  let bodyStart = 0
+  const emit = (t: string, start: number) => {
+    const trimmed = t.trim()
+    if (trimmed) chunks.push({ text: trimmed, index: chunks.length, startChar: start, endChar: start + t.length })
+  }
+  const flush = () => {
+    const prefix = heading ? heading + '\n' : ''
+    const room = Math.max(size - prefix.length, 1)
+    let cur = ''
+    for (const line of body) {
+      for (let i = 0; i === 0 || i < line.length; i += room) {
+        const piece = line.slice(i, i + room)
+        if (cur && cur.length + 1 + piece.length > room) {
+          emit(prefix + cur, bodyStart)
+          cur = ''
+        }
+        cur = cur ? cur + '\n' + piece : piece
+      }
+    }
+    if (cur.trim()) emit(prefix + cur, bodyStart)
+    body = []
+  }
+  for (const line of text.split('\n')) {
+    if (HEADING.test(line)) {
+      flush()
+      heading = line.trim().slice(0, Math.floor(size / 2))
+      bodyStart = pos
+    } else if (line.trim() || body.length) {
+      if (!body.length) bodyStart = pos
+      body.push(line.trimEnd())
+    }
+    pos += line.length + 1
+  }
+  flush()
+  return chunks
+}

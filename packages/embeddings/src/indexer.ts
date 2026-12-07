@@ -5,7 +5,7 @@
 
 import crypto from 'node:crypto'
 import { embedBatch, type EmbedOptions } from './embed.js'
-import { chunkText, type ChunkOptions } from './chunker.js'
+import { chunkMarkdown, chunkText, type ChunkOptions } from './chunker.js'
 import type { VectorStore } from './store.js'
 
 export interface IndexTextOptions {
@@ -15,6 +15,8 @@ export interface IndexTextOptions {
   metadata?: Record<string, unknown>
   /** Collection name. Default: 'default'. */
   collection?: string
+  /** Chunk as markdown notes (heading-aware, sized for the embed server) instead of plain text. */
+  markdown?: boolean
   /** Chunking options. */
   chunk?: ChunkOptions
   /** Embedding options. */
@@ -38,7 +40,7 @@ export async function indexText(
   const collection = opts.collection ?? 'default'
   const batchSize = opts.batchSize ?? 32
 
-  const chunks = chunkText(text, opts.chunk)
+  const chunks = opts.markdown ? chunkMarkdown(text) : chunkText(text, opts.chunk)
   if (chunks.length === 0) return { chunksIndexed: 0 }
 
   for (let i = 0; i < chunks.length; i += batchSize) {

@@ -304,6 +304,18 @@ describe('Config Schema', () => {
       expect(invalidConfigPaths({ graphcoder: { enabled: true, repos: [] } })).toContain('/graphcoder/repos')
     })
 
+    it('defaults the notes indexer to the five note sources and rejects malformed ones', () => {
+      const idx = defaults.embeddings.index
+      expect(idx.enabled).toBe(true)
+      expect(idx.intervalMinutes).toBe(30)
+      expect(idx.sources.map((s) => s.collection)).toEqual(['daily-notes', 'plans', 'research', 'membranes', 'memory'])
+      expect(
+        validate({ embeddings: { index: { enabled: false, intervalMinutes: 5, sources: idx.sources } } }).valid
+      ).toBe(true)
+      expect(validate({ embeddings: { index: { intervalMinutes: 0 } } }).valid).toBe(false)
+      expect(validate({ embeddings: { index: { sources: [{ collection: 'x', root: '.' }] } } }).valid).toBe(false)
+    })
+
     it('accepts a live-shaped config with the fields running code reads', () => {
       const ab = defaults.agentBackend
       const live = {
