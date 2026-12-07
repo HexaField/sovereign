@@ -43,10 +43,32 @@ function writeSimpleParam(active: boolean): void {
 
 // ── Signals ─────────────────────────────────────────────────────────
 
-const [entries, setEntries] = createSignal<SimpleConversationEntry[]>([])
+/** The entries held, with the thread they belong to and whether its fetch has answered. Tagging them by thread
+ *  keeps the last thread's entries off screen after a switch, before the new thread's fetch answers. */
+interface Held {
+  thread: string
+  entries: SimpleConversationEntry[]
+  loaded: boolean
+}
+const NONE: Held = { thread: '', entries: [], loaded: false }
+const [held, setHeld] = createSignal<Held>(NONE)
 const [showSimpleView, setShowSimpleView] = createSignal(readSimpleParam())
 
-export { entries as simpleConversationEntries, showSimpleView }
+/** The open thread's entries; none while another thread's are held. */
+export function simpleConversationEntries(): SimpleConversationEntry[] {
+  const h = held()
+  return currentThread && h.thread === currentThread() ? h.entries : []
+}
+
+/** Whether the simple view shows and the open thread's entries have not loaded yet. */
+export function simpleConversationLoading(): boolean {
+  if (!showSimpleView() || !currentThread) return false
+  const key = currentThread()
+  const h = held()
+  return !!key && !(h.thread === key && h.loaded)
+}
+
+export { showSimpleView }
 
 export function toggleSimpleView(): void {
   setShowSimpleView((prev) => {
@@ -70,44 +92,55 @@ export function initSimpleConversationStore(ws: WsStore, threadKey: Accessor<str
   // Live push — new entries arrive one at a time, for any thread.
   const offEntry = ws.on('chat.simple-conversation', (msg: Record<string, unknown>) => {
     const entry = msg?.entry as SimpleConversationEntry | undefined
-    if (!entry?.text || msg?.threadId !== threadKey()) return
-    setEntries((prev) => [...prev, entry])
+    const thread = threadKey()
+    if (!entry?.text || msg?.threadId !== thread) return
+    setHeld((h) =>
+      h.thread === thread ? { ...h, entries: [...h.entries, entry] } : { thread, entries: [entry], loaded: false }
+    )
   })
 
   // Fetch while the view shows: now, and whenever the open thread changes.
+  // A plain poll, not an effect, so it runs under vitest; the entries are
+  // tagged by thread, so the poll's delay never shows the last thread's.
   let lastKey = threadKey()
   if (showSimpleView()) void fetchEntries(threadKey, lastKey)
   const pollTimer = setInterval(() => {
     const key = threadKey()
     if (key !== lastKey) {
       lastKey = key
-      setEntries([])
       if (showSimpleView()) void fetchEntries(threadKey, key)
     }
-  }, 500)
+  }, 150)
 
   return () => {
     clearInterval(pollTimer)
     offEntry()
     currentThread = null
-    setEntries([])
+    setHeld(NONE)
     setShowSimpleView(false)
   }
 }
 
 async function fetchEntries(threadKey: Accessor<string>, key: string): Promise<void> {
   if (!key) return
+  let fetched: SimpleConversationEntry[] = []
   try {
     const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}/simple-conversation`)
-    if (!res.ok) return
-    const data = (await res.json()) as { entries?: SimpleConversationEntry[] }
-    // Ignore a response for a thread the user has already left. Keep live
-    // entries that arrived after the snapshot was taken.
-    if (!data?.entries || threadKey() !== key) return
-    const fetched = data.entries
-    const last = fetched[fetched.length - 1]?.timestamp ?? ''
-    setEntries((prev) => [...fetched, ...prev.filter((e) => e.timestamp > last)])
+    if (res.ok) {
+      const data = (await res.json()) as { entries?: SimpleConversationEntry[] }
+      fetched = data?.entries ?? []
+    }
   } catch {
-    // Best-effort — WS push backfills live.
+    // Best-effort — WS push backfills live. The view falls back to the full
+    // conversation while it has no entries.
   }
+  // Ignore a response for a thread the user has already left.
+  if (threadKey() !== key) return
+  const last = fetched[fetched.length - 1]?.timestamp ?? ''
+  // Keep this thread's live entries that arrived after the snapshot was taken.
+  setHeld((h) => ({
+    thread: key,
+    entries: [...fetched, ...(h.thread === key ? h.entries.filter((e) => e.timestamp > last) : [])],
+    loaded: true
+  }))
 }

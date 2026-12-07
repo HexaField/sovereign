@@ -1,4 +1,4 @@
-import { createSignal, createEffect } from 'solid-js'
+import { createSignal, createEffect, untrack } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
 import type { Accessor } from 'solid-js'
 import type { ParsedTurn, WorkItem, AgentStatus, QueuedMessage, MessageOrigin } from '@sovereign/core'
@@ -6,6 +6,7 @@ import type { WsStore } from '../../ws/ws-store.js'
 import { renderMarkdown, stripThinkingBlocks } from '../../lib/markdown.js'
 import { setBackendStatus, type ConnectionStatus } from '../connection/store.js'
 import { mergeFetchedHistory } from './merge-history.js'
+import { acknowledged, serverCopies, type OutgoingMessage } from './outgoing.js'
 // Subpath import: pulling `absorbFoldableTurn` from the top-level
 // `@sovereign/core` entry drags in bus/logger.js, which imports `node:fs` and
 // breaks the browser bundle. The fold helper lives in its own file with zero
@@ -47,6 +48,20 @@ export const [liveThinkingText, setLiveThinkingText] = createSignal('')
 // in ChatView. There is no client-side pending queue — the app assumes
 // always-online; if the server is unreachable the page wouldn't load at all.
 export const [serverQueue, setServerQueue] = createSignal<QueuedMessage[]>([])
+
+/** This client's sent messages that the server may not show yet: the open thread's, until the server holds a
+ *  copy (`outgoing.ts`). They render as pending bubbles from the moment Enter is pressed. */
+export const [outgoing, setOutgoing] = createSignal<OutgoingMessage[]>([])
+
+/** Whether the open thread's history has loaded. 'loading' from a thread switch until its first history answer
+ *  for that thread; 'failed' when every attempt failed. The chat view shows "Start a conversation" only once the
+ *  history has loaded empty. */
+export type HistoryState = 'idle' | 'loading' | 'loaded' | 'failed'
+export const [historyState, setHistoryState] = createSignal<HistoryState>('idle')
+
+/** Bumped on every connect and disconnect: a history answer that arrives after it changed belongs to a thread,
+ *  or a connection, that is no longer open, and is dropped. */
+let historyGeneration = 0
 
 // Timestamps (ParsedTurn.timestamp) of assistant turns whose reply got
 // spoken back through TTS. Populated from `voice.tts.audio` (kind:
@@ -322,6 +337,8 @@ function resetState(): void {
   setLiveHistoryExhausted(false)
   recentUserMessages.clear()
   setServerQueue([])
+  setOutgoing([])
+  setHistoryState('idle')
   setTtsDeliveredTurns(new Set<number>())
   lastSSESeq = 0
   lastSentText = ''
@@ -345,14 +362,25 @@ export function clientOrigin(modality: 'text' | 'voice'): MessageOrigin {
   return { modality, deviceId: connection ?? getDeviceId(), ...(name ? { deviceName: name } : {}) }
 }
 
+/** Drop the outgoing messages the server now shows. */
+function pruneOutgoing(): void {
+  const list = outgoing()
+  if (list.length === 0) return
+  const key = currentThreadKey?.() ?? ''
+  const kept = list.filter((o) => o.threadKey === key && !acknowledged(o, turns(), serverQueue()))
+  if (kept.length !== list.length) setOutgoing(kept)
+}
+
+let outgoingSeq = 0
+
 /**
  * Send a chat message. POST to /api/chat/send → server enqueues into the
- * Sovereign queue → SSE broadcasts queue snapshots → the queue bubble
- * in [ChatView](./ChatView.tsx) renders the message until the agent
- * processes it and the server emits a chat.turn for the user message.
+ * Sovereign queue → SSE broadcasts queue snapshots → the backend accepts it
+ * and the server emits a chat.turn for the user message.
  *
- * No optimistic turn lives in `turns()` — the queue snapshot IS the
- * visual source of truth for in-flight messages.
+ * No optimistic turn lives in `turns()`. The message shows at once as an
+ * `outgoing` entry, a pending bubble, until the server queue or the turns hold
+ * it (`outgoing.ts`); a failed POST drops it and shows the send error.
  */
 export async function sendMessage(
   text: string,
@@ -375,6 +403,23 @@ export async function sendMessage(
   lastSentText = text
   lastSentTime = now
 
+  // Show the message now. Only for the open thread: a send to another thread
+  // (voice routing, `opts.threadId`) renders there when it is opened.
+  const local: OutgoingMessage | null =
+    text.trim() && threadKey === (currentThreadKey?.() ?? '')
+      ? {
+          id: `out-${++outgoingSeq}`,
+          threadKey,
+          text,
+          sentAt: now,
+          baseline: serverCopies(text, turns(), serverQueue())
+        }
+      : null
+  if (local) setOutgoing((prev) => [...prev, local])
+  const dropLocal = () => {
+    if (local) setOutgoing((prev) => prev.filter((o) => o.id !== local.id))
+  }
+
   let body: Record<string, unknown> = {
     threadId: threadKey,
     message: text,
@@ -385,8 +430,14 @@ export async function sendMessage(
     // Upload files to server, then send path references.
     const formData = new FormData()
     for (const f of attachments) formData.append('files', f)
-    const uploadRes = await apiFetch('/api/uploads', { method: 'POST', body: formData })
-    if (!uploadRes.ok) throw new Error(`File upload failed: ${uploadRes.status}`)
+    const uploadRes = await apiFetch('/api/uploads', { method: 'POST', body: formData }).catch((err) => {
+      dropLocal()
+      throw err
+    })
+    if (!uploadRes.ok) {
+      dropLocal()
+      throw new Error(`File upload failed: ${uploadRes.status}`)
+    }
     const { files: uploaded } = (await uploadRes.json()) as {
       files: { name: string; path: string; size: number; mediaType: string }[]
     }
@@ -400,10 +451,10 @@ export async function sendMessage(
       body: JSON.stringify(body)
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    // Nothing else to do — the SSE `queue` event will arrive with the
-    // newly-queued message and the UI updates declaratively from there.
+    // The SSE `queue` and `turn` events take over from the outgoing entry.
     setSendError(null)
   } catch (err) {
+    dropLocal()
     const msg = err instanceof Error ? err.message : 'Send failed'
     console.error('[chat] send failed:', err)
     setSendError(msg)
@@ -455,9 +506,14 @@ export function loadOlderPage(): void {
     ? `/api/threads/${encodeURIComponent(threadKey)}/history/archived?${params}`
     : `/api/threads/${encodeURIComponent(threadKey)}/history?${params}`
 
+  // A page that arrives after a thread switch belongs to the thread left.
+  const generation = historyGeneration
+  const stale = () => generation !== historyGeneration
+
   apiFetch(endpoint)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
+      if (stale()) return
       if (!data) {
         setHasMoreHistory(false)
         return
@@ -491,9 +547,11 @@ export function loadOlderPage(): void {
         apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?${archiveParams}`)
           .then((r) => (r.ok ? r.json() : null))
           .then((archiveData) => {
-            setHasMoreHistory(archiveData?.turns?.length > 0 || archiveData?.hasMore)
+            if (!stale()) setHasMoreHistory(archiveData?.turns?.length > 0 || archiveData?.hasMore)
           })
-          .catch(() => setHasMoreHistory(false))
+          .catch(() => {
+            if (!stale()) setHasMoreHistory(false)
+          })
       } else {
         // Archives also exhausted
         setHasMoreHistory(false)
@@ -502,7 +560,9 @@ export function loadOlderPage(): void {
     .catch(() => {
       /* ignore */
     })
-    .finally(() => setLoadingMore(false))
+    .finally(() => {
+      if (!stale()) setLoadingMore(false)
+    })
 }
 
 export function abortChat(): void {
@@ -523,7 +583,12 @@ function connectSSE(threadKey: string): void {
     eventSource.close()
     eventSource = null
   }
+  const generation = ++historyGeneration
   if (!threadKey) return
+  /** This connection's answers apply only while it is the open one. */
+  const current = () => generation === historyGeneration
+  // Until the history answers, an empty list means "not loaded yet", not "no messages".
+  if (turns().length === 0) setHistoryState('loading')
 
   const startTiming = (reason: 'open' | 'reconnect') =>
     createThreadOpenTiming(reason, (report) => {
@@ -553,23 +618,27 @@ function connectSSE(threadKey: string): void {
         return r.text()
       })
       .then((body) => {
+        if (!current()) return
         if (body === null) {
           // 304: the turns on screen are current, so they hold what a reconnect replayed.
           if (historyHasTurns && !historyLoaded) {
             historyLoaded = true
             setLiveWork([])
           }
+          setHistoryState('loaded')
           return opening.historySettled()
         }
         opening.historyReceived(body.length)
         const data = JSON.parse(body)
         opening.historyParsed()
+        setHistoryState('loaded')
         if (data.turns?.length) {
           // Merge instead of replacing: a just-sent user message that the
           // backend hasn't flushed to JSONL yet only lives in `turns()`. A
           // gap-triggered fetchHistory would otherwise wipe it. See
           // `merge-history.ts` for the rule.
           setTurns((prev) => mergeFetchedHistory(prev, stripOriginPrefixes(data.turns)))
+          pruneOutgoing()
           setHasMoreHistory(data.hasMore ?? false)
           setLiveHistoryExhausted(false)
           // Set cursor from the oldest turn in the initial load
@@ -588,7 +657,7 @@ function connectSSE(threadKey: string): void {
               apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?limit=1`)
                 .then((r) => (r.ok ? r.json() : null))
                 .then((archiveData) => {
-                  if (archiveData?.turns?.length > 0) {
+                  if (current() && archiveData?.turns?.length > 0) {
                     setHasMoreHistory(true)
                     setLiveHistoryExhausted(true)
                   }
@@ -600,11 +669,15 @@ function connectSSE(threadKey: string): void {
         afterPaint(() => opening.historyRendered(turns().length))
       })
       .catch((err) => {
+        if (!current()) return
         console.warn(`[chat] history fetch failed (attempt ${attempt + 1}):`, err)
         opening.historyFailed()
         // Retry up to 3 times with backoff (handles ERR_CONTENT_LENGTH_MISMATCH)
-        if (attempt < 3) setTimeout(() => fetchHistory(attempt + 1), 1000 * (attempt + 1))
-        else opening.historySettled()
+        if (attempt < 3) setTimeout(() => current() && fetchHistory(attempt + 1), 1000 * (attempt + 1))
+        else {
+          opening.historySettled()
+          if (historyState() === 'loading') setHistoryState('failed')
+        }
       })
   }
   fetchHistory()
@@ -659,6 +732,7 @@ function connectSSE(threadKey: string): void {
     if (timing.reported()) timing = startTiming('reconnect')
     clearLiveState()
     historyLoaded = false
+    if (historyState() === 'failed') setHistoryState('loading')
     fetchHistory()
   })
 
@@ -790,6 +864,7 @@ function connectSSE(threadKey: string): void {
       }
       return [...prev, merged]
     })
+    if (isUser) pruneOutgoing()
     if (!isUser) {
       clearLiveState()
       // Badge the favicon when an assistant turn completes while the tab
@@ -847,6 +922,7 @@ function connectSSE(threadKey: string): void {
     if (data.threadKey && data.threadKey !== threadKey) return
     const items: QueuedMessage[] = Array.isArray(data.items) ? data.items : []
     setServerQueue(items)
+    pruneOutgoing()
   })
 
   // user-message SSE event removed — user turns are added optimistically in sendMessage()
@@ -854,13 +930,46 @@ function connectSSE(threadKey: string): void {
 }
 
 function disconnectSSE(): void {
+  historyGeneration++
   if (eventSource) {
     eventSource.close()
     eventSource = null
   }
 }
 
+/** Load the open thread's history again: the chat view's retry after every attempt failed. */
+export function reloadHistory(): void {
+  const key = currentThreadKey?.() ?? ''
+  if (!key) return
+  setHistoryState('loading')
+  connectSSE(key)
+}
+
 let chatInitialized = false
+/** The thread the chat store shows; `syncChatThread` follows the thread key to it. */
+let prevThreadKey = ''
+let questionsTeardown: (() => void) | null = null
+
+/**
+ * Follow a change of the open thread: drop the last thread's state, then load the new one's. The store's effect
+ * calls it whenever the thread key changes; exported because effects never run under vitest.
+ */
+export function syncChatThread(): void {
+  const key = currentThreadKey?.() ?? ''
+  if (key === prevThreadKey) return
+  prevThreadKey = key
+  resetState()
+  loadDraft(key)
+  questionsTeardown?.()
+  questionsTeardown = null
+  if (key) {
+    connectSSE(key)
+    if (ws) questionsTeardown = initQuestionsStore(key, ws)
+  } else {
+    disconnectSSE()
+  }
+}
+
 export function initChatStore(_threadKey: Accessor<string>, wsStore?: WsStore): (() => void) | void {
   ws = wsStore ?? null
   currentThreadKey = _threadKey
@@ -871,35 +980,23 @@ export function initChatStore(_threadKey: Accessor<string>, wsStore?: WsStore): 
   // Subscribe to WS for sending messages + features that still use WS
   ws.subscribe(['chat'])
 
-  // Per-thread teardown for the questions store — refreshed on every thread
-  // switch so we drop stale WS handlers + pending questions from the previous
-  // thread before subscribing to the new one.
-  let questionsTeardown: (() => void) | null = null
-
+  // Per-thread teardown for the questions store (`questionsTeardown`) is
+  // refreshed on every thread switch so we drop stale WS handlers + pending
+  // questions from the previous thread before subscribing to the new one.
+  questionsTeardown = null
+  prevThreadKey = _threadKey()
   if (_threadKey()) {
     connectSSE(_threadKey())
     loadDraft(_threadKey())
     if (ws) questionsTeardown = initQuestionsStore(_threadKey(), ws)
   }
 
-  let prevThreadKey = _threadKey()
   const unsubs: Array<() => void> = []
 
   createEffect(() => {
-    const key = _threadKey()
-    if (key !== prevThreadKey) {
-      prevThreadKey = key
-      resetState()
-      loadDraft(key)
-      questionsTeardown?.()
-      questionsTeardown = null
-      if (key) {
-        connectSSE(key)
-        if (ws) questionsTeardown = initQuestionsStore(key, ws)
-      } else {
-        disconnectSSE()
-      }
-    }
+    _threadKey()
+    // Only the key: the switch reads turns and history state it must not re-run on.
+    untrack(syncChatThread)
   })
 
   clearLiveState()

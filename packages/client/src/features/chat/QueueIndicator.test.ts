@@ -1,13 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { QueuedMessage } from '@sovereign/core'
 
-// ── Pure logic tests for QueueIndicator behaviour ──
-// These test the filtering and state rules without rendering DOM.
-
-/** Replicates the actionable-items filter from QueueIndicator. */
-function actionableItems(queue: QueuedMessage[]): QueuedMessage[] {
-  return queue.filter((m) => m.status !== 'sending')
-}
+import { actionableQueueItems as actionableItems, queueDrawerExpanded } from './QueueIndicator.js'
 
 function makeQueueItem(overrides: Partial<QueuedMessage> = {}): QueuedMessage {
   return {
@@ -54,61 +48,45 @@ describe('QueueIndicator — actionable items filter', () => {
 })
 
 describe('QueueIndicator — expand/collapse logic', () => {
-  // Replicates the effect logic from QueueIndicator.
   function createExpandTracker() {
     let expanded = false
-    let prevLength = 0
+    let prevFailed = 0
 
     function update(queue: QueuedMessage[]): boolean {
       const items = actionableItems(queue)
-      const len = items.length
-      if (len === 0) {
-        expanded = false
-      } else if (len > prevLength) {
-        expanded = true
-      }
-      prevLength = len
+      expanded = queueDrawerExpanded(expanded, prevFailed, items)
+      prevFailed = items.filter((m) => m.status === 'failed').length
       return expanded
     }
 
-    return { update, getExpanded: () => expanded }
+    return { update, getExpanded: () => expanded, toggle: () => (expanded = !expanded) }
   }
 
-  it('auto-expands when first actionable item arrives', () => {
+  it('stays closed for a waiting message, which already shows in the conversation', () => {
     const tracker = createExpandTracker()
-    const result = tracker.update([makeQueueItem({ status: 'queued' })])
-    expect(result).toBe(true)
+    expect(tracker.update([makeQueueItem({ status: 'queued' })])).toBe(false)
+    expect(
+      tracker.update([makeQueueItem({ status: 'queued', text: 'first' }), makeQueueItem({ text: 'second' })])
+    ).toBe(false)
   })
 
-  it('auto-collapses when all items clear', () => {
+  it('opens when a send fails, to offer retry', () => {
     const tracker = createExpandTracker()
     tracker.update([makeQueueItem({ status: 'queued' })])
-    const result = tracker.update([])
-    expect(result).toBe(false)
+    expect(tracker.update([makeQueueItem({ status: 'failed', error: 'backend down' })])).toBe(true)
   })
 
-  it('auto-expands when a new actionable item arrives in a non-empty queue', () => {
+  it('keeps the state the user chose while the failures stay the same', () => {
     const tracker = createExpandTracker()
-    tracker.update([makeQueueItem({ status: 'queued', text: 'first' })])
-    const result = tracker.update([
-      makeQueueItem({ status: 'queued', text: 'first' }),
-      makeQueueItem({ status: 'queued', text: 'second' })
-    ])
-    expect(result).toBe(true)
+    tracker.update([makeQueueItem({ status: 'failed' })])
+    tracker.toggle()
+    expect(tracker.update([makeQueueItem({ status: 'failed' }), makeQueueItem({ status: 'queued' })])).toBe(false)
   })
 
-  it('preserves state when count stays the same', () => {
+  it('closes when the queue empties', () => {
     const tracker = createExpandTracker()
-    tracker.update([makeQueueItem({ status: 'queued' })])
-    const result = tracker.update([makeQueueItem({ status: 'queued' })])
-    expect(result).toBe(true)
-  })
-
-  it('auto-collapses when the last actionable item gets removed', () => {
-    const tracker = createExpandTracker()
-    tracker.update([makeQueueItem({ status: 'queued' })])
-    const result = tracker.update([])
-    expect(result).toBe(false)
+    tracker.update([makeQueueItem({ status: 'failed' })])
+    expect(tracker.update([])).toBe(false)
   })
 })
 
