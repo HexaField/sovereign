@@ -1338,18 +1338,12 @@ describe('claude-code/system-config-with-overrides wiring', () => {
 })
 
 /**
- * Stop and Notification hook — background task lifecycle.
+ * Stop and Notification hooks.
  *
- * The Stop hook fires when the agent finishes a turn. With background tasks
- * (shell, monitor, subagent) still pending, marking idle at that point gives
- * users a false "done" signal: they see idle status and send a message that
- * conflicts with the pending notification delivery, destroying the background
- * work. The SDK provides `background_tasks[]` on StopHookInput to distinguish
- * "session done" from "paused waiting for background work."
- *
- * The Notification hook fires when a background task completes and is about to
- * be delivered to the agent. Marking working at that point ensures the UI shows
- * activity rather than staying at the false idle set by a prior Stop event.
+ * The Stop hook fires before the turn's reply and result, so it announces no
+ * idle: the result does, after the reply. The Notification hook fires when a
+ * background task completes and is about to be delivered to the agent. Marking
+ * working at that point ensures the UI shows activity.
  */
 describe('claude-code/Stop and Notification hooks — background task lifecycle', () => {
   let dataDir: string
@@ -1378,72 +1372,104 @@ describe('claude-code/Stop and Notification hooks — background task lifecycle'
     return { backend, stub, sessionId, options: stub.captured.options }
   }
 
-  it('onStop with no background_tasks emits chat.status:idle', async () => {
-    const { backend, options, sessionId } = await spinUpWithHooks()
-    const onStop = getHook(options, 'Stop')
-    const statusEvents: string[] = []
-    backend.on('chat.status', (d: any) => statusEvents.push(d.status))
+  /** As the real SDK does per user message: Stop hook, then reply and result. */
+  async function spinUpTurns() {
+    let options: any
+    const sdkQuery = ((args: any) => {
+      options = args.options
+      const generator = (async function* () {
+        let n = 0
+        for await (const _ of args.prompt) {
+          n++
+          await options.hooks.Stop[0].hooks[0]({ hook_event_name: 'Stop', session_id: options.sessionId })
+          await new Promise((r) => setTimeout(r, 1))
+          yield { type: 'assistant', message: { content: [{ type: 'text', text: `reply ${n}` }] } }
+          yield { type: 'result', subtype: 'success', result: `reply ${n}` }
+        }
+      })()
+      return Object.assign(generator, {
+        interrupt: async () => {},
+        initializationResult: async () => ({}),
+        setMcpServers: async () => {},
+        mcpServerStatus: async () => [],
+        close: () => {}
+      })
+    }) as any
+    const backend = createClaudeCodeBackend({ dataDir, cwd, agentDir: join(dataDir, 'agent') }, { sdkQuery })
+    await backend.createSession('s', { threadKey: 's' })
+    const events: string[] = []
+    backend.on('chat.turn', (d: any) => events.push(d.turn.content))
+    backend.on('chat.status', (d: any) => events.push(d.status))
+    const until = async (event: string) => {
+      for (let i = 0; i < 100 && !events.includes(event); i++) await new Promise((r) => setTimeout(r, 2))
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    return { backend, events, until, options: () => options }
+  }
 
-    await onStop({ hook_event_name: 'Stop', session_id: sessionId, stop_hook_active: false, background_tasks: [] })
+  // Chat sends the next queued message at the idle. A second idle for the same
+  // turn would release the message after it as well.
+  it('ends each turn with its reply, then one idle, when the next message is sent at that idle', async () => {
+    const { backend, events, until } = await spinUpTurns()
+    let sentTwo = false
+    backend.on('chat.status', (d: any) => {
+      if (d.status !== 'idle' || sentTwo) return
+      sentTwo = true
+      void backend.sendMessage('s', 'two')
+    })
 
-    expect(statusEvents).toContain('idle')
+    await backend.sendMessage('s', 'one')
+    await until('reply 2')
+
+    expect(events.filter((e) => e !== 'working')).toEqual(['reply 1', 'idle', 'reply 2', 'idle'])
   })
 
-  it('onStop with pending background_tasks skips idle emission (session stays working)', async () => {
-    const { backend, options, sessionId } = await spinUpWithHooks()
+  it('onStop announces no idle, with or without background tasks', async () => {
+    // A stream that stays open: a stream that ends sends its own idle.
+    let options: any
+    const sdkQuery = ((args: any) => {
+      options = args.options
+      return Object.assign(
+        (async function* () {
+          await new Promise(() => {})
+        })(),
+        { initializationResult: async () => ({}), setMcpServers: async () => {} }
+      )
+    }) as any
+    const backend = createClaudeCodeBackend({ dataDir, cwd, agentDir: join(dataDir, 'agent') }, { sdkQuery })
+    await backend.createSession('s', { threadKey: 's' })
+    await backend.sendMessage('s', 'hi')
     const onStop = getHook(options, 'Stop')
     const statusEvents: string[] = []
     backend.on('chat.status', (d: any) => statusEvents.push(d.status))
 
-    // Working status already set by sendMessage; capture that baseline first
-    statusEvents.length = 0
-
+    const stop = { hook_event_name: 'Stop', session_id: options.sessionId, stop_hook_active: false }
+    await onStop(stop)
+    await onStop({ ...stop, background_tasks: [] })
     await onStop({
-      hook_event_name: 'Stop',
-      session_id: sessionId,
-      stop_hook_active: false,
-      // Simulate one in-flight shell background task
+      ...stop,
       background_tasks: [{ id: 'task-1', type: 'shell', status: 'running', description: 'sleep 5' }]
     })
 
-    // Stop must NOT emit idle when background tasks are pending
-    expect(statusEvents).not.toContain('idle')
-  })
-
-  it('onStop with undefined background_tasks (older SDK) still emits idle', async () => {
-    const { backend, options, sessionId } = await spinUpWithHooks()
-    const onStop = getHook(options, 'Stop')
-    const statusEvents: string[] = []
-    backend.on('chat.status', (d: any) => statusEvents.push(d.status))
-
-    // Omit background_tasks entirely — should fall back to marking idle
-    await onStop({ hook_event_name: 'Stop', session_id: sessionId, stop_hook_active: false })
-
-    expect(statusEvents).toContain('idle')
+    expect(statusEvents).toEqual([])
   })
 
   it('onNotification emits chat.status:working so the UI shows activity', async () => {
-    const { backend, options, sessionId } = await spinUpWithHooks()
-    const onStop = getHook(options, 'Stop')
-    const onNotification = getHook(options, 'Notification')
-    const statusEvents: string[] = []
-    backend.on('chat.status', (d: any) => statusEvents.push(d.status))
+    const { backend, events, until, options } = await spinUpTurns()
+    await backend.sendMessage('s', 'one')
+    await until('idle')
+    events.length = 0
 
-    // First drive the session to idle via Stop (no pending tasks)
-    await onStop({ hook_event_name: 'Stop', session_id: sessionId, stop_hook_active: false, background_tasks: [] })
-    expect(statusEvents).toContain('idle')
-
-    statusEvents.length = 0
-
-    // Background task fires — Notification hook should set working
+    // A background task fires after the turn ended.
+    const onNotification = getHook(options(), 'Notification')
     await onNotification({
       hook_event_name: 'Notification',
-      session_id: sessionId,
+      session_id: options().sessionId ?? options().resume,
       message: '<task-notification>task_id: task-1\n\nOutput: done</task-notification>',
       notification_type: 'task_completed'
     })
 
-    expect(statusEvents).toContain('working')
+    expect(events).toEqual(['working'])
   })
 
   it('onNotification is idempotent when session is already working', async () => {
@@ -1975,8 +2001,8 @@ function runnerSdkQuery(child: any[] | null, backgroundTasks: any[] = []) {
       if (child) {
         // Let sendMessage mark the child working before its turn ends.
         await new Promise((r) => setTimeout(r, 5))
-        // The real SDK fires the Stop hook (which marks the session idle)
-        // before it yields the turn's result message.
+        // The real SDK fires the Stop hook before it yields the turn's result
+        // message.
         const onStop = options.hooks?.Stop?.[0]?.hooks?.[0]
         await onStop?.({ hook_event_name: 'Stop', session_id: options.sessionId, background_tasks: backgroundTasks })
         for (const m of child) yield m

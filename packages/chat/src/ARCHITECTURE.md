@@ -30,6 +30,13 @@ Client (SolidJS)                    Server (Express)                    Claude C
 - Backend events → chat.ts EventEmitter → SSE endpoint
 - Keep-alive ping every 30s
 
+## Outbound Queue
+
+- One queued message per thread is in flight: `pumpQueue` sends the head and holds the gate (`inFlightByThread`)
+- Only the backend's `chat.status: idle` ends the turn and releases the gate (also: abort and stuck-status recovery). A `chat.turn` never does: system turns (compaction, hook output) arrive mid-run
+- The gate does not name a turn, so a backend MUST send exactly one `idle` per turn, after the reply. An earlier or second `idle` releases two messages, and a queued message then shows above the reply it waited for
+- "Send now" (`forceSend`) bypasses the gate
+
 ## JSONL Polling
 
 - The in-process backend doesn't always stream tool_call/tool_result events

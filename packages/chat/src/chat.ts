@@ -440,8 +440,10 @@ export function createChatModule(
   /** Agent finished a turn — clear the in-flight gate so the next queued
    *  message can dispatch. The queue item itself was already removed by
    *  pumpQueue when the backend accepted the send; this just unblocks
-   *  the next dispatch cycle. Idempotent — safe to call from both
-   *  chat.status:idle and chat.turn handlers. */
+   *  the next dispatch cycle. The gate does not know which turn ended, and
+   *  the next message takes it at once, so call this once per turn: at the
+   *  backend's `idle`, which follows the reply. A `chat.turn` is no end —
+   *  system turns arrive mid-run. */
   function completeInFlight(threadId: string): void {
     if (!inFlightByThread.has(threadId)) return
     inFlightByThread.delete(threadId)
@@ -567,9 +569,9 @@ export function createChatModule(
   const currentStatus = new Map<string, string>()
   // Threads whose idle has been announced with no activity since — by the
   // backend, or by the idle synthesized for an assistant turn (below).
-  // Backends send their idle before the final assistant turn (Claude Code) or
-  // after it (local LLM); either way clients should hear it once, so a second
-  // idle in the same quiet spell still updates live state but is not re-sent.
+  // Backends send their idle after the final assistant turn, so it repeats the
+  // synthesized one; clients should hear it once. A second idle in the same
+  // quiet spell still updates live state but is not re-sent.
   const idleAnnounced = new Set<string>()
   const currentWork = new Map<string, any[]>()
   const currentStreamText = new Map<string, string>()
@@ -641,7 +643,6 @@ export function createChatModule(
       const isAssistantTurn =
         eventName === 'chat.turn' && (data.turn as { role?: string } | undefined)?.role === 'assistant'
       if (threadId && eventName !== 'chat.status' && !isAssistantTurn) idleAnnounced.delete(threadId)
-      // Read before completeInFlight sends the next message.
       const userCaused = !!threadId && isAssistantTurn && runCause.turn(threadId)
 
       // Cache live state per thread for replay on reconnect
@@ -703,19 +704,12 @@ export function createChatModule(
           currentWork.delete(threadId)
           currentStreamText.delete(threadId)
           persistLiveState(threadId)
-          // A turn completing also means we should release any in-flight
-          // queue entry for this thread, even if no separate 'idle' status
-          // event arrives. Idempotent with the chat.status handler above.
-          completeInFlight(threadId)
           // The reply's own time: a turn delivered late is not new activity.
           if (isAssistantTurn) touchThread(threadId, (data.turn as { timestamp?: number }).timestamp)
-          // Backend SDKs are inconsistent about whether they emit
-          // `chat.status: idle` after the final assistant turn — some only
-          // do it on the next user input, others not at all. Synthesize one
-          // here for assistant turns so the UI converges to idle without
-          // waiting on the backend — unless the backend already announced
-          // idle for this quiet spell (Claude Code). User turns (the synthetic ones we
-          // generate for queued sends) must NOT trigger this, or the
+          // Synthesize an idle for assistant turns so the UI converges to
+          // idle without waiting on the backend's own — unless one was
+          // already announced for this quiet spell. User turns (the synthetic
+          // ones we generate for queued sends) must NOT trigger this, or the
           // "Thinking…" indicator gets stomped the moment the user message
           // appears.
           if (isAssistantTurn && !idleAnnounced.has(threadId)) {

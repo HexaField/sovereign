@@ -5,11 +5,9 @@
 // waking itself — leaves the run a background one. Voice replies read this:
 // a background run is never spoken.
 //
-// A run ends with its assistant turn, but backends order that turn and the
-// idle status differently, and a queued message can be sent between the two:
-//   - local-llm, harness: turn, then idle.
-//   - Claude Code: idle (the Stop hook), then turn; when the next message was
-//     sent in between, one more idle follows the turn.
+// A run ends with its assistant turn, then the backend's idle. The tracker also
+// takes the two in the other order (an idle that no turn preceded, e.g. a
+// session torn down), with a message sent between them.
 
 import type { MessageOrigin } from '@sovereign/core'
 

@@ -595,8 +595,7 @@ export function createClaudeCodeBackend(
     }
     persistState(state)
   })
-  // agents_spawn runs end on their turn's result (see startSessionLoop); the
-  // Stop hook marks the session idle before that result arrives.
+  // agents_spawn runs end on their turn's result (see startSessionLoop).
   emitter.on('chat.error', (data) => {
     const run = internal.sessions.get(data.sessionKey)?.run
     if (run && !run.done) run.error = data.error
@@ -1126,28 +1125,20 @@ export function createClaudeCodeBackend(
       if (input.hook_event_name !== 'Stop') return { continue: true }
       const state = stateForHook(input)
       if (!state) return { continue: true }
-      // The SDK provides background_tasks[] on StopHookInput. When tasks are
-      // still pending the session stays alive — the SDK will fire Notification
-      // for each one and continue the for-await loop. Marking idle here would
-      // show a false "done" status while background work is in flight, causing
-      // users to send premature messages that conflict with the pending
-      // notification delivery and destroy the background work.
+      // No idle here: the SDK fires Stop before the turn's reply, and
+      // `handleResult` sends the reply and then the one idle. Chat sends the next
+      // queued message at that idle; an earlier one released two of them.
+      // Pending background_tasks[] keep an agents_spawn run open past the result.
       const inp = input as Extract<HookInput, { hook_event_name: 'Stop' }>
       state.backgroundTaskCount = inp.background_tasks?.length ?? 0
-      const hasPendingTasks = state.backgroundTaskCount > 0
-      if (hasPendingTasks) return { continue: true }
-      if (state.agentStatus !== 'idle') {
-        state.agentStatus = 'idle'
-        emitter.emit('chat.status', { sessionKey: state.sessionKey, status: 'idle' })
-      }
       return { continue: true }
     }
     const onNotification = async (input: HookInput) => {
       if (input.hook_event_name !== 'Notification') return { continue: true }
       // A background task (shell, monitor, subagent) completed and the SDK is
       // about to deliver the notification to the agent. Mark working immediately
-      // so the UI shows activity — Stop may have set idle after the prior turn,
-      // and the gap between Stop and the notification arriving is where users
+      // so the UI shows activity — the prior turn's result set idle, and the
+      // gap before the notification arrives is where users
       // incorrectly assume the session is fully done and send a message that
       // interrupts the pending delivery.
       const state = stateForHook(input)
