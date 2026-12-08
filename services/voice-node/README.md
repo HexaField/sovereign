@@ -116,16 +116,16 @@ kill -USR1 <voice node pid>   # stop the reply that plays
 
 The signals act like the menu items, also on the server. A signal carries no value, so everything else goes over the helper's standard input and output, one line per message:
 
-| Line                         | Direction     | Meaning                                                |
-| ---------------------------- | ------------- | ------------------------------------------------------ |
-| `muted`, `speaking`          | node → helper | The mute.                                              |
-| `volume <0-100>`             | both          | Node: at the helper's start. Helper: the slider moved. |
-| `show-notifications on\|off` | both          | Node: at the helper's start. Helper: the checkbox.     |
-| `unread <n>`                 | node → helper | The number of unread notifications.                    |
-| `recent <json>`              | node → helper | The latest unread, newest first: `[{"id", "title"}]`.  |
-| `notif <json>`               | node → helper | Show a banner: `{"title", "body"}`.                    |
-| `open <id>`                  | helper → node | A click on a listed notification.                      |
-| `read-all`                   | helper → node | "Mark all read".                                       |
+| Line | Direction | Meaning |
+| --- | --- | --- |
+| `muted`, `speaking` | node → helper | The mute. |
+| `volume <0-100>` | both | Node: at the helper's start. Helper: the slider moved. |
+| `show-notifications on\|off` | both | Node: at the helper's start. Helper: the checkbox. |
+| `unread <n>` | node → helper | The number of unread notifications. |
+| `recent <json>` | node → helper | The latest unread, newest first: `[{"id", "title"}]`. |
+| `notif <json>` | node → helper | Show a banner: `{"title", "body"}`. |
+| `open <id>` | helper → node | A click on a listed notification. |
+| `read-all` | helper → node | "Mark all read". |
 
 The helper reads four times a second, also while the menu is open. Of the state lines that wait, the latest of each counts; every `notif` shows. Either side ignores a line it cannot read and logs the first one. The checkbox follows every mute change, also one from the server or from a signal sent by hand. The helper quits when the node ends, also when the node is killed.
 
