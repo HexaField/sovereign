@@ -11,7 +11,10 @@
 
 import { createMemo, createSignal, For, Show, type Component, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import type { EpicStatus, ForgeFilters, WorkNode, WorkStream } from '@sovereign/core'
+import type { ConceptTree, EpicStatus, ForgeFilters, WorkNode, WorkStream } from '@sovereign/core'
+import { ConceptOutline } from './ConceptOutline.js'
+import { AxisTabs } from './AxisTabs.js'
+import type { Axis } from './concept-model.js'
 import { EPIC_STATUSES, leafState } from '@sovereign/core/forge'
 import type { ForgeApi } from './api.js'
 import { useDismiss } from './dismiss.js'
@@ -26,7 +29,6 @@ import {
   pickedEpics,
   searchEpics,
   selectedEpics,
-  setDim,
   setEpicNeighbours,
   setEpicRelated,
   treeEpics,
@@ -59,6 +61,8 @@ export interface TreePanelProps {
    * button is drawn, and it opens full screen.
    */
   controlled?: { open: () => boolean; setOpen: (open: boolean) => void }
+  /** The mental-model pages: the Concepts tab, whose picks focus the graph. */
+  concepts?: ConceptTree[]
 }
 
 type RefineState =
@@ -103,6 +107,7 @@ const TreePanel: Component<TreePanelProps> = (props) => {
   const open = (): boolean => (props.controlled ? props.controlled.open() : ownOpen())
   const setOpen = (v: boolean): void => (props.controlled ? props.controlled.setOpen(v) : void setOwnOpen(v))
   const [mode, setMode] = createSignal<EpicsMode>(readMode())
+  const [tab, setTab] = createSignal<Axis>('goals')
   const [query, setQuery] = createSignal('')
   const [name, setName] = createSignal('')
   const [parent, setParent] = createSignal('')
@@ -422,12 +427,11 @@ const TreePanel: Component<TreePanelProps> = (props) => {
     </label>
   )
 
-  const body = (): JSX.Element => (
+  const head = (): JSX.Element => (
     <>
       <div class="flex items-center gap-2 border-b px-3 py-1.5" style={{ 'border-color': 'var(--c-border)' }}>
-        <span class="flex-1 text-xs font-semibold" classList={{ 'text-sm': !!props.controlled }}>
-          Goal tree ({rows().length})
-        </span>
+        <AxisTabs value={tab()} onChange={setTab} goalsLabel={`Goals (${rows().length})`} testid="forge-tree-tab" />
+        <span class="flex-1" />
         <Show when={props.controlled}>
           <button
             class="flex h-11 w-11 items-center justify-center text-lg"
@@ -460,7 +464,11 @@ const TreePanel: Component<TreePanelProps> = (props) => {
           ✕
         </button>
       </div>
+    </>
+  )
 
+  const goalTree = (): JSX.Element => (
+    <>
       <div class="flex flex-col gap-1 border-b px-3 py-1.5" style={{ 'border-color': 'var(--c-border)' }}>
         <div class="flex items-center gap-1">
           <input
@@ -520,7 +528,7 @@ const TreePanel: Component<TreePanelProps> = (props) => {
                 aria-pressed={(props.filters.epicRelated === true) === on}
                 title={
                   on
-                    ? 'Also show what is related to the picked nodes (named by their plans), dashed in their lanes'
+                    ? 'Also show what is related to the picked nodes (named by their plans)'
                     : 'Show only what the picked nodes own'
                 }
                 onClick={() => props.onChange(setEpicRelated(props.filters, on))}
@@ -537,12 +545,6 @@ const TreePanel: Component<TreePanelProps> = (props) => {
             props.filters.epicNeighbours !== false,
             (v) => props.onChange(setEpicNeighbours(props.filters, v)),
             'forge-tree-neighbours'
-          )}
-          {toggleRow(
-            'Dim instead',
-            !!props.filters.dim,
-            (v) => props.onChange(setDim(props.filters, v)),
-            'forge-tree-dim'
           )}
         </div>
       </div>
@@ -652,6 +654,20 @@ const TreePanel: Component<TreePanelProps> = (props) => {
     </>
   )
 
+  const body = (): JSX.Element => (
+    <>
+      {head()}
+      <Show when={tab() === 'concepts'} fallback={goalTree()}>
+        <ConceptOutline
+          trees={props.concepts ?? []}
+          nodes={props.nodes}
+          filters={props.filters}
+          onChange={props.onChange}
+        />
+      </Show>
+    </>
+  )
+
   if (props.controlled)
     return (
       <Show when={open()}>
@@ -678,9 +694,12 @@ const TreePanel: Component<TreePanelProps> = (props) => {
       <button
         ref={toggleEl}
         class={btn}
-        style={{ ...field, color: selected().size ? 'var(--c-accent)' : 'var(--c-text)' }}
+        style={{
+          ...field,
+          color: selected().size || props.filters.concepts?.length ? 'var(--c-accent)' : 'var(--c-text)'
+        }}
         onClick={() => setOpen(!open())}
-        title="The goal tree: pick nodes to focus on, place them, see their progress"
+        title="The goal tree and the concepts: pick nodes or pages to focus on, place nodes, see their progress"
         data-testid="forge-tree-toggle"
       >
         ◆ {treeButtonLabel(props.filters, props.streams)}

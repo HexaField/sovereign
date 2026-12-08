@@ -3,8 +3,8 @@
 // returning concrete refs the entry point binds to chat/threads/scheduler.
 
 import fs from 'node:fs'
-import type { EventBus, AgentBackendKind } from '@sovereign/core'
-import type { ConfigStore, HarnessProfile, ModelEndpoint } from '@sovereign/config'
+import { harnessNameForBackendKind, threadBackendKindFor, type EventBus, type AgentBackendKind } from '@sovereign/core'
+import type { ConfigStore, HarnessProfile, LocalModelServer, ModelEndpoint } from '@sovereign/config'
 import { createBackend } from './factory.js'
 import { routingAsBackend } from './routing-as-backend.js'
 import { createSessionsRegistry } from '@sovereign/primitives'
@@ -13,18 +13,27 @@ import {
   createClaudeCodeBackend,
   claudeCodeConfigGetter,
   createSovereignMcpServer,
+  createCallMcpServer,
+  createForgeMcpServer,
   SUBAGENT_SOVEREIGN_TOOLS,
   createAskUserQuestionStore,
   type ClaudeCodeBackend,
   type AskUserQuestionStore
 } from './claude-code/index.js'
 import { createLocalLlmBackend, localLlmConfigGetter } from './local-llm/index.js'
+import { createServedModels, onLocalPort } from './local-llm/served-models.js'
+import { createEndpointModels } from './harness/endpoint-models.js'
 import { createMetricsAccumulator, type MetricsAccumulator } from './metrics.js'
 import { buildSovereignMcpDeps, type SubagentDefaults } from './mcp-deps.js'
 import { createEmbeddingsService } from './embeddings-service.js'
 import { createHarnessBackend } from './harness/backend.js'
 import { createHarnessRunner } from './harness/runner.js'
+import { createHarnessSlots } from './harness/spawn.js'
+import { createAgentRoutes, type AgentRoutes, type AgentRoutesConfig } from './harness/route.js'
+import { createAcpThreadBackend } from './harness/thread.js'
 import { harnessMcpServers } from './harness/mcp.js'
+import { forgeRethinkShape } from './harness/forge-rethink.js'
+import { callSessionOf, tileOfThread } from './call-session.js'
 import { createCronService, type CronService } from '@sovereign/scheduler'
 import type { Scheduler } from '@sovereign/scheduler'
 import type { OrgManager } from '@sovereign/orgs'
@@ -49,8 +58,8 @@ export interface AgentBackendWiringInput {
   orgManager: OrgManager
   /**
    * Optional. When provided alongside `threadManager`, each Claude Code
-   * session gets the membrane's `CONTEXT.md` appended to the SDK's
-   * preset system prompt. Missing manager (or missing thread/membrane)
+   * session gets the membrane's `CONTEXT.md` after the global personality
+   * in its system prompt. Missing manager (or missing thread/membrane)
    * is a silent no-op — sessions still run with just the global
    * personality.
    */
@@ -62,6 +71,8 @@ export interface AgentBackendWiringInput {
   meetingsService: MeetingsService
   notificationsModule: Notifications
   browserService: BrowserService
+  /** This server's own origin: the MCP endpoints agent sessions connect back to (`serverOrigin`). */
+  sovereignOrigin: () => string
   /** Presence-thread integration. When set, the seven presence_* MCP tools
    *  are registered. Sourced from `@sovereign/presence`. */
   presence?: import('./claude-code/mcp-server.js').PresenceMcpDeps
@@ -73,16 +84,15 @@ export interface AgentBackendWiringInput {
   forge?: import('./claude-code/forge-tools.js').ForgeMcpDeps
   /** Forge decisions. Bound later; decision_open / decision_close appear in every thread from then on. */
   decisions?: import('./claude-code/decision-tools.js').DecisionMcpDeps
-  /** Path to PRESENCE.md — appended to the session prompt for the presence
-   *  thread only. */
-  presencePersonalityFile?: string
+  /** Path to PRESENCE_INTERNAL.md — appended to the session prompt for the
+   *  internal presence thread only. */
+  presenceInternalFile?: string
+  /** Path to PRESENCE_GATEWAY.md — appended to the session prompt for the
+   *  gateway presence thread only. */
+  presenceGatewayFile?: string
   /** Path to PRESENCE_MEMORY.md — appended to the session prompt for the
    *  presence thread only. */
   presenceMemoryFile?: string
-  /** Path to PRESENCE_KNOWLEDGE.md — appended to the session prompt for
-   *  BOTH presence threads (internal + gateway). Carries the AD4M knowledge
-   *  graph schema, tools reference, and usage patterns. */
-  presenceKnowledgeFile?: string
 }
 
 export interface AgentBackendWiringResult {
@@ -99,8 +109,12 @@ export interface AgentBackendWiringResult {
   createSovereignMcpInstance: (callerSessionKey?: string) => import('@modelcontextprotocol/sdk/server/mcp.js').McpServer
   /** Creates a filtered McpServer instance exposing only the 5 subagent-safe tools (browser + embeddings). */
   createSubagentMcpInstance: () => import('@modelcontextprotocol/sdk/server/mcp.js').McpServer
+  /** The forge_* tools alone, for a Forge rethink thread on a harness (`/api/mcp/forge?session=`); empty for any other thread. */
+  createForgeMcpInstance: (callerSessionKey: string) => import('@modelcontextprotocol/sdk/server/mcp.js').McpServer
   /** Registry of pending Claude Code `AskUserQuestion` calls awaiting user submission. */
   askUserQuestionStore: AskUserQuestionStore
+  /** Agent routes for the thread settings: catalogue, availability, route to profile. */
+  agentRoutes: AgentRoutes
   /** Shared metrics accumulator — tool calls, compactions, context snapshots. */
   metrics: MetricsAccumulator
 }
@@ -172,11 +186,9 @@ export function makeMembraneAppendResolver(
  * Wraps the membrane append resolver so that presence sessions get extra
  * prompt layers on top of the membrane context:
  *
- *  - **Internal thread** — PRESENCE.md + PRESENCE_MEMORY.md + PRESENCE_KNOWLEDGE.md + health summary
- *  - **Gateway thread**  — PRESENCE_KNOWLEDGE.md only
+ *  - **Internal thread** — PRESENCE_INTERNAL.md + PRESENCE_MEMORY.md + health summary
+ *  - **Gateway thread**  — PRESENCE_GATEWAY.md
  *
- * The knowledge file carries the AD4M knowledge-graph schema and usage
- * patterns; both threads need it so either can read/write the graph.
  * See plans/presence-thread-spec.md (R3).
  *
  * The health summary injects startup service status into the internal
@@ -188,13 +200,16 @@ export function makePresenceAwareAppendResolver(
   presence: {
     internalThreadId(): string | null
     gatewayThreadId(): string | null
-    personalityFile?: string
+    internalFile?: string
+    gatewayFile?: string
     memoryFile?: string
-    knowledgeFile?: string
   },
   /** Late-bound resolver for global subagent defaults (resolved at call time,
    *  not wiring time, so config changes take effect without a restart). */
-  getSubagentDefaults?: () => { backend?: string | null; model?: string | null }
+  getSubagentDefaults?: () => { backend?: string | null; model?: string | null; harness?: string | null },
+  /** Late-bound resolver for the configured harness profiles — maps the legacy
+   *  backend-kind fields to the profile whose adapter matches. */
+  getHarnessProfiles?: () => Record<string, { adapter: string }>
 ): ((sessionKey: string) => string | undefined) | undefined {
   const base = makeMembraneAppendResolver(membraneManager, threadManager)
   return (sessionKey: string): string | undefined => {
@@ -205,11 +220,11 @@ export function makePresenceAwareAppendResolver(
     const internalId = presence.internalThreadId()
     const gatewayId = presence.gatewayThreadId()
 
-    // Internal thread gets personality + memory.
+    // Internal thread gets its own file + memory.
     if (threadKey && internalId && threadKey === internalId) {
-      if (presence.personalityFile) {
+      if (presence.internalFile) {
         try {
-          const txt = fs.readFileSync(presence.personalityFile, 'utf-8').trim()
+          const txt = fs.readFileSync(presence.internalFile, 'utf-8').trim()
           if (txt) parts.push(txt)
         } catch {
           /* missing — skip silently */
@@ -225,13 +240,10 @@ export function makePresenceAwareAppendResolver(
       }
     }
 
-    // Both presence threads (internal + gateway) get the knowledge layer.
-    const isPresenceThread =
-      threadKey != null &&
-      ((internalId != null && threadKey === internalId) || (gatewayId != null && threadKey === gatewayId))
-    if (isPresenceThread && presence.knowledgeFile) {
+    // Gateway thread gets its own file.
+    if (threadKey && gatewayId && threadKey === gatewayId && presence.gatewayFile) {
       try {
-        const txt = fs.readFileSync(presence.knowledgeFile, 'utf-8').trim()
+        const txt = fs.readFileSync(presence.gatewayFile, 'utf-8').trim()
         if (txt) parts.push(txt)
       } catch {
         /* missing — skip silently */
@@ -243,22 +255,28 @@ export function makePresenceAwareAppendResolver(
     if (threadKey && threadManager) {
       const thread = threadManager.get(threadKey)
       const defaults = getSubagentDefaults?.()
-      const effBackend = thread?.subagentBackend ?? defaults?.backend
+      const profiles = getHarnessProfiles?.() ?? {}
+      const effHarness =
+        thread?.subagentHarness ??
+        harnessNameForBackendKind(thread?.subagentBackend, profiles) ??
+        defaults?.harness ??
+        harnessNameForBackendKind(defaults?.backend, profiles)
       const effModel = thread?.subagentModel ?? defaults?.model
-      if (effBackend || effModel) {
+      if (effHarness || effModel) {
         const lines: string[] = ['# Subagent Routing Configuration']
-        const source = thread?.subagentBackend || thread?.subagentModel ? 'per-thread' : 'global default'
+        const source =
+          thread?.subagentHarness || thread?.subagentBackend || thread?.subagentModel ? 'per-thread' : 'global default'
         lines.push(
-          `This thread has ${source} subagent routing configured. It governs Sovereign's \`agents_spawn\`, the way to delegate work to a subagent.`
+          `This thread has ${source} subagent routing configured, as it stood when this session started. It governs Sovereign's \`agents_spawn\`, the way to delegate work to a subagent, when the call names no harness or model.`
         )
-        if (effBackend) {
-          lines.push(`- \`agents_spawn\` backend: \`${effBackend}\``)
+        if (effHarness) {
+          lines.push(`- \`agents_spawn\` harness: \`${effHarness}\``)
         }
         if (effModel) {
           lines.push(`- \`agents_spawn\` model: \`${effModel}\``)
         }
         lines.push(
-          'Once `agents_spawn` returns, the harness enforces this routing — explicit backend/model parameters cannot override it. Thread config > global config > model request.'
+          "Priority: the call's `harness` and `model` > the thread's subagent setting > the global default > claude. A setting changed after this session started applies, but this text does not show it: the `agents_spawn` result names the harness and model each run uses."
         )
         parts.push(lines.join('\n'))
       }
@@ -310,8 +328,26 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
   // agents_spawn with a non-claude harness profile (Devin, Codex, OpenCode, Pi):
   // CLI runs that routing serves as subagent sessions (harness/backend.ts), so
   // their cards, views and parent messages are a Claude subagent's.
+  // A session with no parent runs only under a thread the UI shows: the backends
+  // refuse any other key, so nothing can start or resume a hidden session.
+  // Without a thread manager (tests, embedded uses) there is nothing to check against.
+  const threadManagerForGuard = input.threadManager
+  // An ended ephemeral thread (a finished call) is no thread: its session takes no more turns.
+  const isThread = threadManagerForGuard
+    ? (key: string) => {
+        const t = threadManagerForGuard.get(key)
+        return !!t && !(t.ephemeral && t.archived)
+      }
+    : undefined
+
   const harnessProfiles = () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
   const harnessClaudeConfig = claudeCodeConfigGetter(configStore, dataDir, input.configDir)
+  // One counter for a profile's maxConcurrent across one-shot runs and ACP thread processes.
+  const harnessSlots = createHarnessSlots()
+  // An ACP-capable profile (devin, opencode, pi: adapter declares threadCapable) gets the
+  // thread backend without a config entry: 'acp' is never user-enabled, it is
+  // served whenever such a profile exists.
+  const acpProfilesExist = () => Object.values(harnessProfiles()).some((p) => threadBackendKindFor(p) === 'acp')
   const harnessRunner = createHarnessRunner({
     dataDir,
     home: process.env.HOME ?? '',
@@ -322,9 +358,56 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     mcpServers: (cwd) =>
       harnessMcpServers(harnessClaudeConfig().mcpServers ?? {}, {
         cwd,
-        claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`
+        claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`,
+        origin: input.sovereignOrigin()
       }),
-    activeSessions
+    activeSessions,
+    slots: harnessSlots
+  })
+
+  // The unlocked `localModels` servers can change model, so what they serve is
+  // read from them rather than from the endpoint lists in config.
+  const servedModels = createServedModels({
+    managed: (url) =>
+      onLocalPort(
+        url,
+        (configStore.get<LocalModelServer[]>('localModels.servers') ?? [])
+          .filter((s) => !s.protected)
+          .map((s) => s.port)
+      )
+  })
+  const localLlmConfig = localLlmConfigGetter(configStore, dataDir)
+  const servedLocalLlmConfig = () => {
+    const cfg = localLlmConfig()
+    return { ...cfg, endpoints: servedModels.overlay(cfg.endpoints) }
+  }
+  const refreshServed = () => servedModels.refresh(localLlmConfig().endpoints)
+  const endpointModels = createEndpointModels({ secret: (name) => configStore.getSecret(name) || undefined })
+  bus.on('local-models.changed', async () => {
+    servedModels.invalidate()
+    endpointModels.invalidate()
+    await refreshServed()
+  })
+  void refreshServed()
+
+  // Agent routes (thread settings): the catalogue and what each route can run on, read live.
+  const agentRoutes = createAgentRoutes({
+    config: () => {
+      const cfg = configStore.get<AgentRoutesConfig>('agentBackend') ?? {}
+      const endpoints = cfg.localLlm?.endpoints
+      return endpoints ? { ...cfg, localLlm: { ...cfg.localLlm!, endpoints: servedModels.overlay(endpoints) } } : cfg
+    },
+    endpointModels,
+    beforeRefresh: refreshServed,
+    home: process.env.HOME ?? '',
+    dataDir,
+    ...(input.configDir ? { configDir: input.configDir } : {}),
+    hasSecret: (name) => !!configStore.getSecret(name),
+    secret: (name) => configStore.getSecret(name) || undefined,
+    membraneFolders: (id) =>
+      (input.membraneManager?.getMembrane(id)?.workspaceIds ?? []).flatMap(
+        (orgId) => orgManager.getOrg(orgId)?.path ?? []
+      )
   })
 
   const sharedMcpDeps = buildSovereignMcpDeps({
@@ -340,7 +423,12 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     browserService,
     embeddings: embeddingsService,
     subagentDefaults,
-    harnesses: { runner: harnessRunner, profiles: harnessProfiles },
+    harnesses: {
+      runner: harnessRunner,
+      profiles: harnessProfiles,
+      routeRun: (route) => agentRoutes.run(route),
+      running: harnessSlots.running
+    },
     ...(input.presence ? { presence: input.presence } : {}),
     ...(input.tasks ? { tasks: input.tasks } : {}),
     ...(input.prWatch ? { prWatch: input.prWatch } : {}),
@@ -348,6 +436,21 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     ...(input.decisions ? { decisions: input.decisions } : {})
   })
   const sovereignMcpServer = createSovereignMcpServer(sharedMcpDeps)
+
+  // Call threads: the call tools, and what a claude session on one is limited to.
+  // The presence thread is the gateway thread, as in presence's reply tools.
+  const callTools = {
+    presenceThreadId: () => input.presence?.gatewayThreadId() ?? null,
+    history: (threadId: string, limit: number) => sharedMcpDeps.sessions.history(threadId, limit),
+    send: (threadId: string, text: string) => sharedMcpDeps.sessions.send(threadId, text),
+    tileOf: (threadId: string) => tileOfThread(threadManager, threadId)
+  }
+  const callSession = (sessionKey: string) =>
+    callSessionOf(sessionKey, {
+      threads: threadManager,
+      toolProfiles: () => configStore.get('agentBackend.localLlm.toolProfiles'),
+      profilePrompts: () => configStore.get('agentBackend.localLlm.profilePrompts')
+    })
 
   // Global personality — ~/.claude/CLAUDE.md, compiled by the personality
   // compiler. Claude Code reads this via its SDK; local-llm reads it via
@@ -374,19 +477,29 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
 
   const enabledBackends = configStore.get<string[]>('agentBackend.enabled') as AgentBackendKind[]
   const defaultKind = configStore.get<AgentBackendKind>('agentBackend.default')
+  const enabled =
+    acpProfilesExist() && !enabledBackends.includes('acp')
+      ? [...enabledBackends, 'acp' as AgentBackendKind]
+      : enabledBackends
 
   routingBackend = createBackend({
-    enabled: enabledBackends,
+    enabled,
     default: defaultKind,
     registry: sessionsRegistry,
-    enabledKinds: () =>
-      (configStore.get<AgentBackendKind[]>('agentBackend.enabled') as AgentBackendKind[]) ?? enabledBackends,
+    enabledKinds: () => {
+      const current =
+        (configStore.get<AgentBackendKind[]>('agentBackend.enabled') as AgentBackendKind[]) ?? enabledBackends
+      return acpProfilesExist() && !current.includes('acp') ? [...current, 'acp' as AgentBackendKind] : current
+    },
     owners: [createHarnessBackend(harnessRunner)],
     factories: {
       'claude-code': () => {
         const orgRoots = () => orgManager.listOrgs().map((o) => o.path)
         const cc = createClaudeCodeBackend(claudeCodeConfigGetter(configStore, dataDir, input.configDir, orgRoots), {
           sovereignMcpServer,
+          sovereignOrigin: input.sovereignOrigin,
+          callSession,
+          isThread,
           registry: {
             upsertSession(record) {
               sessionsRegistry.upsert({ ...record, backendKind: 'claude-code' })
@@ -416,11 +529,12 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
             {
               internalThreadId: () => input.presence?.internalThreadId() ?? null,
               gatewayThreadId: () => input.presence?.gatewayThreadId() ?? null,
-              personalityFile: input.presencePersonalityFile,
-              memoryFile: input.presenceMemoryFile,
-              knowledgeFile: input.presenceKnowledgeFile
+              internalFile: input.presenceInternalFile,
+              gatewayFile: input.presenceGatewayFile,
+              memoryFile: input.presenceMemoryFile
             },
-            subagentDefaults
+            subagentDefaults,
+            () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
           ),
           metrics
         })
@@ -428,9 +542,11 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
         return cc
       },
       'local-llm': () => {
-        return createLocalLlmBackend(localLlmConfigGetter(configStore, dataDir), {
+        return createLocalLlmBackend(servedLocalLlmConfig, {
+          refreshEndpoints: refreshServed,
           metrics,
           dataDir,
+          isThread,
           registry: {
             upsertSession(record: Record<string, unknown>) {
               sessionsRegistry.upsert({ ...record, backendKind: 'local-llm' } as never)
@@ -447,18 +563,65 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
             {
               internalThreadId: () => input.presence?.internalThreadId() ?? null,
               gatewayThreadId: () => input.presence?.gatewayThreadId() ?? null,
-              personalityFile: input.presencePersonalityFile,
-              memoryFile: input.presenceMemoryFile,
-              knowledgeFile: input.presenceKnowledgeFile
+              internalFile: input.presenceInternalFile,
+              gatewayFile: input.presenceGatewayFile,
+              memoryFile: input.presenceMemoryFile
             },
-            subagentDefaults
+            subagentDefaults,
+            () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
           ),
           subagentPromptFile: input.configDir ? `${input.configDir}/SUBAGENT.md` : undefined,
           globalPersonalityFile: globalPersonalityPath,
           sovereignTools: sharedMcpDeps,
-          mcpBridges
+          mcpBridges,
+          threadToolProfile: (sessionKey) => threadManager?.get(sessionKey)?.toolProfile,
+          callTools
         })
-      }
+      },
+      // One ACP thread backend serves every ACP-capable harness profile — the
+      // session record names the profile. Enabled implicitly by the profile's
+      // existence (see `acpProfilesExist`), never via agentBackend.enabled.
+      acp: () =>
+        createAcpThreadBackend({
+          dataDir,
+          home,
+          configDir: input.configDir,
+          profiles: harnessProfiles,
+          endpoints: () => configStore.get<Record<string, ModelEndpoint>>('agentBackend.endpoints') ?? {},
+          secret: (name) => configStore.getSecret(name) || undefined,
+          mcpServers: (cwd) =>
+            harnessMcpServers(harnessClaudeConfig().mcpServers ?? {}, {
+              cwd,
+              claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`,
+              origin: input.sovereignOrigin()
+            }),
+          defaultCwd: () => harnessClaudeConfig().cwd || undefined,
+          threadHarness: (sessionKey) => threadManager?.get(sessionKey)?.harness,
+          threadCwd: (sessionKey) => threadManager?.get(sessionKey)?.cwd,
+          // The endpoint the thread's route names, while that route still names the thread's harness.
+          threadEndpoint: (sessionKey) => {
+            const thread = threadManager?.get(sessionKey)
+            const run = thread?.route ? agentRoutes.run(thread.route) : undefined
+            return run && run.profile === thread?.harness ? run.endpoint : undefined
+          },
+          toolProfileOf: (sessionKey) => threadManager?.get(sessionKey)?.toolProfile,
+          // A Forge rethink thread: own rules, the forge tools only, a CLI-enforced deny list.
+          threadShape: (sessionKey) =>
+            input.forge?.membraneOf?.(sessionKey) ? forgeRethinkShape(sessionKey, input.sovereignOrigin()) : undefined,
+          registry: {
+            upsertSession(record) {
+              sessionsRegistry.upsert({ ...record, backendKind: 'acp' })
+            },
+            lookupSession(sessionKey) {
+              const existing = sessionsRegistry.getBySession(sessionKey)
+              if (!existing || existing.backendKind !== 'acp') return null
+              return existing
+            }
+          },
+          slots: harnessSlots,
+          activeSessions,
+          isThread
+        })
     }
   })
 
@@ -515,6 +678,10 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
   const pendingParentMessages: Array<[string, string]> = []
   cronService = createCronService({
     routing: routingBackend,
+    threadExists: (key) => {
+      const thread = input.threadManager?.get(key)
+      return !!thread && !thread.archived
+    },
     scheduler,
     bus,
     injectChatMessage: (threadId, text, opts) => {
@@ -561,6 +728,12 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     activeSessions,
     sovereignMcpServer,
     createSovereignMcpInstance: (callerSessionKey?: string) => {
+      // A call session gets a server with its call tools and nothing else.
+      const call = callerSessionKey ? callSession(callerSessionKey) : undefined
+      if (call) {
+        const currentThreadId = () => sessionKeyToThreadKey(callerSessionKey!)
+        return createCallMcpServer({ ...callTools, currentThreadId }, call.tools).instance
+      }
       // When a session key arrives (from ?session= on the HTTP URL), override
       // currentSessionKey so every tool call in this MCP instance sees the
       // correct thread — no global variable, no race.
@@ -571,6 +744,9 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     },
     createSubagentMcpInstance: () =>
       createSovereignMcpServer(sharedMcpDeps, { include: SUBAGENT_SOVEREIGN_TOOLS }).instance,
-    askUserQuestionStore
+    createForgeMcpInstance: (callerSessionKey: string) =>
+      createForgeMcpServer({ ...sharedMcpDeps, currentSessionKey: () => callerSessionKey }).instance,
+    askUserQuestionStore,
+    agentRoutes
   }
 }

@@ -1,28 +1,31 @@
-// Canvas renderer. Draws one frame of a Scene into a 2D context: zones,
-// lanes, branch lines, edges, bands and nodes inside the viewport only.
+// Canvas renderer. Draws one frame of a Scene into a 2D context: the past, one band per
+// milestone region with its header, branch lines, edges, the goal tree, bands and nodes inside
+// the viewport only.
 // Pure apart from the context it draws into; ForgeCanvas decides when.
 
 import type { AgentOverlay, WorkNode, WorkStream } from '@sovereign/core'
 import { categoryBadge } from './card-model.js'
-import { NODE_H, type PlacedNode } from './layout.js'
+import { NODE_H, type PlacedNode, type Rect } from './layout.js'
 import { detailFor, type Detail } from './lod.js'
+import { isConflict, type Ruler } from './ruler.js'
 import { anchorOf, type Scene } from './scene.js'
+import { ATTENTION, needsAttention, nodeState, STATE_COLORS, stateColor, stateText } from './state-words.js'
 import {
+  AGENT_PULSE,
+  agentsWorking,
   CI_COLORS,
+  CONFLICT_EDGE,
+  DIMMED,
   EPIC_STATUS_COLORS,
+  GOAL_CARD,
+  initials,
   PAIRED_COLOR,
-  RELATED_CARD,
+  PREREQUISITE_EDGE,
+  REGION_TINTS,
   REVIEW_COLORS,
   REVIEW_GLYPHS,
-  STACK_FRAME,
-  STATE_COLORS,
-  edgeStyle,
-  initials,
   reviewSummary,
-  ringFor,
-  CHANGES_REQUESTED_RING,
-  MEMBER_LINK,
-  TREE_LINK,
+  STACK_FRAME,
   type Palette
 } from './style.js'
 import { progressLabel } from './tree-model.js'
@@ -43,17 +46,27 @@ export interface FrameInput {
   time: number
   /** Edges touching these ids draw highlighted. */
   highlight?: Set<string>
+  /** The ruler's marks: each open card's priority, each region's open cards in focus. */
+  marks?: Pick<Ruler, 'priority' | 'inFocus'>
+  /** Cards picked together (shift-click, box): outlined as selected. */
+  selection?: Set<string>
+  /** The selection box being drawn, in CSS pixels. */
+  box?: Rect
+  /** Leave these cards and their lines out (a drag's base layer). */
+  skip?: Set<string>
+  /** Draw only these cards and their lines, over what is there (a drag in flight). */
+  only?: Set<string>
+  /** A scratch layer the size of the frame: faded cards go there, then onto the frame blurred. */
+  dimLayer?: CanvasRenderingContext2D
 }
 
 export interface FrameStats {
   nodesDrawn: number
   edgesDrawn: number
   bandsDrawn: number
-  treeLinksDrawn: number
-  memberLinksDrawn: number
   /** Frames behind PR stacks with two or more members on screen. */
   stacksDrawn: number
-  /** A visible ring pulses: the caller keeps animating. */
+  /** A visible agent outline pulses: the caller keeps animating. */
   animating: boolean
 }
 
@@ -162,10 +175,43 @@ function kindIcon(ctx: CanvasRenderingContext2D, kind: WorkNode['kind'], x: numb
   ctx.restore()
 }
 
-function nodeLabel(n: WorkNode, detail: Detail): string {
+/**
+ * An item card's text: its label, else its title. At full detail the number leads; zoomed out
+ * (compact) the text alone, so a card reads by its name as a tree card does.
+ */
+export function nodeLabel(n: Pick<WorkNode, 'number' | 'label' | 'title'>, detail: Detail): string {
   const num = n.number !== undefined ? `#${n.number}` : ''
-  if (detail === 'compact') return num || n.title
-  return num ? `${num} ${n.title}` : n.title
+  const title = n.label || n.title || num
+  if (detail !== 'full') return title
+  return num && title !== num ? `${num} ${title}` : title
+}
+
+/** Text size of a card's name zoomed out (compact): larger than at full detail, on up to two lines. */
+export const COMPACT_TEXT_PX = 15
+
+/** Split `text` into at most `lines` lines no wider than `max`; the last one ends in … when text is left over. */
+export function wrapText(ctx: CanvasRenderingContext2D, text: string, max: number, lines: number): string[] {
+  const words = text.split(/\s+/).filter(Boolean)
+  const out: string[] = []
+  let i = 0
+  while (i < words.length && out.length < lines) {
+    let line = words[i++]
+    while (i < words.length && ctx.measureText(`${line} ${words[i]}`).width <= max) line += ` ${words[i++]}`
+    out.push(line)
+  }
+  if (!out.length) return []
+  const last = out.length - 1
+  out[last] = fitText(ctx, i < words.length ? `${out[last]} ${words.slice(i).join(' ')}` : out[last], max)
+  for (let k = 0; k < last; k++) out[k] = fitText(ctx, out[k], max)
+  return out
+}
+
+/** A card's name zoomed out: up to two lines, centred on the card's height, from `x` to `right`. */
+function compactName(ctx: CanvasRenderingContext2D, text: string, p: PlacedNode, x: number, right: number): void {
+  const lines = wrapText(ctx, text, right - x, 2)
+  const lh = COMPACT_TEXT_PX + 2
+  const top = p.y + p.h / 2 - ((lines.length - 1) * lh) / 2
+  lines.forEach((l, i) => ctx.fillText(l, x, top + i * lh))
 }
 
 /** "repo#N" without the owner, from the node or, when it is not loaded, its id. */
@@ -198,29 +244,33 @@ function drawNode(
   dim: boolean
 ): boolean {
   const { palette } = f
-  const selected = f.selectedId === p.id
+  const selected = f.selectedId === p.id || !!f.selection?.has(p.id)
   const hover = f.hoverId === p.id
-  const stateColor = STATE_COLORS[n.state] ?? palette.muted
-  const ring = ringFor(n, f.overlays.get(p.id))
-  ctx.globalAlpha = dim ? 0.22 : 1
+  const planned = n.state === 'planned'
+  const state = nodeState(n)
+  const color = dim ? DIMMED.color : STATE_COLORS[state.word]
+  const pulsing = !dim && agentsWorking(f.overlays.get(p.id))
+  const attention = !dim && needsAttention(n)
 
-  if (ring?.color) {
-    const pulse = ring.pulse ? 0.5 + 0.5 * Math.sin(f.time / 260) : 1
+  // The outlines: the agent pulse (blue, the one outline that is not attention), then the red
+  // attention outline (CI failed or changes requested) inside it.
+  if (pulsing) {
+    const pulse = 0.5 + 0.5 * Math.sin(f.time / 260)
     ctx.save()
-    ctx.strokeStyle = ring.color
-    ctx.globalAlpha = (dim ? 0.22 : 1) * (ring.pulse ? 0.35 + 0.65 * pulse : 1)
-    ctx.lineWidth = ring.pulse ? 2 + 2 * pulse : 2.5
+    ctx.strokeStyle = AGENT_PULSE
+    ctx.globalAlpha = 0.35 + 0.65 * pulse
+    ctx.lineWidth = 2 + 2 * pulse
     ctx.setLineDash([])
-    roundRect(ctx, p.x - 4, p.y - 4, p.w + 8, p.h + 8, 10)
+    roundRect(ctx, p.x - 6, p.y - 6, p.w + 12, p.h + 12, 11)
     ctx.stroke()
     ctx.restore()
   }
-  if (ring?.changesRequested) {
+  if (attention) {
     ctx.save()
-    ctx.strokeStyle = CHANGES_REQUESTED_RING.color
+    ctx.strokeStyle = ATTENTION.color
     ctx.lineWidth = 2.5
-    ctx.setLineDash(CHANGES_REQUESTED_RING.dash)
-    roundRect(ctx, p.x - 4, p.y - 4, p.w + 8, p.h + 8, 10)
+    ctx.setLineDash([])
+    roundRect(ctx, p.x - 3, p.y - 3, p.w + 6, p.h + 6, 9)
     ctx.stroke()
     ctx.restore()
   }
@@ -228,29 +278,25 @@ function drawNode(
   roundRect(ctx, p.x, p.y, p.w, p.h, 7)
   ctx.fillStyle = palette.raised
   ctx.fill()
-  ctx.setLineDash(
-    p.related ? RELATED_CARD.dash : n.state === 'draft' || n.kind === 'plan' || n.kind === 'task' ? [4, 3] : []
-  )
-  ctx.lineWidth = selected ? 2 : 1
-  ctx.strokeStyle = selected ? palette.accent : hover ? palette.text : p.related ? RELATED_CARD.color : palette.border
-  ctx.stroke()
   ctx.setLineDash([])
+  ctx.lineWidth = selected ? 2 : 1
+  ctx.strokeStyle = selected ? palette.accent : hover ? palette.text : palette.border
+  ctx.stroke()
 
   // State stripe.
-  ctx.fillStyle = stateColor
+  ctx.fillStyle = color
   roundRect(ctx, p.x, p.y, 4, p.h, 2)
   ctx.fill()
 
-  if (detail === 'dot') return !!ring?.pulse
+  if (detail === 'dot') return pulsing
 
-  kindIcon(ctx, n.kind, p.x + 10, p.y + 8, stateColor)
-  ctx.fillStyle = palette.text
+  // Zoomed out the icon sits beside the name, on the card's middle.
+  kindIcon(ctx, n.kind, p.x + 10, detail === 'compact' ? p.y + p.h / 2 - 6 : p.y + 8, color)
   ctx.textBaseline = 'middle'
-  ctx.font = `600 12px ${FONT}`
   const right = p.x + p.w - 8
   // Badges from the right: CI dot, review state, category.
   let badgeX = right
-  const ci = n.ci ? CI_COLORS[n.ci] : null
+  const ci = !dim && n.ci ? CI_COLORS[n.ci] : null
   if (ci) {
     ctx.beginPath()
     ctx.arc(badgeX - 4, p.y + 14, 4, 0, Math.PI * 2)
@@ -258,7 +304,7 @@ function drawNode(
     ctx.fill()
     badgeX -= 14
   }
-  const review = reviewSummary(n)
+  const review = dim ? null : reviewSummary(n)
   if (review) {
     ctx.fillStyle = REVIEW_COLORS[review]
     ctx.font = `700 11px ${FONT}`
@@ -270,22 +316,22 @@ function drawNode(
     ctx.font = `600 9px ${FONT}`
     const w = ctx.measureText(category.label).width + 8
     roundRect(ctx, badgeX - w, p.y + 8, w, 12, 3)
-    ctx.fillStyle = category.bg
+    ctx.fillStyle = dim ? palette.border : category.bg
     ctx.fill()
-    ctx.fillStyle = category.fg
+    ctx.fillStyle = dim ? DIMMED.color : category.fg
     ctx.fillText(category.label, badgeX - w + 4, p.y + 14)
     badgeX -= w + 6
   }
-  ctx.font = `600 12px ${FONT}`
-  ctx.fillStyle = palette.text
+  ctx.fillStyle = dim ? DIMMED.color : planned ? palette.muted : palette.text
+  if (detail === 'compact') {
+    ctx.font = planned ? `italic 500 ${COMPACT_TEXT_PX}px ${FONT}` : `600 ${COMPACT_TEXT_PX}px ${FONT}`
+    compactName(ctx, nodeLabel(n, detail), p, p.x + 28, badgeX)
+    return pulsing
+  }
+  ctx.font = planned ? `italic 500 12px ${FONT}` : `600 12px ${FONT}`
   ctx.fillText(fitText(ctx, nodeLabel(n, detail), badgeX - (p.x + 28)), p.x + 28, p.y + 14)
 
   if (detail === 'full') {
-    ctx.font = `11px ${FONT}`
-    ctx.fillStyle = palette.muted
-    const sub = [n.paused ? 'Paused' : '', n.repo?.split('/').pop(), n.branch?.head, n.status]
-      .filter(Boolean)
-      .join(' · ')
     // Assignee initials, bottom right.
     let ax = right
     for (const a of n.assignees.slice(0, 3)) {
@@ -293,7 +339,7 @@ function drawNode(
       ctx.arc(ax - 8, p.y + p.h - 12, 8, 0, Math.PI * 2)
       ctx.fillStyle = palette.border
       ctx.fill()
-      ctx.fillStyle = palette.text
+      ctx.fillStyle = dim ? DIMMED.color : palette.text
       ctx.font = `600 8px ${FONT}`
       ctx.textAlign = 'center'
       ctx.fillText(initials(a), ax - 8, p.y + p.h - 12)
@@ -310,18 +356,25 @@ function drawNode(
       const label = pairs.map((id) => shortRef(f.scene.nodesById.get(id), id)).join(' ')
       ax -= pill(ctx, `⇄ ${label}`, ax, p.y + p.h - 12, PAIRED_COLOR)
     }
+    // The priority inside its region, first on the second line.
+    let sx = p.x + 12
+    const rank = dim ? undefined : f.marks?.priority.get(p.id)
+    if (rank !== undefined) {
+      ctx.font = `600 9px ${FONT}`
+      sx += pill(ctx, String(rank), sx + ctx.measureText(String(rank)).width + 8, p.y + p.h - 12, palette.accent)
+    }
+    const sub = [stateText(state), n.repo?.split('/').pop(), n.branch?.head, n.status].filter(Boolean).join(' · ')
     ctx.font = `11px ${FONT}`
-    ctx.fillStyle = palette.muted
-    ctx.fillText(fitText(ctx, sub, ax - (p.x + 12)), p.x + 12, p.y + p.h - 12)
+    ctx.fillStyle = dim ? DIMMED.color : palette.muted
+    ctx.fillText(fitText(ctx, sub, ax - sx), sx, p.y + p.h - 12)
   }
-  return !!ring?.pulse
+  return pulsing
 }
 
 /**
  * A goal-tree card: the stream's name, status stripe and border, and (at full
- * detail) its progress over the subtree as a bar, done/total and the blocked
- * count, as the Tree panel shows them. A plan's stream gets the plan icon
- * (drawn on its plan node when that is loaded); a hand-made one a diamond.
+ * detail) its progress inside the region as a bar, done/total and the blocked
+ * count. A plan's stream gets the plan icon; a hand-made one a diamond.
  */
 function drawStreamCard(
   ctx: CanvasRenderingContext2D,
@@ -329,45 +382,48 @@ function drawStreamCard(
   p: PlacedNode,
   f: FrameInput,
   detail: Detail,
-  planNode: WorkNode | undefined,
   dim: boolean
 ): void {
   const { palette } = f
-  const selected = f.selectedId === p.id
+  const selected = f.selectedId === p.id || !!f.selection?.has(p.id)
   const hover = f.hoverId === p.id
-  const color = EPIC_STATUS_COLORS[s.status]?.fg ?? palette.muted
-  ctx.globalAlpha = dim ? 0.4 : 1
+  const color = dim ? DIMMED.color : (EPIC_STATUS_COLORS[s.status]?.fg ?? palette.muted)
   roundRect(ctx, p.x, p.y, p.w, p.h, 7)
   ctx.fillStyle = palette.raised
   ctx.fill()
   ctx.setLineDash([])
   ctx.lineWidth = selected ? 2.5 : 1.5
-  ctx.strokeStyle = selected ? palette.accent : hover ? palette.text : TREE_LINK.color
+  ctx.strokeStyle = selected ? palette.accent : hover ? palette.text : dim ? palette.border : GOAL_CARD
   ctx.stroke()
   ctx.fillStyle = color
   roundRect(ctx, p.x, p.y, 4, p.h, 2)
   ctx.fill()
   if (detail === 'dot') return
 
-  if (planNode || s.plan) kindIcon(ctx, 'plan', p.x + 10, p.y + 8, color)
+  const iy = detail === 'full' ? p.y + 8 : p.y + p.h / 2 - 6
+  if (s.plan) kindIcon(ctx, 'plan', p.x + 10, iy, color)
   else {
     ctx.beginPath()
-    ctx.moveTo(p.x + 16, p.y + 8)
-    ctx.lineTo(p.x + 22, p.y + 14)
-    ctx.lineTo(p.x + 16, p.y + 20)
-    ctx.lineTo(p.x + 10, p.y + 14)
+    ctx.moveTo(p.x + 16, iy)
+    ctx.lineTo(p.x + 22, iy + 6)
+    ctx.lineTo(p.x + 16, iy + 12)
+    ctx.lineTo(p.x + 10, iy + 6)
     ctx.closePath()
     ctx.fillStyle = color
     ctx.fill()
   }
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'left'
+  ctx.fillStyle = dim ? DIMMED.color : palette.text
+  if (detail !== 'full') {
+    ctx.font = `700 ${COMPACT_TEXT_PX}px ${FONT}`
+    compactName(ctx, s.name, p, p.x + 28, p.x + p.w - 8)
+    return
+  }
   ctx.font = `600 12px ${FONT}`
-  ctx.fillStyle = palette.text
   ctx.fillText(fitText(ctx, s.name, p.w - 36), p.x + 28, p.y + 14)
-  if (detail !== 'full') return
 
-  const prog = s.progress
+  const prog = f.scene.layout.tree.progress.get(p.id)
   const barX = p.x + 12
   const barY = p.y + p.h - 15
   const barW = 70
@@ -376,16 +432,16 @@ function drawStreamCard(
   ctx.fill()
   if (prog && prog.total && prog.done) {
     roundRect(ctx, barX, barY, Math.max(5, (barW * prog.done) / prog.total), 5, 2.5)
-    ctx.fillStyle = '#22c55e'
+    ctx.fillStyle = dim ? DIMMED.color : '#22c55e'
     ctx.fill()
   }
   ctx.font = `11px ${FONT}`
-  ctx.fillStyle = palette.muted
+  ctx.fillStyle = dim ? DIMMED.color : palette.muted
   const label = progressLabel(prog) || 'no leaves'
   const labelX = barX + barW + 8
   ctx.fillText(label, labelX, barY + 2.5)
   if (prog?.blocked) {
-    ctx.fillStyle = '#f59e0b'
+    ctx.fillStyle = dim ? DIMMED.color : palette.muted
     ctx.fillText(`⛔${prog.blocked}`, labelX + ctx.measureText(label).width + 8, barY + 2.5)
   }
 }
@@ -394,68 +450,73 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
   const { scene, vp, width, height, dpr, palette } = f
   const { layout } = scene
   const detail = detailFor(vp.scale)
-  const stats: FrameStats = {
-    nodesDrawn: 0,
-    edgesDrawn: 0,
-    bandsDrawn: 0,
-    treeLinksDrawn: 0,
-    memberLinksDrawn: 0,
-    stacksDrawn: 0,
-    animating: false
-  }
-
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.globalAlpha = 1
-  ctx.fillStyle = palette.bg
-  ctx.fillRect(0, 0, width, height)
-  ctx.setTransform(dpr * vp.scale, 0, 0, dpr * vp.scale, dpr * vp.tx, dpr * vp.ty)
+  const stats: FrameStats = { nodesDrawn: 0, edgesDrawn: 0, bandsDrawn: 0, stacksDrawn: 0, animating: false }
+  // A drag draws its cards (`only`) over a base drawn once without them (`skip`).
+  const { only, skip } = f
+  const drawsCard = (id: string): boolean => (only ? only.has(id) : !skip?.has(id))
+  const drawsLine = (a: string, b: string): boolean =>
+    only ? only.has(a) || only.has(b) : !skip?.has(a) && !skip?.has(b)
+  const faded = (id: string): boolean => scene.dimmed.has(id)
+  const world = (): void => ctx.setTransform(dpr * vp.scale, 0, 0, dpr * vp.scale, dpr * vp.tx, dpr * vp.ty)
   const view = visibleWorld(vp, width, height)
   const vx1 = view.x + view.w
   const vy1 = view.y + view.h
+  const offView = (x0: number, y0: number, x1: number, y1: number): boolean =>
+    Math.max(x0, x1) < view.x || Math.min(x0, x1) > vx1 || Math.max(y0, y1) < view.y || Math.min(y0, y1) > vy1
 
-  // Zones.
-  ctx.fillStyle = palette.past
-  if (view.x < 0) ctx.fillRect(view.x, view.y, Math.min(0, vx1) - view.x, view.h)
-  ctx.fillStyle = palette.future
-  if (vx1 > layout.futureStart - 40)
-    ctx.fillRect(layout.futureStart - 40, view.y, vx1 - layout.futureStart + 40, view.h)
+  if (!only) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.globalAlpha = 1
+    ctx.fillStyle = palette.bg
+    ctx.fillRect(0, 0, width, height)
+    world()
 
-  // "Now" divider.
-  if (view.x <= 0 && vx1 >= 0) {
-    ctx.strokeStyle = palette.accent
-    ctx.lineWidth = 1.5 / vp.scale
-    ctx.setLineDash([6 / vp.scale, 4 / vp.scale])
-    ctx.beginPath()
-    ctx.moveTo(0, view.y)
-    ctx.lineTo(0, vy1)
-    ctx.stroke()
-    ctx.setLineDash([])
-  }
+    // The past, left of now; one tinted band per milestone region right of it.
+    ctx.fillStyle = palette.past
+    if (view.x < 0) ctx.fillRect(view.x, view.y, Math.min(0, vx1) - view.x, view.h)
+    layout.regions.forEach((r, i) => {
+      if (r.x1 < view.x || r.x0 > vx1) return
+      ctx.fillStyle = REGION_TINTS[i % REGION_TINTS.length]
+      ctx.fillRect(r.x0, view.y, r.x1 - r.x0, view.h)
+    })
 
-  // Branch lines.
-  for (const b of layout.branches) {
-    if (!scene.visible.has(b.nodeId) || scene.collapsed.bandOf.has(b.nodeId)) continue
-    if (b.y < view.y || b.y > vy1 || b.x1 < view.x || b.x0 > vx1) continue
-    const n = scene.nodesById.get(b.nodeId)
-    ctx.globalAlpha = scene.dimmed.has(b.nodeId) ? 0.2 : 0.8
-    ctx.strokeStyle = n ? STATE_COLORS[n.state] : palette.muted
-    ctx.lineWidth = 2
-    ctx.beginPath()
-    ctx.moveTo(b.x0, b.y)
-    ctx.lineTo(b.x1, b.y)
-    ctx.stroke()
-    ctx.beginPath()
-    ctx.arc(b.x0, b.y, 3.5, 0, Math.PI * 2)
-    ctx.fillStyle = ctx.strokeStyle
-    ctx.fill()
-    if (b.clipped && detail !== 'dot') {
-      ctx.fillStyle = palette.muted
-      ctx.font = `10px ${FONT}`
-      ctx.textBaseline = 'bottom'
-      ctx.fillText('‹ older', b.x0 + 6, b.y - 3)
+    // "Now" divider.
+    if (view.x <= 0 && vx1 >= 0) {
+      ctx.strokeStyle = palette.accent
+      ctx.lineWidth = 1.5 / vp.scale
+      ctx.setLineDash([6 / vp.scale, 4 / vp.scale])
+      ctx.beginPath()
+      ctx.moveTo(0, view.y)
+      ctx.lineTo(0, vy1)
+      ctx.stroke()
+      ctx.setLineDash([])
     }
-  }
-  ctx.globalAlpha = 1
+
+    // Branch lines (the past).
+    for (const b of layout.branches) {
+      if (!scene.visible.has(b.nodeId) || scene.collapsed.bandOf.has(b.nodeId)) continue
+      if (b.y < view.y || b.y > vy1 || b.x1 < view.x || b.x0 > vx1) continue
+      const n = scene.nodesById.get(b.nodeId)
+      ctx.globalAlpha = faded(b.nodeId) ? 0.2 : 0.8
+      ctx.strokeStyle = faded(b.nodeId) ? DIMMED.color : n ? stateColor(n) : palette.muted
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.moveTo(b.x0, b.y)
+      ctx.lineTo(b.x1, b.y)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(b.x0, b.y, 3.5, 0, Math.PI * 2)
+      ctx.fillStyle = ctx.strokeStyle
+      ctx.fill()
+      if (b.clipped && detail !== 'dot') {
+        ctx.fillStyle = palette.muted
+        ctx.font = `10px ${FONT}`
+        ctx.textBaseline = 'bottom'
+        ctx.fillText('‹ older', b.x0 + 6, b.y - 3)
+      }
+    }
+    ctx.globalAlpha = 1
+  } else world()
 
   // Stack frames, behind the edges and nodes: around the stack's members on
   // the canvas (out of a band), when two or more are. Their labels go on top
@@ -464,25 +525,25 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
   // Labels stay legible when zoomed out to compact.
   const labelPx = Math.min(16, Math.max(9, 7 / vp.scale))
   const stackLabels: { text: string; x: number; y: number; alpha: number }[] = []
-  for (const stack of layout.stacks.stacks) {
+  for (const stack of only ? [] : layout.stacks.stacks) {
     let x0 = Infinity
     let y0 = Infinity
     let x1 = -Infinity
     let y1 = -Infinity
     let shown = 0
-    let faded = true
+    let allFaded = true
     for (const id of stack.members) {
       const p = layout.nodes.get(id)
       if (!p || !scene.visible.has(id) || scene.collapsed.bandOf.has(id)) continue
       shown++
-      if (!scene.dimmed.has(id)) faded = false
+      if (!faded(id)) allFaded = false
       x0 = Math.min(x0, p.x)
       y0 = Math.min(y0, p.y)
       x1 = Math.max(x1, p.x + p.w)
       y1 = Math.max(y1, p.y + p.h)
     }
     if (shown < 2 || x1 + pad < view.x || x0 - pad > vx1 || y1 + pad < view.y || y0 - pad - labelPx > vy1) continue
-    const alpha = faded ? 0.3 : 1
+    const alpha = allFaded ? 0.3 : 1
     roundRect(ctx, x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad, 12)
     ctx.fillStyle = STACK_FRAME.color
     ctx.globalAlpha = STACK_FRAME.fillAlpha * alpha
@@ -496,27 +557,22 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
   }
   ctx.globalAlpha = 1
 
-  // Edges. A constant width on screen at every zoom; zoomed out to dots,
-  // `references` (the bulk of a busy repo) only for highlighted nodes, so the
-  // structure stays readable.
-  const zoomedOut = detailFor(vp.scale) === 'dot'
+  // Prerequisite lines, an arrow into what is needed, at a constant width on screen at every zoom.
+  // One drawn right of its needer turns red.
   for (const e of layout.edges) {
     const hot = f.highlight?.has(e.from) || f.highlight?.has(e.to)
-    if (zoomedOut && e.kind === 'references' && !hot) continue
+    if (!drawsLine(e.from, e.to)) continue
     const a = anchorOf(scene, e.from)
     const b = anchorOf(scene, e.to)
     if (!a || !b || a === b) continue
-    const minX = Math.min(a.x, b.x)
-    const maxX = Math.max(a.x + a.w, b.x + b.w)
-    const minY = Math.min(a.y, b.y)
-    const maxY = Math.max(a.y + a.h, b.y + b.h)
-    if (maxX < view.x || minX > vx1 || maxY < view.y || minY > vy1) continue
-    const s = edgeStyle(e, scene.nodesById.get(e.to))
-    const faded = scene.dimmed.has(e.from) || scene.dimmed.has(e.to)
-    ctx.globalAlpha = faded ? 0.12 : hot ? 1 : 0.55
-    ctx.strokeStyle = s.color
+    if (offView(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x + a.w, b.x + b.w), Math.max(a.y + a.h, b.y + b.h)))
+      continue
+    const fade = faded(e.from) || faded(e.to)
+    const s = !fade && isConflict(e, layout.nodes, scene.nodesById) ? CONFLICT_EDGE : PREREQUISITE_EDGE
+    ctx.globalAlpha = fade ? 0.12 : hot ? 1 : 0.7
+    ctx.strokeStyle = fade ? DIMMED.color : s.color
     ctx.lineWidth = (hot ? s.width + 1 : s.width) / vp.scale
-    ctx.setLineDash(s.dash.map((d) => d / vp.scale))
+    ctx.setLineDash([])
     // Leave from the side facing the other end.
     const forward = b.x >= a.x + a.w
     const backward = b.x + b.w <= a.x
@@ -534,106 +590,75 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
     ctx.moveTo(x1, y1)
     ctx.bezierCurveTo(x1 + dx, y1 + dy, cx, cy, x2, y2)
     ctx.stroke()
-    if (s.arrow) {
-      const len = 9 / vp.scale
-      const a = Math.atan2(y2 - cy, x2 - cx)
-      ctx.setLineDash([])
-      ctx.fillStyle = s.color
-      ctx.beginPath()
-      ctx.moveTo(x2, y2)
-      ctx.lineTo(x2 - len * Math.cos(a - 0.45), y2 - len * Math.sin(a - 0.45))
-      ctx.lineTo(x2 - len * Math.cos(a + 0.45), y2 - len * Math.sin(a + 0.45))
-      ctx.closePath()
-      ctx.fill()
-    }
+    const len = 9 / vp.scale
+    const t = Math.atan2(y2 - cy, x2 - cx)
+    ctx.fillStyle = ctx.strokeStyle
+    ctx.beginPath()
+    ctx.moveTo(x2, y2)
+    ctx.lineTo(x2 - len * Math.cos(t - 0.45), y2 - len * Math.sin(t - 0.45))
+    ctx.lineTo(x2 - len * Math.cos(t + 0.45), y2 - len * Math.sin(t + 0.45))
+    ctx.closePath()
+    ctx.fill()
     stats.edgesDrawn++
-  }
-  ctx.setLineDash([])
-  ctx.globalAlpha = 1
-
-  // Item → its stream's card: the graph the layout positions by, under the tree's own links.
-  ctx.strokeStyle = MEMBER_LINK.color
-  ctx.lineWidth = MEMBER_LINK.width / vp.scale
-  ctx.globalAlpha = MEMBER_LINK.alpha
-  for (const link of layout.tree.members) {
-    const a = layout.nodes.get(link.from)
-    const b = layout.nodes.get(link.to)
-    if (!a || !b || !scene.visible.has(link.from) || scene.collapsed.bandOf.has(link.from)) continue
-    const x1 = a.x + a.w
-    const y1 = a.y + a.h / 2
-    const x2 = b.x
-    const y2 = b.y + b.h / 2
-    if (Math.max(x1, x2) < view.x || Math.min(x1, x2) > vx1 || Math.max(y1, y2) < view.y || Math.min(y1, y2) > vy1)
-      continue
-    ctx.setLineDash(link.related ? MEMBER_LINK.relatedDash.map((d) => d / vp.scale) : [])
-    const dx = Math.max(20, (x2 - x1) / 2)
-    ctx.beginPath()
-    ctx.moveTo(x1, y1)
-    ctx.bezierCurveTo(x1 + dx, y1, x2 - dx, y2, x2, y2)
-    ctx.stroke()
-    stats.memberLinksDrawn++
-  }
-  ctx.setLineDash([])
-
-  // Goal-tree connectors: child card (left) → parent card (one column right).
-  ctx.strokeStyle = TREE_LINK.color
-  ctx.lineWidth = TREE_LINK.width / vp.scale
-  ctx.globalAlpha = 0.85
-  for (const link of layout.tree.links) {
-    const a = layout.nodes.get(link.from)
-    const b = layout.nodes.get(link.to)
-    if (!a || !b) continue
-    const x1 = a.x + a.w
-    const y1 = a.y + a.h / 2
-    const x2 = b.x
-    const y2 = b.y + b.h / 2
-    if (Math.max(x1, x2) < view.x || Math.min(x1, x2) > vx1 || Math.max(y1, y2) < view.y || Math.min(y1, y2) > vy1)
-      continue
-    const dx = Math.max(20, (x2 - x1) / 2)
-    ctx.beginPath()
-    ctx.moveTo(x1, y1)
-    ctx.bezierCurveTo(x1 + dx, y1, x2 - dx, y2, x2, y2)
-    ctx.stroke()
-    stats.treeLinksDrawn++
   }
   ctx.globalAlpha = 1
 
   // Bands (zoomed out past).
-  scene.collapsed.bands.forEach((band) => {
-    if (band.x + band.w < view.x || band.x > vx1 || band.y + band.h < view.y || band.y > vy1) return
-    roundRect(ctx, band.x + 3, band.y, band.w - 6, band.h, 6)
-    ctx.fillStyle = 'rgba(168,85,247,0.16)'
-    ctx.fill()
-    ctx.strokeStyle = 'rgba(168,85,247,0.45)'
-    ctx.lineWidth = 1 / vp.scale
-    ctx.stroke()
-    ctx.save()
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    const sx = (band.x + band.w / 2) * vp.scale + vp.tx
-    const sy = (band.y + Math.min(band.h, NODE_H * 2) / 2) * vp.scale + vp.ty
-    ctx.fillStyle = palette.text
-    ctx.font = `600 11px ${FONT}`
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText(String(band.count), sx, sy)
-    ctx.restore()
-    stats.bandsDrawn++
-  })
+  if (!only)
+    scene.collapsed.bands.forEach((band) => {
+      if (band.x + band.w < view.x || band.x > vx1 || band.y + band.h < view.y || band.y > vy1) return
+      roundRect(ctx, band.x + 3, band.y, band.w - 6, band.h, 6)
+      ctx.fillStyle = 'rgba(168,85,247,0.16)'
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(168,85,247,0.45)'
+      ctx.lineWidth = 1 / vp.scale
+      ctx.stroke()
+      ctx.save()
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      const sx = (band.x + band.w / 2) * vp.scale + vp.tx
+      const sy = (band.y + Math.min(band.h, NODE_H * 2) / 2) * vp.scale + vp.ty
+      ctx.fillStyle = palette.text
+      ctx.font = `600 11px ${FONT}`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(String(band.count), sx, sy)
+      ctx.restore()
+      stats.bandsDrawn++
+    })
 
-  // Nodes, via the hit index (bands excluded).
-  for (const id of scene.hit.inRect(view.x, view.y, view.w, view.h)) {
+  // Nodes, via the hit index (bands excluded); a drag's cards directly, the index is stale for them.
+  // Faded cards first, under the lit ones: into `dimLayer` when given, then blurred onto the frame.
+  const ids = only ? [...only].filter((id) => scene.visible.has(id)) : scene.hit.inRect(view.x, view.y, view.w, view.h)
+  const draw = (target: CanvasRenderingContext2D, id: string): void => {
     const p = layout.nodes.get(id)
-    const n = scene.nodesById.get(id)
     const s = p?.stream ? layout.tree.cards.get(id) : undefined
-    if (p && s) {
-      drawStreamCard(ctx, s, p, f, detail, n, scene.dimmed.has(id))
-      stats.nodesDrawn++
-      continue
-    }
-    if (!p || !n) continue
-    if (drawNode(ctx, n, p, f, detail, scene.dimmed.has(id))) stats.animating = true
+    const n = scene.nodesById.get(id)
+    if (p && s) drawStreamCard(target, s, p, f, detail, faded(id))
+    else if (p && n) {
+      if (drawNode(target, n, p, f, detail, faded(id))) stats.animating = true
+    } else return
     stats.nodesDrawn++
   }
+  const dimIds = ids.filter((id) => faded(id) && drawsCard(id))
+  const dl = f.dimLayer
+  if (dimIds.length && dl) {
+    dl.setTransform(1, 0, 0, 1, 0, 0)
+    dl.clearRect(0, 0, dl.canvas.width, dl.canvas.height)
+    dl.setTransform(dpr * vp.scale, 0, 0, dpr * vp.scale, dpr * vp.tx, dpr * vp.ty)
+    for (const id of dimIds) draw(dl, id)
+    ctx.save()
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = DIMMED.alpha
+    ctx.filter = `blur(${DIMMED.blur * dpr}px)`
+    ctx.drawImage(dl.canvas, 0, 0)
+    ctx.restore()
+  } else if (dimIds.length) {
+    ctx.globalAlpha = DIMMED.alpha
+    for (const id of dimIds) draw(ctx, id)
+    ctx.globalAlpha = 1
+  }
+  for (const id of ids) if (!faded(id) && drawsCard(id)) draw(ctx, id)
+  ctx.globalAlpha = 1
 
   // Stack labels, on the frames' top borders.
   ctx.font = `600 ${labelPx}px ${FONT}`
@@ -654,14 +679,14 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
   }
   ctx.globalAlpha = 1
 
-  // Screen-space overlays: zone labels on top.
+  // Screen-space overlays on top: region headers, the past and now labels, the selection box.
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  if (!only) drawRegionHeaders(ctx, f)
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
   ctx.font = `600 10px ${FONT}`
-  ctx.fillStyle = palette.muted
   const nowSx = vp.tx
-  if (nowSx > 0 && nowSx < width) {
+  if (!only && nowSx > 0 && nowSx < width) {
     ctx.fillStyle = palette.accent
     ctx.fillText('NOW', nowSx + 6, height - 12)
     ctx.fillStyle = palette.muted
@@ -669,7 +694,52 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: FrameInput): FrameSt
     ctx.fillText('← PAST', nowSx - 6, height - 12)
     ctx.textAlign = 'left'
   }
-  const futSx = layout.futureStart * vp.scale + vp.tx
-  if (futSx > 0 && futSx < width) ctx.fillText('FUTURE →', futSx, height - 12)
+  if (f.box) {
+    ctx.fillStyle = `${palette.accent}22`
+    ctx.fillRect(f.box.x, f.box.y, f.box.w, f.box.h)
+    ctx.strokeStyle = palette.accent
+    ctx.lineWidth = 1
+    ctx.setLineDash([4, 3])
+    ctx.strokeRect(f.box.x, f.box.y, f.box.w, f.box.h)
+    ctx.setLineDash([])
+  }
   return stats
+}
+
+/** The height of a region's header, in CSS pixels. */
+export const HEADER_H = 40
+
+/**
+ * Each region's header, held at the top of the screen over its band: the milestone's name and
+ * note, and its open and done counts (with the open cards in focus when a focus narrows them).
+ */
+function drawRegionHeaders(ctx: CanvasRenderingContext2D, f: FrameInput): void {
+  const { vp, width, palette } = f
+  const inFocus = f.scene.dimmed.size ? f.marks?.inFocus : undefined
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  for (const r of f.scene.layout.regions) {
+    const sx0 = Math.max(0, r.x0 * vp.scale + vp.tx)
+    const sx1 = Math.min(width, r.x1 * vp.scale + vp.tx)
+    if (sx1 - sx0 < 24) continue
+    ctx.globalAlpha = 0.92
+    ctx.fillStyle = palette.bg
+    ctx.fillRect(sx0, 0, sx1 - sx0, HEADER_H)
+    ctx.globalAlpha = 1
+    ctx.fillStyle = GOAL_CARD
+    ctx.fillRect(sx0, HEADER_H - 2, sx1 - sx0, 2)
+    const max = sx1 - sx0 - 16
+    const x = sx0 + 8
+    ctx.font = `700 12px ${FONT}`
+    ctx.fillStyle = palette.text
+    const name = fitText(ctx, r.name, max)
+    ctx.fillText(name, x, 13)
+    const counts = [`${r.open} open`, `${r.done} done`]
+    if (inFocus) counts.push(`${inFocus.get(r.id) ?? 0} in focus`)
+    const countX = x + ctx.measureText(name).width + 10
+    ctx.font = `11px ${FONT}`
+    ctx.fillStyle = palette.muted
+    if (countX < x + max) ctx.fillText(fitText(ctx, counts.join(' · '), x + max - countX), countX, 13)
+    if (r.note) ctx.fillText(fitText(ctx, r.note, max), x, 29)
+  }
 }

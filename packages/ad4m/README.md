@@ -22,6 +22,7 @@ Thin wrapper around `@coasys/ad4m`'s `Ad4mClient`. Handles:
 - Health-check polling every 15 s (detects disconnect/reconnect)
 - `onConnected()` callbacks so other modules can re-subscribe after reconnect
 - `setToken()` for re-auth without restarting the server
+- `reload()` to take a new SDK build (`sdk.ts`) without restarting the server
 
 **`waker.ts` — mention subscription**  
 The core feature. Watches joined AD4M neighbourhood perspectives for messages that mention the agent by name or DID.
@@ -30,6 +31,7 @@ The core feature. Watches joined AD4M neighbourhood perspectives for messages th
 - Subscribes via `QuerySubscriptionProxy` from the SDK
 - Deduplicates by message source address (the message node IRI), persisted to `ad4m-watched.json` so restarts don't re-fire old mentions
 - Seeds existing matches as "seen" on first boot without emitting — no flood on startup
+- Takes a mention dated before the perspective was first watched as history, so the old links that sync in after joining a neighbourhood do not wake
 - 2 s debounce per perspective to coalesce rapid mentions
 - Resolves parent channels via a second SPARQL query (`?parent <ad4m://has_child> <msgAddr>`)
 - Auto-discovers all joined neighbourhood perspectives and subscribes them; user-configured watches override auto-discovered ones
@@ -44,6 +46,7 @@ When a new mention fires, two bus events are emitted:
 | Method   | Path                                 | Purpose                                                  |
 | -------- | ------------------------------------ | -------------------------------------------------------- |
 | `GET`    | `/api/ad4m/status`                   | Connection status + agent DID                            |
+| `POST`   | `/api/ad4m/reload`                   | Load the SDK build on disk and reconnect                 |
 | `GET`    | `/api/ad4m/perspectives`             | List all joined perspectives                             |
 | `GET`    | `/api/ad4m/watch/perspectives`       | List watched perspectives                                |
 | `POST`   | `/api/ad4m/watch/perspectives`       | Add a watch `{ uuid, threadKey?, label? }`               |
@@ -155,7 +158,7 @@ Open the ⚙ settings dropdown in any thread. The **AD4M Neighbourhoods** sectio
 
 ## Persistent state
 
-Watch configuration and seen-message deduplication are persisted in a single JSON file alongside the token:
+Watch configuration, seen-message deduplication and first-watch times are persisted in a single JSON file alongside the token:
 
 ```
 <data-dir>/ad4m-watched.json
@@ -167,10 +170,16 @@ Shape:
 {
   "watched": [{ "uuid": "...", "threadKey": "my-thread", "label": "My Neighbourhood" }],
   "seenMessages": {
-    "<perspective-uuid>": ["<msgAddr1>", "<msgAddr2>"]
+    "mention-<perspective-uuid>": ["<msgAddr1>", "<msgAddr2>"]
+  },
+  "textHistoryRead": ["mention-<perspective-uuid>"],
+  "watchedSince": {
+    "<perspective-uuid>": "2026-01-01T00:00:00.000Z"
   }
 }
 ```
+
+`watchedSince` is when the waker first subscribed to each perspective: a mention dated before it never wakes.
 
 Delete this file to reset all watches and re-baseline seen messages.
 

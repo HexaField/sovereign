@@ -261,6 +261,69 @@ describe('createRepoTracker', () => {
   })
 })
 
+describe('viewRepos: what a thread shows (recent plus pinned, on disk)', () => {
+  const DAY = 86_400_000
+  const dirs: string[] = []
+  afterEach(() => {
+    while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true })
+  })
+  function dir(name: string): string {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), `${name}-`))
+    dirs.push(d)
+    return d
+  }
+
+  it('lists repos touched within the window, newest first, plus pinned ones; drops gone and temp checkouts', async () => {
+    const recent = dir('recent')
+    const older = dir('older')
+    const stale = dir('stale')
+    const pinnedOld = dir('pinned')
+    const roots = new Map([
+      ['/r/recent', recent],
+      ['/r/older', older],
+      ['/r/stale', stale],
+      ['/r/pinned', pinnedOld]
+    ])
+    let now = 1_000 * DAY
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const tracker = createRepoTracker({ repoRoot: async (p: string) => roots.get(p) ?? p } as unknown as GitCli)
+    const touch = (p: string, at: number) => {
+      now = at
+      return tracker.trackWorkItem('t1', 'Grep', JSON.stringify({ path: p }))
+    }
+    await touch('/r/stale', 1_000 * DAY - 9 * DAY)
+    await touch('/r/pinned', 1_000 * DAY - 30 * DAY)
+    await touch('/r/older', 1_000 * DAY - 3 * DAY)
+    await touch('/r/recent', 1_000 * DAY - 1 * DAY)
+    await touch('/r/gone', 1_000 * DAY - 1 * DAY) // resolves to a path not on disk
+    now = 1_000 * DAY
+    const view = tracker.viewRepos('t1', { sinceMs: now - 7 * DAY, pinned: [pinnedOld], tmpRoots: [] })
+    expect(view).toEqual([pinnedOld, recent, older])
+    expect(tracker.getRepos('t1')).toHaveLength(5) // the history keeps everything
+    vi.restoreAllMocks()
+  })
+
+  it('drops checkouts under a temp root unless pinned', async () => {
+    const tmpA = dir('tmp-a')
+    const tmpB = dir('tmp-b')
+    const tracker = createRepoTracker({ repoRoot: async (p: string) => p } as unknown as GitCli)
+    await tracker.trackWorkItem('t1', 'Grep', JSON.stringify({ path: tmpA }))
+    await tracker.trackWorkItem('t1', 'Grep', JSON.stringify({ path: tmpB }))
+    const view = tracker.viewRepos('t1', { sinceMs: 0, pinned: [tmpB], tmpRoots: [os.tmpdir()] })
+    expect(view).toEqual([tmpB])
+  })
+
+  it('times a repo with no recorded touch (older data) by the given fallback', async () => {
+    const legacy = dir('legacy')
+    const persistPath = path.join(dir('persist'), 'repo-tracker.json')
+    fs.writeFileSync(persistPath, JSON.stringify({ t1: [legacy] }))
+    const tracker = createRepoTracker({ repoRoot: async () => null } as unknown as GitCli, { persistPath })
+    expect(tracker.viewRepos('t1', { sinceMs: 100, tmpRoots: [] })).toEqual([])
+    expect(tracker.viewRepos('t1', { sinceMs: 100, untimedAt: 200, tmpRoots: [] })).toEqual([legacy])
+    expect(tracker.viewRepos('t1', { sinceMs: 100, untimedAt: 50, tmpRoots: [] })).toEqual([])
+  })
+})
+
 describe('repo tracker persistence', () => {
   const tmpFiles: string[] = []
 
@@ -326,6 +389,22 @@ describe('repo tracker persistence', () => {
     const tracker = createRepoTracker(cli, { persistPath })
 
     expect(tracker.getRepos('t1')).toEqual([])
+  })
+
+  it('keeps touch times beside the repo list, which keeps its old format', async () => {
+    const persistPath = tmpPersistPath()
+    tmpFiles.push(persistPath.replace(/\.json$/, '-touched.json'))
+    const cli = mockGitCli(async () => '/home/user/project')
+    const tracker = createRepoTracker(cli, { persistPath })
+    const before = Date.now()
+    await tracker.trackWorkItem('t1', 'Read', JSON.stringify({ file_path: '/home/user/project/a.ts' }))
+    await new Promise((r) => setTimeout(r, 2_500))
+    expect(JSON.parse(fs.readFileSync(persistPath, 'utf-8'))).toEqual({ t1: ['/home/user/project'] })
+    const touched = JSON.parse(fs.readFileSync(persistPath.replace(/\.json$/, '-touched.json'), 'utf-8'))
+    expect(touched.t1['/home/user/project']).toBeGreaterThanOrEqual(before)
+
+    const restored = createRepoTracker(cli, { persistPath })
+    expect(restored.touchedAt('t1').get('/home/user/project')).toBe(touched.t1['/home/user/project'])
   })
 
   it('merges restored and live-tracked repos', async () => {

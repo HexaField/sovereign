@@ -68,6 +68,17 @@ describe('Worktree Manager', () => {
     expect(branch).toBe('feat-1')
   })
 
+  it('refuses a branch or base that is an option or leaves .worktrees', async () => {
+    for (const branch of ['--orphan', '-b', '../../escape', '/abs/path', 'a..b', 'with space']) {
+      await expect(manager.create('org1', 'proj1', { branch })).rejects.toThrow(/invalid/i)
+    }
+    await expect(manager.create('org1', 'proj1', { branch: 'ok-branch', baseBranch: '--detach' })).rejects.toThrow(
+      /invalid/i
+    )
+    expect(fs.existsSync(path.join(tmpDir, 'escape'))).toBe(false)
+    expect(git(repoPath, 'branch', '--format=%(refname:short)')).toBe('main')
+  })
+
   it('creates worktree in configurable location', async () => {
     const wt = await manager.create('org1', 'proj1', { branch: 'feat-loc' })
     expect(wt.path).toBe(path.join(repoPath, '.worktrees', 'feat-loc'))

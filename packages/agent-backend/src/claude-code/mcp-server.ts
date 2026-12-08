@@ -6,7 +6,11 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk'
 import { decisionTools, type DecisionMcpDeps } from './decision-tools.js'
+import { CALL_TILE, TILE_ACTIONS, callTile } from '../call-tile.js'
+import { CALL_TOOL_SCHEMAS, createCallToolExecutor, type CallToolsDeps } from '../local-llm/tools/call.js'
+import type { ToolResult } from '../local-llm/tools/index.js'
 import { forgeTools, type ForgeMcpDeps } from './forge-tools.js'
+import { FORGE_TOOLS, PR_WATCH_EVENTS, prWatchCiOnly, type PrWatchEvent } from '@sovereign/core'
 
 /** @sovereign/tasks TASK_STATES (this package does not depend on it). `paused` = set aside: an epic's paused status. */
 const TASK_STATES = ['pending', 'in_progress', 'paused', 'completed', 'cancelled'] as const
@@ -44,13 +48,17 @@ export interface SovereignToolDeps {
     spawn(
       parentSessionKey: string,
       opts: { task: string; cwd?: string; label?: string; harness?: string; model?: string }
-    ): Promise<{ sessionKey: string }>
+    ): Promise<{ sessionKey: string; harness?: string; model?: string }>
     stop(sessionKey: string): Promise<void>
     /** One line per configured harness profile, for agents_spawn's description. */
     harnesses?(): string[]
   }
   notifications: {
-    send(opts: { title: string; body?: string; severity?: string; entityId?: string }): { id: string }
+    /** `sessionKey` is the calling session: a thread's notification carries
+     *  that thread as its entity, in place of `entityId`. */
+    send(opts: { title: string; body?: string; severity?: string; entityId?: string; sessionKey?: string }): {
+      id: string
+    }
   }
   planning: {
     createIssue(opts: {
@@ -88,10 +96,14 @@ export interface SovereignToolDeps {
       headed?: boolean
       viewport?: { width: number; height: number }
       sessionId?: string
+      gpu?: boolean
+      deviceScaleFactor?: number
+      signal?: AbortSignal
     }): Promise<{ sessionId: string; url: string; title: string; summary: string }>
     act(
       sessionId: string,
-      action: any
+      action: any,
+      opts?: { signal?: AbortSignal }
     ): Promise<{
       message: string
       url?: string
@@ -120,29 +132,35 @@ export interface SovereignToolDeps {
   forge?: ForgeMcpDeps
   /** Forge decisions. When bound, registers decision_open / decision_close in every thread. */
   decisions?: DecisionMcpDeps
+  /** Video tiles of call threads. When bound, registers `call_tile`. */
+  callTiles?: { tileOf(threadId: string): string | undefined }
 }
 
-/** What a PR watch can tell a thread about. */
-export const PR_WATCH_EVENTS = ['ci', 'comments', 'reviews', 'state'] as const
-export type PrWatchEvent = (typeof PR_WATCH_EVENTS)[number]
+/** What a PR watch can tell a thread about: the fine kinds, plus the `ci` and `reviews` aliases (@sovereign/core). */
+export { PR_WATCH_EVENTS, type PrWatchEvent }
 
 /** A ci-only watch times out after at most 2 days; one that follows anything else after 14. */
 export const PR_WATCH_CI_MAX_MINUTES = 2880
 export const PR_WATCH_MAX_MINUTES = 14 * 24 * 60
 
 export const PR_WATCH_DESCRIPTION = [
-  'Watch a GitHub PR (or the CI of a branch or commit) and get told what happens to it. Sovereign polls GitHub itself (no model turns; conditional requests, so a quiet PR costs nothing) and delivers messages into the calling thread through the chat queue, never interrupting a turn.',
-  'After pushing a PR, call pr_watch with events ["ci","comments","reviews"] and end your turn; do not schedule crons for reviews. Do not poll or schedule crons for CI either.',
-  'events (default ["ci"]):',
-  '- ci: ONE message within a poll (10 s) of the checks going red (the first failed check) or green (every check passed, confirmed by the next poll). Works for GitHub Actions and commit-status CI such as CircleCI. A watch with only ci then ends. In a watch that also follows comments, reviews or state, CI is reported once per head commit: with follow (default), a push re-arms it for the new head.',
-  '- comments: new issue comments and inline review comments on the PR.',
-  '- reviews: newly submitted reviews, with their state (APPROVED, CHANGES_REQUESTED, COMMENTED) and body.',
-  '- state: the PR merged, closed, reopened, or turned draft or ready. A merge or close always ends a watch that follows comments, reviews or state, with a last message.',
-  'comments, reviews and state need a pr; a branch or sha watch takes ci only.',
+  'Watch a GitHub PR (or the CI of a branch or commit) and get told what happens to it. Sovereign polls GitHub itself (no model turns; conditional requests, so a quiet PR costs nothing) and delivers messages into the calling thread through the chat queue, never interrupting a turn. Do not poll or schedule crons for CI or reviews.',
+  'Every message costs a turn. Ask only for the events that change your next step, and name that step in label (e.g. "merge after green", "answer Lal\'s review"). There is no default: events is required.',
+  'events (one or more):',
+  '- ci_failed: CI went red on the head (the first failed check), within a poll (10 s), with the failed checks and links.',
+  '- ci_passed: CI settled green on the head (every check finished, confirmed by the next poll).',
+  '  Both work for GitHub Actions and commit-status CI such as CircleCI. A watch with only CI kinds ends after the result, whether or not it asked for that result (ci_failed alone ends quietly on green). In a watch that also follows other events, CI is reported once per head commit: with follow (default), a push re-arms it for the new head.',
+  '- changes_requested: a review that requests changes, with its body.',
+  '- approved: an approving review (bots too).',
+  '- comments: new comments by humans: issue comments, inline review comments, and COMMENTED reviews.',
+  '- bot_comments: the same from bots (a login ending in [bot] or with a bot name segment, e.g. lal-bot).',
+  '- state: the PR merged, closed, reopened, or turned draft or ready. A merge or close always ends a watch that follows anything but CI, with a last message.',
+  'Aliases: ci = ci_failed + ci_passed; reviews = every submitted review (changes_requested, approved, commented, dismissed), from anyone.',
+  'Everything but CI needs a pr; a branch or sha watch takes CI kinds only.',
   'Batching: comments, reviews and state changes are collected into ONE message, sent once nothing new arrived for 60 s, or 5 minutes after the first (so a burst of inline comments arrives together). Each entry gives the kind, author, time, file:line for inline comments, the body (cut to about 1,500 characters) and a link. CI messages stay separate.',
   "Trust: only authors on the thread's membrane's forge.trustedAuthors list get their text into a message (no list configured: everyone). For anyone else the entry reads only \"<kind> by <login> (untrusted), not read\"; an untrusted PR author's title is left out too.",
   "Own login: comments and inline comments by the watcher's own GitHub login (the gh account) are ignored: they are the agents' own replies, and waking on them would loop. Reviews submitted from that login ARE delivered (the user reviews from it), with their new inline comments; an empty COMMENTED review that only wraps a reply is skipped.",
-  `Lifetime: a ci-only watch ends with its CI message (timeout default 720, max ${PR_WATCH_CI_MAX_MINUTES} minutes). A watch with comments, reviews or state lives until the PR merges or closes, it times out (default 7 days, max 14 days = ${PR_WATCH_MAX_MINUTES} minutes), or pr_unwatch.`
+  `Lifetime: a CI-only watch ends with its CI result (timeout default 720, max ${PR_WATCH_CI_MAX_MINUTES} minutes). A watch with any other event lives until the PR merges or closes, it times out (default 7 days, max 14 days = ${PR_WATCH_MAX_MINUTES} minutes), or pr_unwatch.`
 ].join('\n')
 
 const prWatchSchema = {
@@ -153,8 +171,9 @@ const prWatchSchema = {
   events: z
     .array(z.enum(PR_WATCH_EVENTS))
     .min(1)
-    .optional()
-    .describe('What to be told about: ci, comments, reviews, state. Default ["ci"].'),
+    .describe(
+      'Required, no default. Only what changes your next step: ci_failed, ci_passed, changes_requested, approved, comments (humans), bot_comments, state; aliases ci, reviews.'
+    ),
   checks: z
     .array(z.string())
     .optional()
@@ -172,9 +191,12 @@ const prWatchSchema = {
     .max(PR_WATCH_MAX_MINUTES)
     .optional()
     .describe(
-      `Give up after this long. ci only: default 720, max ${PR_WATCH_CI_MAX_MINUTES}. With comments, reviews or state: default 10080 (7 days), max ${PR_WATCH_MAX_MINUTES}.`
+      `Give up after this long. CI kinds only: default 720, max ${PR_WATCH_CI_MAX_MINUTES}. With any other event: default 10080 (7 days), max ${PR_WATCH_MAX_MINUTES}.`
     ),
-  label: z.string().optional().describe('Shown in the notification.')
+  label: z
+    .string()
+    .optional()
+    .describe('The step this watch waits for, e.g. "merge after green". Shown in every message.')
 }
 
 /** Subset of the server's PR watcher the MCP layer needs. Methods are bound
@@ -184,7 +206,7 @@ export interface PrWatchMcpDeps {
     threadKey: string
     repo: string
     target: { kind: 'pr'; number: number } | { kind: 'branch'; name: string } | { kind: 'sha'; sha: string }
-    events?: PrWatchEvent[]
+    events: PrWatchEvent[]
     follow?: boolean
     checks?: string[]
     label?: string
@@ -322,9 +344,40 @@ export const SUBAGENT_SOVEREIGN_TOOLS = [
   'embeddings_index'
 ] as const
 
+const CALL_TILE_SHAPE = {
+  action: z.enum(TILE_ACTIONS).describe('get the HTML, set the whole screen, patch one element, or reset.'),
+  id: z.string().optional().describe('patch: the id of the element, such as "card".'),
+  html: z.string().optional().describe('HTML for set (the whole screen) or patch (that element).')
+}
+
+const fromToolResult = (r: ToolResult) => (r.error ? { ...okText(r.error), isError: true } : okText(r.content))
+
+/**
+ * The whole MCP server of a call session (claude-code): the call tools in `tools`, run by the
+ * same executor as the local-llm call profile. Any other tool name is unknown to it.
+ */
+export function createCallMcpServer(deps: CallToolsDeps, tools: readonly string[]): McpSdkServerConfigWithInstance {
+  const execute = createCallToolExecutor(deps)
+  const shapes: Record<string, z.ZodRawShape> = {
+    ask_presence: { question: z.string().describe('One short question.') },
+    read_presence: { limit: z.number().int().optional().describe('Messages to return.') },
+    [CALL_TILE]: CALL_TILE_SHAPE
+  }
+  return createSdkMcpServer({
+    name: 'sovereign',
+    version: '1.0.0',
+    tools: CALL_TOOL_SCHEMAS.map((s) => s.function)
+      .filter((f) => tools.includes(f.name) && f.name in shapes)
+      .map((f) =>
+        tool(f.name, f.description, shapes[f.name], async (args) => fromToolResult(await execute(f.name, args)))
+      ),
+    alwaysLoad: true
+  })
+}
+
 export function createSovereignMcpServer(
   deps: SovereignToolDeps,
-  opts?: { include?: readonly string[] }
+  opts?: { include?: readonly string[]; name?: string; instructions?: string }
 ): McpSdkServerConfigWithInstance {
   const tools: any[] = [
     // ── cron ──────────────────────────────────────────────────────────────
@@ -369,13 +422,7 @@ export function createSovereignMcpServer(
       },
       async (args) => {
         const all = await deps.cron.list(true)
-        const filtered = args.threadKey
-          ? all.filter((j: any) => {
-              const target = j.sessionTarget ?? j.sessionKey ?? j.payload?.threadKey
-              if (!target) return false
-              return target === args.threadKey || target.endsWith(`:thread:${args.threadKey}`)
-            })
-          : all
+        const filtered = args.threadKey ? all.filter((j: any) => j.threadKey === args.threadKey) : all
         return okJson({ crons: filtered })
       }
     ),
@@ -424,26 +471,32 @@ export function createSovereignMcpServer(
     // ── browser ───────────────────────────────────────────────────────────
     tool(
       'browser_open',
-      'Open a managed browser session at a URL. Returns a sessionId you pass to browser_act / browser_close. The summary lists interactive elements with `[r1]`, `[r2]` refs you can target in subsequent acts.',
+      'Open a managed browser session at a URL. Returns a sessionId you pass to browser_act / browser_close. The summary lists interactive elements with `[r1]`, `[r2]` refs you can target in subsequent acts. Close the session when you are done. A session closes by itself after 15 min with no use. A maximum of 4 sessions can be open; the error at the limit lists them. The browser is the Playwright Chromium. `environment` in the result shows the renderer. `hardware: false` means software rendering. Set `gpu: true` to use the GPU.',
       {
         url: z.string().describe('URL to navigate to immediately.'),
         headed: z.boolean().optional().describe('Show the browser window (default: headless).'),
         viewport: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).optional(),
-        sessionId: z.string().optional().describe('Reuse an existing browser session id (re-navigates to url).')
+        sessionId: z.string().optional().describe('Reuse an existing browser session id (re-navigates to url).'),
+        gpu: z.boolean().optional().describe('Render with the GPU (default: software).'),
+        deviceScaleFactor: z.number().positive().max(4).optional().describe('Device pixel ratio (default: 1).')
       },
-      async (args) => {
+      async (args, extra) => {
         const result = await deps.browser.open({
           url: args.url,
           headed: args.headed,
           viewport: args.viewport,
-          sessionId: args.sessionId
+          sessionId: args.sessionId,
+          gpu: args.gpu,
+          deviceScaleFactor: args.deviceScaleFactor,
+          // Aborts when the client cancels the call, for example at its timeout.
+          signal: (extra as { signal?: AbortSignal } | undefined)?.signal
         })
         return okJson(result)
       }
     ),
     tool(
       'browser_act',
-      "Act on an open browser session. The `action` is a discriminated union — pick a `kind` and the fields that go with it. Kinds: 'navigate' (url, waitUntil?), 'click' (ref|selector|{x,y}, doubleClick?, button?), 'type' (text, ref|selector, submit?), 'fill' (text, ref|selector), 'press' (key, ref?|selector?), 'hover' (ref|selector), 'scroll' (deltaX?, deltaY?, ref?|selector?), 'wait' (timeMs?|selector?|loadState?), 'snapshot' (mode?: 'aria'|'text'), 'screenshot' (fullPage?, selector?), 'evaluate' (fn: JS string returning JSON-serializable value), 'extract' (selector?), 'close'.",
+      "Act on an open browser session. The `action` is a discriminated union — pick a `kind` and the fields that go with it. Kinds: 'navigate' (url, waitUntil?), 'click' (ref|selector|{x,y}, doubleClick?, button?), 'type' (text, ref|selector, submit?), 'fill' (text, ref|selector), 'press' (key, ref?|selector?), 'hover' (ref|selector), 'scroll' (deltaX?, deltaY?, ref?|selector?), 'wait' (timeMs?|selector?|loadState?), 'snapshot' (mode?: 'aria'|'text'), 'screenshot' (fullPage?, selector?), 'evaluate' (fn: JS string returning JSON-serializable value), 'extract' (selector?), 'close', 'metrics' (op: 'start'|'read'), 'trace' (op: 'start'|'mark'|'stop'|'analyze'), 'input' (steps), 'emulate' (viewport?, deviceScaleFactor?, userAgent?, touch?, reducedMotion?, colorScheme?, reset?), 'throttle' (cpuRate?, network?). Performance: 'metrics' read gives style, layout, task and script changes since start, and the DOM node count. 'trace' start (level?: 'summary'|'causes') records the page. Use 'causes' to see which class changed and which selectors cost time. 'mark' (name) starts a named interaction. 'stop' returns a summary: main thread time, long tasks, frames, restyled elements and layouts for each interaction, and the source lines that caused style work. It saves the full trace (`tracePath`). 'analyze' (path) summarizes a DevTools trace file from the uploads or traces directory. One trace can run at a time in each browser. Use 'input' for interactions that you measure. It sends events on a clock and does not wait for the page. The other kinds wait, so they hide lag. A step is {type:'move', path, durationMs, hz?}, {type:'drag', path, durationMs, hz?, button?}, {type:'wheel', at, deltaX?, deltaY?, durationMs?, hz?, modifiers?}, {type:'pinch', at, scale, source?: 'trackpad'|'touch', speed?}, {type:'pause', ms} or {type:'mark', name}. A target (`at`, or an item of `path`) is {x,y}, {ref} or {selector}. `path` needs two or more targets. `hz` is 120 by default. `deltaX` and `deltaY` are totals. Add modifiers ['ctrl'] to a wheel step for a trackpad zoom. A mark step needs a running trace. The result is {sent, durationMs, lateMs}. A large `lateMs` means that the run is not reliable. 'trace' stop and analyze accept budgets: [{interaction, maxElementsPerRecalc?, maxElementsPerInputEvent?, maxRecalcsPerFrame?, maxLayoutsPerFrame?, maxForcedLayouts?, maxDomNodes?, maxDomNodeGrowth?}]. They return `violations`. An empty list means that all budgets passed. An interaction with no input or no frames fails. 'analyze' has no DOM node counts. 'throttle' cpuRate 4 makes the CPU 4 times slower; 1 is off. `network` is 'off', 'offline' or {latencyMs, downKbps, upKbps}. 'emulate' reset goes back to the values of open. Reload the page after a change of `touch`.",
       {
         sessionId: z.string(),
         action: z
@@ -461,14 +514,21 @@ export function createSovereignMcpServer(
               'screenshot',
               'evaluate',
               'extract',
-              'close'
+              'close',
+              'metrics',
+              'trace',
+              'input',
+              'emulate',
+              'throttle'
             ])
           })
           .catchall(z.unknown())
           .describe('Action object — see the tool description for shape per kind.')
       },
-      async (args) => {
-        const result = await deps.browser.act(args.sessionId, args.action as any)
+      async (args, extra) => {
+        const result = await deps.browser.act(args.sessionId, args.action as any, {
+          signal: (extra as { signal?: AbortSignal } | undefined)?.signal
+        })
         // Don't dump base64 image into the text payload (huge); summarize and
         // return both text + image as separate content blocks when present.
         const summary: Record<string, unknown> = {
@@ -502,7 +562,7 @@ export function createSovereignMcpServer(
     tool(
       'agents_spawn',
       'Delegate a task to a subagent. The subagent runs as its own session in `cwd` (a repo or worktree), with SUBAGENT.md and the repo AGENTS.md as its context, and codegraph, semble, code-edit, browser and the built-in file tools. It never commits, spawns subagents or does destructive actions. The call returns at once with the subagent session key. When the subagent ends, its final report arrives in this thread as one message ([Subagent done: …] or [Subagent failed: …]); end your turn and wait for it. Put every fact the subagent needs in `task`: it does not see this conversation. Max 4 running per thread; time limit 4 h unless config `agentBackend.subagentDefaults.timeoutMinutes` sets another.\n\n' +
-        "`harness` picks a profile from config `agentBackend.harnesses` (default `agentBackend.subagentDefaults.harness`, else claude): a Claude Code session, or another CLI agent (Devin, Codex, OpenCode, Pi) run by Sovereign. A non-claude run needs a `cwd` under its profile's allowedRoots; private directories (~/.sovereign, ~/workspaces/hexafield) are refused unless the profile's endpoint is local. It gets the MCP tools only where its line says MCP yes: otherwise put every fact in `task`." +
+        "`harness` picks a profile from config `agentBackend.harnesses`. It wins over the thread's own subagent harness setting; without it the thread's setting applies, else `agentBackend.subagentDefaults.harness`, else claude. The result names the harness and model the run uses: a claude-adapter profile runs a Claude Code session, a local-llm one the local backend, and any other a CLI agent (Devin, Codex, OpenCode, Pi) run by Sovereign. A non-claude run needs a `cwd` under its profile's allowedRoots; ~/.sovereign (private notes and data) is refused unless the profile's endpoint is local. It gets the MCP tools only where its line says MCP yes: otherwise put every fact in `task`." +
         ((deps.agents.harnesses?.() ?? []).length
           ? `\n\nHarness profiles (\`harness\`):\n${deps.agents.harnesses!()
               .map((l) => `- ${l}`)
@@ -517,12 +577,17 @@ export function createSovereignMcpServer(
             'Absolute working directory for the subagent. Default ~/workspaces. Required for a non-claude harness.'
           ),
         label: z.string().optional().describe('Short name shown in the UI and in the result message.'),
-        harness: z.string().optional().describe('A harness profile name (listed above). Default claude.'),
+        harness: z
+          .string()
+          .optional()
+          .describe(
+            'A harness profile name (listed above). Wins over the thread subagent harness setting and the global default.'
+          ),
         model: z
           .string()
           .optional()
           .describe(
-            "Model id for the harness (for example swe-2-high for devin). Default the profile's model; thread and global subagent model settings take priority for claude."
+            "Model id for the harness (for example swe-2-high for devin). Wins over the thread and global subagent model settings; default the profile's model."
           )
       },
       async (args) => {
@@ -535,7 +600,7 @@ export function createSovereignMcpServer(
           ...(args.harness ? { harness: args.harness } : {}),
           ...(args.model ? { model: args.model } : {})
         })
-        return okJson({ sessionKey: result.sessionKey, note: 'Result arrives as a message in this thread.' })
+        return okJson({ ...result, note: 'Result arrives as a message in this thread.' })
       }
     ),
     tool(
@@ -560,19 +625,22 @@ export function createSovereignMcpServer(
     // ── notifications ─────────────────────────────────────────────────────
     tool(
       'notifications_send',
-      'Push a notification to the user surface.',
+      'Notify the user: it appears on their phone and desktop, and is read aloud (title, then body) on the device ' +
+        'they last used unless that device is muted. This is the only way a background run (cron, subagent report, ' +
+        'restart) reaches them. Write title and body as short plain sentences.',
       {
         title: z.string(),
         body: z.string().optional(),
         severity: z.enum(['info', 'warning', 'error']).optional().default('info'),
-        entityId: z.string().optional()
+        entityId: z.string().optional().describe('Ignored when you run in a thread: the notification links to it.')
       },
       async (args) => {
         const result = deps.notifications.send({
           title: args.title,
           body: args.body,
           severity: args.severity,
-          entityId: args.entityId
+          entityId: args.entityId,
+          sessionKey: deps.currentSessionKey?.()
         })
         return okJson({ id: result.id })
       }
@@ -853,13 +921,11 @@ export function createSovereignMcpServer(
           state: z.enum(TASK_STATES).optional().describe('Watch for transitions to this state.')
         },
         async (_args) => {
-          // Subscriptions require AD4M waker integration. The bus-based
-          // TaskDigest covers the passive path; waker subscriptions provide
-          // the proactive path. For now, return a placeholder — the
-          // TaskDigest handles all current use cases.
+          // Subscriptions require AD4M waker integration; until then the
+          // tool records nothing and says so.
           return okJson({
             subscriptionId: `sub-${Date.now()}`,
-            note: 'Task event subscriptions flow through the TaskDigest. AD4M waker integration pending.'
+            note: 'Task event subscriptions are not delivered yet (AD4M waker integration pending).'
           })
         }
       ),
@@ -973,7 +1039,7 @@ export function createSovereignMcpServer(
         ),
         tool(
           'presence_reply_ad4m',
-          'Post a reply into the AD4M channel of the last ad4m-origin message (or explicit perspective/channel). Only callable from the presence-internal thread.',
+          'Post a reply into the AD4M channel of the last ad4m-origin message (or explicit perspective/channel). Only callable from the presence-internal thread. The reply is plain text and mentions no one: to address a person or a bot, instance_create the post instead with their DID in its mentions relation, plus a mention mark over @Name where the class keeps marks (the executor does not derive mention links from marks). The By: line of the wake gives the DID of the sender.',
           {
             text: z.string(),
             perspectiveUuid: z.string().optional(),
@@ -999,10 +1065,15 @@ export function createSovereignMcpServer(
       tool('pr_watch', PR_WATCH_DESCRIPTION, prWatchSchema, async (args) => {
         const given = [args.pr !== undefined, !!args.branch, !!args.sha].filter(Boolean).length
         if (given !== 1) throw new Error('pr_watch: give exactly one of pr, branch, sha')
-        const events = [...new Set(args.events?.length ? args.events : (['ci'] as PrWatchEvent[]))]
-        const long = events.some((e) => e !== 'ci')
+        if (!args.events?.length) {
+          throw new Error(
+            `pr_watch: events is required (no default); ask only for what changes your next step: ${PR_WATCH_EVENTS.join(', ')}`
+          )
+        }
+        const events = [...new Set(args.events)]
+        const long = !prWatchCiOnly(events)
         if (long && args.pr === undefined) {
-          throw new Error('pr_watch: comments, reviews and state need a pr target (a branch or sha has none)')
+          throw new Error('pr_watch: events other than CI need a pr target (a branch or sha has none)')
         }
         if (!long && args.timeoutMinutes !== undefined && args.timeoutMinutes > PR_WATCH_CI_MAX_MINUTES) {
           throw new Error(`pr_watch: a ci-only watch times out after at most ${PR_WATCH_CI_MAX_MINUTES} minutes`)
@@ -1037,6 +1108,23 @@ export function createSovereignMcpServer(
     )
   }
 
+  // ── Call video tiles ──────────────────────────────────────────────────
+  const { callTiles } = deps
+  if (callTiles) {
+    tools.push(
+      tool(
+        CALL_TILE,
+        'Show, draw, list or change something on the video tile of a live call. `threadId` is the call thread (a "[Call thread <id> asks]" message names it). The tile is a 640x360 HTML page; the element "card" is a side panel, shown with class "card on".',
+        { threadId: z.string().describe('The call thread.'), ...CALL_TILE_SHAPE },
+        async ({ threadId, ...input }) => {
+          const tile = callTiles.tileOf(threadId)
+          if (!tile) return fromToolResult({ content: '', error: `Thread ${threadId} has no video tile` })
+          return fromToolResult(await callTile(tile, input))
+        }
+      )
+    )
+  }
+
   // ── Forge rethink (only in a membrane's forge-rethink thread) ─────────
   const caller = deps.currentSessionKey?.()
   tools.push(...forgeTools(deps.forge, caller ? bareThreadKey(caller) : undefined))
@@ -1046,11 +1134,25 @@ export function createSovereignMcpServer(
   const filteredTools = opts?.include ? tools.filter((t) => opts.include!.includes(t.name)) : tools
 
   return createSdkMcpServer({
-    name: 'sovereign',
+    name: opts?.name ?? 'sovereign',
     version: '1.0.0',
     instructions:
+      opts?.instructions ??
       "Sovereign-native tools. Use these to interact with the user's threads, agents, cron jobs, notifications, planning, orgs, and meetings. The user expects you to reach for these instead of asking them to relay information by hand.",
     tools: filteredTools,
     alwaysLoad: true
+  })
+}
+
+/**
+ * The forge_* tools alone, for the calling thread (`deps.currentSessionKey`): what a Forge rethink session on
+ * a harness gets (`/api/mcp/forge?session=<thread>`). Empty unless the caller is a forge-rethink thread.
+ */
+export function createForgeMcpServer(deps: SovereignToolDeps): McpSdkServerConfigWithInstance {
+  return createSovereignMcpServer(deps, {
+    include: FORGE_TOOLS,
+    name: 'forge',
+    instructions:
+      'The Forge work graph tools of this rethink thread: forge_search reads the graph; the others change it, within the run limits. Pass the run’s membrane to each.'
   })
 }

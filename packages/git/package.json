@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@sovereign/core": "workspace:*",
+    "@sovereign/files": "workspace:*",
     "@sovereign/primitives": "workspace:*",
     "express": "^5.2.1"
   },

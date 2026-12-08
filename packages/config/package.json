@@ -21,8 +21,7 @@
   "dependencies": {
     "@sovereign/core": "workspace:*",
     "ajv": "^8.18.0",
-    "express": "^5.2.1",
-    "smol-toml": "^1.6.0"
+    "express": "^5.2.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.6"

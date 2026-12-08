@@ -16,6 +16,7 @@ export function makeThread(overrides: Partial<ThreadInfo> = {}): ThreadInfo {
     lastActivity: 0,
     unreadCount: 0,
     agentStatus: 'idle',
+    runningSubagents: 0,
     createdAt: 0,
     archived: false,
     ...overrides

@@ -21,6 +21,7 @@
 // Called once from App.tsx onMount, mirroring initPresence(threadKey, ws).
 
 import { createSignal } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { Accessor } from 'solid-js'
 import type { WsStore } from '../../ws/ws-store.js'
 
@@ -38,7 +39,7 @@ export function hasSummary(): boolean {
 /** Fetch the current summary for a thread from the REST endpoint. Guards
  *  against a stale response landing after the user switches threads again. */
 function fetchSummary(threadKey: Accessor<string>, key: string): void {
-  fetch(`/api/threads/${encodeURIComponent(key)}/summary`)
+  apiFetch(`/api/threads/${encodeURIComponent(key)}/summary`)
     .then((r) => (r.ok ? r.json() : null))
     .then((data: { summary?: string } | null) => {
       if (data?.summary && threadKey() === key) setSummary(data.summary)

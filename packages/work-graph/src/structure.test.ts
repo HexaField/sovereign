@@ -39,7 +39,9 @@ const structure = (head: string): ChangeStructure => ({
   reach: 3,
   parts: 1,
   tests: [{ id: 'src/a/f.test.ts::f works', file: 'src/a/f.test.ts', depth: 1 }],
-  violations: []
+  violations: [],
+  units: [],
+  graph: { symbols: [], edges: [] }
 })
 
 /** A StructureOf whose answers the test releases */

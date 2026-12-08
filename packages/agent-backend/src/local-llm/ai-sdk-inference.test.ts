@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { createAiSdkInferenceClient } from './ai-sdk-inference.js'
-import type { InferenceClientConfig } from './inference.js'
+import { createAiSdkInferenceClient, toolCallFromJson } from './ai-sdk-inference.js'
+import type { InferenceClientConfig, ToolSchema } from './inference.js'
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
@@ -390,5 +390,201 @@ describe('reasoning capability detection', () => {
     await client.complete([{ role: 'user', content: 'hi' }])
 
     expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('chat_template_kwargs'))
+  })
+})
+
+describe('createAiSdkInferenceClient — stream', () => {
+  let fetchSpy: ReturnType<typeof vi.fn>
+  let originalFetch: typeof globalThis.fetch
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch
+    fetchSpy = vi.fn()
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  const encoder = new TextEncoder()
+  const event = (delta: Record<string, unknown>, finish: string | null = null) =>
+    encoder.encode(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-1',
+        object: 'chat.completion.chunk',
+        model: 'test-model',
+        choices: [{ index: 0, delta, finish_reason: finish }]
+      })}\n\n`
+    )
+
+  /** An SSE response the test writes by hand. */
+  function openStream() {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c
+      }
+    })
+    fetchSpy.mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason), { once: true })
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    })
+    return {
+      send: (delta: Record<string, unknown>) => controller.enqueue(event(delta)),
+      close() {
+        controller.enqueue(event({}, 'stop'))
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        controller.close()
+      }
+    }
+  }
+
+  it('yields each text delta while the completion is still open', async () => {
+    const sse = openStream()
+    const client = createAiSdkInferenceClient(makeConfig())
+    const stream = client.stream([{ role: 'user', content: 'hi' }])
+
+    sse.send({ role: 'assistant', content: 'The build ' })
+    expect((await stream.next()).value).toEqual({ choices: [{ delta: { content: 'The build ' } }] })
+    sse.send({ content: 'passed.' })
+    expect((await stream.next()).value).toEqual({ choices: [{ delta: { content: 'passed.' } }] })
+    sse.close()
+    expect((await stream.next()).done).toBe(true)
+
+    const body = JSON.parse((findStreamingCall(fetchSpy) as any)[1].body)
+    expect(body.max_tokens).toBe(512)
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false })
+  })
+
+  it('stops the request when the caller aborts', async () => {
+    const sse = openStream()
+    const client = createAiSdkInferenceClient(makeConfig())
+    const abort = new AbortController()
+    const stream = client.stream([{ role: 'user', content: 'hi' }], { signal: abort.signal })
+
+    sse.send({ role: 'assistant', content: 'One. ' })
+    await stream.next()
+    abort.abort()
+    await expect(stream.next()).rejects.toThrow()
+    expect((fetchSpy.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true)
+  })
+
+  it('throws when the server refuses the request', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchSpy.mockResolvedValue(new Response('{"error":{"message":"model not loaded"}}', { status: 400 }))
+    const client = createAiSdkInferenceClient(makeConfig())
+
+    await expect(client.stream([{ role: 'user', content: 'hi' }]).next()).rejects.toThrow('model not loaded')
+  })
+
+  it('yields the reasoning of a model that answers with nothing else', async () => {
+    const sse = openStream()
+    const client = createAiSdkInferenceClient(makeConfig())
+    const stream = client.stream([{ role: 'user', content: 'hi' }])
+    sse.send({ role: 'assistant', reasoning_content: 'Only thoughts.' })
+    sse.close()
+    const parts: string[] = []
+    for await (const chunk of stream) parts.push(chunk.choices[0].delta.content)
+    expect(parts).toEqual(['Only thoughts.'])
+  })
+})
+
+describe("toolChoice 'schema'", () => {
+  let fetchSpy: ReturnType<typeof vi.fn>
+  let originalFetch: typeof globalThis.fetch
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch
+    fetchSpy = vi.fn()
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  const tool = (name: string, param: string): ToolSchema => ({
+    type: 'function',
+    function: {
+      name,
+      description: name,
+      parameters: { type: 'object', required: [param], properties: { [param]: { type: 'string' } } }
+    }
+  })
+  const tools = [tool('say', 'text'), tool('ask_presence', 'question')]
+  const reply = (text: string) =>
+    fetchSpy.mockResolvedValue(
+      new Response(sseStream(text), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    )
+
+  it('sends no tools and a response_format with one branch per tool, tool first', async () => {
+    reply('{"tool": "say", "text": "Hi."}')
+    await createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }], {
+      tools,
+      toolChoice: 'schema'
+    })
+    const body = JSON.parse((findStreamingCall(fetchSpy) as any)[1].body)
+    expect(body.tools).toBeUndefined()
+    expect(body.tool_choice).toBeUndefined()
+    expect(body.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: {
+        name: 'tool_call',
+        schema: {
+          oneOf: [
+            {
+              type: 'object',
+              additionalProperties: false,
+              required: ['tool', 'text'],
+              properties: { tool: { const: 'say' }, text: { type: 'string' } }
+            },
+            {
+              type: 'object',
+              additionalProperties: false,
+              required: ['tool', 'question'],
+              properties: { tool: { const: 'ask_presence' }, question: { type: 'string' } }
+            }
+          ]
+        }
+      }
+    })
+    expect(Object.keys(body.response_format.json_schema.schema.oneOf[0].properties)[0]).toBe('tool')
+  })
+
+  it('returns the JSON reply as one tool call and no text', async () => {
+    reply('{"tool": "ask_presence", "question": "Status of PR 43?"}')
+    const res = await createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }], {
+      tools,
+      toolChoice: 'schema'
+    })
+    const msg = res.choices[0].message
+    expect(msg.content).toBeNull()
+    expect(res.choices[0].finish_reason).toBe('tool_calls')
+    expect(msg.tool_calls?.map((c) => [c.function.name, JSON.parse(c.function.arguments)])).toEqual([
+      ['ask_presence', { question: 'Status of PR 43?' }]
+    ])
+    expect(msg.tool_calls?.[0].id).toBeTruthy()
+  })
+
+  it('keeps a reply that is not a tool call as text', async () => {
+    reply('Hi there')
+    const res = await createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }], {
+      tools,
+      toolChoice: 'schema'
+    })
+    expect(res.choices[0].message).toMatchObject({ content: 'Hi there', tool_calls: undefined })
+  })
+
+  it('toolCallFromJson needs an object with a non-empty tool name', () => {
+    expect(toolCallFromJson('{"tool": "say", "text": "a"}')?.function).toEqual({
+      name: 'say',
+      arguments: '{"text":"a"}'
+    })
+    expect(toolCallFromJson('{"text": "a"}')).toBeUndefined()
+    expect(toolCallFromJson('{"tool": ""}')).toBeUndefined()
+    expect(toolCallFromJson('"say"')).toBeUndefined()
+    expect(toolCallFromJson('null')).toBeUndefined()
+    expect(toolCallFromJson('{"tool": "say"')).toBeUndefined()
   })
 })

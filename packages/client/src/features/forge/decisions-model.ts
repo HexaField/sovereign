@@ -6,7 +6,8 @@ import type { Decision, DecisionDelivery, DecisionSource, DecisionSourceKind } f
 
 export type DecisionStatusFilter = 'open' | 'resolved' | 'all'
 export type DecisionSort = 'newest' | 'oldest' | 'group' | 'thread' | 'source'
-export type DecisionGroupBy = 'none' | 'group' | 'thread'
+/** Threads are always sections; 'group' adds group sections inside each thread. */
+export type DecisionGroupBy = 'none' | 'group'
 
 export const DECISION_SORTS: Array<{ value: DecisionSort; label: string }> = [
   { value: 'newest', label: 'Newest' },
@@ -16,9 +17,8 @@ export const DECISION_SORTS: Array<{ value: DecisionSort; label: string }> = [
   { value: 'source', label: 'Source' }
 ]
 export const DECISION_GROUP_BYS: Array<{ value: DecisionGroupBy; label: string }> = [
-  { value: 'none', label: 'No grouping' },
-  { value: 'group', label: 'By group' },
-  { value: 'thread', label: 'By thread' }
+  { value: 'none', label: 'By thread' },
+  { value: 'group', label: 'By thread, then group' }
 ]
 export const SOURCE_KIND_LABELS: Record<DecisionSourceKind, string> = {
   plan: 'Plan',
@@ -50,7 +50,7 @@ export const DEFAULT_DECISION_FILTERS: DecisionFilters = {
   sourceKinds: [],
   q: '',
   sort: 'newest',
-  groupBy: 'thread'
+  groupBy: 'none'
 }
 
 const pick = <T extends string>(v: unknown, allowed: readonly T[], fallback: T): T =>
@@ -163,7 +163,7 @@ export interface DecisionSection {
 /** Sections in the order their keys sort (named first); items keep the list's order. */
 export function groupDecisionsBy(
   list: Decision[],
-  by: DecisionGroupBy,
+  by: 'none' | 'group' | 'thread',
   name: ThreadName = () => undefined
 ): DecisionSection[] {
   if (by === 'none') return list.length ? [{ key: 'all', label: 'All', items: list }] : []
@@ -186,14 +186,24 @@ export interface Option {
   count: number
 }
 
-/** Choices for the group, thread and source-kind filters, from every decision of the status shown. */
+/**
+ * Each filter menu's choices with their counts for the status shown. A picked
+ * choice with no decisions left (its last one resolved while the filter was on)
+ * stays in its menu at count 0, so it can be unticked there.
+ */
 export function decisionFilterOptions(
   list: Decision[],
   status: DecisionStatusFilter,
-  name: ThreadName = () => undefined
+  name: ThreadName = () => undefined,
+  picked: Partial<Pick<DecisionFilters, 'groups' | 'threads' | 'sourceKinds'>> = {}
 ): { groups: Option[]; threads: Option[]; sourceKinds: Option[] } {
   const of = list.filter((d) => status === 'all' || d.status === status)
-  const count = (keyOf: (d: Decision) => string, labelOf: (d: Decision) => string): Option[] => {
+  const count = (
+    keyOf: (d: Decision) => string,
+    labelOf: (d: Decision) => string,
+    kept: string[] | undefined,
+    labelOfKey: (k: string) => string
+  ): Option[] => {
     const m = new Map<string, Option>()
     for (const d of of) {
       const k = keyOf(d)
@@ -201,6 +211,7 @@ export function decisionFilterOptions(
       o.count++
       m.set(k, o)
     }
+    for (const k of kept ?? []) if (!m.has(k)) m.set(k, { value: k, label: labelOfKey(k), count: 0 })
     return [...m.values()].sort((a, b) =>
       byKey(
         a.value === NONE || a.value === 'none' ? undefined : a.label,
@@ -208,18 +219,25 @@ export function decisionFilterOptions(
       )
     )
   }
+  const sourceLabel = (k: string) => SOURCE_KIND_LABELS[k as DecisionSourceKind] ?? 'No source'
   return {
     groups: count(
       (d) => d.group ?? NONE,
-      (d) => groupLabel(d.group)
+      (d) => groupLabel(d.group),
+      picked.groups,
+      (k) => groupLabel(k === NONE ? undefined : k)
     ),
     threads: count(
       (d) => d.threadId ?? NONE,
-      (d) => threadLabel(d.threadId, name)
+      (d) => threadLabel(d.threadId, name),
+      picked.threads,
+      (k) => threadLabel(k === NONE ? undefined : k, name)
     ),
     sourceKinds: count(
       (d) => d.source?.kind ?? 'none',
-      (d) => (d.source ? SOURCE_KIND_LABELS[d.source.kind] : 'No source')
+      (d) => (d.source ? SOURCE_KIND_LABELS[d.source.kind] : 'No source'),
+      picked.sourceKinds,
+      sourceLabel
     )
   }
 }
@@ -268,28 +286,142 @@ export function answeredDecisions(list: Decision[], drafts: Record<string, Draft
   return list.filter((d) => d.status === 'open' && draftResolution(drafts[d.id]))
 }
 
+/** Decision ids by their own membrane, membranes in order of first appearance: one write call each. */
+export function byMembrane(list: Decision[]): Array<{ membrane: string; ids: string[] }> {
+  const out = new Map<string, string[]>()
+  for (const d of list) out.set(d.membrane, [...(out.get(d.membrane) ?? []), d.id])
+  return [...out].map(([membrane, ids]) => ({ membrane, ids }))
+}
+
+export interface ResolveBody {
+  membrane: string
+  items: Array<{ id: string; resolution: string }>
+}
+
 /**
- * The body of POST /api/forge/decisions/resolve for the picked decisions, in the order shown.
- * Every picked open decision needs a resolution; `missing` lists the ones without.
+ * The bodies of POST /api/forge/decisions/resolve: one per membrane (a
+ * decision resolves in its own), the open decisions with an answer, in order.
  */
-export function resolvePayload(
-  membrane: string,
-  picked: Decision[],
-  drafts: Record<string, Draft>
-): { body: { membrane: string; items: Array<{ id: string; resolution: string }> }; missing: Decision[] } {
-  const open = picked.filter((d) => d.status === 'open')
-  const items = open.map((d) => ({ id: d.id, resolution: draftResolution(drafts[d.id]) }))
-  return {
-    body: { membrane, items: items.filter((i) => i.resolution) },
-    missing: open.filter((_d, i) => !items[i].resolution)
+export function resolveBodies(list: Decision[], drafts: Record<string, Draft>): ResolveBody[] {
+  const answered = list.filter((d) => d.status === 'open' && draftResolution(drafts[d.id]))
+  return byMembrane(answered).map(({ membrane, ids }) => ({
+    membrane,
+    items: ids.map((id) => ({ id, resolution: draftResolution(drafts[id]) }))
+  }))
+}
+
+export interface ResolveResult {
+  resolved: Decision[]
+  deliveries: DecisionDelivery[]
+  /** Membranes whose resolve call failed: "<membrane>: <error>". */
+  errors?: string[]
+}
+
+/**
+ * Resolve the answered decisions: one call per membrane, all at once, results merged in membrane order; a failed
+ * call is named, the rest stand. A resolve call returns only after its thread has taken the message (a busy agent
+ * can hold it for minutes), so one after another would keep the next membrane's answered decisions open behind it.
+ */
+export async function resolveAcross(
+  list: Decision[],
+  drafts: Record<string, Draft>,
+  send: (body: ResolveBody) => Promise<{ resolved: Decision[]; deliveries: DecisionDelivery[] }>,
+  membraneName: (id: string) => string | undefined = () => undefined
+): Promise<ResolveResult> {
+  const out: ResolveResult = { resolved: [], deliveries: [], errors: [] }
+  const bodies = resolveBodies(list, drafts)
+  const results = await Promise.allSettled(bodies.map((body) => send(body)))
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled') {
+      out.resolved.push(...r.value.resolved)
+      out.deliveries.push(...r.value.deliveries)
+    } else {
+      const m = bodies[i]!.membrane
+      const e = r.reason
+      out.errors!.push(`${membraneName(m) ?? m}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  })
+  return out
+}
+
+/**
+ * Every decision of the given membranes, merged in membrane order. A membrane
+ * that fails to load leaves the others; `error` names it (when there are several).
+ */
+export async function loadDecisionsAcross(
+  membranes: string[],
+  fetchOne: (membrane: string) => Promise<Decision[]>,
+  membraneName: (id: string) => string | undefined = () => undefined
+): Promise<{ decisions: Decision[]; error: string | null }> {
+  const results = await Promise.allSettled(membranes.map((m) => fetchOne(m)))
+  const decisions: Decision[] = []
+  const errors: string[] = []
+  results.forEach((r, i) => {
+    const m = membranes[i]
+    if (r.status === 'fulfilled') decisions.push(...r.value.map((d) => (d.membrane ? d : { ...d, membrane: m })))
+    else {
+      const msg = r.reason instanceof Error ? r.reason.message : String(r.reason)
+      errors.push(membranes.length > 1 ? `${membraneName(m) ?? m}: ${msg}` : msg)
+    }
+  })
+  return { decisions, error: errors.length ? errors.join('; ') : null }
+}
+
+export interface ThreadSection {
+  /** The thread id; NONE for decisions without one. */
+  key: string
+  label: string
+  items: Decision[]
+  /** Group sections inside the thread, with groupBy 'group'; else null. */
+  groups: DecisionSection[] | null
+}
+
+export interface MembraneSection {
+  key: string
+  label: string
+  color?: string
+  count: number
+  threads: ThreadSection[]
+}
+
+/**
+ * The list's sections: membrane (in the switcher's order; one without a known
+ * name goes last, labelled by id), then thread (named first, "No thread"
+ * last), then, with groupBy 'group', group. Items keep the list's order.
+ */
+export function sectionDecisions(
+  list: Decision[],
+  opts: {
+    groupBy: DecisionGroupBy
+    membranes: Array<{ id: string; name: string; color?: string }>
+    name?: ThreadName
   }
+): MembraneSection[] {
+  const name = opts.name ?? (() => undefined)
+  const order = new Map(opts.membranes.map((m, i) => [m.id, i]))
+  const byM = new Map<string, Decision[]>()
+  for (const d of list) byM.set(d.membrane, [...(byM.get(d.membrane) ?? []), d])
+  return [...byM]
+    .sort(([a], [b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity) || (a < b ? -1 : a > b ? 1 : 0))
+    .map(([id, items]) => {
+      const meta = opts.membranes.find((m) => m.id === id)
+      return {
+        key: id,
+        label: meta?.name ?? id,
+        ...(meta?.color ? { color: meta.color } : {}),
+        count: items.length,
+        threads: groupDecisionsBy(items, 'thread', name).map((t) => ({
+          key: t.key,
+          label: t.label,
+          items: t.items,
+          groups: opts.groupBy === 'group' ? groupDecisionsBy(t.items, 'group', name) : null
+        }))
+      }
+    })
 }
 
 /** "Sent 2 messages: Indexer (2 decisions), Release (1 decision). 1 resolved without a thread." */
-export function deliverySummary(
-  result: { resolved: Decision[]; deliveries: DecisionDelivery[] },
-  name: ThreadName = () => undefined
-): string {
+export function deliverySummary(result: ResolveResult, name: ThreadName = () => undefined): string {
   const n = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
   const ok = result.deliveries.filter((d) => d.sent)
   const failed = result.deliveries.filter((d) => !d.sent)
@@ -302,6 +434,7 @@ export function deliverySummary(
   else parts.push('No messages sent.')
   for (const f of failed) parts.push(`Could not reach ${threadLabel(f.threadId, name)}: ${f.error ?? 'failed'}.`)
   if (unthreaded) parts.push(`${n(unthreaded, 'decision')} had no thread.`)
+  for (const e of result.errors ?? []) parts.push(`Could not resolve in ${e}.`)
   return parts.join(' ')
 }
 

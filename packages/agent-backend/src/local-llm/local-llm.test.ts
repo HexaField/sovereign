@@ -134,14 +134,6 @@ describe('local-llm backend: session lifecycle', () => {
     expect(key).toBe('my-thread-id')
   })
 
-  it('capabilities() reports sovereign-orchestrated subagent support', () => {
-    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
-    const caps = backend.capabilities()
-    expect(caps.subagents).toBe('sovereign-orchestrated')
-    expect(caps.multiProvider).toBe(true)
-    expect(caps.toolStreaming).toBe(true)
-  })
-
   it('listSubagents returns empty when no subagents exist', async () => {
     const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
     await backend.createSession('t')
@@ -156,6 +148,21 @@ describe('local-llm backend: session lifecycle', () => {
     expect(filePath).toContain(dataDir)
     backend.flushState()
     expect(fs.existsSync(filePath!)).toBe(true)
+  })
+})
+
+describe('local-llm backend: rebinding a thread', () => {
+  it('createSession on a session it already has takes the model asked for', async () => {
+    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
+    const key = await backend.createSession('t', {
+      threadKey: 'back-again',
+      model: { provider: 'local-llm', model: 'model-a' }
+    })
+    await backend.createSession('t', { threadKey: 'back-again', model: { provider: 'local-llm', model: 'model-b' } })
+    expect((await backend.getSessionMeta(key))?.model).toBe('model-b')
+    // No model asked for: the session keeps the one it has.
+    await backend.createSession('t', { threadKey: 'back-again' })
+    expect((await backend.getSessionMeta(key))?.model).toBe('model-b')
   })
 })
 
@@ -644,7 +651,7 @@ describe('local-llm backend: persistence across restarts', () => {
   })
 })
 
-describe('local-llm backend: context budget + recycle', () => {
+describe('local-llm backend: context budget', () => {
   it('getContextBudget reports system prompt and tool schema sizes', async () => {
     const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
     const key = await backend.createSession('t')
@@ -684,41 +691,6 @@ describe('local-llm backend: context budget + recycle', () => {
   it('getContextBudget returns null for an unknown session', async () => {
     const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: makeFakeClient().client })
     expect(await backend.getContextBudget('nope')).toBeNull()
-  })
-
-  it('recycleSession truncates a large tool result once it falls outside the recent-keep window', async () => {
-    const bigFile = path.join(tmpDir, 'big.txt')
-    fs.writeFileSync(bigFile, 'A'.repeat(5000))
-
-    const responses: CompletionResponse[] = [
-      toolCallResponse('Read', { file_path: bigFile }),
-      textResponse('read the big file')
-    ]
-    // Pad with plain rounds (2 messages each) so the big tool-result message
-    // (currently near the front of the transcript) ends up outside the last
-    // RECYCLE_KEEP_RECENT_MESSAGES (20) once enough turns accumulate.
-    for (let i = 0; i < 12; i++) responses.push(textResponse(`filler ${i}`))
-
-    const { client } = makeFakeClient(...responses)
-    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: client })
-    const key = await backend.createSession('t', { cwd: tmpDir })
-
-    let idle = waitForIdle(backend)
-    await backend.sendMessage(key, 'read the big file') // user, assistant(tool_call), tool(result), assistant(final)
-    await idle
-    for (let i = 0; i < 12; i++) {
-      idle = waitForIdle(backend)
-      await backend.sendMessage(key, `filler question ${i}`) // user, assistant
-      await idle
-    }
-
-    const result = await backend.recycleSession?.(key, { force: true })
-    expect(result).not.toBeNull()
-    expect(result?.reclaimedBytes ?? 0).toBeGreaterThan(0)
-    expect(result?.postTokens ?? Infinity).toBeLessThan(result?.preTokens ?? 0)
-
-    const turns = await backend.getFullHistory(key)
-    expect(JSON.stringify(turns)).toContain('pruned')
   })
 })
 
@@ -1343,6 +1315,21 @@ describe('local-llm backend: subagent lifecycle events', () => {
     // so a second message won't re-emit. This test verifies the first completion
     // captured the correct last assistant message.
     expect(completed[0]?.result ?? 'first turn').toBe('first turn')
+  })
+
+  it('refuses a message to a subagent whose run has ended', async () => {
+    const { client } = makeFakeClient(textResponse('the result'), textResponse('should not run'))
+    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: client })
+    const parentKey = await backend.createSession('parent')
+    const completed: any[] = []
+    backend.on('subagent.completed', (data) => completed.push(data))
+    const childKey = await backend.spawnSubagent!(parentKey, { task: 'produce output' })
+    await vi.waitFor(() => expect(completed.length).toBe(1))
+
+    await expect(backend.sendMessage(childKey, 'one more thing')).rejects.toThrow(
+      `${childKey} is a subagent whose run has ended: it takes no more messages (agents_spawn a new one instead)`
+    )
+    expect(client.complete).toHaveBeenCalledTimes(1)
   })
 
   it('subagent.failed fires when the subagent sendMessage throws', async () => {

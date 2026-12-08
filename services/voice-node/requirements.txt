@@ -4,3 +4,5 @@ numpy>=1.24.0
 websockets>=12.0
 aiohttp>=3.9.0
 pynput>=1.7.0
+# macOS menu bar item (menu_bar.py); pynput already pulls it in on macOS
+pyobjc-framework-Cocoa>=9.0; sys_platform == "darwin"

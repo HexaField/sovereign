@@ -1,5 +1,11 @@
 import { Router, type Request, type Response } from 'express'
-import type { GitService } from './service.js'
+import { GitProjectNotFoundError, type GitService } from './service.js'
+
+/** 404 for an unknown project or a repo gone from disk (the client stops polling it); 500 otherwise. */
+function fail(res: Response, err: unknown): void {
+  const status = err instanceof GitProjectNotFoundError ? 404 : 500
+  res.status(status).json({ error: (err as Error).message })
+}
 
 export function createGitRoutes(
   gitService: GitService,
@@ -15,7 +21,7 @@ export function createGitRoutes(
       const status = await gitService.status(orgId, projectId, worktreeId)
       res.json(status)
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      fail(res, err)
     }
   })
 
@@ -30,7 +36,7 @@ export function createGitRoutes(
       await gitService.stage(orgId, projectId, paths, worktreeId)
       res.json({ ok: true })
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      fail(res, err)
     }
   })
 
@@ -45,7 +51,7 @@ export function createGitRoutes(
       await gitService.unstage(orgId, projectId, paths, worktreeId)
       res.json({ ok: true })
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      fail(res, err)
     }
   })
 
@@ -60,7 +66,7 @@ export function createGitRoutes(
       const commit = await gitService.commit(orgId, projectId, message, worktreeId)
       res.json(commit)
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      fail(res, err)
     }
   })
 
@@ -74,7 +80,7 @@ export function createGitRoutes(
       if (message.includes('protected branch')) {
         res.status(403).json({ error: message })
       } else {
-        res.status(500).json({ error: message })
+        fail(res, err)
       }
     }
   })
@@ -85,22 +91,28 @@ export function createGitRoutes(
       await gitService.pull(orgId, projectId, worktreeId)
       res.json({ ok: true })
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      fail(res, err)
     }
   })
 
   router.get('/diff', async (req: Request, res: Response) => {
     try {
-      const { orgId, projectId, path, worktreeId } = req.query as {
+      const { orgId, projectId, path, worktreeId, staged, untracked } = req.query as {
         orgId: string
         projectId: string
         path: string
         worktreeId?: string
+        staged?: string
+        untracked?: string
       }
-      const diff = await gitService.diff(orgId, projectId, path, worktreeId)
+      // staged=1: index vs HEAD; untracked=1: the whole file as new. Default: unstaged changes.
+      const diff = await gitService.diff(orgId, projectId, path, worktreeId, {
+        staged: staged === '1' || staged === 'true',
+        untracked: untracked === '1' || untracked === 'true'
+      })
       res.json({ diff })
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      fail(res, err)
     }
   })
 
@@ -110,7 +122,7 @@ export function createGitRoutes(
       const branches = await gitService.branches(orgId, projectId)
       res.json(branches)
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      fail(res, err)
     }
   })
 
@@ -125,7 +137,7 @@ export function createGitRoutes(
       await gitService.checkout(orgId, projectId, branch, create)
       res.json({ ok: true })
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      fail(res, err)
     }
   })
 
@@ -140,7 +152,7 @@ export function createGitRoutes(
       const commits = await gitService.log(orgId, projectId, limit ? parseInt(limit, 10) : undefined, worktreeId)
       res.json(commits)
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      fail(res, err)
     }
   })
 

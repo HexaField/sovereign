@@ -1,6 +1,6 @@
 // Chat Module — WS channel registration + message handlers
 
-import type { EventBus } from '@sovereign/core'
+import type { Attachment, EventBus } from '@sovereign/core'
 import type { WsHandler } from '@sovereign/primitives'
 import type { ChatModule } from './chat.js'
 
@@ -36,7 +36,6 @@ export function registerChatWs(wsHandler: WsHandler, chatModule: ChatModule, bus
       'chat.abort',
       'chat.history',
       'chat.history.full',
-      'chat.session.switch',
       'chat.session.create',
       'voice.tts-override'
     ],
@@ -49,11 +48,10 @@ export function registerChatWs(wsHandler: WsHandler, chatModule: ChatModule, bus
       switch (type) {
         case 'chat.send':
           chatModule
-            .handleSend(
-              threadKey,
-              msg.text as string,
-              msg.attachments as import('@sovereign/core').Attachment[] | undefined
-            )
+            .handleSend(threadKey, msg.text as string, msg.attachments as Attachment[] | undefined, {
+              // Typed in this connection: the run it starts is the user's.
+              origin: { modality: 'text', deviceId }
+            })
             .then(() => {
               if (ackId && wsHandler.sendTo) {
                 wsHandler.sendTo(deviceId, { type: 'ack', ackId, status: 'accepted' } as any)
@@ -74,9 +72,6 @@ export function registerChatWs(wsHandler: WsHandler, chatModule: ChatModule, bus
           break
         case 'chat.history.full':
           chatModule.handleFullHistory(threadKey, deviceId)
-          break
-        case 'chat.session.switch':
-          chatModule.handleSessionSwitch(threadKey)
           break
         case 'chat.session.create':
           chatModule.handleSessionCreate(msg.label as string | undefined)

@@ -26,6 +26,17 @@ export function forgeTools(deps: ForgeMcpDeps | undefined, threadId: string | un
   const run = (name: ForgeToolName) => async (args: Record<string, unknown>) => okJson(await call(threadId, name, args))
   return [
     tool(
+      'forge_search',
+      'Read the work graph: up to 30 cards (state, CI, branch, reviews, labels, owner thread, recent rethink notes) whose title or id holds `query`. Holds only trusted authors’ items. Changes nothing and opens no run.',
+      {
+        membrane,
+        query: z.string().optional().describe('Text in the title, a node id, or "owner/name#12".'),
+        kind: z.enum(['change', 'issue', 'branch', 'plan', 'task']).optional(),
+        open: z.boolean().optional().describe('Only open items.')
+      },
+      run('forge_search')
+    ),
+    tool(
       'forge_relate',
       'Suggest a `related` edge between two work-graph nodes that no script can see (same bug, same subsystem, one blocks the other). Shown dashed on the Forge canvas until the user keeps or deletes it.',
       {
@@ -45,7 +56,7 @@ export function forgeTools(deps: ForgeMcpDeps | undefined, threadId: string | un
     ),
     tool(
       'forge_dispatch',
-      "Send specific work about a node to its owner thread (or `threadId`): rebase/merge the base in, fix the named failing checks, answer the named review comments. Counted against the run's job limit and token budget; refused past either. Without an owner thread it starts a new thread only for a node in a work stream.",
+      "Send specific work about a node to its owner thread (or `threadId`): fix the named failing checks, answer the named review comments. Counted against the run's job limit and token budget; refused past either. Without an owner thread it starts a new thread only for a node in a work stream.",
       {
         membrane,
         nodeId,
@@ -117,6 +128,22 @@ export function forgeTools(deps: ForgeMcpDeps | undefined, threadId: string | un
         reason: z.string().describe('One sentence: why this category.')
       },
       run('forge_categorize')
+    ),
+    tool(
+      'forge_place',
+      'Place an item on the canvas: `concept` is the mental-model page it belongs to (`{ repo, page }`, or `{ none: true }` when no page fits), `label` a short name for its card (1–80 characters), `milestone` the id of the milestone it is for (a work stream takes only a milestone). Give only the fields you decide; a field the user already set is refused. A reason is required.',
+      {
+        membrane,
+        nodeId,
+        concept: z
+          .union([z.object({ repo: z.string(), page: z.string() }), z.object({ none: z.literal(true) })])
+          .optional()
+          .describe('A page of a loaded concept tree, or {none: true}.'),
+        label: z.string().optional().describe('1–80 characters.'),
+        milestone: z.string().optional().describe('A milestone id of the membrane.'),
+        reason: z.string().describe('One sentence: why it belongs there.')
+      },
+      run('forge_place')
     ),
     tool(
       'forge_stream_create',

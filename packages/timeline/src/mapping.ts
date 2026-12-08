@@ -8,7 +8,14 @@
 // work graph emits after its trust filter and triage, so an untrusted
 // author's item or text never reaches the timeline.
 
-import { TURN_ORIGINS, type BusEvent, type TimelineEntry, type TurnOrigin } from '@sovereign/core'
+import {
+  prWatchCiOnly,
+  TURN_ORIGINS,
+  type BusEvent,
+  type PrWatchEvent,
+  type TimelineEntry,
+  type TurnOrigin
+} from '@sovereign/core'
 
 export type TimelineDraft = Omit<TimelineEntry, 'id'>
 
@@ -39,8 +46,6 @@ export function formatDuration(ms: number): string {
   if (m < 60) return `${m}m ${s % 60}s`
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
-
-const kTokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
 
 /** `github:github.com/owner/name#12` → `owner/name#12`; anything else as is. */
 export function shortRef(id: string): string {
@@ -254,7 +259,7 @@ function prWatch(p: P, at: string, ctx: MapContext): TimelineDraft[] {
     return [finish({ ...base, action: 'watch.stopped', title: `Stopped watching ${target}: ${result}` })]
   // A CI-only watch (no `events`: CI-only too) or a CI part with no checks stops
   // watching CI; a watch that also followed comments, reviews or state stops watching the PR.
-  const ciOnly = strs(p.events).every((e) => e === 'ci')
+  const ciOnly = prWatchCiOnly(strs(p.events) as PrWatchEvent[])
   if (result === 'no-checks' || ciOnly)
     return [
       finish({ ...base, action: 'ci.stopped', title: `Stopped watching CI on ${target}`, detail: str(p.message) })
@@ -310,25 +315,6 @@ const MAPPERS: Record<string, Mapper> = {
         kind: 'agent',
         action: 'session.compacted',
         title: `${t.label}: context compacted`,
-        ...t.fields,
-        origin: 'system'
-      })
-    ]
-  },
-  'chat.recycled': (p, at, ctx) => {
-    const t = threadOf(p, ctx)
-    if (!t.label) return []
-    const pre = num(p.preTokens)
-    const post = num(p.postTokens)
-    const how = p.method === 'auto-recycle' ? 'auto' : str(p.method) ? 'requested' : undefined
-    const tokens = pre !== undefined && post !== undefined ? `${kTokens(pre)} → ${kTokens(post)} tokens` : undefined
-    return [
-      finish({
-        at,
-        kind: 'agent',
-        action: 'session.recycled',
-        title: `${t.label}: session recycled`,
-        detail: [how, tokens].filter(Boolean).join(' · '),
         ...t.fields,
         origin: 'system'
       })

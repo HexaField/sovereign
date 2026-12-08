@@ -1,10 +1,14 @@
 // Public surface of the agent-backend layer. Nothing outside this package
 // should import from `./pi/*` or `./claude-code/*` directly — those are
-// implementation details.
+// implementation details, with one deliberate exception: the
+// `./claude-code/model-catalog` subpath export shares the model → context
+// window mapping with @sovereign/context-metrics (its report worker can't
+// afford to load this index).
 
 export { createBackend } from './factory.js'
 export type { RoutingBackend, MultiBackendConfig, BackendInstance } from './factory.js'
 export { routingAsBackend } from './routing-as-backend.js'
+export { serverOrigin } from './server-origin.js'
 export { wireAgentBackend } from './wiring.js'
 export type { AgentBackendWiringInput, AgentBackendWiringResult } from './wiring.js'
 export { buildSovereignMcpDeps } from './mcp-deps.js'
@@ -28,7 +32,6 @@ export type {
   AgentBackend,
   AgentBackendKind,
   AgentBackendEvents,
-  BackendCapabilities,
   BackendConnectionStatus,
   CreateSessionOptions,
   ContextBudget,
@@ -43,7 +46,6 @@ export type {
 // Claude Code adapter
 export {
   createClaudeCodeBackend,
-  claudeCodeConfigFromStore,
   claudeCodeConfigGetter,
   createSovereignMcpServer,
   createPersonalityCompiler,
@@ -62,6 +64,25 @@ export {
   type AskUserQuestionStore
 } from './claude-code/index.js'
 
+// ACP harness thread backend (devin and future ACP adapters) + the shared
+// harness spawn machinery the server wires the threads routes' cwd check to.
+export { createAcpThreadBackend } from './harness/thread.js'
+export type { AcpThreadBackendOptions } from './harness/thread.js'
+export { createHarnessSlots, harnessCwdError, HARNESS_ADAPTERS } from './harness/spawn.js'
+export type { HarnessSlots } from './harness/spawn.js'
+// Agent routes: the catalogue, the availability context and route → profile.
+export {
+  createAgentRoutes,
+  buildRouteContext,
+  harnessRouteCapabilities,
+  loginsPresent,
+  parseAgentRoute,
+  routeCatalogue,
+  routeFromProfile,
+  routeRun
+} from './harness/route.js'
+export type { AgentRoutes, AgentRoutesDeps, RouteContextInput, RouteRun, RouteThread } from './harness/route.js'
+
 // Local LLM adapter
 export {
   createLocalLlmBackend,
@@ -70,9 +91,6 @@ export {
   createInferenceClient
 } from './local-llm/index.js'
 export type { LocalLlmBackend, LocalLlmConfig, InferenceClient, InferenceClientConfig } from './local-llm/index.js'
-
-// History log
-export { readHistoryLog } from './history-log.js'
 
 // Metrics
 export { createMetricsAccumulator } from './metrics.js'

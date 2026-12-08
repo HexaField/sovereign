@@ -50,6 +50,22 @@ export function cliGitPort(checkoutsDir: string): GitPort & { calls: string[] } 
     },
     diffRefs: async (repo, base, head) =>
       parseUnifiedDiff(run(repo, 'diff', '-U0', '-M', '--no-color', `${base}...${head}`)),
+    patch: async (repo, base, head) =>
+      execFileSync(
+        'git',
+        [
+          'diff',
+          '-M',
+          '--no-color',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--src-prefix=a/',
+          '--dst-prefix=b/',
+          base,
+          head
+        ],
+        { cwd: repo, encoding: 'utf-8' }
+      ),
     checkout: async (repo, ref) => {
       const dir = path.join(checkoutsDir, `co-${++n}`)
       calls.push(`checkout ${ref}`)

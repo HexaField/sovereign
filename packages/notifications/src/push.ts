@@ -17,6 +17,10 @@ export interface PushSubscription {
   keys: { p256dh: string; auth: string }
 }
 
+export interface PushOptions {
+  ttlSeconds?: number
+}
+
 export interface PushManager {
   subscribe(deviceId: string, subscription: PushSubscription): void
   unsubscribe(deviceId: string): void
@@ -24,8 +28,9 @@ export interface PushManager {
   allSubscriptions(): Map<string, PushSubscription>
   sendPush(deviceId: string, payload: unknown): Promise<void>
   /** Fire-and-forget broadcast to every subscriber. Stale 410/404 endpoints
-   *  are pruned automatically. */
-  sendAll(payload: unknown): Promise<void>
+   *  are pruned automatically. `ttlSeconds` is how long the push service holds
+   *  the message for a device it cannot reach (default 60). */
+  sendAll(payload: unknown, opts?: PushOptions): Promise<void>
   /** Like sendAll but restricted to a specific device set. */
   sendToDevices(deviceIds: Iterable<string>, payload: unknown): Promise<void>
   getVapidPublicKey(): string | null
@@ -130,13 +135,20 @@ export const createPushManager = (dataDir?: string): PushManager => {
     return new Map(subscriptions)
   }
 
-  const sendOne = async (deviceId: string, sub: PushSubscription, payload: unknown): Promise<void> => {
+  const sendOne = async (
+    deviceId: string,
+    sub: PushSubscription,
+    payload: unknown,
+    { ttlSeconds = 60 }: PushOptions = {}
+  ): Promise<void> => {
     if (!vapidKeys) {
       sent.push({ deviceId, payload })
       return
     }
     try {
-      await webPush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, JSON.stringify(payload), { TTL: 60 })
+      await webPush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, JSON.stringify(payload), {
+        TTL: ttlSeconds
+      })
     } catch (err: any) {
       // Expired or invalid subscription — remove it
       if (err?.statusCode === 410 || err?.statusCode === 404) {
@@ -153,9 +165,9 @@ export const createPushManager = (dataDir?: string): PushManager => {
     await sendOne(deviceId, sub, payload)
   }
 
-  const sendAll = async (payload: unknown): Promise<void> => {
+  const sendAll = async (payload: unknown, opts?: PushOptions): Promise<void> => {
     const entries = [...subscriptions.entries()]
-    await Promise.all(entries.map(([id, sub]) => sendOne(id, sub, payload)))
+    await Promise.all(entries.map(([id, sub]) => sendOne(id, sub, payload, opts)))
   }
 
   const sendToDevices = async (deviceIds: Iterable<string>, payload: unknown): Promise<void> => {

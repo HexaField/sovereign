@@ -19,8 +19,6 @@
     "test": "vitest run --root ../.. packages/auth/"
   },
   "dependencies": {
-    "@noble/ed25519": "^3.0.0",
-    "@noble/hashes": "^2.0.1",
     "@sovereign/core": "workspace:*",
     "express": "^5.2.1",
     "jose": "^6.2.1"

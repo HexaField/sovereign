@@ -67,20 +67,6 @@ describe('Notification Entity Binding', () => {
       expect(n!.entityType).toBe('issue')
     })
 
-    it('notification created from review.created includes entityId and entityType', async () => {
-      bus._fire({
-        type: 'review.created',
-        timestamp: new Date().toISOString(),
-        source: 'review',
-        payload: { id: 'pr-456', title: 'Fix something' }
-      })
-      await new Promise((r) => setTimeout(r, 20))
-      const items = notifs.list()
-      const n = items.find((n) => n.entityId === 'pr-456')
-      expect(n).toBeDefined()
-      expect(n!.entityType).toBe('pr')
-    })
-
     it('notification created from scheduler.job.failed has no entity', async () => {
       bus._fire({
         type: 'scheduler.job.failed',

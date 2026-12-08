@@ -1,7 +1,9 @@
 // The Forge's Decisions view: questions agents left for the user
-// (decision_open). Filter, sort and group them; pick several to group,
-// assign a thread, or resolve together — each receiving thread then gets one
-// message with all of its resolutions. Logic lives in decisions-model.ts.
+// (decision_open), of one membrane or all of them. The list is always in
+// sections: membrane (with All), then thread, then group on request. Filter
+// and sort them; pick several to group, assign a thread, or resolve together:
+// each receiving thread then gets one message with all of its resolutions.
+// Every write goes to the decision's own membrane. Logic lives in decisions-model.ts.
 
 import { createMemo, createSignal, For, onCleanup, Show, type Component, type JSX } from 'solid-js'
 import type { Decision } from '@sovereign/core'
@@ -17,13 +19,14 @@ import {
   DECISION_GROUP_BYS,
   DECISION_SORTS,
   decisionFilterOptions,
+  byMembrane,
   deliverySummary,
   filterDecisions,
-  groupDecisionsBy,
   groupLabel,
   knownGroups,
   parseDecisionFilters,
-  resolvePayload,
+  resolveAcross,
+  sectionDecisions,
   draftResolution,
   pickOption,
   answeredDecisions,
@@ -37,33 +40,47 @@ import {
   toggleIn,
   toggleSection,
   type DecisionFilters,
+  type DecisionSection,
   type Option
 } from './decisions-model.js'
+import type { MembraneMeta } from './membrane.js'
 
 const LS_FILTERS = 'sovereign:forge:decisions:filters'
 
 export interface DecisionsViewProps {
-  membrane: string
+  /** Every membrane's decisions: the list opens with a section per membrane. */
+  all: boolean
+  /** For the membrane sections' names and order, and the delivery summary. */
+  membranes: MembraneMeta[]
   api: ForgeApi
-  /** Every decision of the membrane, open and resolved (loaded by ForgeView). */
+  /** Every decision of the scope, open and resolved (loaded by ForgeView); each carries its membrane. */
   decisions: Decision[]
   loading: boolean
   error: string | null
   reload: () => Promise<void>
   threads: () => ThreadChoice[]
   onOpenThread: (id: string) => void
-  /** Show a work-graph node (a plan's or a PR's): the graph opens with it selected. */
-  onSelectNode: (id: string) => void
+  /** Show a work-graph node (a plan's or a PR's) of a membrane: the graph opens on it, the node selected. */
+  onSelectNode: (id: string, membrane: string) => void
   /** Phone layout: the filter row moves into a sheet behind the top bar's Filters button. */
   narrow?: boolean
   /** Phone layout: hands the top bar the filter count and the sheet. */
   onMobileControls?: (c: DecisionControls | null) => void
+  /**
+   * A thread's panel: `decisions` is already one thread's list, so the filters start from
+   * the defaults without grouping by thread, stay in this view (never the saved Forge
+   * filters), and the Thread chip, the grouping menu and the thread headers are left out.
+   */
+  local?: boolean
 }
 
 const btn = 'rounded border px-2 py-0.5 text-xs transition-colors disabled:opacity-40 hover:bg-[var(--c-hover-bg)]'
 const btnStyle = { 'border-color': 'var(--c-border)', color: 'var(--c-text)', background: 'var(--c-bg)' }
 const chip =
   'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] whitespace-nowrap transition-colors'
+// An answer can be a sentence: it wraps inside the row instead of running off a phone screen.
+const optionChip =
+  'inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-left text-[11px] transition-colors'
 const chipStyle = (on: boolean) => ({
   'border-color': on ? 'var(--c-accent)' : 'var(--c-border)',
   color: on ? 'var(--c-accent)' : 'var(--c-text)',
@@ -135,6 +152,20 @@ const ChipMenu: Component<{
   )
 }
 
+/**
+ * `<For>` keyed by `by` instead of object identity. Each reload (every forge.updated) hands the view new decision
+ * objects, so the sections are new too: a plain `<For>` would re-create every row, and the answer box being typed in
+ * would lose focus. Here an item keeps its nodes while its key stays; `item()` follows the newest object.
+ */
+function Keyed<T>(p: { each: T[]; by: (t: T) => string; children: (item: () => T) => JSX.Element }): JSX.Element {
+  const byKey = createMemo(() => new Map(p.each.map((t) => [p.by(t), t])))
+  return (
+    <For each={[...byKey().keys()]}>
+      {(k) => p.children(createMemo<T>((prev) => byKey().get(k) ?? prev, byKey().get(k)!))}
+    </For>
+  )
+}
+
 const sheetChip = 'inline-flex min-h-10 items-center gap-1.5 rounded-full border px-3 text-sm transition-colors'
 
 const SheetSection: Component<{ title: string; children: JSX.Element }> = (p) => (
@@ -184,7 +215,9 @@ const SheetPicks: Component<{
 )
 
 const DecisionsView: Component<DecisionsViewProps> = (props) => {
-  const [filters, setFiltersSignal] = createSignal<DecisionFilters>(readFilters())
+  const [filters, setFiltersSignal] = createSignal<DecisionFilters>(
+    props.local ? { ...parseDecisionFilters(null), groupBy: 'none' } : readFilters()
+  )
   const [filtersOpen, setFiltersOpen] = createSignal(false)
   if (props.onMobileControls) {
     props.onMobileControls({
@@ -196,6 +229,7 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
   const setFilters = (patch: Partial<DecisionFilters>): void => {
     const next = { ...filters(), ...patch }
     setFiltersSignal(next)
+    if (props.local) return
     try {
       localStorage.setItem(LS_FILTERS, JSON.stringify(next))
     } catch {
@@ -220,9 +254,12 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
       .filter((t) => !t.archived)
       .sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))
   )
-  const options = createMemo(() => decisionFilterOptions(props.decisions, filters().status, name))
+  const options = createMemo(() => decisionFilterOptions(props.decisions, filters().status, name, filters()))
   const shown = createMemo(() => sortDecisions(filterDecisions(props.decisions, filters(), name), filters().sort, name))
-  const sections = createMemo(() => groupDecisionsBy(shown(), filters().groupBy, name))
+  const membraneName = (id: string) => props.membranes.find((m) => m.id === id)?.name
+  const sections = createMemo(() =>
+    sectionDecisions(shown(), { groupBy: filters().groupBy, membranes: props.membranes, name })
+  )
   const byId = createMemo(() => new Map(props.decisions.map((d) => [d.id, d])))
   /** The selection, in the order shown; ids that left the list drop out. */
   const picked = createMemo(() => shown().filter((d) => selected().has(d.id)))
@@ -255,27 +292,31 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
     }
   }
 
+  /** A bulk change: one call per membrane among the picked (a decision changes in its own). */
+  const groupPicked = async (patch: { group?: string | null; threadId?: string | null }): Promise<number> => {
+    const parts = byMembrane(picked())
+    await Promise.all(parts.map((p) => props.api.groupDecisions(p.membrane, p.ids, patch)))
+    return parts.reduce((n, p) => n + p.ids.length, 0)
+  }
   const applyGroup = () =>
     run(async () => {
-      const ids = picked().map((d) => d.id)
-      await props.api.groupDecisions(props.membrane, ids, { group: groupName().trim() || null })
+      const g = groupName().trim()
+      const n = await groupPicked({ group: g || null })
       setBulk(null)
-      return groupName().trim() ? `Grouped ${ids.length} as "${groupName().trim()}".` : `Ungrouped ${ids.length}.`
+      return g ? `Grouped ${n} as "${g}".` : `Ungrouped ${n}.`
     })
   const applyThread = () =>
     run(async () => {
-      const ids = picked().map((d) => d.id)
-      await props.api.groupDecisions(props.membrane, ids, { threadId: threadPick() || null })
+      const n = await groupPicked({ threadId: threadPick() || null })
       setBulk(null)
-      return `Assigned ${ids.length} to ${threadPick() ? threadLabel(threadPick(), name) : 'no thread'}.`
+      return `Assigned ${n} to ${threadPick() ? threadLabel(threadPick(), name) : 'no thread'}.`
     })
-  /** Every open decision with an answer, filtered out or not, goes in one call: one message per thread. */
+  /** Every open decision with an answer, filtered out or not: one call per membrane, one message per thread. */
   const answered = createMemo(() => answeredDecisions(props.decisions, drafts()))
   const resolveAnswered = () => {
-    const { body } = resolvePayload(props.membrane, answered(), drafts())
-    if (!body.items.length) return
+    if (!answered().length) return
     void run(async () => {
-      const res = await props.api.resolveDecisions(body)
+      const res = await resolveAcross(answered(), drafts(), (body) => props.api.resolveDecisions(body), membraneName)
       const done = new Set(res.resolved.map((d) => d.id))
       setSelected(new Set([...selected()].filter((id) => !done.has(id))))
       setDrafts(Object.fromEntries(Object.entries(drafts()).filter(([id]) => !done.has(id))))
@@ -295,7 +336,7 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
   const openSource = (d: Decision) => {
     const t = sourceTarget(d.source)
     if (t.kind === 'thread') props.onOpenThread(t.id)
-    else if (t.kind === 'node') props.onSelectNode(t.id)
+    else if (t.kind === 'node') props.onSelectNode(t.id, d.membrane)
     else if (t.kind === 'file')
       window.dispatchEvent(new CustomEvent('sovereign:open-file', { detail: { path: t.path } }))
   }
@@ -306,7 +347,7 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
         <For each={p.d.options}>
           {(o) => (
             <button
-              class={chip}
+              class={optionChip}
               style={chipStyle(drafts()[p.d.id]?.choice === o)}
               disabled={!p.onPick}
               onClick={() => p.onPick?.(o)}
@@ -327,7 +368,7 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
     const [thread, setThread] = createSignal(d().threadId ?? '')
     const saveEdit = () =>
       run(async () => {
-        await props.api.updateDecision(props.membrane, d().id, {
+        await props.api.updateDecision(d().membrane, d().id, {
           group: group().trim() || null,
           threadId: thread() || null
         })
@@ -393,14 +434,8 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
                 </Show>
               )}
             </Show>
+            {/* The thread is the section's header. */}
             <span>{groupLabel(d().group)}</span>
-            <Show when={d().threadId} fallback={<span>No thread</span>}>
-              {(t) => (
-                <button class="hover:underline" onClick={() => props.onOpenThread(t())}>
-                  → {threadLabel(t(), name)}
-                </button>
-              )}
-            </Show>
             <span title={d().createdAt}>{ageLabel(d().createdAt, Date.now())}</span>
           </div>
           <Show when={d().context && expanded().has(d().id)}>
@@ -454,6 +489,57 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
     )
   }
 
+  /**
+   * A section's header with its select-all box and count: a thread's (sticky,
+   * raised, with Open thread) or a group's inside a thread (plain, indented).
+   */
+  const SectionHeader: Component<{ section: DecisionSection; top?: string; thread?: boolean; testid: string }> = (
+    p
+  ) => (
+    <label
+      class={`flex items-center gap-2 border-b text-xs ${p.thread ? "sticky z-[1] border-t px-3 py-1.5 font-medium" : "py-1 pr-3 pl-6"}`}
+      style={{
+        'border-color': 'var(--c-border)',
+        background: p.thread ? 'var(--c-bg-raised)' : 'var(--c-bg)',
+        ...(p.thread ? { top: p.top ?? '0' } : {})
+      }}
+      data-testid={p.testid}
+    >
+      <input
+        type="checkbox"
+        checked={p.section.items.every((d) => selected().has(d.id))}
+        onChange={() =>
+          setSelected(
+            toggleSection(
+              selected(),
+              p.section.items.map((d) => d.id)
+            )
+          )
+        }
+        aria-label={`Select all in ${p.section.label}`}
+      />
+      <span class="min-w-0 flex-1 truncate" style={p.thread ? undefined : muted} title={p.section.label}>
+        {p.section.label}
+      </span>
+      <Show when={p.thread && p.section.key !== NONE}>
+        <button
+          class="shrink-0 rounded border px-1.5 font-normal hover:bg-[var(--c-hover-bg)] max-sm:min-h-8"
+          style={{ 'border-color': 'var(--c-border)', color: 'var(--c-text-muted)' }}
+          onClick={(e) => {
+            e.preventDefault()
+            props.onOpenThread(p.section.key)
+          }}
+          data-testid="forge-decisions-open-thread"
+        >
+          Open thread
+        </button>
+      </Show>
+      <span class="shrink-0 tabular-nums" style={muted}>
+        {p.section.items.length}
+      </span>
+    </label>
+  )
+
   return (
     <div class="flex min-h-0 flex-1 flex-col" data-testid="forge-decisions">
       <datalist id="decision-groups">
@@ -500,13 +586,15 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
               onToggle={(v) => setFilters({ groups: toggleIn(filters().groups, v) })}
               testid="decisions-filter-group"
             />
-            <SheetPicks
-              title="Thread"
-              options={options().threads}
-              picked={filters().threads}
-              onToggle={(v) => setFilters({ threads: toggleIn(filters().threads, v) })}
-              testid="decisions-filter-thread"
-            />
+            <Show when={!props.local}>
+              <SheetPicks
+                title="Thread"
+                options={options().threads}
+                picked={filters().threads}
+                onToggle={(v) => setFilters({ threads: toggleIn(filters().threads, v) })}
+                testid="decisions-filter-thread"
+              />
+            </Show>
             <SheetPicks
               title="Source"
               options={options().sourceKinds}
@@ -524,16 +612,18 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
                 <For each={DECISION_SORTS}>{(s) => <option value={s.value}>{s.label}</option>}</For>
               </select>
             </SheetSection>
-            <SheetSection title="Group by">
-              <select
-                class="h-10 w-full rounded border px-2 text-sm"
-                style={inputStyle}
-                value={filters().groupBy}
-                onChange={(e) => setFilters({ groupBy: e.currentTarget.value as DecisionFilters['groupBy'] })}
-              >
-                <For each={DECISION_GROUP_BYS}>{(g) => <option value={g.value}>{g.label}</option>}</For>
-              </select>
-            </SheetSection>
+            <Show when={!props.local}>
+              <SheetSection title="Group by">
+                <select
+                  class="h-10 w-full rounded border px-2 text-sm"
+                  style={inputStyle}
+                  value={filters().groupBy}
+                  onChange={(e) => setFilters({ groupBy: e.currentTarget.value as DecisionFilters['groupBy'] })}
+                >
+                  <For each={DECISION_GROUP_BYS}>{(g) => <option value={g.value}>{g.label}</option>}</For>
+                </select>
+              </SheetSection>
+            </Show>
             <Show
               when={filters().groups.length || filters().threads.length || filters().sourceKinds.length || filters().q}
             >
@@ -576,13 +666,15 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
             onToggle={(v) => setFilters({ groups: toggleIn(filters().groups, v) })}
             testid="decisions-filter-group"
           />
-          <ChipMenu
-            label="Thread"
-            options={options().threads}
-            picked={filters().threads}
-            onToggle={(v) => setFilters({ threads: toggleIn(filters().threads, v) })}
-            testid="decisions-filter-thread"
-          />
+          <Show when={!props.local}>
+            <ChipMenu
+              label="Thread"
+              options={options().threads}
+              picked={filters().threads}
+              onToggle={(v) => setFilters({ threads: toggleIn(filters().threads, v) })}
+              testid="decisions-filter-thread"
+            />
+          </Show>
           <ChipMenu
             label="Source"
             options={options().sourceKinds}
@@ -607,15 +699,17 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
           >
             <For each={DECISION_SORTS}>{(s) => <option value={s.value}>Sort: {s.label}</option>}</For>
           </select>
-          <select
-            class="rounded border px-1.5 py-0.5 text-xs"
-            style={inputStyle}
-            value={filters().groupBy}
-            onChange={(e) => setFilters({ groupBy: e.currentTarget.value as DecisionFilters['groupBy'] })}
-            title="Group by"
-          >
-            <For each={DECISION_GROUP_BYS}>{(g) => <option value={g.value}>{g.label}</option>}</For>
-          </select>
+          <Show when={!props.local}>
+            <select
+              class="rounded border px-1.5 py-0.5 text-xs"
+              style={inputStyle}
+              value={filters().groupBy}
+              onChange={(e) => setFilters({ groupBy: e.currentTarget.value as DecisionFilters['groupBy'] })}
+              title="Group by"
+            >
+              <For each={DECISION_GROUP_BYS}>{(g) => <option value={g.value}>{g.label}</option>}</For>
+            </select>
+          </Show>
           <Show
             when={filters().groups.length || filters().threads.length || filters().sourceKinds.length || filters().q}
           >
@@ -750,48 +844,66 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
             </div>
           }
         >
-          <For each={sections()}>
-            {(s) => (
-              <div>
-                <Show when={filters().groupBy !== 'none'}>
-                  <label
-                    class="sticky top-0 z-[1] flex items-center gap-2 border-b px-3 py-1 text-xs font-medium"
-                    style={{ 'border-color': 'var(--c-border)', background: 'var(--c-bg-raised)' }}
+          <Keyed each={sections()} by={(m) => m.key}>
+            {(m) => (
+              <section data-testid="decisions-membrane" data-membrane={m().key}>
+                <Show when={props.all}>
+                  <div
+                    class="sticky top-0 z-[2] flex h-8 items-center gap-2 border-b px-3 text-xs font-semibold tracking-wide uppercase"
+                    style={{ 'border-color': 'var(--c-border)', background: 'var(--c-bg)', color: 'var(--c-text)' }}
+                    data-testid="decisions-membrane-header"
                   >
-                    <input
-                      type="checkbox"
-                      checked={s.items.every((d) => selected().has(d.id))}
-                      onChange={() =>
-                        setSelected(
-                          toggleSection(
-                            selected(),
-                            s.items.map((d) => d.id)
-                          )
-                        )
-                      }
-                      aria-label={`Select all in ${s.label}`}
+                    <span
+                      class="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ background: m().color ?? 'var(--c-accent)' }}
+                      aria-hidden="true"
                     />
-                    <span class="flex-1">{s.label}</span>
-                    <Show when={filters().groupBy === 'thread' && s.key !== NONE}>
-                      <button
-                        class="rounded border px-1.5 font-normal hover:bg-[var(--c-hover-bg)]"
-                        style={{ 'border-color': 'var(--c-border)', color: 'var(--c-text-muted)' }}
-                        onClick={(e) => {
-                          e.preventDefault()
-                          props.onOpenThread(s.key)
-                        }}
-                        data-testid="forge-decisions-open-thread"
-                      >
-                        Open thread
-                      </button>
-                    </Show>
-                    <span style={muted}>{s.items.length}</span>
-                  </label>
+                    <span class="min-w-0 flex-1 truncate">{m().label}</span>
+                    <span class="font-normal tracking-normal normal-case" style={muted}>
+                      {m().count}
+                    </span>
+                  </div>
                 </Show>
-                <For each={s.items}>{(d) => <Row d={d} />}</For>
-              </div>
+                <div class="flex flex-col gap-3 pb-3">
+                  <Keyed each={m().threads} by={(t) => t.key}>
+                    {(t) => (
+                      <div data-testid="decisions-thread" data-thread={t().key}>
+                        <Show when={!props.local}>
+                          <SectionHeader
+                            section={t()}
+                            top={props.all ? '2rem' : '0'}
+                            thread
+                            testid="decisions-thread-header"
+                          />
+                        </Show>
+                        <Show
+                          when={t().groups}
+                          fallback={
+                            <Keyed each={t().items} by={(d) => d.id}>
+                              {(d) => <Row d={d()} />}
+                            </Keyed>
+                          }
+                        >
+                          {(gs) => (
+                            <Keyed each={gs()} by={(g) => g.key}>
+                              {(g) => (
+                                <>
+                                  <SectionHeader section={g()} testid="decisions-group-header" />
+                                  <Keyed each={g().items} by={(d) => d.id}>
+                                    {(d) => <Row d={d()} />}
+                                  </Keyed>
+                                </>
+                              )}
+                            </Keyed>
+                          )}
+                        </Show>
+                      </div>
+                    )}
+                  </Keyed>
+                </div>
+              </section>
             )}
-          </For>
+          </Keyed>
         </Show>
       </div>
     </div>

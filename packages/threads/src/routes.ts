@@ -1,18 +1,28 @@
 // Threads — REST API endpoints
 
-import fs from 'node:fs'
 import { Router } from 'express'
 import type { ThreadManager } from './types.js'
 import type { ForwardHandler } from './forward.js'
+import { parseOpenFiles } from './open-files.js'
 import {
   deriveSessionKey,
+  harnessNameForBackendKind,
+  threadBackendKindFor,
+  toolProfileKindError,
   type AgentBackend,
   type AgentBackendKind,
+  type CallListen,
   type BackendRouter,
+  type OpenFiles,
   type ParsedTurn,
   type SessionSummary,
   type SubagentSummary,
-  type ThreadSessionBinding
+  type ThreadInfo,
+  type ThreadSessionBinding,
+  routeAvailability,
+  type AgentRoute,
+  type RouteContext,
+  type RouteRole
 } from '@sovereign/core'
 import type { CronService } from '@sovereign/scheduler'
 
@@ -25,6 +35,75 @@ interface RoutingBackend extends BackendRouter {
   default(): AgentBackend
   /** Record a thread→session→backend binding so forSession resolves later. */
   bindThread(record: { threadKey: string; sessionKey: string; backendKind: AgentBackendKind }): unknown
+  /** Look up a thread/session binding (used to report a thread's bound harness). */
+  lookup?(sessionKey: string): { backendKind: string; cwd?: string } | undefined
+}
+
+/** The slice of a harness profile (`agentBackend.harnesses`) these routes read. */
+export interface HarnessProfileInfo {
+  adapter: string
+  model?: string
+  endpoint?: string
+  allowedRoots?: string[]
+}
+
+/** Live config access for the harness-profile routes — read at request time. */
+export interface HarnessRoutesConfig {
+  profiles: () => Record<string, HarnessProfileInfo>
+  endpoints?: () => Record<string, { local: boolean }>
+  /** Profile a new thread binds to when the request names none (agentBackend.defaultHarness). */
+  defaultName?: () => string | undefined
+  /** Profile subagents inherit when a thread names none (subagentDefaults.harness,
+   *  or the legacy subagentDefaults.backend kind mapped to a profile). */
+  subagentDefault?: () => string | undefined
+  /** The runner's cwd guard as a route check: returns the refusal message, or
+   *  undefined when the cwd may run on `harness`. Server wires it (private
+   *  dirs, allowedRoots); ACP thread PATCH/POST calls it. */
+  checkHarnessCwd?: (harness: string, cwd: string) => string | undefined
+}
+
+/**
+ * Agent routes for the thread settings (`GET/PUT /api/threads/:key/routes`).
+ * The server builds it over config, the secret store and the harness runner;
+ * these routes only check a route with `routeAvailability` and store it.
+ */
+export interface AgentRoutesService {
+  /** Ask the model endpoints for their models (cached), before `context` is read. */
+  refresh(): Promise<void>
+  /** What a route is checked against: the catalogue, harnesses, logins and keys present, for a role in a folder.
+   *  For the thread role, a harness that gets a folder of its own is checked against that one. */
+  context(role: RouteRole, cwd: string | undefined, thread?: ThreadInfo): RouteContext
+  /**
+   * The route a thread runs on for a role: the stored one, else the one its
+   * harness profile and model give. `inherited` when the subagent route comes
+   * from the global subagent defaults.
+   */
+  current(thread: ThreadInfo, role: RouteRole): { route: AgentRoute; inherited?: boolean }
+  /** The harness profile, model and endpoint that run a route; undefined when no profile has its harness. */
+  run(route: AgentRoute): { profile: string; model: string; endpoint?: string } | undefined
+  /**
+   * The folder a thread works in on this run: `chosen` (that one or an error), else the first allowed of
+   * its saved folder, `sessionCwd`, its membrane's workspaces and the profile's allowed roots.
+   * Undefined for a harness that runs in the session's folder (Claude Code, the local LLM).
+   */
+  folder(
+    thread: ThreadInfo,
+    run: { profile: string; endpoint?: string },
+    opts?: { sessionCwd?: string; chosen?: string }
+  ): { cwd: string } | { error: string } | undefined
+  /** The folders to choose from for this run, `~/…` under the home directory. */
+  folderChoices(run: { profile: string; endpoint?: string }): string[]
+  /** A folder as the choices write it. */
+  displayFolder(cwd: string): string
+}
+
+/** A request body's route, or undefined when it is not four non-empty strings. */
+function bodyRoute(raw: unknown): AgentRoute | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const r = raw as Record<string, unknown>
+  const { harness, provider, model, version } = r
+  for (const v of [harness, provider, model, version]) if (typeof v !== 'string' || !v) return undefined
+  return { harness, provider, model, version } as AgentRoute
 }
 
 /** Aggregate `getActivityMap()` across every enabled backend in a routing
@@ -78,6 +157,28 @@ export interface AskUserQuestionRouteStore {
 /** The most threads one reorder may name. */
 const MAX_REORDER = 1000
 
+/** What the thread routes ask of a call thread's input (the server builds it over AD4M). */
+export interface CallInputHooks {
+  check(
+    toolProfile: unknown,
+    listen: unknown
+  ): { ok: true; listen: CallListen | undefined } | { ok: false; status: 400 | 409; error: string }
+  start(thread: ThreadInfo): void
+  stop(threadId: string): void
+}
+
+/**
+ * The `tile` of a create body as a base URL, or null when it is not one. Only a
+ * loopback http origin passes: the server sends requests to it on the agent's behalf.
+ */
+function tileOrigin(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !URL.canParse(raw)) return null
+  const url = new URL(raw)
+  const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  const bare = url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password
+  return url.protocol === 'http:' && loopback && bare ? url.origin : null
+}
+
 export function createThreadRoutes(
   threadManager: ThreadManager,
   forwardHandler: ForwardHandler,
@@ -86,15 +187,53 @@ export function createThreadRoutes(
     backend?: RoutingBackend | AgentBackend
     cronService?: CronService
     askUserQuestionStore?: AskUserQuestionRouteStore
-    /** Context management config getter — three-layer enabled flags + cleanup thresholds. */
-    getContextManagementConfig?: () => {
-      filter?: { enabled?: boolean }
-      recycle?: { enabled?: boolean }
-      cleanup?: { enabled?: boolean; maxSessionSizeMB?: number; schedule?: string }
-    }
+    /** Context management config getter: the Layer 1 filter's enabled flag. */
+    getContextManagementConfig?: () => { filter?: { enabled?: boolean } }
+    /** Harness profiles + endpoints (`agentBackend.harnesses` / `agentBackend.endpoints`), read live. */
+    harnesses?: HarnessRoutesConfig
+    /** Agent routes: the catalogue, availability and route → profile. Unset: the routes API answers 501. */
+    agentRoutes?: AgentRoutesService
+    /** A call thread's input (`listen`): validates the body, starts and stops the waker input. */
+    callInput?: CallInputHooks
+    /** Harness and model of a `toolProfile: 'call'` thread that names none (`calls.*`), read at every create. */
+    callDefaults?: () => { harness: string; model: string }
   }
 ): Router {
   const router = Router()
+
+  function routingBackend(): RoutingBackend | null {
+    const b = opts?.backend
+    return b && 'forKind' in b ? (b as RoutingBackend) : null
+  }
+
+  /** The profile name a thread's harness setting reads as: the stored field,
+   *  else the profile whose adapter serves the bound (or default) backend. */
+  function harnessOfThread(thread: ThreadInfo): string | undefined {
+    if (thread.harness) return thread.harness
+    const profiles = opts?.harnesses?.profiles() ?? {}
+    const routing = routingBackend()
+    const kind = routing?.lookup?.(thread.id)?.backendKind ?? routing?.default().kind ?? null
+    return kind ? harnessNameForBackendKind(kind, profiles) : undefined
+  }
+
+  /** The profile name a thread's subagent harness reads as: the stored field,
+   *  else the profile whose adapter matches the legacy `subagentBackend` kind. */
+  function subagentHarnessOfThread(thread: ThreadInfo): string | undefined {
+    if (thread.subagentHarness) return thread.subagentHarness
+    return harnessNameForBackendKind(thread.subagentBackend, opts?.harnesses?.profiles() ?? {})
+  }
+
+  /** Reads map the legacy subagentBackend field onto a profile name — the
+   *  stored record is never rewritten just to migrate it. */
+  function decorateThread(thread: ThreadInfo): ThreadInfo {
+    const harness = harnessOfThread(thread)
+    const subagentHarness = subagentHarnessOfThread(thread)
+    return {
+      ...thread,
+      ...(harness ? { harness } : {}),
+      ...(subagentHarness ? { subagentHarness } : {})
+    }
+  }
 
   /** Resolve a generic AgentBackend for backwards-compat callers. */
   function backendForSession(sessionKey: string): AgentBackend | null {
@@ -126,7 +265,7 @@ export function createThreadRoutes(
     return b as AgentBackend
   }
 
-  router.get('/api/threads', async (req, res) => {
+  router.get('/api/threads', (req, res) => {
     // Accept both `orgId` (legacy wire alias) and `workspaceId` / `membraneId`
     // as filter params. `orgId` is translated to `workspaceId` server-side.
     const filter: Record<string, unknown> = {}
@@ -138,18 +277,9 @@ export function createThreadRoutes(
     filter.active = req.query.active !== 'false'
     const threads = threadManager.list(filter as never)
 
-    // Overlay lastActivity from each backend's `getActivityMap()` so the
-    // sort reflects on-disk freshness even when the thread registry hasn't
-    // been touched recently.
-    const activityMap = await collectActivityMap(opts?.backend)
-
-    const merged = threads.map((t) => {
-      const freshTs = Math.max(activityMap.get(t.id) ?? 0, t.lastActivity ?? 0) || t.lastActivity
-      return { ...t, lastActivity: freshTs }
-    })
-    merged.sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))
-
-    res.json({ threads: merged })
+    // `lastActivity` goes out as stored. Session file times are not activity:
+    // a restart or a settings change rewrites those files.
+    res.json({ threads: threads.map(decorateThread) })
   })
 
   // Static-path GETs must be registered BEFORE `/api/threads/:key` (Express
@@ -185,7 +315,8 @@ export function createThreadRoutes(
         }
         for (const s of subagentSessions) {
           const status = s.agentStatus || 'done'
-          const isActive = status === 'running' || status === 'working' || status === 'thinking'
+          // `waiting`: a run between turns, waiting on its background tasks. Not finished.
+          const isActive = ['running', 'working', 'thinking', 'waiting'].includes(status)
           if (!isActive) continue
           if (!s.parentKey) continue
           // Bare-UUID scheme: parentKey is the parent thread's id (or, for
@@ -291,7 +422,7 @@ export function createThreadRoutes(
       limit: Number(req.query.limit) || 50,
       offset: Number(req.query.offset) || 0
     })
-    res.json({ thread, events })
+    res.json({ thread: decorateThread(thread), events })
   })
 
   router.post('/api/threads', async (req, res) => {
@@ -302,23 +433,88 @@ export function createThreadRoutes(
       workspaceIds: bodyWorkspaceIds,
       membraneId: bodyMembraneId,
       backend: backendKindRaw,
+      harness: bodyHarness,
       contextWindow: bodyContextWindow,
       presence: bodyPresence,
       subagentBackend: bodySubagentBackend,
+      subagentHarness: bodySubagentHarness,
       subagentModel: bodySubagentModel,
       model: bodyModelRaw,
+      toolProfile: bodyToolProfile,
+      ephemeral: bodyEphemeral,
+      listen: bodyListen,
+      tile: bodyTile,
       cwd
     } = req.body ?? {}
     const workspaceIds = bodyWorkspaceIds ?? (legacyOrgId && legacyOrgId !== '_global' ? [legacyOrgId] : undefined)
     const contextWindow = typeof bodyContextWindow === 'number' && bodyContextWindow > 0 ? bodyContextWindow : undefined
     const presenceRole = bodyPresence === 'internal' || bodyPresence === 'gateway' ? bodyPresence : undefined
+    const toolProfile = typeof bodyToolProfile === 'string' && bodyToolProfile ? bodyToolProfile : undefined
+    const callDefaults = toolProfile === 'call' && opts?.harnesses ? opts.callDefaults?.() : undefined
+    // The harness profile is the one selector — a `harness` name maps to the
+    // backend kind its adapter serves. `backend` stays for compatibility.
+    let backendKind = backendKindRaw as AgentBackendKind | undefined
+    let harness = typeof bodyHarness === 'string' && bodyHarness ? bodyHarness : undefined
+    // The folder of a thread on a CLI harness, saved on the thread.
+    let folder: string | undefined
+    if (!harness && backendKind === undefined) harness = callDefaults?.harness
+    if (harness) {
+      const profile = opts?.harnesses?.profiles()[harness]
+      if (!profile) return res.status(400).json({ error: `Unknown harness profile "${harness}"` })
+      const kind = threadBackendKindFor(profile)
+      if (!kind) return res.status(400).json({ error: `Harness "${harness}" cannot run a thread` })
+      // The ACP backend refuses a bad cwd on send; refuse the bind here too.
+      if (kind === 'acp' && typeof cwd === 'string' && cwd) {
+        const err = opts?.harnesses?.checkHarnessCwd?.(harness, cwd)
+        if (err) return res.status(400).json({ error: err })
+        folder = cwd
+      } else if (kind === 'acp') {
+        const draft = { harness, membraneId: bodyMembraneId } as ThreadInfo
+        const found = opts?.agentRoutes?.folder(draft, { profile: harness })
+        if (found && 'error' in found) return res.status(400).json({ error: found.error })
+        folder = found?.cwd
+      }
+      backendKind = kind
+    } else if (backendKind === undefined && opts?.harnesses) {
+      const name = opts.harnesses.defaultName?.() ?? 'claude'
+      backendKind = threadBackendKindFor(opts.harnesses.profiles()[name]) ?? undefined
+    }
+    if (toolProfile && backendKind) {
+      const refusal = toolProfileKindError(backendKind)
+      if (refusal) return res.status(400).json({ error: refusal })
+      // A backend that is not enabled would leave the thread on the default one.
+      const routing = routingBackend()
+      if (routing && !routing.forKind(backendKind)) {
+        return res.status(400).json({ error: `Backend "${backendKind}" is not enabled` })
+      }
+    }
+    // `calls.model` belongs to `calls.harness`: another harness keeps its own default model.
+    const usesDefaultHarness =
+      !!callDefaults &&
+      (harness
+        ? harness === callDefaults.harness
+        : backendKind === threadBackendKindFor(opts?.harnesses?.profiles()[callDefaults.harness]))
+    const rawModel = bodyModelRaw || (usesDefaultHarness ? callDefaults.model : undefined)
     // Normalise model: strip a provider prefix if the caller sent "provider/model".
-    const bodyModelSlash =
-      typeof bodyModelRaw === 'string' && bodyModelRaw.includes('/')
-        ? bodyModelRaw.slice(bodyModelRaw.indexOf('/') + 1)
-        : typeof bodyModelRaw === 'string' && bodyModelRaw
-          ? bodyModelRaw
-          : undefined
+    const model =
+      typeof rawModel === 'string' && rawModel ? rawModel.slice(rawModel.indexOf('/') + 1) || undefined : undefined
+    const tile = bodyTile === undefined ? undefined : tileOrigin(bodyTile)
+    if (tile === null) {
+      return res.status(400).json({ error: 'tile must be an http URL on 127.0.0.1, [::1] or localhost, with no path' })
+    }
+    if (tile && toolProfile !== 'call') {
+      return res.status(400).json({ error: 'tile is only for a call thread (toolProfile "call")' })
+    }
+    if (
+      typeof bodySubagentHarness === 'string' &&
+      bodySubagentHarness &&
+      !opts?.harnesses?.profiles()[bodySubagentHarness]
+    ) {
+      return res.status(400).json({ error: `Unknown harness profile "${bodySubagentHarness}"` })
+    }
+    const listenCheck = opts?.callInput?.check(bodyToolProfile, bodyListen)
+    if (listenCheck && !listenCheck.ok) return res.status(listenCheck.status).json({ error: listenCheck.error })
+    const listen = listenCheck?.listen
     let thread
     try {
       thread = threadManager.create({
@@ -328,14 +524,22 @@ export function createThreadRoutes(
         membraneId: bodyMembraneId,
         contextWindow,
         ...(presenceRole ? { presence: presenceRole } : {}),
+        ...(harness ? { harness } : {}),
         ...(typeof bodySubagentBackend === 'string' ? { subagentBackend: bodySubagentBackend } : {}),
+        ...(typeof bodySubagentHarness === 'string' && bodySubagentHarness
+          ? { subagentHarness: bodySubagentHarness }
+          : {}),
         ...(typeof bodySubagentModel === 'string' ? { subagentModel: bodySubagentModel } : {}),
-        ...(bodyModelSlash ? { model: bodyModelSlash } : {})
+        ...(model ? { model } : {}),
+        ...(toolProfile ? { toolProfile } : {}),
+        ...(tile ? { tile } : {}),
+        ...(bodyEphemeral === true ? { ephemeral: true } : {}),
+        ...(listen ? { listen } : {})
       })
     } catch (err) {
       return res.status(400).json({ error: (err as Error).message })
     }
-    const backendKind = backendKindRaw as AgentBackendKind | undefined
+    if (folder) threadManager.update(thread.id, { cwd: folder })
     // Optional: pre-bind the thread to a specific backend (e.g. 'claude-code')
     // so the routing layer picks the right adapter on the first message.
     if (backendKind && opts?.backend && 'forKind' in opts.backend) {
@@ -350,10 +554,11 @@ export function createThreadRoutes(
           await targetBackend.createSession(label, {
             threadKey: thread.id,
             kind: 'thread',
-            ...(typeof cwd === 'string' && cwd ? { cwd } : {}),
+            ...(folder ? { cwd: folder } : typeof cwd === 'string' && cwd ? { cwd } : {}),
             ...(sessionOrgId ? { orgId: sessionOrgId } : {}),
             ...(contextWindow ? { contextWindow } : {}),
-            ...(bodyModelSlash ? { model: { provider: 'anthropic', model: bodyModelSlash } } : {})
+            ...(harness ? { harness } : {}),
+            ...(model ? { model: { provider: 'anthropic', model } } : {})
           })
         } catch (err: any) {
           console.error(`[threads] failed to bind thread "${thread.id}" to backend "${backendKind}":`, err.message)
@@ -362,7 +567,8 @@ export function createThreadRoutes(
     } else if (contextWindow) {
       await applyContextWindow(thread.id, contextWindow)
     }
-    res.status(201).json({ thread })
+    opts?.callInput?.start(thread)
+    res.status(201).json({ thread: decorateThread(thread) })
   })
 
   // Manual order (drag to reorder). Body: { ids: string[], pinned?: boolean }:
@@ -383,7 +589,6 @@ export function createThreadRoutes(
     if (pinned !== undefined && typeof pinned !== 'boolean') {
       return res.status(400).json({ error: 'pinned must be a boolean' })
     }
-    if (!threadManager.reorder) return res.status(501).json({ error: 'Reordering is not supported' })
     const unknown = (ids as string[]).find((id) => !threadManager.get(id))
     if (unknown) return res.status(404).json({ error: `Thread not found: ${unknown}` })
     const changed = threadManager.reorder(ids, pinned === undefined ? {} : { pinned })
@@ -394,9 +599,14 @@ export function createThreadRoutes(
     // Any thread may be archived, presence threads included: archiving clears
     // the role and the presence module puts a fresh thread in its place.
     const thread = threadManager.get(req.params.key)
-    const busy = !!thread && !thread.archived && !!thread.agentStatus && thread.agentStatus !== 'idle'
+    // Ending an ephemeral thread (a call) always stops its agent: the call is over, even a queued turn.
+    const busy =
+      !!thread &&
+      !thread.archived &&
+      (thread.ephemeral === true || (!!thread.agentStatus && thread.agentStatus !== 'idle'))
     const deleted = threadManager.delete(req.params.key)
     if (!deleted) return res.status(404).json({ error: 'Thread not found' })
+    if (thread) opts?.callInput?.stop(thread.id)
     const sessionKey = opts?.chatModule?.getSessionKeyForThread(req.params.key) ?? deriveSessionKey(req.params.key)
     // A deleted thread must not keep a turn running in the background.
     if (busy) {
@@ -445,16 +655,66 @@ export function createThreadRoutes(
       contextWindow: bodyContextWindow,
       presence: bodyPresence,
       subagentBackend: bodySubagentBackend,
+      subagentHarness: bodySubagentHarness,
       subagentModel: bodySubagentModel,
       model: bodyModel,
       pinnedRepoPath: bodyPinnedRepoPath,
-      pinned
+      pinned,
+      openFiles: bodyOpenFiles,
+      harness: bodyHarness
     } = req.body
+    // The harness profile is the one selector: `harness` names a profile whose
+    // adapter maps to a thread-capable backend; `subagentHarness` names any
+    // profile ('' clears). Both 400 on an unknown profile.
+    let harnessPatch: { harness?: string | null; cwd?: string } = {}
+    if (bodyHarness !== undefined) {
+      const profile = bodyHarness ? opts?.harnesses?.profiles()[bodyHarness] : undefined
+      if (bodyHarness && !profile) {
+        return res.status(400).json({ error: `Unknown harness profile "${bodyHarness}"` })
+      }
+      const kind = profile ? threadBackendKindFor(profile) : null
+      if (profile && !kind) {
+        return res.status(400).json({ error: `Harness "${bodyHarness}" cannot run a thread` })
+      }
+      const refusal = kind && threadManager.get(req.params.key)?.toolProfile ? toolProfileKindError(kind) : undefined
+      if (refusal) return res.status(400).json({ error: refusal })
+      harnessPatch = { harness: bodyHarness || null }
+      // An ACP thread refuses a cwd outside the profile's allowedRoots or in a
+      // private directory — give it a folder it may work in, or refuse the switch
+      // up front (the backend guards sendMessage too).
+      if (profile && kind === 'acp') {
+        const sessionCwd = routingBackend()?.lookup?.(req.params.key)?.cwd
+        const current = threadManager.get(req.params.key)
+        if (opts?.agentRoutes && current) {
+          const found = opts.agentRoutes.folder(current, { profile: bodyHarness }, { sessionCwd })
+          if (found && 'error' in found) return res.status(400).json({ error: found.error })
+          if (found) harnessPatch.cwd = found.cwd
+        } else {
+          const err = sessionCwd ? opts?.harnesses?.checkHarnessCwd?.(bodyHarness, sessionCwd) : undefined
+          if (err) return res.status(400).json({ error: err })
+        }
+      }
+    }
+    let subagentHarnessPatch: { subagentHarness?: string | null } = {}
+    if (bodySubagentHarness !== undefined) {
+      if (bodySubagentHarness && !opts?.harnesses?.profiles()[bodySubagentHarness]) {
+        return res.status(400).json({ error: `Unknown harness profile "${bodySubagentHarness}"` })
+      }
+      subagentHarnessPatch = { subagentHarness: bodySubagentHarness || null }
+    }
     if (label !== undefined && (typeof label !== 'string' || !label.trim())) {
       return res.status(400).json({ error: 'label must be a non-empty string' })
     }
     if (pinned !== undefined && typeof pinned !== 'boolean') {
       return res.status(400).json({ error: 'pinned must be a boolean' })
+    }
+    // The open files of the file view: `{ paths, active }`, or null to clear.
+    let openFilesPatch: { openFiles?: OpenFiles | null } = {}
+    if (bodyOpenFiles === null) openFilesPatch = { openFiles: null }
+    else if (bodyOpenFiles !== undefined) {
+      const parsed = parseOpenFiles(bodyOpenFiles)
+      if ('error' in parsed) return res.status(400).json({ error: parsed.error })
+      openFilesPatch = parsed
     }
     // Translate legacy `orgId` body field. Empty/`_global` → empty array
     // so a PATCH with `orgId: '_global'` actually moves a thread to global.
@@ -492,19 +752,85 @@ export function createThreadRoutes(
         workspaceIds,
         ...(bodyContextWindow !== undefined ? { contextWindow } : {}),
         ...presencePatch,
+        ...openFilesPatch,
+        ...harnessPatch,
+        ...subagentHarnessPatch,
         ...(bodySubagentBackend !== undefined ? { subagentBackend: bodySubagentBackend ?? null } : {}),
         ...(bodySubagentModel !== undefined ? { subagentModel: bodySubagentModel ?? null } : {}),
         ...(bodyModel !== undefined ? { model: bodyModel ?? null } : {}),
         ...(bodyPinnedRepoPath !== undefined ? { pinnedRepoPath: bodyPinnedRepoPath ?? null } : {}),
-        ...(pinned !== undefined ? { pinned } : {})
+        ...(pinned !== undefined ? { pinned } : {}),
+        // A harness or model set on its own replaces a saved route: the route reads from them again.
+        ...(bodyHarness !== undefined || bodyModel !== undefined ? { route: null } : {}),
+        ...(bodySubagentHarness !== undefined || bodySubagentBackend !== undefined || bodySubagentModel !== undefined
+          ? { subagentRoute: null }
+          : {})
       })
     } catch (err) {
       return res.status(400).json({ error: (err as Error).message })
     }
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
     if (bodyContextWindow !== undefined) await applyContextWindow(thread.id, contextWindow)
-    res.json({ thread })
+    // A harness change rebinds the session through the same path PATCH
+    // /backend uses (history seeded; the old transcript untouched).
+    if (bodyHarness) {
+      const kind = threadBackendKindFor(opts?.harnesses?.profiles()[bodyHarness])!
+      const rebound = await rebindThreadBackend(thread, kind)
+      if (rebound !== true) return res.status(rebound.status).json(rebound.body)
+    }
+    res.json({ thread: decorateThread(thread) })
   })
+
+  /** Rebind a thread's session to another backend kind: read the current
+   *  history, create the session on the target kind seeded with it, and
+   *  update the registry binding. Shared by PATCH /backend and PATCH {harness}. */
+  async function rebindThreadBackend(
+    thread: ThreadInfo,
+    newKind: AgentBackendKind
+  ): Promise<true | { status: number; body: unknown }> {
+    const routing = routingBackend()
+    if (!routing) return { status: 500, body: { error: 'No routing backend available' } }
+    const refusal = thread.toolProfile ? toolProfileKindError(newKind) : undefined
+    if (refusal) return { status: 400, body: { error: refusal } }
+    const targetBackend = routing.forKind(newKind)
+    if (!targetBackend) return { status: 400, body: { error: `Backend "${newKind}" not enabled` } }
+
+    const threadKey = thread.id
+    try {
+      const sessionKey = opts?.chatModule?.getSessionKeyForThread(threadKey) ?? deriveSessionKey(threadKey)
+
+      // Read full history from the CURRENT backend BEFORE switching.
+      // This preserves the conversation for the new backend.
+      let seedHistory: ParsedTurn[] = []
+      try {
+        const currentBackend = routing.forSession(sessionKey)
+        seedHistory = await currentBackend.getFullHistory(sessionKey)
+      } catch {
+        // Old backend may not have history — proceed without seed
+      }
+
+      // Create session on the target backend, seeded with prior conversation
+      await targetBackend.createSession(thread.label, {
+        threadKey,
+        kind: 'thread',
+        ...(thread.harness ? { harness: thread.harness } : {}),
+        ...(newKind === 'acp' && thread.cwd ? { cwd: thread.cwd } : {}),
+        ...(thread.model ? { model: { provider: '', model: thread.model } } : {}),
+        ...(thread.contextWindow ? { contextWindow: thread.contextWindow } : {}),
+        ...(seedHistory.length > 0 ? { seedHistory } : {})
+      })
+
+      // Update the registry binding so future messages route to the new backend.
+      routing.bindThread({
+        threadKey,
+        sessionKey,
+        backendKind: newKind
+      })
+      return true
+    } catch (err) {
+      return { status: 500, body: { error: 'Failed to switch backend', detail: (err as Error).message } }
+    }
+  }
 
   router.post('/api/threads/:key/entities', (req, res) => {
     const thread = threadManager.addEntity(req.params.key, req.body)
@@ -653,7 +979,6 @@ export function createThreadRoutes(
         thinkingLevel: meta?.thinkingLevel ?? null,
         reasoningEffort: meta?.reasoningEffort ?? null,
         agentStatus: thread.agentStatus ?? 'idle',
-        lastRecycleAt: meta?.lastRecycleAt ?? null,
         backendKind: meta?.backendKind ?? null,
         sessionKey
       })
@@ -674,19 +999,14 @@ export function createThreadRoutes(
     }
   })
 
-  // ── Context Management health — Layers 1/2/3 ─────────────────────────
-  // Sovereign's built-in context management (real-time filter, session
-  // recycle, scheduled cleanup) replaced the Cozempic guard daemon. This
-  // reports the three layers' live status for the Service Health dropdown.
+  // ── Context Management health — the Layer 1 filter ─────────────────
+  // The live status of the tool-output filter, for the Service Health dropdown.
   router.get('/api/threads/:key/context-health', async (_req, res) => {
     const threadKey = _req.params.key
     const thread = threadManager.get(threadKey)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
 
-    const cmCfg = opts?.getContextManagementConfig?.()
-    const layer1Enabled = cmCfg?.filter?.enabled !== false
-    const layer2Enabled = cmCfg?.recycle?.enabled !== false
-    const layer3Enabled = cmCfg?.cleanup?.enabled !== false
+    const layer1Enabled = opts?.getContextManagementConfig?.()?.filter?.enabled !== false
 
     let filterStats: {
       trimCount: number
@@ -694,64 +1014,26 @@ export function createThreadRoutes(
       dedupCount: number
       dedupBytesReclaimed: number
     } | null = null
-    let recycleCount = 0
-    let lastRecycleAt: number | null = null
 
     try {
       const sessionKey = opts?.chatModule?.getSessionKeyForThread(threadKey) ?? deriveSessionKey(threadKey)
-      const backend = backendForSession(sessionKey)
-      if (backend) {
-        const [meta, status] = await Promise.all([
-          backend.getSessionMeta(sessionKey),
-          backend.getContextManagementStatus?.(sessionKey) ?? Promise.resolve(null)
-        ])
-        lastRecycleAt = meta?.lastRecycleAt ?? null
-        if (status) {
-          recycleCount = status.recycleCount
-          if (status.filter) filterStats = status.filter
-        }
-      }
+      const status = await backendForSession(sessionKey)?.getContextManagementStatus?.(sessionKey)
+      if (status?.filter) filterStats = status.filter
     } catch {
       // Fall through — the response below still carries the config-derived
-      // enabled flags even when the live session lookup fails.
+      // enabled flag even when the live session lookup fails.
     }
 
     res.json({
-      healthy: layer1Enabled && layer2Enabled && layer3Enabled,
+      healthy: layer1Enabled,
       layer1: {
         enabled: layer1Enabled,
         trimCount: filterStats?.trimCount ?? 0,
         trimBytesReclaimed: filterStats?.trimBytesReclaimed ?? 0,
         dedupCount: filterStats?.dedupCount ?? 0,
         dedupBytesReclaimed: filterStats?.dedupBytesReclaimed ?? 0
-      },
-      layer2: { enabled: layer2Enabled, lastRecycleAt, recycleCount },
-      layer3: { enabled: layer3Enabled }
-    })
-  })
-
-  // ── Session Recycle — Layer 2 context management ────────────────────
-  // Interrupt the live query, prune the JSONL, resume with reduced context.
-  router.post('/api/threads/:key/recycle', async (req, res) => {
-    const threadKey = req.params.key
-    const thread = threadManager.get(threadKey)
-    if (!thread) return res.status(404).json({ error: 'Thread not found' })
-
-    const sessionKey = opts?.chatModule?.getSessionKeyForThread(threadKey) ?? deriveSessionKey(threadKey)
-    const backend = backendForSession(sessionKey)
-    if (!backend?.recycleSession) {
-      return res.status(400).json({ error: 'Backend does not support session recycle' })
-    }
-
-    try {
-      const result = await backend.recycleSession(sessionKey)
-      if (!result) {
-        return res.json({ ok: false, reason: 'no-live-session', message: 'No active session available for recycle' })
       }
-      res.json({ ok: true, ...result })
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message ?? 'recycle failed' })
-    }
+    })
   })
 
   // ── MCP Status — per-thread MCP server health ──────────────────────
@@ -778,8 +1060,7 @@ export function createThreadRoutes(
   })
 
   // ── MCP Reconnect — re-establish MCP for a thread's session ────────
-  // User-triggered reconnect: recycles the session or reconnects MCP
-  // bridges depending on the backend type. Must never fire automatically.
+  // User-triggered reconnect of the session's MCP servers. Must never fire automatically.
   router.post('/api/threads/:key/mcp-reconnect', async (req, res) => {
     const threadKey = req.params.key
     const thread = threadManager.get(threadKey)
@@ -853,7 +1134,7 @@ export function createThreadRoutes(
     if (!sessionKey) return res.status(400).json({ error: 'sessionKey required' })
     const thread = threadManager.get(sessionKey)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
-    thread.agentStatus = 'idle'
+    threadManager.update(thread.id, { agentStatus: 'idle' })
     res.json({ success: true, thread })
   })
 
@@ -862,14 +1143,23 @@ export function createThreadRoutes(
     if (!sessionKey) return res.status(400).json({ error: 'sessionKey required' })
     const thread = threadManager.get(sessionKey)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
-    thread.agentStatus = 'idle'
+    threadManager.update(thread.id, { agentStatus: 'idle' })
     res.json({ success: true, thread })
   })
 
   router.get('/api/models', async (req, res) => {
     try {
-      // Accept ?backend=<kind> to query models from a specific backend.
-      // Falls back to the default backend when omitted (back-compat).
+      // ?harness=<profile> lists the models that profile can run. ?backend=<kind>
+      // stays for compatibility; omitted falls back to the default backend.
+      const harnessName = req.query.harness as string | undefined
+      if (harnessName !== undefined) {
+        const profile = opts?.harnesses?.profiles()[harnessName]
+        if (!profile) return res.status(400).json({ error: `Unknown harness profile "${harnessName}"` })
+        const kind = threadBackendKindFor(profile)
+        const backend = kind ? routingBackend()?.forKind(kind) : undefined
+        if (backend) return res.json(await backend.listAvailableModels())
+        return res.json({ models: profile.model ? [profile.model] : [], defaultModel: profile.model ?? null })
+      }
       const backendKind = req.query.backend as AgentBackendKind | undefined
       let backend: AgentBackend | null | undefined
       if (backendKind && opts?.backend && 'forKind' in opts.backend) {
@@ -884,6 +1174,27 @@ export function createThreadRoutes(
     }
   })
 
+  // ── Harness profiles — the one selector for threads and subagents ──────
+  // `thread`: the profile's adapter can run a thread today. `subagent`: every
+  // profile can run an agents_spawn subagent.
+  router.get('/api/harnesses', (_req, res) => {
+    const profiles = opts?.harnesses?.profiles() ?? {}
+    const endpoints = opts?.harnesses?.endpoints?.() ?? {}
+    res.json({
+      harnesses: Object.entries(profiles).map(([name, p]) => ({
+        name,
+        adapter: p.adapter,
+        ...(p.model ? { model: p.model } : {}),
+        ...(p.endpoint ? { endpoint: { name: p.endpoint, local: endpoints[p.endpoint]?.local ?? false } } : {}),
+        thread: threadBackendKindFor(p) !== null,
+        subagent: true
+      })),
+      // The profile an unset (Inherit) subagent harness resolves to, so the
+      // client renders the same effective profile agents_spawn would use.
+      subagentDefault: opts?.harnesses?.subagentDefault?.() ?? 'claude'
+    })
+  })
+
   // ── Backend listing — enabled backends + connection status ──────────
   router.get('/api/backends', (_req, res) => {
     if (!opts?.backend || !('all' in opts.backend)) {
@@ -896,8 +1207,7 @@ export function createThreadRoutes(
     res.json({
       backends: all.map((inst) => ({
         kind: inst.kind,
-        status: inst.backend.status(),
-        capabilities: inst.backend.capabilities()
+        status: inst.backend.status()
       })),
       defaultBackend: def?.kind ?? null
     })
@@ -985,11 +1295,138 @@ export function createThreadRoutes(
       const provider = slashIdx > 0 ? model.slice(0, slashIdx) : ''
       const modelName = slashIdx > 0 ? model.slice(slashIdx + 1) : model
       await backend.setSessionModel(sessionKey, provider, modelName)
-      threadManager.update(threadKey, { model: modelName })
+      threadManager.update(threadKey, { model: modelName, route: null })
       res.json({ success: true, model, thread })
     } catch (err) {
       res.status(500).json({ error: 'Failed to update model', detail: (err as Error).message })
     }
+  })
+
+  // ── Agent routes: harness → provider → model → version, per role ────
+  /** Each role's route and what it may choose from: the answer of GET and PUT alike. */
+  const routesBody = (routes: AgentRoutesService, thread: ThreadInfo) => {
+    const decorated = decorateThread(thread)
+    const cwd = routingBackend()?.lookup?.(thread.id)?.cwd
+    const main = routes.current(decorated, 'thread')
+    const sub = routes.current(decorated, 'subagent')
+    // The folder choice, for a main agent whose harness takes one.
+    const run = routes.run(main.route)
+    const found = run ? routes.folder(decorated, run, { sessionCwd: cwd }) : undefined
+    const folder =
+      run && found
+        ? { cwd: 'cwd' in found ? routes.displayFolder(found.cwd) : '', choices: routes.folderChoices(run) }
+        : undefined
+    return {
+      main: { route: main.route, context: routes.context('thread', cwd, decorated), ...(folder ? { folder } : {}) },
+      subagent: { route: sub.route, inherited: !!sub.inherited, context: routes.context('subagent', cwd) }
+    }
+  }
+
+  router.get('/api/threads/:key/routes', async (req, res) => {
+    const routes = opts?.agentRoutes
+    if (!routes) return res.status(501).json({ error: 'Agent routes are not available' })
+    const thread = threadManager.resolve(req.params.key)
+    if (!thread) return res.status(404).json({ error: 'Thread not found' })
+    await routes.refresh()
+    res.json(routesBody(routes, thread))
+  })
+
+  /**
+   * Save a thread's routes. `route` moves the thread: its harness profile
+   * (rebinding the session when the backend changes) and its model. `cwd` sets
+   * the folder of a CLI-harness thread (on its own: for the current route).
+   * `subagentRoute` sets the subagent harness and model; `null` returns to the
+   * global subagent defaults. A route `routeAvailability` refuses gets 400 with
+   * the reason, the level it failed at and the role; nothing is saved.
+   */
+  router.put('/api/threads/:key/routes', async (req, res) => {
+    const routes = opts?.agentRoutes
+    if (!routes) return res.status(501).json({ error: 'Agent routes are not available' })
+    const thread = threadManager.resolve(req.params.key)
+    if (!thread) return res.status(404).json({ error: 'Thread not found' })
+    const body = (req.body ?? {}) as { route?: unknown; subagentRoute?: unknown; cwd?: unknown }
+    const cwd = routingBackend()?.lookup?.(thread.id)?.cwd
+    if (body.cwd !== undefined && (typeof body.cwd !== 'string' || !body.cwd)) {
+      return res.status(400).json({ error: 'cwd must be a folder', role: 'thread' })
+    }
+    const chosen = body.cwd as string | undefined
+    await routes.refresh()
+    const decorated = decorateThread(thread)
+    const mainRoute = body.route ?? (chosen ? routes.current(decorated, 'thread').route : undefined)
+    let folder: string | undefined
+
+    const checked: Array<{ role: RouteRole; route: AgentRoute }> = []
+    for (const [role, raw] of [
+      ['thread', mainRoute],
+      ['subagent', body.subagentRoute]
+    ] as const) {
+      if (raw === undefined || (role === 'subagent' && raw === null)) continue
+      const route = bodyRoute(raw)
+      if (!route) return res.status(400).json({ error: 'A route needs harness, provider, model and version', role })
+      const checkedThread = chosen ? { ...decorated, cwd: chosen } : decorated
+      const verdict = routeAvailability(route, routes.context(role, cwd, checkedThread))
+      if (!verdict.ok) return res.status(400).json({ error: verdict.reason, level: verdict.level, role })
+      const run = routes.run(route)
+      if (!run) {
+        return res.status(400).json({ error: `No harness profile runs ${route.harness}`, level: 'harness', role })
+      }
+      // Refused here, before anything is saved.
+      const kind = threadBackendKindFor(opts?.harnesses?.profiles()[run.profile] ?? { adapter: route.harness })
+      const refusal = role === 'thread' && thread.toolProfile && kind ? toolProfileKindError(kind) : undefined
+      if (refusal) return res.status(400).json({ error: refusal, level: 'harness', role })
+      if (role === 'thread') {
+        const found = routes.folder(decorated, run, { sessionCwd: cwd, chosen })
+        if (found && 'error' in found) {
+          return res.status(400).json({ error: found.error, level: 'harness', role })
+        }
+        folder = found?.cwd
+      }
+      checked.push({ role, route })
+    }
+
+    for (const { role, route } of checked) {
+      const run = routes.run(route)!
+      if (role === 'subagent') {
+        threadManager.update(thread.id, {
+          subagentRoute: route,
+          subagentHarness: run.profile,
+          subagentModel: run.model
+        })
+        continue
+      }
+      const profiles = opts?.harnesses?.profiles() ?? {}
+      const kind = threadBackendKindFor(profiles[run.profile] ?? { adapter: route.harness })
+      if (!kind) {
+        return res.status(400).json({ error: `${route.harness} cannot run a thread`, level: 'harness', role })
+      }
+      const before = decorateThread(thread).harness
+      const boundKind = routingBackend()?.lookup?.(thread.id)?.backendKind
+      threadManager.update(thread.id, {
+        harness: run.profile,
+        model: run.model,
+        route,
+        ...(folder ? { cwd: folder } : {})
+      })
+      // A new profile, or a session bound to another backend, rebinds (history
+      // seeded); a thread with no session yet starts on the saved profile.
+      if (before !== run.profile || (boundKind !== undefined && boundKind !== kind)) {
+        const rebound = await rebindThreadBackend(thread, kind)
+        if (rebound !== true) return res.status(rebound.status).json(rebound.body)
+      } else {
+        const sessionKey = opts?.chatModule?.getSessionKeyForThread(thread.id) ?? deriveSessionKey(thread.id)
+        try {
+          await backendForSession(sessionKey)?.setSessionModel(sessionKey, '', run.model)
+        } catch {
+          /* the session may not exist yet; it starts on the thread's model */
+        }
+      }
+    }
+    if (body.subagentRoute === null) {
+      threadManager.update(thread.id, { subagentRoute: null, subagentHarness: null, subagentModel: null })
+    }
+
+    const saved = threadManager.get(thread.id)!
+    res.json({ thread: decorateThread(saved), ...routesBody(routes, saved) })
   })
 
   // ── Backend switch — rebind a thread to a different backend ─────────
@@ -1000,47 +1437,9 @@ export function createThreadRoutes(
     const thread = threadManager.get(threadKey)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
 
-    if (!opts?.backend || !('forKind' in opts.backend)) {
-      return res.status(500).json({ error: 'No routing backend available' })
-    }
-    const routing = opts.backend as RoutingBackend
-    const targetBackend = routing.forKind(newKind as AgentBackendKind)
-    if (!targetBackend) {
-      return res.status(400).json({ error: `Backend "${newKind}" not enabled` })
-    }
-
-    try {
-      const sessionKey = opts?.chatModule?.getSessionKeyForThread(threadKey) ?? deriveSessionKey(threadKey)
-
-      // Read full history from the CURRENT backend BEFORE switching.
-      // This preserves the conversation for the new backend.
-      let seedHistory: ParsedTurn[] = []
-      try {
-        const currentBackend = routing.forSession(sessionKey)
-        seedHistory = await currentBackend.getFullHistory(sessionKey)
-      } catch {
-        // Old backend may not have history — proceed without seed
-      }
-
-      // Create session on the target backend, seeded with prior conversation
-      await targetBackend.createSession(thread.label, {
-        threadKey,
-        kind: 'thread',
-        ...(thread.model ? { model: { provider: '', model: thread.model } } : {}),
-        ...(thread.contextWindow ? { contextWindow: thread.contextWindow } : {}),
-        ...(seedHistory.length > 0 ? { seedHistory } : {})
-      })
-
-      // Update the registry binding so future messages route to the new backend.
-      routing.bindThread({
-        threadKey,
-        sessionKey,
-        backendKind: newKind as AgentBackendKind
-      })
-      res.json({ success: true, backend: newKind, thread })
-    } catch (err) {
-      res.status(500).json({ error: 'Failed to switch backend', detail: (err as Error).message })
-    }
+    const rebound = await rebindThreadBackend(thread, newKind as AgentBackendKind)
+    if (rebound !== true) return res.status(rebound.status).json(rebound.body)
+    res.json({ success: true, backend: newKind, thread })
   })
 
   router.post('/api/threads/switch-model', async (req, res) => {
@@ -1100,103 +1499,14 @@ export function createThreadRoutes(
     if (!cronService) return res.json({ crons: [] })
     try {
       const threadKey = req.params.key
-      const sessionKey =
-        opts?.chatModule?.getSessionKeyForThread(threadKey) ??
-        (threadKey === 'main'
-          ? 'agent:main:main'
-          : threadKey.startsWith('agent:')
-            ? threadKey
-            : `agent:main:thread:${threadKey}`)
       const jobs = await Promise.race([
         cronService.list(true),
         new Promise<any[]>((_, reject) => setTimeout(() => reject(new Error('cron list timeout')), 5000))
       ]).catch(() => [] as any[])
-      const filtered = jobs.filter((j: any) => {
-        if (j.sessionTarget === sessionKey) return true
-        if (j.sessionKey === sessionKey) return true
-        if (j.payload?.sessionTarget === sessionKey) return true
-        if (j.sessionTarget === `session:${sessionKey}`) return true
-        const text = j.payload?.message || j.payload?.text || ''
-        if (text.includes(threadKey)) return true
-        return false
-      })
-      res.json({ crons: filtered })
+      res.json({ crons: jobs.filter((j) => j.threadKey === threadKey) })
     } catch (err: any) {
       res.status(500).json({ error: err.message })
     }
-  })
-
-  // ── Session Cleanup — Layer 3 context management ────────────────────
-  // Prune oversized session JONLs via cozempic or native pruning.
-  router.post('/api/sessions/cleanup', async (_req, res) => {
-    const backend = defaultBackend()
-    if (!backend) {
-      return res.status(500).json({ error: 'No backend available' })
-    }
-
-    const sessions = await backend.listSessions()
-    const results: Array<{
-      key: string
-      sizeBytes: number
-      pruned: boolean
-      method?: string
-      reclaimedBytes?: number
-      error?: string
-    }> = []
-
-    for (const session of sessions) {
-      const filePath = backend.getSessionFilePath?.(session.key)
-      if (!filePath) continue
-      let stat: { size: number }
-      try {
-        stat = fs.statSync(filePath)
-      } catch {
-        continue
-      }
-
-      // Prune sessions above the configured threshold (default 50MB).
-      const cleanupCfg = opts?.getContextManagementConfig?.()?.cleanup
-      const thresholdBytes = (cleanupCfg?.maxSessionSizeMB ?? 50) * 1024 * 1024
-      if (stat.size < thresholdBytes) continue
-
-      try {
-        if (backend.recycleSession) {
-          const result = await backend.recycleSession(session.key, { force: true })
-          if (result) {
-            results.push({
-              key: session.key,
-              sizeBytes: stat.size,
-              pruned: result.reclaimedBytes > 0,
-              method: result.method,
-              reclaimedBytes: result.reclaimedBytes
-            })
-          } else {
-            // recycleSession returned null — session disabled recycling,
-            // hit rate limit, or had no file. Report as skipped.
-            results.push({
-              key: session.key,
-              sizeBytes: stat.size,
-              pruned: false,
-              error: 'session skipped recycle (rate-limited or disabled)'
-            })
-          }
-        }
-      } catch (err: any) {
-        results.push({
-          key: session.key,
-          sizeBytes: stat.size,
-          pruned: false,
-          error: err?.message
-        })
-      }
-    }
-
-    res.json({
-      ok: true,
-      sessionsScanned: sessions.length,
-      sessionsPruned: results.filter((r) => r.pruned).length,
-      results
-    })
   })
 
   // Session tree — flat list of threads at top level (no special "main"

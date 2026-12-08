@@ -1,0 +1,25 @@
+{
+  "name": "@sovereign/context-metrics",
+  "version": "1.0.0",
+  "license": "MIT",
+  "author": "Josh Field",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "development": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "check": "tsc --noEmit",
+    "test": "vitest run --root ../.. packages/context-metrics/"
+  },
+  "dependencies": {
+    "@sovereign/agent-backend": "workspace:*"
+  },
+  "devDependencies": {}
+}

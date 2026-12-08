@@ -71,8 +71,9 @@ export const createStatusAggregator = (bus: EventBus, config: StatusConfig): Sta
   )
 
   unsubs.push(
-    bus.on('notification.read', () => {
-      unreadNotifications = Math.max(0, unreadNotifications - 1)
+    bus.on('notification.read', (event) => {
+      const { ids } = event.payload as { ids: string[] }
+      unreadNotifications = Math.max(0, unreadNotifications - ids.length)
       scheduleUpdate()
     })
   )

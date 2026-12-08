@@ -3,25 +3,29 @@
 // waits for it, so only the bottom of a stack shows (listing the whole stack);
 // an issue an open PR closes rides on that PR's card instead of its own.
 
-import type { AgentOverlay, WorkEdge, WorkNode, WorkNodeState, WorkStream } from '@sovereign/core'
+import type { AgentOverlay, WorkEdge, WorkNode, WorkStream } from '@sovereign/core'
 import { isOpenChange, stackModel } from './stacks.js'
+import { nodeState, type StateWord } from './state-words.js'
 
 export type KanbanColumn = 'ready' | 'needs-work' | 'in-review' | 'in-progress' | 'todo'
 
-/** Left → right in order of progress. */
-export const KANBAN_COLUMNS: { id: KanbanColumn; title: string }[] = [
-  { id: 'todo', title: 'To do' },
+/**
+ * Left → right in order of progress. The titles are state words (state-words.ts), but for Needs work:
+ * the open changes that need the user (CI failed, changes requested, a conflict).
+ */
+export const KANBAN_COLUMNS: { id: KanbanColumn; title: StateWord | 'Needs work' }[] = [
+  { id: 'todo', title: 'Not started' },
   { id: 'in-progress', title: 'In progress' },
   { id: 'needs-work', title: 'Needs work' },
   { id: 'in-review', title: 'In review' },
-  { id: 'ready', title: 'Ready to merge' }
+  { id: 'ready', title: 'Approved' }
 ]
 
 /** A change paired with a PR, as "owner/name#N". */
 export interface KanbanPair {
   id: string
   label: string
-  state: WorkNodeState
+  state: StateWord
 }
 
 /** One PR of a stack, as its bottom card lists it. */
@@ -95,7 +99,7 @@ export function kanbanCards(input: KanbanInput): Map<KanbanColumn, KanbanCard[]>
   const pairsOf = (id: string): KanbanPair[] =>
     (stacks.pairs.get(id) ?? []).map((p) => {
       const n = nodesById.get(p)!
-      return { id: p, label: `${n.repo}#${n.number}`, state: n.state }
+      return { id: p, label: `${n.repo}#${n.number}`, state: nodeState(n).word }
     })
 
   const cards: KanbanCard[] = []
@@ -145,9 +149,9 @@ function card(
 }
 
 /** What the Forge shows: the graph panels' canvases, their Kanbans, or the membrane's decisions. */
-export type ForgeMode = 'graph' | 'kanban' | 'decisions'
+export type ForgeMode = 'graph' | 'kanban' | 'outline' | 'decisions'
 /** What one graph panel draws. */
 export type PanelMode = Exclude<ForgeMode, 'decisions'>
 
 export const parseForgeMode = (v: string | null | undefined): ForgeMode =>
-  v === 'kanban' || v === 'decisions' ? v : 'graph'
+  v === 'kanban' || v === 'outline' || v === 'decisions' ? v : 'graph'

@@ -33,7 +33,7 @@ function onlyEditRoot(spec: McpServerSpec, cwd: string): McpServerSpec {
 /** The MCP set a harness run in `cwd` gets: Claude subagents' set (codegraph, semble, code, narrow sovereign). */
 export function harnessMcpServers(
   configured: Record<string, any>,
-  opts: { cwd: string; claudeJsonPath: string }
+  opts: { cwd: string; claudeJsonPath: string; origin?: string }
 ): Record<string, McpServerSpec> {
   const specs = toMcpServerSpecs(subagentMcpServers(configured, opts))
   if (specs.code) specs.code = onlyEditRoot(specs.code, opts.cwd)

@@ -44,9 +44,15 @@ describe('applyThreadUpdate', () => {
     expect(next[1]).toMatchObject({ id: 'b', label: 'renamed', lastActivity: T0 })
   })
 
-  it('never moves lastActivity backwards (the list may hold a newer on-disk time)', () => {
+  it('takes the lastActivity the server sends, even an older one', () => {
     const next = applyThreadUpdate([thread('a', T0 + 5000)], { threadId: 'a', patch: { lastActivity: T0 } })
-    expect(next[0].lastActivity).toBe(T0 + 5000)
+    expect(next[0].lastActivity).toBe(T0)
+  })
+
+  it('applies live state and leaves lastActivity alone', () => {
+    const next = applyThreadUpdate(list, { threadId: 'a', patch: { agentStatus: 'working', runningSubagents: 2 } })
+    expect(next[0]).toMatchObject({ agentStatus: 'working', runningSubagents: 2, lastActivity: T0 })
+    expect(next[1]).toBe(list[1])
   })
 
   it('ignores a payload without an id', () => {

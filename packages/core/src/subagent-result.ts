@@ -41,6 +41,13 @@ export function formatSubagentResult(opts: {
   return [head, text, `Session: ${opts.sessionKey}`].filter(Boolean).join('\n\n')
 }
 
+/** The error for a message to a subagent whose run has ended: a run takes no messages after its result. */
+export function subagentEndedError(sessionKey: string): Error {
+  return new Error(
+    `${sessionKey} is a subagent whose run has ended: it takes no more messages (agents_spawn a new one instead)`
+  )
+}
+
 const HEAD_RE = /^\[Subagent (done|failed): ([^\]\n]*)\] after (\d+) min(?: — ([^\n]*))?/
 const SESSION_RE = /(?:^|\n\n)Session: (\S+)\s*$/
 

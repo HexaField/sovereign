@@ -1,5 +1,5 @@
 // Context & tool-call metrics — structured telemetry for tool I/O sizing,
-// context filter effectiveness, compaction/recycle reclaim, and per-session
+// context filter effectiveness, compaction reclaim, and per-session
 // budget tracking.  Emits structured JSON log lines to stdout and keeps
 // in-memory aggregates queryable via API.
 //
@@ -19,6 +19,8 @@ export interface ToolCallMetric {
   outputTrimmedChars: number
   durationMs: number
   isSubagent: boolean
+  /** Harness profile the subagent runs under ('claude' when unset upstream). */
+  harness?: string
 }
 
 export interface CompactionMetric {
@@ -29,9 +31,11 @@ export interface CompactionMetric {
   preTokens: number
   postTokens: number
   tokensReclaimed: number
-  /** 'compaction' = LLM summary, 'recycle' = JSONL prune, 'auto-recycle' = threshold-triggered recycle */
-  method: 'compaction' | 'recycle' | 'auto-recycle'
+  /** 'compaction' = the backend's LLM summary of the conversation. */
+  method: 'compaction'
   isSubagent: boolean
+  /** Harness profile the subagent runs under ('claude' when unset upstream). */
+  harness?: string
 }
 
 export interface ContextSnapshotMetric {
@@ -140,7 +144,7 @@ export interface MetricsAccumulator {
   recordContextStrategy(m: ContextStrategyMetric): void
   /** Recent tool-call entries (ring buffer, newest last). */
   recentToolCalls(): ToolCallMetric[]
-  /** Recent compaction/recycle entries. */
+  /** Recent compaction entries. */
   recentCompactions(): CompactionMetric[]
   /** Recent context snapshots. */
   recentSnapshots(): ContextSnapshotMetric[]
@@ -246,7 +250,8 @@ export function createMetricsAccumulator(): MetricsAccumulator {
     const tag = m.isSubagent ? 'subagent-tool' : 'tool'
     console.log(
       `[metrics] ${tag} session=${short(m.sessionKey)} model=${m.model} tool=${m.toolName} ` +
-        `in=${m.inputChars} out=${m.outputChars} trimmed=${m.outputTrimmedChars} dur=${m.durationMs}ms at=${now()}`
+        `in=${m.inputChars} out=${m.outputChars} trimmed=${m.outputTrimmedChars} dur=${m.durationMs}ms` +
+        `${m.harness ? ` harness=${m.harness}` : ''} at=${now()}`
     )
   }
 
@@ -263,13 +268,13 @@ export function createMetricsAccumulator(): MetricsAccumulator {
     console.log(
       `[metrics] ${m.method} session=${short(m.sessionKey)} model=${m.model} ` +
         `pre=${m.preTokens} post=${m.postTokens} reclaimed=${m.tokensReclaimed}` +
-        `${m.isSubagent ? ' (subagent)' : ''} at=${now()}`
+        `${m.isSubagent ? ' (subagent)' : ''}${m.harness ? ` harness=${m.harness}` : ''} at=${now()}`
     )
   }
 
   function recordContextSnapshot(m: ContextSnapshotMetric): void {
     snapRing.push(m)
-    // No log line — snapshots happen every turn, log only on recycle/compact.
+    // No log line — snapshots happen every turn, log only on compact.
   }
 
   function recordContextStrategy(m: ContextStrategyMetric): void {
@@ -298,10 +303,13 @@ export function createMetricsAccumulator(): MetricsAccumulator {
     }
 
     const savingsPct = m.originalChars > 0 ? ((m.prunedChars / m.originalChars) * 100).toFixed(1) : '0'
+    // Per-strategy table: `name:charsSaved:messagesAffected`, `;`-separated.
+    const table = m.strategies.map((s) => `${s.name}:${s.charsSaved}:${s.messagesAffected}`).join(';')
     console.log(
       `[metrics] context-strategy session=${short(m.sessionKey)} model=${m.model} ` +
         `saved=${m.prunedChars}chars (${savingsPct}%) removed=${m.messagesRemoved} ` +
-        `replaced=${m.messagesReplaced} dur=${m.durationMs}ms at=${now()}`
+        `replaced=${m.messagesReplaced} dur=${m.durationMs}ms` +
+        `${table ? ` strategies=${table}` : ''} at=${now()}`
     )
   }
 

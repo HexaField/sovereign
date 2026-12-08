@@ -59,6 +59,9 @@ function createMockWsHandler(): WsHandler & {
     isDeviceNameConnected() {
       return false
     },
+    getLastActiveDeviceName() {
+      return undefined
+    },
     sendSpeechToDeviceName() {
       return undefined
     }

@@ -5,9 +5,9 @@
 // definition — a stale `thread.key` access then fails to compile everywhere.
 // Re-exported here for back-compat with the many `@sovereign/threads` importers.
 
-import type { EntityType, EntityBinding, ThreadInfo } from '@sovereign/core'
+import type { AgentRoute, EntityType, EntityBinding, OpenFiles, ThreadInfo } from '@sovereign/core'
 
-export type { EntityType, EntityBinding, ThreadInfo } from '@sovereign/core'
+export type { EntityType, EntityBinding, OpenFiles, ThreadInfo } from '@sovereign/core'
 
 export interface ThreadEvent {
   threadId: string
@@ -57,9 +57,15 @@ export interface ThreadManager {
     workspaceIds?: string[]
     contextWindow?: number
     presence?: 'internal' | 'gateway'
+    harness?: string
     subagentBackend?: string
+    subagentHarness?: string
     subagentModel?: string
     model?: string
+    toolProfile?: string
+    listen?: import('@sovereign/core').CallListen
+    tile?: string
+    ephemeral?: boolean
   }): ThreadInfo
   /** Get by UUID. */
   get(id: string): ThreadInfo | undefined
@@ -81,16 +87,30 @@ export interface ThreadManager {
       contextWindow?: number
       /** Set to `'internal'` or `'gateway'` to assign a role; pass `null` to clear. */
       presence?: 'internal' | 'gateway' | null
+      /** Set to a harness profile name to bind the thread; `null` to clear. */
+      harness?: string | null
       /** Set to a backend kind string to override subagent backend; `null` to clear. */
       subagentBackend?: string | null
+      /** Set to a harness profile name for subagents; `null` to clear. Supersedes `subagentBackend`. */
+      subagentHarness?: string | null
       /** Set to a model id to override subagent model; `null` to clear. */
       subagentModel?: string | null
       /** Set the thread's preferred model; `null` to clear. */
       model?: string | null
-      /** Set the thread's preferred repo for the diff panel; `null` to clear. */
-      pinnedRepoPath?: string | null
       /** Pin the thread to the top of the thread lists (`pinnedAt` = now), or unpin it. */
       pinned?: boolean
+      /** Set the working folder of a CLI-harness thread (`ThreadInfo.cwd`). */
+      cwd?: string
+      /** Set the thread's agent route; `null` to clear. */
+      route?: AgentRoute | null
+      /** Set the subagent route; `null` to clear. */
+      subagentRoute?: AgentRoute | null
+      /** Set the repo the diff panel is pinned to; `null` to clear. */
+      pinnedRepoPath?: string | null
+      /** Set the files open in the file view (checked by `parseOpenFiles`); `null` to clear. */
+      openFiles?: OpenFiles | null
+      /** Reset the live working state (`clear-lock`, `stop`). Turn events set it; it is never stored. */
+      agentStatus?: 'idle'
     }
   ): ThreadInfo | undefined
   /**
@@ -100,9 +120,8 @@ export interface ThreadManager {
    * into that group (a drag across the pinned line). Not activity: leaves
    * `lastActivity` alone. Persists, emits `thread.updated` per changed thread,
    * and returns the changed threads. Throws on an unknown or repeated id.
-   * Optional so test doubles need not implement it.
    */
-  reorder?(ids: string[], opts?: { pinned?: boolean }): ThreadInfo[]
+  reorder(ids: string[], opts?: { pinned?: boolean }): ThreadInfo[]
   /** Returns the single thread carrying the given presence role, or null when
    *  none exists. At most one thread per role; see `plans/presence-thread-spec.md`. */
   getPresenceThread(role: 'internal' | 'gateway'): ThreadInfo | null
@@ -113,7 +132,8 @@ export interface ThreadManager {
   getEntities(id: string): EntityBinding[]
   getThreadsForEntity(entity: EntityBinding): ThreadInfo[]
   addEvent(id: string, event: ThreadEvent): void
-  touch(id: string): void
+  /** Record real activity at `at` (default: now). `lastActivity` only moves forward. */
+  touch(id: string, at?: number): void
   getEvents(id: string, opts?: { limit?: number; offset?: number; since?: number }): ThreadEvent[]
   /** Increment a thread's `unreadCount`, persist, and broadcast `thread.updated`.
    *  Returns the new count, or `undefined` if the thread doesn't exist. */

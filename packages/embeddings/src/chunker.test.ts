@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { chunkText, chunkFile } from './chunker.js'
+import { chunkText, chunkFile, chunkMarkdown } from './chunker.js'
 
 describe('chunkText', () => {
   it('returns a single chunk for short text', () => {
@@ -49,5 +49,29 @@ describe('chunkFile', () => {
     expect(chunks).toHaveLength(1)
     expect(chunks[0].text).toContain('File: /src/main.ts')
     expect(chunks[0].text).toContain('Some code content here')
+  })
+})
+
+describe('chunkMarkdown', () => {
+  it('keeps the heading with every chunk of its section and never exceeds the size', () => {
+    const bullets = Array.from({ length: 80 }, (_, i) => `- decided item ${i} about the cache layer`).join('\n')
+    const text = `# Day\n\n## Decisions\n${bullets}\n\n## Other\n- one short bullet that stays whole`
+    const chunks = chunkMarkdown(text, { chunkSize: 400 })
+    expect(chunks.length).toBeGreaterThan(3)
+    for (const c of chunks) expect(c.text.length).toBeLessThanOrEqual(400)
+    const decisions = chunks.filter((c) => c.text.includes('decided item'))
+    for (const c of decisions) expect(c.text.startsWith('## Decisions')).toBe(true)
+    expect(chunks[chunks.length - 1].text).toContain('## Other')
+    expect(chunks.map((c) => c.index)).toEqual(chunks.map((_, i) => i))
+  })
+
+  it('hard-splits a single line longer than the size', () => {
+    const chunks = chunkMarkdown('x'.repeat(2500), { chunkSize: 1000 })
+    expect(chunks.length).toBe(3)
+    for (const c of chunks) expect(c.text.length).toBeLessThanOrEqual(1000)
+  })
+
+  it('returns nothing for blank text', () => {
+    expect(chunkMarkdown('  \n\n ')).toEqual([])
   })
 })

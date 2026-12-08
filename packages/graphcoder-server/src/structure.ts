@@ -28,9 +28,9 @@ import { readSide, takeSnapshot } from './side.js'
 
 /**
  * Bump when the computation or the pinned codegraph changes what it returns: older cache entries are then recomputed
- * (2: codegraph 1.6.2; 3: concepts)
+ * (2: codegraph 1.6.2; 3: concepts; 4: units and graph)
  */
-export const STRUCTURE_VERSION = 3
+export const STRUCTURE_VERSION = 4
 
 export type CachedStructure =
   | { state: 'ready'; structure: ChangeStructure }
@@ -43,6 +43,11 @@ export interface StructureStore {
   structureOf(repoPath: string, base: string, head: string): Promise<ChangeStructure>
   /** Only what is known now, without fetching or computing anything */
   cachedStructure(repoPath: string, base: string, head: string): Promise<CachedStructure>
+  /**
+   * The commits a change is between: head and its merge base with base. Fetches the refs the checkout lacks; rejects
+   * when it still has no such commits.
+   */
+  resolveChange(repoPath: string, base: string, head: string): Promise<{ base: string; head: string }>
 }
 
 export interface StructureStoreOptions {
@@ -100,6 +105,18 @@ export function createStructureStore(opts: StructureStoreOptions): StructureStor
     return mb ? { base: mb, head: h } : null
   }
 
+  /** Fetches the two refs (a failure only logged: the checkout may hold them already), then resolves them */
+  const fetchKey = async (repo: string, base: string, head: string): Promise<Key> => {
+    try {
+      await git.fetch(repo, [base, head])
+    } catch (err) {
+      log(`fetch ${repo} ${base} ${head}: ${(err as Error).message}`)
+    }
+    const k = await resolveKey(repo, base, head)
+    if (!k) throw new Error(`${repo} has no commit for ${[base, head].join(' or ')}, or they share no history`)
+    return k
+  }
+
   const compute = async (repo: string, k: Key): Promise<ChangeStructure> => {
     const files = await git.diffRefs(repo, k.base, k.head)
     if (files.length === 0) {
@@ -139,13 +156,7 @@ export function createStructureStore(opts: StructureStoreOptions): StructureStor
     if (held) return held
     failed.delete(rk)
     const job = queue.run(async () => {
-      try {
-        await git.fetch(repo, [base, head])
-      } catch (err) {
-        log(`fetch ${repo} ${base} ${head}: ${(err as Error).message}`)
-      }
-      const k = await resolveKey(repo, base, head)
-      if (!k) throw new Error(`${repo} has no commit for ${[base, head].join(' or ')}, or they share no history`)
+      const k = await fetchKey(repo, base, head)
       const hit = readCache(repo, k)
       if (hit) return hit
       const structure = await compute(repo, k)
@@ -169,6 +180,7 @@ export function createStructureStore(opts: StructureStoreOptions): StructureStor
       const hit = k && readCache(repo, k)
       return hit || enqueue(repo, base, head)
     },
+    resolveChange: async (repo, base, head) => (await resolveKey(repo, base, head)) ?? fetchKey(repo, base, head),
     cachedStructure: async (repo, base, head) => {
       const k = await resolveKey(repo, base, head)
       const hit = k && readCache(repo, k)

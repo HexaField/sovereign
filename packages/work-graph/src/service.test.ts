@@ -135,6 +135,25 @@ describe('forge service', () => {
     expect(service.membranes()).toEqual(['acme'])
   })
 
+  it('changeForBranch: the cached PR a local branch heads, open before merged, trusted authors only, no forge call', async () => {
+    const widgetDir = path.join(tmp, 'acme', 'widget')
+    forge.put(change(WIDGET, 60, { head: { branch: 'feat/x', sha: 'x1' }, state: 'merged', updatedAt: daysAgo(1) }))
+    forge.put(change(WIDGET, 61, { head: { branch: 'feat/x', sha: 'x2' }, state: 'draft', updatedAt: daysAgo(2) }))
+    forge.put(change(WIDGET, 62, { head: { branch: 'feat/y', sha: 'y1' }, author: 'stranger', updatedAt: daysAgo(1) }))
+    // Before any sync the cache is empty: nothing, and the lookup itself reads no forge.
+    expect(service.changeForBranch(widgetDir, 'feat/x')).toBeUndefined()
+    await service.sync('acme')
+    const calls = forge.calls.length
+    expect(service.changeForBranch(widgetDir, 'feat/x')?.ref.id).toBe('61')
+    expect(service.changeForBranch(widgetDir, 'feat/50')?.ref.id).toBe('50')
+    expect(service.changeForBranch(widgetDir, 'nope')).toBeUndefined()
+    expect(service.changeForBranch(path.join(tmp, 'no-repo'), 'feat/x')).toBeUndefined()
+    expect(service.changeForBranch(widgetDir, 'feat/y')?.ref.id).toBe('62')
+    config = { ...config, trustedAuthors: { acme: ['alex-dev'] } }
+    expect(service.changeForBranch(widgetDir, 'feat/y')).toBeUndefined()
+    expect(forge.calls.length).toBe(calls)
+  })
+
   it('syncs both repos and serves the window graph with stacks, pairing and plans; forge.updated on the bus', async () => {
     await service.sync('acme')
     const g: ForgeGraph = await service.graph('acme')
@@ -170,7 +189,7 @@ describe('forge service', () => {
   it('serves the plan node behind every shown stream, whatever the view filters (it frames the tree)', async () => {
     await service.sync('acme')
     await service.putViews('acme', [
-      { id: 'mine', membrane: 'acme', title: 'Mine', repos: [], filters: { repos: [WIDGET], zones: ['present'] } }
+      { id: 'mine', membrane: 'acme', title: 'Mine', repos: [], filters: { repos: [WIDGET] } }
     ])
     const g = await service.graph('acme', { view: 'mine' })
     const plan = 'plan:acme-org/widget/sprockets.md'
@@ -178,6 +197,17 @@ describe('forge service', () => {
     expect(g.nodes.map((n) => n.id)).toContain(plan)
     // Items still follow the view: the gadget change is filtered out
     expect(g.nodes.map((n) => n.id)).not.toContain(nid(GADGET, 9))
+  })
+
+  it('loads a view that still carries retired filter keys, and drops them on save', async () => {
+    const old = { repos: [WIDGET], zones: ['present'], states: ['open'], dim: true } as never
+    const saved = await service.putViews('acme', [
+      { id: 'old', membrane: 'acme', title: 'Old', repos: [], filters: old }
+    ])
+    expect(saved[0].filters).toEqual({ repos: [WIDGET] })
+    expect((await service.getViews('acme'))[0].filters).toEqual({ repos: [WIDGET] })
+    await service.sync('acme')
+    expect((await service.graph('acme', { view: 'old' })).nodes.length).toBeGreaterThan(0)
   })
 
   it('asks the injected structureOf for every open change of a checked-out repo once per head, and carries the answer', async () => {
@@ -196,7 +226,9 @@ describe('forge service', () => {
           reach: 2,
           parts: 1,
           tests: [],
-          violations: []
+          violations: [],
+          units: [],
+          graph: { symbols: [], edges: [] }
         }
       }
     })
@@ -264,6 +296,37 @@ describe('forge service', () => {
     expect(ev).toMatchObject({ nodeId: nid(WIDGET, 50), triage: 'needs-agent', tier: 'rule' })
     const d = await service.digest('acme')
     expect(d.groups[0].nodes[0].node.id).toBe(nid(WIDGET, 50))
+  })
+
+  describe('triage config, read per event', () => {
+    // An assignment to the identity, synced as one event, on the same service every time.
+    async function assignedVerdict(): Promise<string | undefined> {
+      now += 120_000
+      forge.put(
+        change(WIDGET, 50, { updatedAt: new Date(now).toISOString(), assignees: ['hex-agent'], title: 'Stream teeth' })
+      )
+      now += 60_000
+      await service.sync('acme')
+      const found = service.events('acme').filter((e) => e.type === 'assigned')
+      return found[found.length - 1]?.triage
+    }
+
+    it('a config change turns the next verdict with no restart', async () => {
+      await service.sync('acme')
+      expect(await assignedVerdict()).toBe('needs-agent')
+      forge.put(change(WIDGET, 50, { updatedAt: new Date(now).toISOString(), assignees: [], title: 'Stream teeth' }))
+      config.triage = { assigned: 'info' }
+      now += 60_000
+      await service.sync('acme')
+      expect(await assignedVerdict()).toBe('info')
+    })
+
+    it('a membrane override beats the global one', async () => {
+      await service.sync('acme')
+      config.triage = { assigned: 'needs-agent' }
+      config.membraneTriage = { acme: { assigned: 'info' } }
+      expect(await assignedVerdict()).toBe('info')
+    })
   })
 
   it('a merged change turns its task completed within one sync, without a message to the owner thread', async () => {
@@ -369,7 +432,12 @@ describe('forge service', () => {
     service = make({ runRethink: async (_m, d) => void runs.push(d.count) })
     await service.sync('acme')
     expect(await service.rethink('acme')).toEqual({ ran: false, count: 0 })
-    forge.put(change(WIDGET, 50, { updatedAt: new Date(now + 60_000).toISOString(), mergeable: false }))
+    forge.put(
+      change(WIDGET, 50, {
+        updatedAt: new Date(now + 60_000).toISOString(),
+        reviewers: [{ login: 'jo', state: 'changes_requested' }]
+      })
+    )
     now += 120_000
     await service.sync('acme')
     expect(await service.rethink('acme')).toEqual({ ran: true, count: 1 })
@@ -563,13 +631,17 @@ describe('forge service', () => {
     )
 
     // Refused: itself, an end the membrane does not hold, a cycle
-    const refused = (from: string, to: string) =>
-      expect(service.depend('acme', { from, to, reason: 'x', source: 'user' })).rejects.toMatchObject({ status: 400 })
+    const refused = (from: string, to: string, status = 400) =>
+      expect(service.depend('acme', { from, to, reason: 'x', source: 'user' })).rejects.toMatchObject({ status })
     await refused(nid(WIDGET, 7), nid(WIDGET, 7))
     await refused(nid(WIDGET, 7), nid(WIDGET, 999))
     await refused('task://nope', nid(WIDGET, 7))
-    await refused(nid(WIDGET, 50), nid(WIDGET, 7))
-    await refused(nid(WIDGET, 51), next.id) // 51 ← first ← next
+    // A loop is a conflict with what is there: 409, and it names the path back
+    await refused(nid(WIDGET, 50), nid(WIDGET, 7), 409)
+    await refused(nid(WIDGET, 51), next.id, 409) // 51 ← first ← next
+    await expect(
+      service.depend('acme', { from: nid(WIDGET, 50), to: nid(WIDGET, 7), reason: 'x', source: 'user' })
+    ).rejects.toThrow(/would close a loop/)
 
     // It counts in blocked: #7 waits on the open #50
     await service.addMember(next.id, nid(WIDGET, 7), 'acme')
@@ -866,6 +938,101 @@ describe('forge service', () => {
         .map((c) => (c.opts as { id: string }).id)
         .sort()
     ).toEqual(['50', '51'])
+  })
+
+  /** Two membranes that both sync GADGET. */
+  function twoOverGadget(extra: Partial<ForgeServiceDeps> = {}) {
+    const ms = [
+      { id: 'acme', workspaceIds: ['acme-org'] },
+      { id: 'beta', workspaceIds: [] }
+    ]
+    scope = { ...scope, getMembrane: (id) => ms.find((m) => m.id === id), listMembranes: () => ms }
+    config = { ...config, repos: { acme: [GADGET], beta: [GADGET] } }
+    service = make(extra)
+  }
+  const watching = (threadKey: string): Partial<ForgeServiceDeps> => ({
+    prWatch: {
+      list: () => [
+        { threadKey, repo: GADGET, target: { kind: 'pr', number: 9 }, createdAt: 1, events: ['ci'], ciWaiting: false }
+      ]
+    }
+  })
+  const updated = () => busEvents.filter((e) => e.type === 'forge.updated').length
+  const assigneeWrites = () => forge.calls.filter((c) => c.op === 'setAssignees').length
+
+  it('never claims an item whose task another membrane holds with an owner: one auto-link, then quiet', async () => {
+    const linked: string[] = []
+    twoOverGadget({ ...watching('th-ci'), overlayPollMs: 20, log: (m) => m.startsWith('auto-link') && linked.push(m) })
+    await service.sync('acme')
+    await service.sync('beta')
+    service.start()
+    expect(await until(() => linked.length > 0)).toBe(true)
+    const passes = async () => (await service.status('acme')).work.overlayRuns
+    const morePasses = async (n: number) => {
+      const end = (await passes()) + n
+      while ((await passes()) < end) await new Promise((r) => setTimeout(r, 10))
+    }
+    await morePasses(2)
+    const events = updated()
+    await morePasses(4)
+    expect(linked).toHaveLength(1)
+    expect(updated()).toBe(events)
+    expect(assigneeWrites()).toBe(1)
+    // The task is in one membrane; the other must not claim it either.
+    for (const m of ['acme', 'beta']) expect((await service.overlay(m)).claims).toEqual([])
+  })
+
+  it('an assign that changes nothing writes nothing and emits nothing', async () => {
+    await service.sync('acme')
+    const nodeId = nid(WIDGET, 50)
+    const taskEvents: BusEvent[] = []
+    bus.on('task.*', (e) => {
+      taskEvents.push(e)
+    })
+    const file = path.join(tmp, 'data', 'forge', 'acme', 'state.json')
+    const stamp = () => fs.statSync(file, { bigint: true }).mtimeNs
+    const counts = () => [updated(), assigneeWrites(), taskEvents.length, stamp()]
+    for (const threadId of ['owner', null]) {
+      const before = updated()
+      await service.assign({ membrane: 'acme', nodeId, threadId })
+      expect(updated()).toBe(before + 1)
+      const settled = counts()
+      await service.assign({ membrane: 'acme', nodeId, threadId })
+      expect(counts()).toEqual(settled)
+    }
+  })
+
+  it('rebuilds the overlay graph when its inputs change, and only then', async () => {
+    await service.sync('acme')
+    const builds = async () => (await service.status('acme')).work.graphBuilds
+    const overlayBuilds = async () => {
+      const before = await builds()
+      const o = await service.overlay('acme')
+      return { built: (await builds()) - before, o }
+    }
+    expect((await overlayBuilds()).built).toBe(1)
+    expect((await overlayBuilds()).built).toBe(0)
+
+    // A task change: the new owner shows.
+    const t = await port.ensureTask(nid(WIDGET, 7), { name: 'Issue 7', membrane: 'acme', kind: 'issue' })
+    await port.setThread(t.id, 'owner')
+    const owned = await overlayBuilds()
+    expect(owned.built).toBe(1)
+    expect(owned.o.overlays.map((x) => x.nodeId)).toEqual([nid(WIDGET, 7)])
+    expect((await overlayBuilds()).built).toBe(0)
+
+    // A repo sync.
+    now += 120_000
+    forge.put(change(WIDGET, 52, { updatedAt: new Date(now).toISOString() }))
+    await service.sync('acme')
+    expect((await overlayBuilds()).built).toBe(1)
+    expect((await overlayBuilds()).built).toBe(0)
+
+    // The trusted author list: the issue's author leaves it, and its node goes.
+    config = { ...config, trustedAuthors: { acme: ['alex-dev'] } }
+    const narrowed = await overlayBuilds()
+    expect(narrowed.built).toBe(1)
+    expect(narrowed.o.overlays).toEqual([])
   })
 
   it('a repo two membranes sync: each logs its events and tells its own owner threads', async () => {

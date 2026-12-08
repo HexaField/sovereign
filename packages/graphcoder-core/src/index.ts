@@ -65,6 +65,7 @@ export {
   isTestPath,
   MIN_CONFIDENCE,
   nameNoise,
+  testCodeOf,
   type EdgeHygiene,
   type EdgeHygieneOptions,
   type EdgeRejection,
@@ -89,12 +90,17 @@ export { matchingBrace, rustTestCases, rustTestRanges } from './structure/rust-t
 export {
   computeChangeStructure,
   symbolRef,
-  testCodeOf,
   testEdgeFilter,
   type ChangeStructureInput,
   type StructureSide
 } from './structure/compute.js'
 export { createMemoryFiles } from './memory-files.js'
+
+export { parseChangeMapBody, type ChangeMapBody, type Step } from './change-map/body.js'
+export { changeUnits, type ChangeUnit, type ChangeUnitsInput, type ChangeUnitsSide } from './change-map/units.js'
+export { checkChangeMap, type ChangeMapCheck } from './change-map/check.js'
+export { changeGraph, type ChangeGraphInput } from './change-map/graph.js'
+export { changeMapReview } from './change-map/review.js'
 
 export {
   breadcrumb,

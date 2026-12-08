@@ -2,6 +2,18 @@
 
 import Ajv from 'ajv'
 
+/** A route catalogue price (`agentBackend.providers`): US dollars per million tokens, or a monthly plan. */
+const ROUTE_PRICE_SCHEMA = {
+  type: 'object',
+  properties: {
+    inPerM: { type: 'number', minimum: 0 },
+    outPerM: { type: 'number', minimum: 0 },
+    monthly: { type: 'number', minimum: 0 },
+    note: { type: 'string' }
+  },
+  additionalProperties: false
+} as const
+
 export const schema = {
   type: 'object',
   properties: {
@@ -17,7 +29,8 @@ export const schema = {
           },
           required: ['enabled'],
           additionalProperties: false
-        }
+        },
+        allowedOrigins: { type: 'array', items: { type: 'string', pattern: '^https?://[^/]+/?$' } }
       },
       additionalProperties: false
     },
@@ -46,6 +59,13 @@ export const schema = {
             modelContextWindows: {
               type: 'object',
               additionalProperties: { type: 'number' }
+            },
+            threadDisallowedTools: { type: 'array', items: { type: 'string' } },
+            threadExtraSkills: {
+              anyOf: [
+                { type: 'array', items: { type: 'string' } },
+                { type: 'string', enum: ['all'] }
+              ]
             },
             litellm: {
               type: 'object',
@@ -80,7 +100,26 @@ export const schema = {
               required: ['enabled', 'effort', 'maxTokens'],
               additionalProperties: false
             },
-            toolCallFormat: { type: 'string' },
+            modelsRegistry: { type: 'string' },
+            toolProfiles: {
+              type: 'object',
+              additionalProperties: {
+                anyOf: [
+                  { type: 'array', items: { type: 'string' } },
+                  {
+                    type: 'object',
+                    properties: {
+                      tools: { type: 'array', items: { type: 'string' } },
+                      toolChoice: { enum: ['auto', 'required', 'schema'] },
+                      replyTool: { type: 'string' }
+                    },
+                    required: ['tools'],
+                    additionalProperties: false
+                  }
+                ]
+              }
+            },
+            profilePrompts: { type: 'object', additionalProperties: { type: 'string' } },
             sandbox: {
               type: 'object',
               properties: {
@@ -124,7 +163,9 @@ export const schema = {
                 additionalProperties: false
               }
             },
-            compactThreshold: { type: 'number', minimum: 1 }
+            compactThreshold: { type: 'number', minimum: 1 },
+            // Retired (nothing reads it); accepted so a config that still sets it deploys.
+            toolCallFormat: { type: 'string' }
           },
           additionalProperties: false
         },
@@ -133,7 +174,7 @@ export const schema = {
           additionalProperties: {
             type: 'object',
             properties: {
-              adapter: { type: 'string', enum: ['claude', 'devin', 'codex', 'opencode', 'pi'] },
+              adapter: { type: 'string', enum: ['claude', 'local-llm', 'devin', 'codex', 'opencode', 'pi'] },
               bin: { type: 'string' },
               model: { type: 'string' },
               endpoint: { type: 'string' },
@@ -143,12 +184,15 @@ export const schema = {
               configFile: { type: 'string' },
               extraArgs: { type: 'array', items: { type: 'string' } },
               extraEnv: { type: 'object', additionalProperties: { type: 'string' } },
-              timeoutMinutes: { type: 'number', minimum: 1 }
+              timeoutMinutes: { type: 'number', minimum: 1 },
+              maxConcurrent: { type: 'integer', minimum: 1 },
+              overflow: { type: 'string' }
             },
             required: ['adapter'],
             additionalProperties: false
           }
         },
+        defaultHarness: { type: 'string' },
         endpoints: {
           type: 'object',
           additionalProperties: {
@@ -160,6 +204,74 @@ export const schema = {
               local: { type: 'boolean' }
             },
             required: ['api', 'baseUrl', 'local'],
+            additionalProperties: false
+          }
+        },
+        providers: {
+          type: 'object',
+          additionalProperties: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              protocol: { type: 'string', enum: ['anthropic', 'openai', 'openai-responses', 'vendor'] },
+              protocols: {
+                type: 'array',
+                items: { type: 'string', enum: ['anthropic', 'openai', 'openai-responses'] }
+              },
+              vendor: { type: 'string' },
+              credential: {
+                oneOf: [
+                  {
+                    type: 'object',
+                    properties: { kind: { const: 'login' }, login: { type: 'string', minLength: 1 } },
+                    required: ['kind', 'login'],
+                    additionalProperties: false
+                  },
+                  {
+                    type: 'object',
+                    properties: { kind: { const: 'apiKey' }, secret: { type: 'string', minLength: 1 } },
+                    required: ['kind', 'secret'],
+                    additionalProperties: false
+                  },
+                  {
+                    type: 'object',
+                    properties: { kind: { const: 'local' } },
+                    required: ['kind'],
+                    additionalProperties: false
+                  }
+                ]
+              },
+              endpoint: { type: 'string' },
+              localLlmEndpoint: { type: 'string' },
+              local: { type: 'boolean' },
+              price: ROUTE_PRICE_SCHEMA,
+              models: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string', minLength: 1 },
+                    label: { type: 'string' },
+                    versions: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          id: { type: 'string', minLength: 1 },
+                          label: { type: 'string' },
+                          price: ROUTE_PRICE_SCHEMA
+                        },
+                        required: ['id'],
+                        additionalProperties: false
+                      }
+                    }
+                  },
+                  required: ['id', 'versions'],
+                  additionalProperties: false
+                }
+              }
+            },
+            required: ['protocol', 'credential', 'models'],
             additionalProperties: false
           }
         },
@@ -180,7 +292,38 @@ export const schema = {
       type: 'object',
       properties: {
         host: { type: 'string' },
-        mcpUrl: { type: 'string' }
+        mcpUrl: { type: 'string' },
+        wake: {
+          type: 'object',
+          properties: {
+            template: { type: 'string' },
+            contextMessages: { type: 'integer', minimum: 0, maximum: 30 },
+            contextLine: { type: 'string' },
+            labels: {
+              type: 'object',
+              properties: {
+                verified: { type: 'string' },
+                unverified: { type: 'string' },
+                viaLink: { type: 'string' },
+                viaText: { type: 'string' },
+                unknownParents: { type: 'string' }
+              },
+              additionalProperties: false
+            }
+          },
+          additionalProperties: false
+        }
+      },
+      additionalProperties: false
+    },
+    calls: {
+      type: 'object',
+      properties: {
+        defaultInput: { enum: ['stt', 'waker'] },
+        addressNames: { type: 'array', items: { type: 'string' } },
+        followUpMs: { type: 'integer', minimum: 0 },
+        harness: { type: 'string' },
+        model: { type: 'string' }
       },
       additionalProperties: false
     },
@@ -277,11 +420,14 @@ export const schema = {
             enabled: { type: 'boolean' },
             trimThresholdBytes: { type: 'number', minimum: 0 },
             trimMaxLines: { type: 'number', minimum: 1 },
+            searchTrimBytes: { type: 'number', minimum: 0 },
             dedupMinBytes: { type: 'number', minimum: 0 },
             stripSignatures: { type: 'boolean' }
           },
           additionalProperties: false
         },
+        // Retired (the session recycle and the cleanup sweep are gone; nothing
+        // reads these); accepted so a config that still sets them deploys.
         recycle: {
           type: 'object',
           properties: {
@@ -291,6 +437,7 @@ export const schema = {
             prescription: { type: 'string' },
             skipDuringSubagents: { type: 'boolean' },
             regrowPercent: { type: 'number', minimum: 0, maximum: 100 },
+            minReclaimPercent: { type: 'number', minimum: 0, maximum: 100 },
             coldThresholdPercent: { type: 'number', minimum: 0, maximum: 100 }
           },
           additionalProperties: false
@@ -304,17 +451,6 @@ export const schema = {
           },
           additionalProperties: false
         }
-      },
-      additionalProperties: false
-    },
-    summary: {
-      type: 'object',
-      properties: {
-        enabled: { type: 'boolean' },
-        baseUrl: { type: 'string' },
-        model: { type: 'string' },
-        debounceMs: { type: 'number', minimum: 0 },
-        maxSummaryWords: { type: 'number', minimum: 1 }
       },
       additionalProperties: false
     },
@@ -353,6 +489,49 @@ export const schema = {
           additionalProperties: { type: 'array', items: { type: 'string', minLength: 1 } }
         },
         mentions: { type: 'array', items: { type: 'string', minLength: 1 } },
+        triage: {
+          type: 'object',
+          additionalProperties: { type: 'string', enum: ['info', 'needs-agent', 'owned', 'model'] }
+        },
+        membraneTriage: {
+          type: 'object',
+          additionalProperties: {
+            type: 'object',
+            additionalProperties: { type: 'string', enum: ['info', 'needs-agent', 'owned', 'model'] }
+          }
+        },
+        milestones: {
+          type: 'object',
+          additionalProperties: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', minLength: 1 },
+                name: { type: 'string', minLength: 1 },
+                note: { type: 'string' }
+              },
+              required: ['id', 'name'],
+              additionalProperties: false
+            }
+          }
+        },
+        mentalModels: {
+          type: 'object',
+          additionalProperties: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                repo: { type: 'string', minLength: 1 },
+                path: { type: 'string', minLength: 1 },
+                ref: { type: 'string', minLength: 1 }
+              },
+              required: ['repo', 'path', 'ref'],
+              additionalProperties: false
+            }
+          }
+        },
         pollOpenMs: { type: 'number', minimum: 10000 },
         pollAllMs: { type: 'number', minimum: 30000 },
         windowDays: { type: 'number', minimum: 1, maximum: 365 },
@@ -374,7 +553,74 @@ export const schema = {
             times: { type: 'array', items: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' } },
             maxJobs: { type: 'number', minimum: 0 },
             tokenBudget: { type: 'number', minimum: 0 },
-            threads: { type: 'object', additionalProperties: { type: 'string', minLength: 1 } }
+            harness: { type: 'string', minLength: 1 },
+            // Retired (nothing reads it); accepted so a config that still sets it deploys.
+            threads: { type: 'object', additionalProperties: { type: 'string', minLength: 1 } },
+            jobsFile: { type: 'object', additionalProperties: { type: 'string', minLength: 1 } }
+          },
+          additionalProperties: false
+        }
+      },
+      additionalProperties: false
+    },
+    localModels: {
+      type: 'object',
+      properties: {
+        registry: { type: 'string' },
+        servers: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' },
+              label: { type: 'string' },
+              port: { type: 'integer', minimum: 1, maximum: 65535 },
+              unit: { type: 'string', pattern: '^[A-Za-z0-9_@][A-Za-z0-9_.@-]*\\.service$' },
+              protected: { type: 'boolean' },
+              memoryMax: { type: 'string', pattern: '^[0-9]+[KMGT]?$' },
+              conflicts: { type: 'array', items: { type: 'string', pattern: '^[A-Za-z0-9_.@-]+$' } }
+            },
+            required: ['id', 'label', 'port', 'unit'],
+            additionalProperties: false
+          }
+        },
+        rules: {
+          type: 'object',
+          properties: {
+            sizeFactor: { type: 'number', minimum: 1 },
+            keepRamFreeGiB: { type: 'number', minimum: 0 },
+            gttHeadroomGiB: { type: 'number', minimum: 0 },
+            gttReserveGiB: { type: 'number', minimum: 0 },
+            bigModelGiB: { type: 'number', minimum: 0 },
+            soloModelGiB: { type: 'number', minimum: 0 }
+          },
+          additionalProperties: false
+        },
+        loadTimeoutSec: { type: 'integer', minimum: 5 }
+      },
+      additionalProperties: false
+    },
+    embeddings: {
+      type: 'object',
+      properties: {
+        index: {
+          type: 'object',
+          properties: {
+            enabled: { type: 'boolean' },
+            intervalMinutes: { type: 'number', minimum: 1 },
+            sources: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  collection: { type: 'string', minLength: 1 },
+                  root: { type: 'string' },
+                  globs: { type: 'array', items: { type: 'string' } }
+                },
+                required: ['collection', 'root', 'globs'],
+                additionalProperties: false
+              }
+            }
           },
           additionalProperties: false
         }

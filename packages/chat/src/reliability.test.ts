@@ -24,6 +24,7 @@ function createMockWsHandler(): WsHandler & { _channels: Map<string, WsChannelOp
     getChannels: vi.fn(() => []),
     getDeviceName: vi.fn(() => undefined),
     isDeviceNameConnected: vi.fn(() => false),
+    getLastActiveDeviceName: vi.fn(() => undefined),
     sendSpeechToDeviceName: vi.fn(() => undefined)
   }
 }
@@ -35,7 +36,6 @@ function createMockChatModule(): ChatModule {
     handleAbort: vi.fn(async () => {}),
     handleHistory: vi.fn(async () => {}),
     handleFullHistory: vi.fn(async () => {}),
-    handleSessionSwitch: vi.fn(async () => {}),
     handleSessionCreate: vi.fn(async () => ({ threadId: 't1', sessionKey: 's1' })),
     getSessionKeyForThread: vi.fn(() => undefined),
     getThreadKeyForSession: vi.fn(() => undefined),

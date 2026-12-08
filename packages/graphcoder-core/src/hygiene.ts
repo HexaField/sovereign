@@ -170,6 +170,12 @@ export function isTestPath(path: string): boolean {
 /** 1-based line ranges of inline test code per file, e.g. Rust `#[cfg(test)] mod tests { … }` */
 export type TestRanges = Map<string, Array<[number, number]>>
 
+/** Test code: a test file, or a symbol that starts inside an inline test range */
+export function testCodeOf(ranges: TestRanges): (n: GraphNode) => boolean {
+  return (n) =>
+    isTestPath(n.filePath) || (ranges.get(n.filePath) ?? []).some(([a, b]) => n.startLine >= a && n.startLine <= b)
+}
+
 /** The package (nearest manifest) a file belongs to */
 export interface PackageInfo {
   name: string

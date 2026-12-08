@@ -1,10 +1,12 @@
 import { Show, createSignal, createMemo, createEffect, onCleanup, type JSX } from 'solid-js'
 import type { ParsedTurn, ForwardedMessage, TurnKind } from '@sovereign/core'
 import { renderMarkdown, escapeHtml } from '../../lib/markdown.js'
+import { formatTimestamp as sharedFormatTimestamp } from '../../lib/format.js'
 import { messageToMarkdown, downloadText, exportMessagePdf, turnsToMarkdown, exportThreadPdf } from './export.js'
 import { turns, ttsDeliveredTurns } from './store.js'
 import { speakText } from '../voice/speak.js'
-import { interruptTts, isTtsPlaying } from '../voice/tts-player.js'
+import { stopSpeechHere, isTtsPlaying } from '../voice/tts-player.js'
+import { wsStore } from '../../ws/index.js'
 import {
   WriteIcon,
   BotIcon,
@@ -36,14 +38,7 @@ const speakerIcon = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none"
 // ── Exported helpers (tests depend on these) ─────────────────────────
 
 export function formatTimestamp(ts: number): string {
-  const d = new Date(ts)
-  const now = new Date()
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-  const isToday =
-    d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()
-  if (isToday) return `Today at ${time}`
-  const date = d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
-  return `${date} at ${time}`
+  return sharedFormatTimestamp(ts, { time: 'locale' })
 }
 
 // ── Kind icons ───────────────────────────────────────────────────────
@@ -153,6 +148,8 @@ function ContextMenuItem(props: { icon: JSX.Element | string; label: string; onC
 
 export interface MessageBubbleProps {
   turn: ParsedTurn
+  /** The thread the turn belongs to. */
+  threadKey?: string
   pending?: boolean
   forwarded?: ForwardedMessage
   onCopyText?: (text: string) => void
@@ -562,7 +559,7 @@ export function MessageBubble(props: MessageBubbleProps) {
                   icon={<span innerHTML={stopIcon} />}
                   label="Stop playback"
                   onClick={() => {
-                    interruptTts()
+                    stopSpeechHere(wsStore)
                     hideMenu()
                   }}
                 />
@@ -575,7 +572,7 @@ export function MessageBubble(props: MessageBubbleProps) {
                   if (ttsLoading()) return
                   setTtsLoading(true)
                   setTtsError('')
-                  speakText(content())
+                  speakText(content(), props.threadKey)
                     .then(() => {
                       setTtsLoading(false)
                       hideMenu()

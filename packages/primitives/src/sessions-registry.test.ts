@@ -2,7 +2,11 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import type { AgentBackendKind } from '@sovereign/core'
 import { createSessionsRegistry } from './sessions-registry.js'
+
+// 'pi' is a retired backend kind — old sessions.json records still carry it.
+const PI = 'pi' as AgentBackendKind
 
 describe('SessionsRegistry', () => {
   let dataDir: string
@@ -34,7 +38,7 @@ describe('SessionsRegistry', () => {
     a.upsert({
       threadKey: 'tk',
       sessionKey: 'agent:main:thread:tk',
-      backendKind: 'pi',
+      backendKind: PI,
       backendSessionId: 'pi-uuid'
     })
     a.flush()
@@ -62,11 +66,11 @@ describe('SessionsRegistry', () => {
   it('filters list by backendKind', () => {
     const reg = createSessionsRegistry(dataDir, { debounceMs: 0 })
     reg.upsert({ threadKey: 'cc1', sessionKey: 'k1', backendKind: 'claude-code' })
-    reg.upsert({ threadKey: 'pi1', sessionKey: 'k2', backendKind: 'pi' })
+    reg.upsert({ threadKey: 'pi1', sessionKey: 'k2', backendKind: PI })
     reg.upsert({ threadKey: 'cc2', sessionKey: 'k3', backendKind: 'claude-code' })
 
     expect(reg.list({ backendKind: 'claude-code' })).toHaveLength(2)
-    expect(reg.list({ backendKind: 'pi' })).toHaveLength(1)
+    expect(reg.list({ backendKind: PI })).toHaveLength(1)
     expect(reg.list()).toHaveLength(3)
   })
 

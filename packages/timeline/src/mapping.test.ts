@@ -64,19 +64,12 @@ describe('agent turns', () => {
     })
   })
 
-  it('compactions and recycles', () => {
+  it('compactions', () => {
     expect(one('chat.compacted', { threadId: 't1' })).toMatchObject({
       kind: 'agent',
       action: 'session.compacted',
       title: 'Widget work: context compacted',
       origin: 'system'
-    })
-    expect(
-      one('chat.recycled', { threadId: 't1', method: 'auto-recycle', preTokens: 600_000, postTokens: 200_000 })
-    ).toMatchObject({
-      action: 'session.recycled',
-      title: 'Widget work: session recycled',
-      detail: 'auto · 600k → 200k tokens'
     })
   })
 })
@@ -203,6 +196,13 @@ describe('PR watch', () => {
       title: 'Stopped watching CI on acme-labs/widget#12',
       detail: 'timed out'
     })
+    // The fine CI kinds are a CI-only watch too; any other kind is a longer watch.
+    expect(
+      one('pr.watch.ended', { ...base, events: ['ci_failed'], result: 'timed-out', message: 'timed out' })
+    ).toMatchObject({ action: 'ci.stopped' })
+    expect(
+      one('pr.watch.ended', { ...base, events: ['ci_passed', 'approved'], result: 'timed-out', message: 'timed out' })
+    ).toMatchObject({ action: 'watch.stopped' })
   })
 })
 
@@ -414,7 +414,6 @@ describe('everything else', () => {
     expect([...TIMELINE_EVENT_TYPES].sort()).toEqual(
       [
         'chat.compacted',
-        'chat.recycled',
         'chat.turn.ended',
         'chat.turn.started',
         'pr.watch.ci',

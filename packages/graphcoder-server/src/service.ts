@@ -13,6 +13,7 @@ import {
 } from '@sovereign/graphcoder-core'
 import { createConceptStore } from './concepts.js'
 import { createCodegraphIndexer, type Indexer } from './indexer.js'
+import { splitPatch, type ChangePatch } from './patch.js'
 import { createSerialQueue } from './queue.js'
 import { createNodeRepoFiles } from './repo-files.js'
 import { createStructureStore, type CachedStructure } from './structure.js'
@@ -65,6 +66,11 @@ export interface GraphcoderService {
   /** The structure if it is cached, or whether it is being computed or failed; never computes or fetches */
   cachedStructure(repoPath: string, base: string, head: string): Promise<CachedStructure>
   /**
+   * The text diff of `head` against its merge base with `base`, per file, in a listed checkout; refs the checkout
+   * lacks are fetched first. Rejects with `UnknownRepoError` for an unlisted path.
+   */
+  patch(repoPath: string, base: string, head: string): Promise<ChangePatch>
+  /**
    * The concept map of a listed checkout at `ref` (default its HEAD, read in place): tree, code → concept map,
    * checks, dependencies. Another commit is read from a temporary worktree and cached. Rejects with
    * `UnknownRepoError` for an unlisted path, `UnknownRefError` for a ref the checkout lacks.
@@ -115,6 +121,11 @@ export function createGraphcoderService(ports: GraphcoderPorts, options: Graphco
     },
     structureOf: async (repoPath, base, head) => structures.structureOf(await listed(repoPath), base, head),
     cachedStructure: async (repoPath, base, head) => structures.cachedStructure(await listed(repoPath), base, head),
+    patch: async (repoPath, base, head) => {
+      const repo = await listed(repoPath)
+      const change = await structures.resolveChange(repo, base, head)
+      return { ...change, files: splitPatch(await ports.git.patch(repo, change.base, change.head)) }
+    },
     concepts: async (repoPath, ref) => concepts.conceptsOf(await listed(repoPath), ref)
   }
 }

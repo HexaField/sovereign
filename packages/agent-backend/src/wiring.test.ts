@@ -11,7 +11,10 @@ import type { ThreadManager } from '@sovereign/threads'
 import { makeMembraneAppendResolver, makePresenceAwareAppendResolver } from './wiring.js'
 
 function stubThreads(
-  map: Record<string, { membraneId?: string; subagentBackend?: string; subagentModel?: string }>
+  map: Record<
+    string,
+    { membraneId?: string; subagentBackend?: string; subagentHarness?: string; subagentModel?: string }
+  >
 ): ThreadManager {
   return {
     get(key: string) {
@@ -96,18 +99,36 @@ describe('makePresenceAwareAppendResolver — subagent routing injection', () =>
     gatewayThreadId: () => null
   }
 
-  it('injects subagent routing when thread has subagentBackend', () => {
+  it('injects subagent routing when thread has subagentHarness', () => {
     const resolver = makePresenceAwareAppendResolver(
       stubMembranes({}),
-      stubThreads({ 'thread-1': { subagentBackend: 'local-llm' } }),
+      stubThreads({ 'thread-1': { subagentHarness: 'local' } }),
       noPresence
     )!
     const result = resolver('agent:main:thread:thread-1')
     expect(result).toContain('Subagent Routing')
-    expect(result).toContain('local-llm')
+    expect(result).toContain('`agents_spawn` harness: `local`')
     // The routing governs agents_spawn, the delegation path.
     expect(result).toContain('`agents_spawn`, the way to delegate work to a subagent')
     expect(result).not.toContain('stays disabled')
+    // The block states the real priority: the call's choice first, and where the effective one shows.
+    expect(result).toContain(
+      "Priority: the call's `harness` and `model` > the thread's subagent setting > the global default > claude."
+    )
+    expect(result).toContain('the `agents_spawn` result names the harness and model each run uses')
+    expect(result).not.toContain('cannot override')
+  })
+
+  it('maps a legacy subagentBackend kind to the profile whose adapter matches', () => {
+    const resolver = makePresenceAwareAppendResolver(
+      stubMembranes({}),
+      stubThreads({ 'thread-1b': { subagentBackend: 'local-llm' } }),
+      noPresence,
+      undefined,
+      () => ({ claude: { adapter: 'claude' }, local: { adapter: 'local-llm' } })
+    )!
+    const result = resolver('agent:main:thread:thread-1b')
+    expect(result).toContain('`agents_spawn` harness: `local`')
   })
 
   it('injects subagent routing when thread has subagentModel', () => {
@@ -121,14 +142,14 @@ describe('makePresenceAwareAppendResolver — subagent routing injection', () =>
     expect(result).toContain('qwen3.6-35b-a3b')
   })
 
-  it('injects both backend and model when both configured', () => {
+  it('injects both harness and model when both configured', () => {
     const resolver = makePresenceAwareAppendResolver(
       stubMembranes({}),
-      stubThreads({ 'thread-3': { subagentBackend: 'local-llm', subagentModel: 'gemma-4-26b-a4b' } }),
+      stubThreads({ 'thread-3': { subagentHarness: 'local', subagentModel: 'gemma-4-26b-a4b' } }),
       noPresence
     )!
     const result = resolver('agent:main:thread:thread-3')
-    expect(result).toContain('local-llm')
+    expect(result).toContain('`agents_spawn` harness: `local`')
     expect(result).toContain('gemma-4-26b-a4b')
   })
 
@@ -141,19 +162,19 @@ describe('makePresenceAwareAppendResolver — subagent routing injection', () =>
   it('combines membrane context with subagent routing', () => {
     const resolver = makePresenceAwareAppendResolver(
       stubMembranes({ personal: '# Personal context' }),
-      stubThreads({ 'thread-5': { membraneId: 'personal', subagentBackend: 'local-llm' } }),
+      stubThreads({ 'thread-5': { membraneId: 'personal', subagentHarness: 'local' } }),
       noPresence
     )!
     const result = resolver('agent:main:thread:thread-5')
     expect(result).toContain('# Personal context')
     expect(result).toContain('Subagent Routing')
-    expect(result).toContain('local-llm')
+    expect(result).toContain('`agents_spawn` harness: `local`')
   })
 
   it('does not inject subagent routing for subagent session keys', () => {
     const resolver = makePresenceAwareAppendResolver(
       stubMembranes({}),
-      stubThreads({ 'thread-6': { subagentBackend: 'local-llm' } }),
+      stubThreads({ 'thread-6': { subagentHarness: 'local' } }),
       noPresence
     )!
     // Subagent sessions have key format agent:main:subagent:xxx — sessionKeyToThreadKey returns undefined

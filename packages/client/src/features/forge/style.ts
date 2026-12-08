@@ -8,8 +8,7 @@ import type {
   ReviewState,
   WorkCategory,
   WorkEdge,
-  WorkNode,
-  WorkNodeState
+  WorkNode
 } from '@sovereign/core'
 
 export interface Palette {
@@ -20,7 +19,6 @@ export interface Palette {
   muted: string
   accent: string
   past: string
-  future: string
 }
 
 export const DEFAULT_PALETTE: Palette = {
@@ -30,20 +28,7 @@ export const DEFAULT_PALETTE: Palette = {
   text: '#e5e7eb',
   muted: '#8b93a1',
   accent: '#60a5fa',
-  past: 'rgba(148,163,184,0.05)',
-  future: 'rgba(168,85,247,0.05)'
-}
-
-export const STATE_COLORS: Record<WorkNodeState, string> = {
-  open: '#22c55e',
-  draft: '#9ca3af',
-  merged: '#a855f7',
-  closed: '#ef4444',
-  planned: '#f59e0b',
-  done: '#a855f7',
-  in_progress: '#3b82f6',
-  paused: '#eab308',
-  cancelled: '#6b7280'
+  past: 'rgba(148,163,184,0.05)'
 }
 
 /** The coloured label of an epic's status: planned grey, active green, paused amber, archived muted. */
@@ -101,117 +86,33 @@ export const REVIEW_GLYPHS: Record<ReviewState, string> = {
   dismissed: '…'
 }
 
-export const RING_COLORS = {
-  agent: '#3b82f6',
-  'ci-failed': '#ef4444',
-  'ci-running': '#f59e0b',
-  draft: '#9ca3af',
-  reviewed: '#22c55e'
-} as const
+/** The pulsing blue outline of a card agents work on: the one outline besides attention. */
+export const AGENT_PULSE = '#3b82f6'
 
-/** The dotted ring drawn over any other when a reviewer requested changes. */
-export const CHANGES_REQUESTED_RING = { color: '#ef4444', dash: [3, 3] }
+/** Agents work on it: its thread works or thinks, or subagents run. */
+export const agentsWorking = (o: AgentOverlay | undefined): boolean =>
+  !!o && (o.thread?.status === 'working' || o.thread?.status === 'thinking' || o.subagents.length > 0)
 
-export type RingKind = keyof typeof RING_COLORS
-
-export interface Ring {
-  /** The ring's colour, or null when only the changes-requested ring shows. */
-  kind: RingKind | null
-  color: string | null
-  /** Agents work on it: the ring pulses. */
-  pulse: boolean
-  changesRequested: boolean
-}
-
-/**
- * A card's outer ring, first match wins: blue and pulsing while agents work on
- * it (its thread works or subagents run), red when CI failed, amber while CI
- * runs, grey for a draft, green once reviewed (approved). A red dotted ring
- * goes over any of them when a reviewer requested changes.
- */
-export function ringFor(n: WorkNode, o: AgentOverlay | undefined): Ring | null {
-  const agent = !!o && (o.thread?.status === 'working' || o.thread?.status === 'thinking' || o.subagents.length > 0)
-  const review = reviewSummary(n)
-  const kind: RingKind | null = agent
-    ? 'agent'
-    : n.ci === 'failing'
-      ? 'ci-failed'
-      : n.ci === 'pending'
-        ? 'ci-running'
-        : n.state === 'draft'
-          ? 'draft'
-          : review === 'approved'
-            ? 'reviewed'
-            : null
-  const changesRequested = review === 'changes_requested'
-  if (!kind && !changesRequested) return null
-  return { kind, color: kind ? RING_COLORS[kind] : null, pulse: agent, changesRequested }
-}
-
-/** What a ring says, for a tooltip. */
-export function ringLabel(r: Ring): string {
-  const base = {
-    agent: 'agents working on it',
-    'ci-failed': 'CI failed',
-    'ci-running': 'CI running',
-    draft: 'draft',
-    reviewed: 'reviewed'
-  }
-  return [r.kind && base[r.kind], r.changesRequested && 'changes requested'].filter(Boolean).join(' · ')
-}
-
-export interface EdgeStyle {
-  color: string
-  dash: number[]
-  width: number
-  /** An arrowhead at `to`. */
-  arrow?: boolean
-}
-
-const GREY = '#8b93a1'
-const PURPLE = '#a855f7'
-
-/**
- * Solid for base, merged-into and paired; dashed grey for references, plans,
- * subtasks and `closes` on an open issue; dashed purple for `related`; a solid
- * red arrow for `depends-on`, from the dependent to what it needs.
- */
-export function edgeStyle(e: WorkEdge, to: WorkNode | undefined): EdgeStyle {
-  switch (e.kind) {
-    case 'base':
-      return { color: STACK_FRAME.color, dash: [], width: 2 }
-    case 'merged-into':
-      return { color: PURPLE, dash: [], width: 1.5 }
-    case 'paired':
-      return { color: PAIRED_COLOR, dash: [], width: 2 }
-    case 'related':
-      return { color: PURPLE, dash: [6, 5], width: 1.5 }
-    case 'depends-on':
-      return { color: '#f87171', dash: [], width: 2, arrow: true }
-    case 'closes':
-      return to && to.state !== 'open' ? { color: GREY, dash: [], width: 1 } : { color: GREY, dash: [5, 4], width: 1 }
-    case 'references':
-    case 'plans':
-    case 'subtask':
-    default:
-      return { color: GREY, dash: [5, 4], width: 1 }
-  }
-}
-
-/** The frame behind a PR stack: the `base` edge's blue, a faint fill under a thin border. */
+/** The frame behind a PR stack: a faint blue fill under a thin border. */
 export const STACK_FRAME = { color: '#60a5fa', fillAlpha: 0.07, strokeAlpha: 0.45, pad: 10 }
 
-/** A paired PR's badge: the `paired` edge's amber. */
+/** A paired PR's badge. */
 export const PAIRED_COLOR = '#f59e0b'
 
-/** A card of an epic it is only related to (not owned by): a dashed purple border, as a `related` edge. */
-export const RELATED_CARD = { color: PURPLE, dash: [4, 3] }
+/** A goal card's border and the region headers' rule: teal, apart from every item card. */
+export const GOAL_CARD = '#2dd4bf'
 
-/** A goal-tree connector (child card → parent card): solid teal, apart from every forge edge style. */
-export const TREE_LINK = { color: '#2dd4bf', width: 2 }
+/** A prerequisite line (depends-on, or the base a change is stacked on): an arrow into what is needed. */
+export const PREREQUISITE_EDGE = { color: '#94a3b8', width: 2 }
 
-/** An item → the card of its stream: the tree's teal, thin and faint, dashed when only related. */
-export const MEMBER_LINK = { color: '#2dd4bf', width: 1, alpha: 0.35, relatedDash: [4, 3] }
+/** A prerequisite drawn right of what needs it: the line turns this red (shown, never enforced). */
+export const CONFLICT_EDGE = { color: '#ef4444', width: 2.5 }
+
+/** A card out of focus: grey, faded, slightly blurred. */
+export const DIMMED = { color: '#6b7280', alpha: 0.3, blur: 1 }
+
+/** The milestone regions' tints, alternating left to right. */
+export const REGION_TINTS = ['rgba(168,85,247,0.06)', 'rgba(45,212,191,0.05)']
 
 export function initials(login: string): string {
   const parts = login.split(/[-_.\s]+/).filter(Boolean)

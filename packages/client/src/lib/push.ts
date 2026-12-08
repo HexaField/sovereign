@@ -10,6 +10,7 @@
 //   4. Disable → POST `/push/unsubscribe` and call subscription.unsubscribe().
 
 import { createSignal } from 'solid-js'
+import { apiFetch } from './api.js'
 import { getDeviceId } from './device-id.js'
 
 export type PushPermission = 'granted' | 'denied' | 'default' | 'unsupported'
@@ -71,7 +72,7 @@ function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
 
 async function fetchVapidKey(): Promise<string | null> {
   try {
-    const res = await fetch('/api/notifications/vapid-public-key')
+    const res = await apiFetch('/api/notifications/vapid-public-key')
     if (!res.ok) return null
     const data = (await res.json()) as { publicKey?: string }
     return data.publicKey ?? null
@@ -101,7 +102,7 @@ export async function enablePush(): Promise<{ ok: boolean; reason?: string }> {
   }
 
   const deviceId = getDeviceId()
-  const res = await fetch('/api/notifications/push/subscribe', {
+  const res = await apiFetch('/api/notifications/push/subscribe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -125,7 +126,7 @@ export async function disablePush(): Promise<void> {
     }
   }
   try {
-    await fetch('/api/notifications/push/unsubscribe', {
+    await apiFetch('/api/notifications/push/unsubscribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceId: getDeviceId() })

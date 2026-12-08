@@ -120,6 +120,32 @@ export function readUploadedFile(filePath: string, allowedDir: string): Attachme
   }
 }
 
+/** A thread open slower than this goes to the server log. */
+const SLOW_THREAD_OPEN_MS = 2000
+
+const TIMING_FIELDS = [
+  'totalMs',
+  'historyMs',
+  'historyChars',
+  'parseMs',
+  'renderMs',
+  'turns',
+  'replayMs',
+  'replayItems',
+  'failures'
+] as const
+
+/** The log line for one client report, or undefined when the open was fast and clean.
+ *  Only numbers and the two known reasons reach the log: a body cannot forge lines. */
+export function threadOpenLine(threadId: string, body: Record<string, unknown>): string | undefined {
+  const num = (key: string) => (typeof body[key] === 'number' ? Math.round(body[key] as number) : undefined)
+  if (!((num('totalMs') ?? 0) >= SLOW_THREAD_OPEN_MS) && !num('failures')) return undefined
+  const fields = TIMING_FIELDS.flatMap((key) => (num(key) === undefined ? [] : [`${key}=${num(key)}`]))
+  const reason = body.reason === 'reconnect' ? 'reconnect' : 'open'
+  const hidden = body.hidden === true ? ' hidden' : ''
+  return `[thread-open] thread=${encodeURIComponent(threadId)} reason=${reason}${hidden} ${fields.join(' ')}`
+}
+
 export function createChatRoutes(
   chatModule: ChatModule,
   backend: AgentBackend,
@@ -187,8 +213,7 @@ export function createChatRoutes(
   })
 
   // Context budget for a thread — resolves threadId → sessionKey, then
-  // delegates to backend.getContextBudget(). Used by the wind tunnel's
-  // s12-session-recycle scenario and the UI context bar.
+  // delegates to backend.getContextBudget(). Used by the UI context bar.
   router.get('/api/chat/context-budget', async (req, res) => {
     const threadId = (req.query.threadId as string) ?? ''
     if (!threadId) return res.status(400).json({ error: 'threadId query param required' })
@@ -242,7 +267,7 @@ export function createChatRoutes(
 
   router.post('/api/chat/send', async (req, res) => {
     try {
-      const { threadId, message, attachments, origin, immediate } = req.body ?? {}
+      const { threadId, message, attachments, origin, immediate, contextOnly } = req.body ?? {}
       if (!threadId || (!message && !attachments?.length)) {
         return res.status(400).json({ error: 'threadId and message are required' })
       }
@@ -257,6 +282,12 @@ export function createChatRoutes(
       const opts: Record<string, unknown> = {}
       if (origin) opts.origin = origin
       if (immediate) opts.immediate = true
+      if (contextOnly === true) {
+        if (!message || attachments?.length) {
+          return res.status(400).json({ error: 'contextOnly takes a message and no attachments' })
+        }
+        opts.contextOnly = true
+      }
       await chatModule.handleSend(threadId, message || '', parsed, Object.keys(opts).length > 0 ? opts : undefined)
       // Return current queue snapshot so HTTP-only clients have a fresh view
       // without waiting for the SSE round-trip.
@@ -365,8 +396,10 @@ export function createChatRoutes(
       res.setHeader('Content-Type', 'application/json')
       res.setHeader('ETag', etag)
       res.send(json)
-    } catch {
-      res.json({ turns: [], hasMore: false })
+    } catch (err) {
+      // Not an empty history: the client says it could not load, and offers a retry.
+      console.error(`[chat] history read failed for ${threadId}:`, (err as Error).message)
+      res.status(500).json({ error: (err as Error).message })
     }
   })
 
@@ -388,6 +421,13 @@ export function createChatRoutes(
     }
   })
 
+  // The client's own timing of each thread open; the slow and failed ones go to the log.
+  router.post('/api/threads/:threadId/load-timing', (req, res) => {
+    const line = threadOpenLine(req.params.threadId, req.body ?? {})
+    if (line) console.warn(line)
+    res.status(204).end()
+  })
+
   // ── SSE endpoint for per-thread live event streaming ──────────────────
   router.get('/api/threads/:threadId/events', async (req, res) => {
     const threadId = req.params.threadId
@@ -401,14 +441,18 @@ export function createChatRoutes(
       'X-Accel-Buffering': 'no'
     })
 
+    const connectedAt = performance.now()
     // SSE sequence counter for this connection
     let seq = 0
+    let sentBytes = 0
 
     // Helper to write SSE event with sequence ID
     function send(event: string, data: unknown): void {
       try {
         seq++
-        res.write(`id: ${seq}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+        const frame = `id: ${seq}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+        sentBytes += Buffer.byteLength(frame)
+        res.write(frame)
       } catch {
         // Connection may be closed
       }
@@ -426,24 +470,8 @@ export function createChatRoutes(
 
     // Replay cached live state for in-progress work
     const live = chatModule.getLiveState(threadId)
-    let activeStatus = live.status
-    if (!activeStatus || activeStatus === 'idle') {
-      // Check gateway for real agent status — fire-and-forget, don't block SSE
-      const backendAny = backend as any
-      if (typeof backendAny.listGatewaySessions === 'function') {
-        backendAny
-          .listGatewaySessions()
-          .then((sessions: any[]) => {
-            const sessionKey = chatModule.resolveSessionKey(threadId)
-            const match = sessions.find((s: any) => s.key === sessionKey)
-            if (match && match.agentStatus && match.agentStatus !== 'idle') {
-              send('status', { status: match.agentStatus, threadId })
-              chatModule.ensurePolling(threadId, match.agentStatus)
-            }
-          })
-          .catch(() => {})
-      }
-    }
+    const activeStatus = live.status
+    let replayedItems = 0
     if (activeStatus && activeStatus !== 'idle') {
       send('status', { status: activeStatus, threadId })
       if (live.work?.length) {
@@ -459,6 +487,7 @@ export function createChatRoutes(
           // Skip all thinking items except the latest
           if (item.type === 'thinking' && i !== lastThinkingIdx) continue
           send('work', { work: item, threadId })
+          replayedItems++
         }
       }
       if (live.streamText) {
@@ -473,6 +502,12 @@ export function createChatRoutes(
     if (live.lastError) {
       send('error', { error: live.lastError, threadId, replay: true })
     }
+
+    // The client times a thread open up to this marker.
+    send('replay-end', { threadId, items: replayedItems })
+    console.log(
+      `[sse] connect thread=${threadId} status=${activeStatus ?? 'idle'} items=${replayedItems} bytes=${sentBytes} ms=${(performance.now() - connectedAt).toFixed(0)}`
+    )
 
     // Subscribe to chat-level events (includes backend events + JSONL-polled work)
     const handlers: Array<{ event: string; handler: (...args: any[]) => void }> = []

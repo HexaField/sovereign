@@ -2,6 +2,7 @@
 // Connection, Resources, Jobs, Cache, Errors cards. Data from WS system channel with REST fallback.
 
 import { createSignal, onMount, onCleanup, Show, For, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { wsStore } from '../../ws/index.js'
 import HealthTimeline from './HealthTimeline.js'
 
@@ -29,22 +30,8 @@ export interface HealthData {
   }
 }
 
-export function formatUptime(seconds: number): string {
-  const d = Math.floor(seconds / 86400)
-  const h = Math.floor((seconds % 86400) / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  if (d > 0) return `${d}d ${h}h ${m}m`
-  if (h > 0) return `${h}h ${m}m`
-  return `${m}m`
-}
-
-export function formatBytes(bytes: number | null | undefined): string {
-  if (bytes == null || isNaN(bytes)) return '0 B'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
-}
+import { formatBytes, formatUptime } from '../../lib/format.js'
+export { formatBytes, formatUptime }
 
 export function formatPercent(ratio: number | null | undefined): string {
   if (ratio == null || isNaN(ratio)) return '0.0%'
@@ -52,7 +39,7 @@ export function formatPercent(ratio: number | null | undefined): string {
 }
 
 export async function fetchHealth(): Promise<HealthData> {
-  const res = await fetch('/api/system/health')
+  const res = await apiFetch('/api/system/health')
   if (!res.ok) throw new Error(`Failed to fetch health: ${res.status}`)
   return res.json()
 }

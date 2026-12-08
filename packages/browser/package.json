@@ -19,7 +19,6 @@
     "test": "vitest run --root ../.. packages/browser/"
   },
   "dependencies": {
-    "@sovereign/core": "workspace:*",
-    "playwright-core": "1.60.0"
+    "playwright-core": "1.64.1"
   }
 }

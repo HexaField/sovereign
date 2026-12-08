@@ -13,16 +13,17 @@ import { withEditRoot } from './config.js'
  *  WebFetch and WebSearch serve research children (deep-research researchers). */
 export const SUBAGENT_BUILTIN_TOOLS = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'WebFetch', 'WebSearch']
 
-/** Built-in tools top-level sessions may not call: delegation goes through `agents_spawn`. */
-export const MAIN_DISALLOWED_TOOLS = ['Agent', 'Task']
-
 /** Tokens at which a subagent's SDK compacts mid-turn. A subagent works in
- *  one long turn, so the between-turn auto-recycle never runs for it; without
- *  this it grows towards the model's 1M window and re-reads it on every call.
+ *  one long turn; without this it grows towards the model's 1M window and re-reads it on every call.
  *  It must stay well above the subagent's starting prompt, or the SDK
  *  compacts again at once and aborts ("Autocompact is thrashing"): see
  *  REPO_CONTEXT_MAX_CHARS. */
 export const SUBAGENT_AUTO_COMPACT_WINDOW = 200_000
+
+/** The window a thread's SDK compacts against: below the 1M model window,
+ *  because every call re-reads the whole prompt (threads averaged 627k per
+ *  call on 10 Nov, 46 % of cache reads). The 1M model stays underneath. */
+export const THREAD_AUTO_COMPACT_WINDOW = 400_000
 
 /** MCP servers a child connects to, when configured. `sovereign` is the
  *  narrow subagent endpoint (browser + embeddings). */
@@ -84,8 +85,14 @@ function fitRepoContext(file: string, text: string): string {
   ].join('\n')
 }
 
-/** The child's system prompt: SUBAGENT.md, repo context, environment. */
-export function buildSubagentSystemPrompt(opts: { configDir?: string; cwd: string; home: string; now?: Date }): string {
+/** The child's system prompt: SUBAGENT.md, repo context (unless `repoContext: false`), environment. */
+export function buildSubagentSystemPrompt(opts: {
+  configDir?: string
+  cwd: string
+  home: string
+  now?: Date
+  repoContext?: boolean
+}): string {
   const parts: string[] = []
   if (opts.configDir) {
     try {
@@ -96,7 +103,7 @@ export function buildSubagentSystemPrompt(opts: { configDir?: string; cwd: strin
   }
   // ~/.sovereign holds the global personality sources, not repo context.
   const repo =
-    opts.configDir && path.resolve(opts.cwd) === path.resolve(opts.configDir)
+    opts.repoContext === false || (opts.configDir && path.resolve(opts.cwd) === path.resolve(opts.configDir))
       ? null
       : findRepoContext(opts.cwd, opts.home)
   if (repo) parts.push(`# Repo context (${repo.file})\n\n${fitRepoContext(repo.file, repo.text)}`)
@@ -123,22 +130,23 @@ export function selectSubagentMcpServers(configured: Record<string, any>, claude
   return out
 }
 
-/** Sovereign's narrow MCP endpoint for subagents (browser + embeddings). */
-export const SUBAGENT_SOVEREIGN_MCP_URL = 'http://localhost:5801/api/mcp/subagent'
-
 /**
  * A child's MCP servers from the configured ones: the code server may also
- * edit in `cwd`, `sovereign` is the narrow subagent endpoint, and the set is
+ * edit in `cwd`, `sovereign` is the narrow subagent endpoint (browser +
+ * embeddings) of the server at `origin`, and the set is
  * {@link selectSubagentMcpServers}'. Claude subagents and every other
  * harness (`harness/mcp.ts`) start from this.
  */
 export function subagentMcpServers(
   configured: Record<string, any>,
-  opts: { cwd?: string; claudeJsonPath: string }
+  opts: { cwd?: string; claudeJsonPath: string; origin?: string }
 ): Record<string, any> {
   const servers: Record<string, any> = { ...configured }
   if (opts.cwd && servers.code) servers.code = withEditRoot(servers.code, opts.cwd)
+  // Never a configured `sovereign` entry: it is this server's own, or none.
+  delete servers.sovereign
   // alwaysLoad: true keeps sovereign tools in context at turn 1 (no ToolSearch).
-  servers.sovereign = { type: 'http' as const, url: SUBAGENT_SOVEREIGN_MCP_URL, alwaysLoad: true }
+  if (opts.origin)
+    servers.sovereign = { type: 'http' as const, url: `${opts.origin}/api/mcp/subagent`, alwaysLoad: true }
   return selectSubagentMcpServers(servers, opts.claudeJsonPath)
 }

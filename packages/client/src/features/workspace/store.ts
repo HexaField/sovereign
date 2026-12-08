@@ -1,6 +1,9 @@
 import { createSignal } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { fetchThreadsForOrg, setActiveOrgIdForThreads, switchWorkspaceThreads } from '../threads/store.js'
 import { syncViewToUrl, activeView } from '../nav/store.js'
+import { tabsShownIn, type IconName, type MobileTab, type SidebarTab } from './tab-registry.js'
+import { storedSplit, toggledSplit, type SplitState } from './split.js'
 
 export interface WorkspaceContext {
   orgId: string
@@ -9,30 +12,14 @@ export interface WorkspaceContext {
   activeProjectName: string | null
 }
 
-// §3.3 — Sidebar tab types
-export type SidebarTab =
-  | 'files'
-  | 'git'
-  | 'diff'
-  | 'planning'
-  | 'tasks'
-  | 'notifications'
-  | 'terminal'
-  | 'recordings'
-  | 'meetings'
-  | 'logs'
+// §3.3 — Sidebar tabs: the registry's desktop tabs
+export type { SidebarTab, MobileTab } from './tab-registry.js'
 
-export const SIDEBAR_TABS: { key: SidebarTab; label: string; iconKey: string }[] = [
-  { key: 'git', label: 'Git', iconKey: 'git' },
-  { key: 'diff', label: 'Diff', iconKey: 'diff' },
-  { key: 'planning', label: 'Planning', iconKey: 'planning' },
-  { key: 'tasks', label: 'Tasks', iconKey: 'tasks' },
-  { key: 'notifications', label: 'Notifications', iconKey: 'notifications' },
-  { key: 'terminal', label: 'Terminal', iconKey: 'terminal' },
-  { key: 'recordings', label: 'Recordings', iconKey: 'recordings' },
-  { key: 'meetings', label: 'Meetings', iconKey: 'meetings' },
-  { key: 'logs', label: 'Logs', iconKey: 'logs' }
-]
+export const SIDEBAR_TABS: { key: SidebarTab; label: string; icon: IconName }[] = tabsShownIn('desktop').map((t) => ({
+  key: t.id as SidebarTab,
+  label: t.title,
+  icon: t.icon
+}))
 
 // --- Per-thread persisted workspace state ---
 
@@ -48,7 +35,8 @@ function currentPersistKey(): string {
 
 // --- Storage helpers ---
 // Layout/panel state → localStorage (shared across tabs).
-// File-related state (open tabs, expanded dirs) → sessionStorage (per-tab isolation).
+// The file tree's expanded folders → sessionStorage (per-tab isolation). The open files live on the thread, on
+// the server (open-files.ts).
 
 function readStorage<T>(key: string, fallback: T, parse: (v: string) => T = JSON.parse): T {
   if (typeof localStorage === 'undefined') return fallback
@@ -104,32 +92,11 @@ export function setActiveSidebarTab(tab: SidebarTab): void {
   }
 }
 
-// §7.3 — Mobile workspace tab types
-export type MobileTab =
-  | 'files'
-  | 'chat'
-  | 'git'
-  | 'diff'
-  | 'threads'
-  | 'planning'
-  | 'planning-dag'
-  | 'notifications'
-  | 'terminal'
-  | 'recordings'
-  | 'meetings'
-  | 'logs'
-
-export const MOBILE_TAB_ORDER: { key: MobileTab; label: string }[] = [
-  { key: 'files', label: 'Files' },
-  { key: 'git', label: 'Git' },
-  { key: 'diff', label: 'Diff' },
-  { key: 'planning', label: 'Planning' },
-  { key: 'notifications', label: 'Notifications' },
-  { key: 'terminal', label: 'Terminal' },
-  { key: 'recordings', label: 'Recordings' },
-  { key: 'meetings', label: 'Meetings' },
-  { key: 'logs', label: 'Logs' }
-]
+// §7.3 — Mobile workspace tabs: the registry's phone tabs
+export const MOBILE_TAB_ORDER: { key: MobileTab; label: string }[] = tabsShownIn('phone').map((t) => ({
+  key: t.id as MobileTab,
+  label: t.title
+}))
 
 const MOBILE_TAB_KEY = 'sovereign:mobile-tab'
 
@@ -173,88 +140,51 @@ export function isMobileWidth(): boolean {
   return window.innerWidth < 768
 }
 
-// §7.4 — Mobile file panel persistence (sessionStorage — per-tab)
-export const [lastOpenFilePath, _setLastOpenFilePath] = createSignal<string | null>(null)
-export const [mobileFileShowTree, _setMobileFileShowTree] = createSignal(true)
+// §7.4 — The file tree's expanded folders (sessionStorage — per-tab)
 export const [persistedExpandedDirs, _setPersistedExpandedDirs] = createSignal<string[]>([])
-
-export function setLastOpenFilePath(v: string | null): void {
-  _setLastOpenFilePath(v)
-  writeSession('sovereign:file:lastOpenFilePath', v)
-}
-
-export function setMobileFileShowTree(v: boolean): void {
-  _setMobileFileShowTree(v)
-  writeSession('sovereign:file:mobileFileShowTree', v)
-}
 
 export function setPersistedExpandedDirs(dirs: string[]): void {
   _setPersistedExpandedDirs(dirs)
   writeSession('sovereign:file:expandedDirs', dirs)
 }
 
-// §3.2 — Expand chat mode
-export const [chatExpanded, _setChatExpanded] = createSignal(false)
+// §3.2 — The workspace/chat split (see split.ts): which panes show, shared by both layouts.
+export const [splitState, _setSplitState] = createSignal<SplitState>('split')
 
-export function setChatExpanded(v: boolean): void {
-  _setChatExpanded(v)
-  writeStorage(wsKey(currentPersistKey(), 'chatExpanded'), v)
+export function setSplitState(v: SplitState): void {
+  _setSplitState(v)
+  writeStorage(wsKey(currentPersistKey(), 'split'), v)
 }
 
-export function toggleChatExpanded(): void {
-  setChatExpanded(!chatExpanded())
+export function toggleSplit(): void {
+  setSplitState(toggledSplit(splitState()))
 }
 
-// §3.5 — Chat panel width
+/** Reopen the workspace if the chat covers it, e.g. to show a file. */
+export function showWorkspace(): void {
+  if (splitState() === 'chat') setSplitState('split')
+}
+
+// §3.5 — The chat's size in the split: a width on the desktop, a share of the height on the phone.
 export const CHAT_PANEL_DEFAULT_WIDTH = 360
-export const CHAT_PANEL_MIN_WIDTH = 280
-export const CHAT_PANEL_MAX_WIDTH = 600
+export const CHAT_PANEL_DEFAULT_RATIO = 0.5
 export const [chatPanelWidth, _setChatPanelWidth] = createSignal(CHAT_PANEL_DEFAULT_WIDTH)
+export const [chatPanelRatio, _setChatPanelRatio] = createSignal(CHAT_PANEL_DEFAULT_RATIO)
 
 export function setChatPanelWidth(v: number): void {
   _setChatPanelWidth(v)
   writeStorage(wsKey(currentPersistKey(), 'chatPanelWidth'), v)
 }
 
+export function setChatPanelRatio(v: number): void {
+  _setChatPanelRatio(v)
+  writeStorage(wsKey(currentPersistKey(), 'chatPanelRatio'), v)
+}
+
 // §3.5 — Active thread key for right panel. Empty = no thread selected; the
 // live selection is driven by the threads store (it picks the most-recent
 // thread on load). No thread label is assumed to exist.
 export const [activeThreadKey, setActiveThreadKey] = createSignal('')
-
-// §3.6 — Open file tabs in main content (sessionStorage — per-tab isolation)
-export interface OpenFileTab {
-  id: string
-  path: string
-  projectId: string
-  label: string
-}
-
-const SESSION_TABS_KEY = 'sovereign:file:openTabs'
-const SESSION_ACTIVE_TAB_KEY = 'sovereign:file:activeTabId'
-
-export const [openFileTabs, setOpenFileTabs] = createSignal<OpenFileTab[]>(
-  readSession<OpenFileTab[]>(SESSION_TABS_KEY, [])
-)
-export const [activeFileTabId, setActiveFileTabId] = createSignal<string | null>(
-  readSession<string | null>(SESSION_ACTIVE_TAB_KEY, null, (v) => (v === 'null' ? null : v))
-)
-
-function persistTabs(): void {
-  writeSession(SESSION_TABS_KEY, openFileTabs())
-  writeSession(SESSION_ACTIVE_TAB_KEY, activeFileTabId())
-}
-
-export function openFileTab(filePath: string, projectId: string): void {
-  const id = `file:${projectId}:${filePath}`
-  const label = filePath.split('/').pop() ?? filePath
-  setOpenFileTabs((prev) => {
-    if (prev.some((t) => t.id === id)) return prev
-    return [...prev, { id, path: filePath, projectId, label }]
-  })
-  setActiveFileTabId(id)
-  setLastOpenFilePath(filePath)
-  persistTabs()
-}
 
 // §3.4 — Main content view types
 export type MainContentView = 'files' | 'diff' | 'planning-dag' | 'issue-detail'
@@ -295,30 +225,13 @@ export function closePlanningView(): void {
   setIssueDetailParams(null)
 }
 
-export function closeFileTab(id: string): void {
-  setOpenFileTabs((prev) => {
-    const next = prev.filter((t) => t.id !== id)
-    if (activeFileTabId() === id) {
-      const newActive = next.length > 0 ? next[next.length - 1].id : null
-      setActiveFileTabId(newActive)
-      const newTab = next.find((t) => t.id === newActive)
-      _setLastOpenFilePath(newTab?.path ?? null)
-    }
-    return next
-  })
-  persistTabs()
-}
-
 // §3.1 — Sidebar width and collapsed state
 export const SIDEBAR_DEFAULT_WIDTH = 260
 export const SIDEBAR_MIN_WIDTH = 180
 export const SIDEBAR_MAX_WIDTH = 400
 export const SIDEBAR_SNAP_THRESHOLD = 100
 
-export const CHAT_SNAP_THRESHOLD = 140
-
 export const [sidebarCollapsed, _setSidebarCollapsed] = createSignal(false)
-export const [chatCollapsed, _setChatCollapsed] = createSignal(false)
 export const [sidebarWidth, _setSidebarWidth] = createSignal(SIDEBAR_DEFAULT_WIDTH)
 
 export function setSidebarWidth(v: number): void {
@@ -329,11 +242,6 @@ export function setSidebarWidth(v: number): void {
 export function setSidebarCollapsed(v: boolean): void {
   _setSidebarCollapsed(v)
   writeStorage(wsKey(currentPersistKey(), 'sidebarCollapsed'), v)
-}
-
-export function setChatCollapsed(v: boolean): void {
-  _setChatCollapsed(v)
-  writeStorage(wsKey(currentPersistKey(), 'chatCollapsed'), v)
 }
 
 export function toggleSidebar(): void {
@@ -369,10 +277,6 @@ function loadFromStorage(): WorkspaceContext | null {
   return null
 }
 
-function saveToStorage(_ctx: WorkspaceContext | null): void {
-  // No-op — workspace is persisted in URL, not localStorage
-}
-
 const initial = loadFromStorage() || {
   orgId: '_global',
   orgName: 'Global',
@@ -390,7 +294,6 @@ export function setActiveWorkspace(orgId: string, orgName?: string): void {
     activeProjectName: null
   }
   _setActiveWorkspace(ctx)
-  saveToStorage(ctx)
   syncViewToUrl(activeView(), orgId)
   switchWorkspaceThreads(orgId)
 }
@@ -417,13 +320,12 @@ export function syncWorkspaceForThread(orgId: string, orgName?: string): void {
     activeProjectName: null
   }
   _setActiveWorkspace(ctx)
-  saveToStorage(ctx)
   syncViewToUrl(activeView(), orgId)
   setActiveOrgIdForThreads(orgId)
   fetchThreadsForOrg(orgId)
   // Resolve the org name lazily so the dropdown label matches the picker.
   if (!orgName && orgId !== '_global') {
-    void fetch(`/api/orgs/${encodeURIComponent(orgId)}`)
+    void apiFetch(`/api/orgs/${encodeURIComponent(orgId)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((org: { id: string; name: string } | null) => {
         if (!org?.name) return
@@ -439,9 +341,15 @@ export function syncWorkspaceForThread(orgId: string, orgName?: string): void {
 function restoreWorkspacePanelState(threadId: string): void {
   _setSidebarWidth(readStorage(wsKey(threadId, 'sidebarWidth'), SIDEBAR_DEFAULT_WIDTH))
   _setChatPanelWidth(readStorage(wsKey(threadId, 'chatPanelWidth'), CHAT_PANEL_DEFAULT_WIDTH))
+  _setChatPanelRatio(readStorage(wsKey(threadId, 'chatPanelRatio'), CHAT_PANEL_DEFAULT_RATIO))
   _setSidebarCollapsed(readStorage(wsKey(threadId, 'sidebarCollapsed'), false))
-  _setChatCollapsed(readStorage(wsKey(threadId, 'chatCollapsed'), false))
-  _setChatExpanded(readStorage(wsKey(threadId, 'chatExpanded'), false))
+  _setSplitState(
+    storedSplit(
+      readStorage<string | null>(wsKey(threadId, 'split'), null, (v) => v),
+      readStorage(wsKey(threadId, 'chatExpanded'), false),
+      readStorage(wsKey(threadId, 'chatCollapsed'), false)
+    )
+  )
   const tab = readStorage<string>(wsKey(threadId, 'activeSidebarTab'), 'git', (v) => v)
   if (SIDEBAR_TABS.some((t) => t.key === tab)) {
     _setActiveSidebarTab(tab as SidebarTab)
@@ -449,11 +357,7 @@ function restoreWorkspacePanelState(threadId: string): void {
   const view = readStorage<string>(wsKey(threadId, 'mainContentView'), 'files', (v) => v)
   const validViews: string[] = ['files', 'diff', 'planning-dag', 'issue-detail']
   _setMainContentView(validViews.includes(view) ? (view as MainContentView) : 'files')
-  // File state → sessionStorage (per-tab isolation)
-  _setLastOpenFilePath(
-    readSession<string | null>('sovereign:file:lastOpenFilePath', null, (v) => (v === 'null' ? null : v))
-  )
-  _setMobileFileShowTree(readSession('sovereign:file:mobileFileShowTree', true))
+  // The tree's folders → sessionStorage (per-tab isolation)
   _setPersistedExpandedDirs(readSession<string[]>('sovereign:file:expandedDirs', []))
 }
 
@@ -472,7 +376,6 @@ export function setActiveProject(projectId: string, projectName?: string): void 
     activeProjectName: projectName || projectId
   }
   _setActiveWorkspace(ctx)
-  saveToStorage(ctx)
 }
 
 /** @internal — for testing */
@@ -500,7 +403,7 @@ export async function autoSelectProject(): Promise<void> {
   // Resolve org name if we only had an ID from URL
   if (ws.orgName === ws.orgId && ws.orgId !== '_global') {
     try {
-      const res = await fetch(`/api/orgs/${encodeURIComponent(ws.orgId)}`)
+      const res = await apiFetch(`/api/orgs/${encodeURIComponent(ws.orgId)}`)
       if (res.ok) {
         const org: { id: string; name: string } = await res.json()
         if (org.name) {

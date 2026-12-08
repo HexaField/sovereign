@@ -300,6 +300,24 @@ describe('WsHandler', () => {
       expect(handler.getDeviceName('d1')).toBeUndefined()
     })
 
+    it('tells every channel each time a connection names itself, and not for a blank name', () => {
+      const handler = createWsHandler(mockBus())
+      const heard: string[] = []
+      for (const channel of ['a', 'b']) {
+        handler.registerChannel(channel, {
+          serverMessages: [],
+          clientMessages: [],
+          onDeviceName: (id) => heard.push(`${channel} ${id} ${handler.getDeviceName(id)}`)
+        })
+      }
+      const ws = mockWs()
+      handler.handleConnection(ws, 'd1')
+      for (const deviceName of ['Alex Phone', '   ', undefined, 'Alex Phone']) {
+        ws.emit('message', JSON.stringify({ type: 'ws.device-name', deviceName }))
+      }
+      expect(heard).toEqual(['a d1 Alex Phone', 'b d1 Alex Phone', 'a d1 Alex Phone', 'b d1 Alex Phone'])
+    })
+
     it('does not treat ws.device-name as an unknown channel type', () => {
       const handler = createWsHandler(mockBus())
       handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
@@ -443,6 +461,7 @@ describe('WsHandler', () => {
 
   describe('sendSpeechToDeviceName', () => {
     const BROWSER = { userAgent: 'Mozilla/5.0 (Macintosh) Brave' }
+    const NODE = { userAgent: 'Python/3.14 websockets/15.0' }
     const MSG = { type: 'voice.tts.audio', text: 'hi', audio: 'UklGRg==' }
 
     /** One connection per [deviceId, info], all announced as 'Mac'. */
@@ -480,7 +499,7 @@ describe('WsHandler', () => {
     })
 
     it('picks a voice client over browser tabs, by User-Agent or by its own announcement', () => {
-      const ua = setup(['tab', BROWSER], ['node', { userAgent: 'Python/3.14 websockets/15.0' }])
+      const ua = setup(['tab', BROWSER], ['node', NODE])
       ua.sockets.get('tab')!.emit('message', JSON.stringify({ type: 'ws.active' }))
       expect(ua.handler.sendSpeechToDeviceName('Mac', MSG)).toBe('node')
 
@@ -491,13 +510,37 @@ describe('WsHandler', () => {
       expect(announced.handler.sendSpeechToDeviceName('Mac', MSG)).toBe('node')
     })
 
-    it('takes the first live preferred connection, and elects again when none is live', () => {
-      const { handler, sockets } = setup(['t1', BROWSER], ['t2', BROWSER], ['t3', BROWSER])
-      expect(handler.sendSpeechToDeviceName('Mac', MSG, ['t1', 't2'])).toBe('t1')
+    it('keeps a reply on the connection that spoke its last clip, over a voice client and the origin', () => {
+      const { handler, audioAt } = setup(['t1', BROWSER], ['t2', BROWSER], ['node', NODE])
+      expect(handler.sendSpeechToDeviceName('Mac', MSG, { current: 't1', origin: 't2' })).toBe('t1')
+      expect(audioAt()).toEqual(['t1'])
+    })
+
+    it('picks a voice client over the connection that asked for the reply', () => {
+      const { handler, sockets, audioAt } = setup(['node', NODE], ['tab', BROWSER])
+      sockets.get('tab')!.emit('message', JSON.stringify({ type: 'ws.active' }))
+      expect(handler.sendSpeechToDeviceName('Mac', MSG, { origin: 'tab' })).toBe('node')
+      expect(audioAt()).toEqual(['node'])
+    })
+
+    it('prefers the origin over a tab touched later, once no voice client is there', () => {
+      const { handler, sockets } = setup(['t1', BROWSER], ['t2', BROWSER], ['node', NODE])
+      sockets.get('t2')!.emit('message', JSON.stringify({ type: 'ws.active' }))
+      sockets.get('node')!.emit('close')
+      expect(handler.sendSpeechToDeviceName('Mac', MSG, { origin: 't1' })).toBe('t1')
+    })
+
+    it('elects again, in the same order, when the hinted connections are gone', () => {
+      const { handler, sockets } = setup(['t1', BROWSER], ['t2', BROWSER], ['t3', BROWSER], ['t4', BROWSER])
+      sockets.get('t3')!.emit('message', JSON.stringify({ type: 'ws.active' }))
+      const hints = { current: 't1', origin: 't2' }
+      expect(handler.sendSpeechToDeviceName('Mac', MSG, hints)).toBe('t1')
       sockets.get('t1')!.emit('close')
-      expect(handler.sendSpeechToDeviceName('Mac', MSG, ['t1', 't2'])).toBe('t2')
+      expect(handler.sendSpeechToDeviceName('Mac', MSG, hints)).toBe('t2')
       sockets.get('t2')!.emit('close')
-      expect(handler.sendSpeechToDeviceName('Mac', MSG, ['t1', 't2'])).toBe('t3')
+      expect(handler.sendSpeechToDeviceName('Mac', MSG, hints)).toBe('t3') // touched last
+      sockets.get('t3')!.emit('close')
+      expect(handler.sendSpeechToDeviceName('Mac', MSG, hints)).toBe('t4')
       expect(handler.sendSpeechToDeviceName('Nobody', MSG)).toBeUndefined()
     })
 
@@ -508,6 +551,58 @@ describe('WsHandler', () => {
         .get('app')!
         .emit('message', JSON.stringify({ type: 'ws.device-name', deviceName: 'Mac', client: 'voice-node' }))
       expect(handler.sendSpeechToDeviceName('Mac', MSG)).toBe('app')
+    })
+  })
+
+  describe('getLastActiveDeviceName', () => {
+    function connect(handler: ReturnType<typeof createWsHandler>, id: string, name?: string) {
+      const ws = mockWs()
+      handler.handleConnection(ws, id, { userAgent: 'Mozilla/5.0' })
+      if (name) ws.emit('message', JSON.stringify({ type: 'ws.device-name', deviceName: name }))
+      return ws
+    }
+    const active = (ws: ReturnType<typeof mockWs>) => ws.emit('message', JSON.stringify({ type: 'ws.active' }))
+
+    it('is undefined until a named connection reports activity', () => {
+      const handler = createWsHandler(mockBus())
+      handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
+      connect(handler, 'a', 'Alex Phone')
+      active(connect(handler, 'anon'))
+      expect(handler.getLastActiveDeviceName()).toBeUndefined()
+    })
+
+    it('follows the user to the device that reported activity last', () => {
+      const handler = createWsHandler(mockBus())
+      handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
+      const phone = connect(handler, 'a', 'Alex Phone')
+      const desktop = connect(handler, 'b', 'Alex Desktop')
+      active(phone)
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Phone')
+      active(desktop)
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Desktop')
+      active(phone)
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Phone')
+    })
+
+    it('keeps a device after its connection closes', () => {
+      const handler = createWsHandler(mockBus())
+      handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
+      const desktop = connect(handler, 'b', 'Alex Desktop')
+      const phone = connect(handler, 'a', 'Alex Phone')
+      active(desktop)
+      active(phone)
+      phone.emit('close')
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Phone')
+    })
+
+    it('counts activity a tab reported before it named itself', () => {
+      const handler = createWsHandler(mockBus())
+      handler.registerChannel('status', { serverMessages: [], clientMessages: [] })
+      active(connect(handler, 'a', 'Alex Phone'))
+      const tab = connect(handler, 'b')
+      active(tab)
+      tab.emit('message', JSON.stringify({ type: 'ws.device-name', deviceName: 'Alex Desktop' }))
+      expect(handler.getLastActiveDeviceName()).toBe('Alex Desktop')
     })
   })
 

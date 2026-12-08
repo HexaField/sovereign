@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { ThreadInfo } from '@sovereign/core'
 import type { WsStore } from '../../ws/ws-store.js'
 import { resetPresenceThreadCache } from './presence-helper.js'
@@ -33,15 +34,30 @@ function readThreadFromHash(): string {
   return match ? match[1] : ''
 }
 
+const threadsUrl = (orgId: string) => (orgId ? `/api/threads?orgId=${encodeURIComponent(orgId)}` : '/api/threads')
+
+const listedThreads = (data: any): ThreadInfo[] => (data.threads ?? data ?? []).filter((t: ThreadInfo) => t.id)
+
+/** Read the active org's threads again. The shown list stays until the answer arrives. */
+function refreshThreads(): void {
+  const id = activeOrgIdForThreads()
+  apiFetch(threadsUrl(id))
+    .then(async (r) => {
+      if (!r.ok) return
+      const raw = listedThreads(await r.json())
+      if (activeOrgIdForThreads() === id) setThreads(raw)
+    })
+    .catch(() => {})
+}
+
 export function fetchThreadsForOrg(orgId?: string): void {
   const id = orgId ?? activeOrgIdForThreads()
   // Clear stale threads immediately so the UI doesn't show the previous workspace's threads
   setThreads([])
-  const url = id ? `/api/threads?orgId=${encodeURIComponent(id)}` : '/api/threads'
-  fetch(url)
+  apiFetch(threadsUrl(id))
     .then((r) => r.json())
     .then((data: any) => {
-      const raw: ThreadInfo[] = (data.threads ?? data ?? []).filter((t: ThreadInfo) => t.id)
+      const raw = listedThreads(data)
       setThreads(raw)
       // Reconcile: if current threadKey doesn't exist in this workspace's threads,
       // keep it anyway if it looks like a valid thread key (user navigated directly).
@@ -66,11 +82,10 @@ export function fetchThreadsForOrg(orgId?: string): void {
 export function switchWorkspaceThreads(orgId: string): void {
   setActiveOrgIdForThreads(orgId)
   // Fetch threads and auto-switch to most recent
-  const url = `/api/threads?orgId=${encodeURIComponent(orgId)}`
-  fetch(url)
+  apiFetch(threadsUrl(orgId))
     .then((r) => r.json())
     .then((data: any) => {
-      const raw: ThreadInfo[] = (data.threads ?? data ?? []).filter((t: ThreadInfo) => t.id)
+      const raw = listedThreads(data)
       setThreads(raw)
       // Switch to the most recent listed thread (server returns sorted by lastActivity desc)
       const first = raw.find(isListed)
@@ -109,7 +124,7 @@ export function switchThread(key: string): void {
 export function createThread(label?: string, opts?: { backend?: string }): Promise<void> {
   const orgId = activeOrgIdForThreads()
   const workspaceIds = orgId && orgId !== '_global' ? [orgId] : undefined
-  return fetch('/api/threads', {
+  return apiFetch('/api/threads', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ label, workspaceIds, ...(opts?.backend ? { backend: opts.backend } : {}) })
@@ -131,7 +146,7 @@ export function moveThread(key: string, orgId: string): Promise<void> {
   // entry. Membrane assignment is preserved — moving across workspaces
   // doesn't change the social context.
   const workspaceIds = orgId === '_global' ? [] : [orgId]
-  return fetch(`/api/threads/${key}`, {
+  return apiFetch(`/api/threads/${key}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ workspaceIds })
@@ -145,7 +160,7 @@ export function moveThread(key: string, orgId: string): Promise<void> {
 
 /** Rename a thread. The server trims the label and rejects an empty one. */
 export async function renameThread(key: string, label: string): Promise<void> {
-  const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
+  const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ label })
@@ -167,7 +182,7 @@ export async function pinThread(key: string, pinned: boolean): Promise<number | 
     setThreads((prev) => prev.map((t) => (t.id === key ? { ...t, pinnedAt } : t)))
   setPinnedAt(pinned ? (previous ?? Date.now()) : undefined)
   try {
-    const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
+    const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pinned })
@@ -195,7 +210,7 @@ export async function reorderThreads(plan: ReorderPlan): Promise<void> {
   const snapshot = snapshotOrder(threads(), plan.ids)
   setThreads((prev) => applyReorder(prev, plan))
   try {
-    const res = await fetch('/api/threads/reorder', {
+    const res = await apiFetch('/api/threads/reorder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(plan)
@@ -220,7 +235,7 @@ export async function reorderThreads(plan: ReorderPlan): Promise<void> {
 /** Archive a thread — a soft delete: the server flags it archived and its
  *  history is kept. If it was open, the most recently active remaining thread opens instead. */
 export async function deleteThread(key: string): Promise<void> {
-  const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, { method: 'DELETE' })
+  const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}`, { method: 'DELETE' })
   if (!res.ok) {
     const data: any = await res.json().catch(() => ({}))
     throw new Error(data.error ?? `Archive failed (${res.status})`)
@@ -237,12 +252,16 @@ function dropThread(key: string): void {
   const dropped = threads().find((t) => t.id === key)
   // Archiving a presence thread hands its role to a fresh thread.
   if (dropped?.presence) resetPresenceThreadCache()
-  if (dropped?.presence === 'gateway' && threadKey() === key) followGatewayUntil = Date.now() + FOLLOW_GATEWAY_MS
   const remaining = threads().filter((t) => t.id !== key)
   setThreads(remaining)
   if (threadKey() !== key) return
-  // Open the most recently active thread the lists show (not the internal presence thread).
-  const next = remaining.filter(isListed).sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))[0]
+  // The user archived the main thread: open its replacement. The server can announce
+  // the replacement before or after the archive, so wait for it if it is not here yet.
+  const replacement = dropped?.presence === 'gateway' ? remaining.find((t) => t.presence === 'gateway') : undefined
+  if (dropped?.presence === 'gateway' && !replacement) followGatewayUntil = Date.now() + FOLLOW_GATEWAY_MS
+  // Else open the most recently active thread the lists show (not the internal presence thread).
+  const next =
+    replacement ?? remaining.filter(isListed).sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))[0]
   if (next) {
     switchThread(next.id)
     return
@@ -256,7 +275,7 @@ function dropThread(key: string): void {
 }
 
 export function addEntity(threadKeyVal: string, entity: ThreadInfo['entities'][0]): Promise<void> {
-  return fetch(`/api/threads/${threadKeyVal}/entities`, {
+  return apiFetch(`/api/threads/${threadKeyVal}/entities`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(entity)
@@ -264,7 +283,7 @@ export function addEntity(threadKeyVal: string, entity: ThreadInfo['entities'][0
 }
 
 export function removeEntity(threadKeyVal: string, entityType: string, entityRef: string): Promise<void> {
-  return fetch(`/api/threads/${threadKeyVal}/entities/${entityType}/${entityRef}`, {
+  return apiFetch(`/api/threads/${threadKeyVal}/entities/${entityType}/${entityRef}`, {
     method: 'DELETE'
   }).then(() => {})
 }
@@ -339,6 +358,9 @@ export function initThreadStore(wsStore?: WsStore, initialOrgId?: string): () =>
         if (id) dropThread(id)
       })
     )
+
+    // Updates sent while the socket was down (e.g. a server restart) never arrive.
+    unsubs.push(ws.on('ws.reconnected', refreshThreads))
 
     unsubs.push(
       ws.on('thread.status', (msg: any) => {

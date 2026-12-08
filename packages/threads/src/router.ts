@@ -7,12 +7,7 @@ export interface EventClassification {
   type: 'AGENT' | 'NOTIFY'
 }
 
-const AGENT_EVENTS = new Set([
-  'issue.comment.added',
-  'review.comment.added',
-  'review.changes_requested',
-  'review.approved'
-])
+const AGENT_EVENTS = new Set(['issue.comment.added'])
 
 function classifyEvent(eventType: string): EventClassification {
   if (AGENT_EVENTS.has(eventType)) return { type: 'AGENT' }
@@ -25,19 +20,13 @@ function extractEntity(event: { type: string; payload: unknown }): EntityBinding
   const projectId = p.projectId as string | undefined
   if (!orgId || !projectId) return undefined
 
-  if (event.type.startsWith('git.status.') || event.type.startsWith('worktree.')) {
+  if (event.type.startsWith('worktree.')) {
     return { orgId, projectId, entityType: 'branch', entityRef: p.branch as string }
   }
+  // issues emits the whole Issue for issue.created/issue.updated (`id`);
+  // issue.comment.added carries `{ issueId, comment }`.
   if (event.type.startsWith('issue.')) {
-    return { orgId, projectId, entityType: 'issue', entityRef: (p.issueId ?? p.entityRef) as string }
-  }
-  if (event.type.startsWith('review.')) {
-    return { orgId, projectId, entityType: 'pr', entityRef: (p.prId ?? p.entityRef) as string }
-  }
-  if (event.type === 'ci.status') {
-    // CI status events typically reference a branch or PR
-    if (p.branch) return { orgId, projectId, entityType: 'branch', entityRef: p.branch as string }
-    if (p.prId) return { orgId, projectId, entityType: 'pr', entityRef: p.prId as string }
+    return { orgId, projectId, entityType: 'issue', entityRef: (p.id ?? p.issueId ?? p.entityRef) as string }
   }
   // Webhook with explicit entity
   if (p.entityType && p.entityRef) {
@@ -54,7 +43,7 @@ function extractEntity(event: { type: string; payload: unknown }): EntityBinding
 export function createEventRouter(bus: EventBus, threadManager: ThreadManager): { destroy: () => void } {
   const unsubs: Array<() => void> = []
 
-  const patterns = ['git.status.*', 'git.push', 'issue.*', 'review.*', 'webhook.*', 'ci.status']
+  const patterns = ['git.push', 'issue.*']
 
   for (const pattern of patterns) {
     const unsub = bus.on(pattern, (event) => {

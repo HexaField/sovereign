@@ -1,27 +1,66 @@
 // Sovereign browser module — Playwright-Core-backed managed browser sessions.
 //
-// Each `open()` launches (or reuses) a Chromium-protocol browser context and
-// returns a stable `sessionId`. The agent then drives the page via `act()` —
-// click, type, navigate, screenshot, snapshot, evaluate, etc. — and tears it
+// Each `open()` launches (or reuses) Playwright's Chromium, one process per
+// (headed, gpu) pair, with one context per session. It returns a stable
+// `sessionId`. The agent then drives the page via `act()` — click, type,
+// navigate, screenshot, snapshot, evaluate, input, emulate, metrics, trace, etc. — and tears it
 // down with `close()`.
 //
 // Sessions are kept in-process. Long-running pages survive across many MCP
-// tool calls within the same Sovereign thread; a session is closed
-// explicitly (`close()`) or when the process exits.
+// tool calls within the same Sovereign thread; a session is closed by
+// `close()`, by the idle sweep, or when the process exits. An `open()` that
+// fails, is cancelled or exceeds its deadline closes its context and keeps no
+// session. A running trace ends with its session, on a page crash and when the
+// caller of an `act()` cancels.
 
 import path from 'node:path'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core'
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright-core'
+import {
+  BrowserUnavailableError,
+  chromiumInstalled,
+  launchArgs,
+  missingBrowserMessage,
+  readEnvironment,
+  readRenderer,
+  type EnvironmentReport
+} from './launch.js'
+import { checkBudgets, parseBudgets } from './budget.js'
+import {
+  applyTouch,
+  emulate,
+  newEmulation,
+  networkText,
+  overrideScreenshot,
+  throttle,
+  type Emulation
+} from './emulate.js'
+import { planSteps, sendInput } from './input.js'
+import { PageTrace } from './page-trace.js'
+import { readTraceFile, saveTrace } from './trace.js'
+import { summarizeTrace, summaryJson } from './trace-summary.js'
 import type {
   BrowserAct,
   BrowserActResult,
+  BrowserEnvironment,
   BrowserManagerConfig,
   BrowserOpenOptions,
   BrowserOpenResult,
   BrowserService,
-  BrowserSessionSummary
+  BrowserSessionSummary,
+  InputStep,
+  MetricsResult,
+  PerfBudget,
+  TraceSummary
 } from './types.js'
+
+interface ActiveTrace {
+  page: PageTrace
+  /** False until Chromium confirms the start. */
+  running: boolean
+  stopping: boolean
+}
 
 interface SessionState {
   sessionId: string
@@ -31,104 +70,141 @@ interface SessionState {
   lastActivity: number
   /** Most recent ARIA snapshot mapping `ref` → selector. */
   refMap: Map<string, string>
+  /** The shared browser this session runs in. */
+  browserKey: string
+  browser: Browser
+  environment: BrowserEnvironment
+  commandLine?: string
+  deviceScaleFactor: number
+  gpu: boolean
+  emulation: Emulation
+  /** CDP session of the page, made on first use. */
+  cdp?: CDPSession
+  metricsBase?: Record<string, number>
+  trace?: ActiveTrace
+  /** Why the last trace was discarded. */
+  traceLost?: string
 }
 
-const CHROME_CANDIDATES = [
-  process.env.CHROME_PATH,
-  // Linux
-  '/usr/bin/chromium-browser',
-  '/usr/bin/chromium',
-  '/usr/bin/google-chrome-stable',
-  '/usr/bin/google-chrome',
-  // macOS
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  // Playwright cache (Linux)
-  ...(() => {
-    try {
-      const base = path.join(process.env.HOME ?? '', '.cache', 'ms-playwright')
-      return fs.existsSync(base)
-        ? fs
-            .readdirSync(base)
-            .filter((d) => d.startsWith('chromium-'))
-            .sort()
-            .reverse()
-            .map((d) => path.join(base, d, 'chrome-linux64', 'chrome'))
-        : []
-    } catch {
-      return []
-    }
-  })()
-].filter(Boolean) as string[]
-
-/** Thrown when no Chrome/Chromium binary exists, so callers can answer 503. */
-export class BrowserUnavailableError extends Error {}
-
-/** Locate a Chrome/Chromium binary. Returns the path or null when absent. */
-function findChrome(): string | null {
-  for (const candidate of CHROME_CANDIDATES) {
-    if (fs.existsSync(candidate)) return candidate
-  }
-  return null
+interface BrowserSlot {
+  browser?: Browser
+  launching?: Promise<Browser>
+  renderer?: Promise<string>
 }
 
 const DEFAULT_MAX_SESSIONS = 4
+const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
+const DEFAULT_OPEN_TIMEOUT_MS = 60_000
+const MAX_SWEEP_INTERVAL_MS = 60_000
+
+/** Settle with `work`, or reject with the signal's reason as soon as it aborts. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
 
 export function createBrowserService(dataDir: string, config: BrowserManagerConfig = {}): BrowserService {
   const maxSessions = config.maxSessions ?? DEFAULT_MAX_SESSIONS
+  const idleTimeoutMs = config.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+  const openTimeoutMs = config.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS
   const userDataRoot = config.userDataRoot ?? path.join(dataDir, 'browser', 'profiles')
 
-  // Resolve the executable path lazily — a missing browser degrades the
-  // service (open/act throw) but never crashes the server at startup.
-  let executablePath: string | null = config.executablePath ?? findChrome()
-  if (!executablePath) {
-    console.warn(
-      `[browser] no Chrome/Chromium binary found. Browser tools will fail until one is installed.\n` +
-        `  Searched: ${CHROME_CANDIDATES.join(', ')}\n` +
-        `  Set CHROME_PATH to override.`
-    )
-  }
+  const tracesDir = path.join(dataDir, 'browser', 'traces')
+  const uploadsDir = path.join(dataDir, 'uploads')
+
+  // A missing browser degrades the service (open throws) but never crashes the
+  // server at startup. Each launch looks again: it may be installed later.
+  if (!chromiumInstalled()) console.warn(`[browser] ${missingBrowserMessage()}`)
 
   const sessions = new Map<string, SessionState>()
-  let sharedBrowser: Browser | null = null
+  /** Shared browsers by (headed, gpu). */
+  const browsers = new Map<string, BrowserSlot>()
+  /** Opens in flight. Each one holds a slot under the cap. */
+  let pending = 0
 
   function touch(state: SessionState) {
     state.lastActivity = Date.now()
   }
 
-  async function ensureBrowser(headed: boolean): Promise<Browser> {
-    if (sharedBrowser?.isConnected()) return sharedBrowser
-    // Re-probe on each launch attempt — the binary may appear after install.
-    if (!executablePath) executablePath = findChrome()
-    if (!executablePath) {
-      throw new Error(
-        `browser: no Chrome/Chromium binary found. Install Chromium or set CHROME_PATH.\n` +
-          `  Searched: ${CHROME_CANDIDATES.join(', ')}`
-      )
+  async function ensureBrowser(headed: boolean, gpu: boolean) {
+    const key = `${headed ? 'headed' : 'headless'}:${gpu ? 'gpu' : 'software'}`
+    let slot = browsers.get(key)
+    if (!slot) browsers.set(key, (slot = {}))
+    if (slot.browser?.isConnected()) return { key, slot, browser: slot.browser }
+    if (!chromiumInstalled()) throw new BrowserUnavailableError(missingBrowserMessage())
+    const own = slot
+    // Concurrent opens share one launch, so no browser process is orphaned.
+    own.launching ??= chromium
+      // `channel: 'chromium'` is the full build in new headless, not the headless shell.
+      .launch({ channel: 'chromium', headless: !headed, args: launchArgs(gpu) })
+      .then((browser) => {
+        own.browser = browser
+        own.renderer = undefined
+        browser.on('disconnected', () => {
+          if (own.browser === browser) own.browser = undefined
+        })
+        return browser
+      })
+      .finally(() => {
+        own.launching = undefined
+      })
+    return { key, slot: own, browser: await own.launching }
+  }
+
+  /** Close each shared browser that no session and no open needs. */
+  async function releaseBrowser(): Promise<void> {
+    if (pending > 0) return
+    const unused: Browser[] = []
+    for (const [key, slot] of browsers) {
+      if (!slot.browser || [...sessions.values()].some((s) => s.browserKey === key)) continue
+      browsers.delete(key)
+      unused.push(slot.browser)
     }
-    sharedBrowser = await chromium.launch({
-      executablePath,
-      headless: !headed,
-      args: ['--no-first-run', '--no-default-browser-check']
-    })
-    sharedBrowser.on('disconnected', () => {
-      sharedBrowser = null
-    })
-    return sharedBrowser
+    await Promise.all(unused.map((browser) => browser.close().catch(() => {})))
+  }
+
+  /** Stop and drop the session's trace, if it has one. Every way out of a session calls this. */
+  function releaseTrace(state: SessionState, reason: string): void {
+    const trace = state.trace
+    if (!trace) return
+    state.trace = undefined
+    state.traceLost = reason
+    trace.page.recorder.discard(reason)
+  }
+
+  /** The open sessions, for the cap error. No query or hash: they can hold tokens. */
+  function describeSessions(): string {
+    return [...sessions.values()]
+      .map((s) => {
+        const url = s.page.url().split(/[?#]/)[0].slice(0, 120)
+        const idle = Math.round((Date.now() - s.lastActivity) / 1000)
+        return `\n  ${s.sessionId} ${url} (idle ${idle}s)`
+      })
+      .join('')
+  }
+
+  function resolveRef(state: SessionState, ref: string) {
+    const selector = state.refMap.get(ref)
+    if (!selector)
+      throw new Error(`browser: ref "${ref}" not found in current snapshot — call act:{kind:'snapshot'} first`)
+    return state.page.locator(selector).first()
   }
 
   async function resolveLocator(state: SessionState, ref?: string, selector?: string) {
     if (selector) return state.page.locator(selector).first()
-    if (ref) {
-      const sel = state.refMap.get(ref)
-      if (!sel)
-        throw new Error(`browser: ref "${ref}" not found in current snapshot — call act:{kind:'snapshot'} first`)
-      return state.page.locator(sel).first()
-    }
+    if (ref) return resolveRef(state, ref)
     throw new Error('browser: action requires `ref` or `selector`')
   }
 
   /** Build a compact ARIA-ish snapshot of interactive elements and update refMap. */
-  async function snapshot(state: SessionState, mode: 'aria' | 'text' = 'aria'): Promise<string> {
+  async function snapshot(
+    state: Pick<SessionState, 'page' | 'refMap'>,
+    mode: 'aria' | 'text' = 'aria'
+  ): Promise<string> {
     if (mode === 'text') {
       const text = await state.page.evaluate(() => document.body?.innerText?.slice(0, 8000) ?? '')
       return text
@@ -176,51 +252,313 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     if (opts.sessionId) {
       const existing = sessions.get(opts.sessionId)
       if (existing) {
-        if (opts.url) await existing.page.goto(opts.url)
         touch(existing)
-        return {
-          sessionId: existing.sessionId,
-          url: existing.page.url(),
-          title: await existing.page.title(),
-          summary: await snapshot(existing)
+        if (opts.url) await existing.page.goto(opts.url)
+        const result = await describePage(existing)
+        touch(existing)
+        const differs =
+          (opts.gpu !== undefined && opts.gpu !== existing.gpu) ||
+          (opts.deviceScaleFactor !== undefined && opts.deviceScaleFactor !== existing.deviceScaleFactor)
+        if (differs) {
+          result.message =
+            'This session was open already, so gpu and deviceScaleFactor did not change. Close it to change them.'
         }
+        return result
       }
     }
-    if (sessions.size >= maxSessions) {
-      throw new Error(`browser: max ${maxSessions} concurrent sessions reached; close one first`)
+    if (sessions.size + pending >= maxSessions) {
+      throw new Error(
+        `browser: max ${maxSessions} concurrent sessions reached; close one first. ` +
+          `A session closes by itself after ${Math.round(idleTimeoutMs / 60_000)} min idle.` +
+          describeSessions()
+      )
     }
-    fs.mkdirSync(userDataRoot, { recursive: true })
-    const browser = await ensureBrowser(opts.headed ?? false)
-    const context = await browser.newContext({
-      viewport: opts.viewport ?? { width: 1280, height: 800 }
-    })
-    const page = await context.newPage()
-    await page.goto(opts.url, { waitUntil: 'domcontentloaded' })
-    const sessionId = opts.sessionId ?? randomUUID()
-    const state: SessionState = {
-      sessionId,
-      context,
-      page,
-      openedAt: Date.now(),
-      lastActivity: Date.now(),
-      refMap: new Map()
-    }
-    sessions.set(sessionId, state)
-    page.on('close', () => {
-      sessions.delete(sessionId)
-    })
-    return {
-      sessionId,
-      url: page.url(),
-      title: await page.title(),
-      summary: await snapshot(state)
+    const deadline = AbortSignal.timeout(openTimeoutMs)
+    const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline
+    pending++
+    try {
+      return await untilAborted(openSession(opts, signal), signal)
+    } finally {
+      pending--
+      // A failed open may leave the browser with nothing to do.
+      await releaseBrowser()
     }
   }
 
-  async function act(sessionId: string, action: BrowserAct): Promise<BrowserActResult> {
+  async function describePage(state: SessionState): Promise<BrowserOpenResult> {
+    return {
+      sessionId: state.sessionId,
+      url: state.page.url(),
+      title: await state.page.title(),
+      summary: await snapshot(state),
+      environment: state.environment
+    }
+  }
+
+  /** Make a new session. It is registered only when the result is complete, so
+   *  a failed open leaves nothing in the map. */
+  async function openSession(opts: BrowserOpenOptions, signal: AbortSignal): Promise<BrowserOpenResult> {
+    signal.throwIfAborted()
+    fs.mkdirSync(userDataRoot, { recursive: true })
+    const gpu = opts.gpu ?? false
+    const deviceScaleFactor = opts.deviceScaleFactor ?? 1
+    const { key, slot, browser } = await ensureBrowser(opts.headed ?? false, gpu)
+    signal.throwIfAborted()
+    const viewport = opts.viewport ?? { width: 1280, height: 800 }
+    const context = await browser.newContext({
+      viewport,
+      deviceScaleFactor
+    })
+    const discard = () => context.close().catch(() => {})
+    // Closing the context also ends a Playwright call that is stuck on the page.
+    signal.addEventListener('abort', discard, { once: true })
+    try {
+      signal.throwIfAborted()
+      const page = await context.newPage()
+      await page.goto(opts.url, { waitUntil: 'domcontentloaded' })
+      const base = {
+        sessionId: opts.sessionId ?? randomUUID(),
+        context,
+        page,
+        openedAt: Date.now(),
+        lastActivity: Date.now(),
+        refMap: new Map<string, string>(),
+        browserKey: key,
+        browser,
+        gpu,
+        deviceScaleFactor,
+        emulation: newEmulation({ viewport, deviceScaleFactor })
+      }
+      const title = await page.title()
+      const summary = await snapshot(base)
+      const report: EnvironmentReport = await readEnvironment(
+        browser,
+        await (slot.renderer ??= readRenderer(browser)),
+        launchArgs(gpu)
+      )
+      const state: SessionState = { ...base, environment: report.environment, commandLine: report.commandLine }
+      const result: BrowserOpenResult = {
+        sessionId: state.sessionId,
+        url: page.url(),
+        title,
+        summary,
+        environment: report.environment
+      }
+      if (gpu && !report.environment.hardware) {
+        result.message = `gpu was requested, but the browser renders in software (renderer: ${report.environment.renderer}, gpuCompositing: ${report.environment.gpuCompositing}).`
+      }
+      signal.throwIfAborted()
+      // Two opens can name the same new id; the later one replaces the earlier.
+      const replaced = sessions.get(state.sessionId)
+      touch(state)
+      sessions.set(state.sessionId, state)
+      page.on('close', () => {
+        releaseTrace(state, 'the page closed')
+        if (sessions.get(state.sessionId) === state) sessions.delete(state.sessionId)
+      })
+      page.on('crash', () => releaseTrace(state, 'the page crashed'))
+      if (replaced) {
+        releaseTrace(replaced, 'another open replaced the session')
+        void replaced.context.close().catch(() => {})
+      }
+      return result
+    } catch (err) {
+      await discard()
+      throw err
+    } finally {
+      signal.removeEventListener('abort', discard)
+    }
+  }
+
+  async function pageCdp(state: SessionState): Promise<CDPSession> {
+    state.cdp ??= await state.context.newCDPSession(state.page)
+    return state.cdp
+  }
+
+  async function readMetrics(state: SessionState): Promise<Record<string, number>> {
+    const { metrics } = await (await pageCdp(state)).send('Performance.getMetrics')
+    return Object.fromEntries(metrics.map((m) => [m.name, m.value]))
+  }
+
+  async function metricsAct(state: SessionState, op: unknown): Promise<BrowserActResult> {
+    if (op === 'start') {
+      await (await pageCdp(state)).send('Performance.enable')
+      state.metricsBase = await readMetrics(state)
+      return { message: 'metrics started' }
+    }
+    if (op !== 'read') throw new Error("browser: metrics `op` must be 'start' or 'read'")
+    const base = state.metricsBase
+    if (!base) throw new Error("browser: call metrics with op 'start' first")
+    const now = await readMetrics(state)
+    const delta = (name: string) => (now[name] ?? 0) - (base[name] ?? 0)
+    // Chromium reports durations in seconds.
+    const deltaMs = (name: string) => Math.round(delta(name) * 10_000) / 10
+    const metrics: MetricsResult = {
+      recalcStyleCount: delta('RecalcStyleCount'),
+      recalcStyleMs: deltaMs('RecalcStyleDuration'),
+      layoutCount: delta('LayoutCount'),
+      layoutMs: deltaMs('LayoutDuration'),
+      taskMs: deltaMs('TaskDuration'),
+      scriptMs: deltaMs('ScriptDuration'),
+      nodes: now.Nodes ?? 0,
+      nodesDelta: delta('Nodes')
+    }
+    return {
+      message:
+        delta('NavigationStart') === 0
+          ? 'metrics since start'
+          : 'metrics since start. The page navigated, so the changes are not reliable. Start again.',
+      text: JSON.stringify(metrics)
+    }
+  }
+
+  async function startTrace(state: SessionState, level: unknown = 'summary'): Promise<BrowserActResult> {
+    if (level !== 'summary' && level !== 'causes') {
+      throw new Error("browser: trace `level` must be 'summary' or 'causes'")
+    }
+    if (state.trace) throw new Error('browser: this session is tracing already; stop that trace first')
+    // Chromium allows one trace per browser process.
+    const holder = [...sessions.values()].find((s) => s.browserKey === state.browserKey && s.trace)
+    if (holder) {
+      throw new Error(`browser: session ${holder.sessionId} is tracing in this browser; wait, or stop that trace first`)
+    }
+    const trace: ActiveTrace = { page: new PageTrace(level), running: false, stopping: false }
+    state.trace = trace
+    state.traceLost = undefined
+    try {
+      await trace.page.start(state.browser, state.page, await pageCdp(state))
+      if (state.trace !== trace) throw new Error(`browser: trace discarded: ${state.traceLost}`)
+    } catch (err) {
+      if (state.trace === trace) releaseTrace(state, 'the start failed')
+      throw err
+    }
+    trace.running = true
+    return { message: `trace started (level ${level})` }
+  }
+
+  function runningTrace(state: SessionState): ActiveTrace {
+    if (state.trace?.running && !state.trace.stopping) return state.trace
+    const why = state.traceLost ? ` The last trace was discarded: ${state.traceLost}.` : ''
+    throw new Error(`browser: no running trace; call trace with op 'start' first.${why}`)
+  }
+
+  /** The summary as text, with the result of the budgets when the call gave some. */
+  function summaryResult(message: string, summary: TraceSummary, budgets?: PerfBudget[]): BrowserActResult {
+    if (!budgets) return { message, text: summaryJson(summary) }
+    const violations = checkBudgets(summary, budgets)
+    return {
+      message: `${message}; ${violations.length} budget violation(s)`,
+      text: summaryJson({ ...summary, violations })
+    }
+  }
+
+  async function stopTrace(state: SessionState, budgets?: PerfBudget[]): Promise<BrowserActResult> {
+    const trace = runningTrace(state)
+    trace.stopping = true
+    try {
+      const { events, dataLoss } = await trace.page.stop(state.page, await pageCdp(state))
+      const viewport = state.page.viewportSize()
+      const { deviceScaleFactor, cpuRate, network } = state.emulation
+      const conditions = {
+        viewport: viewport ? `${viewport.width}x${viewport.height}` : 'none',
+        deviceScaleFactor: deviceScaleFactor ?? state.deviceScaleFactor,
+        cpuRate,
+        ...(network === 'off' ? {} : { network: networkText(network) })
+      }
+      const tracePath = await saveTrace(
+        tracesDir,
+        {
+          source: 'Sovereign',
+          startTime: trace.page.startedAt,
+          level: trace.page.level,
+          environment: state.environment,
+          conditions,
+          commandLine: state.commandLine
+        },
+        events
+      )
+      const summary = {
+        environment: state.environment,
+        conditions,
+        ...summarizeTrace(events, { tracePath, nodes: trace.page.nodes }),
+        ...(dataLoss ? { dataLoss } : {})
+      }
+      return summaryResult(`trace stopped; saved ${tracePath}`, summary, budgets)
+    } finally {
+      trace.page.recorder.discard('stopped')
+      if (state.trace === trace) state.trace = undefined
+    }
+  }
+
+  async function markTrace(state: SessionState, name: string): Promise<void> {
+    await runningTrace(state).page.mark(state.page, await pageCdp(state), name)
+  }
+
+  async function traceAct(
+    state: SessionState,
+    action: Extract<BrowserAct, { kind: 'trace' }>
+  ): Promise<BrowserActResult> {
+    switch (action.op) {
+      case 'start':
+        return startTrace(state, action.level)
+      case 'mark': {
+        if (typeof action.name !== 'string' || !action.name) throw new Error('browser: trace mark needs `name`')
+        await markTrace(state, action.name)
+        return { message: `marked ${action.name}` }
+      }
+      case 'stop':
+        // Checked first: a wrong budget must not cost the trace.
+        return stopTrace(state, action.budgets === undefined ? undefined : parseBudgets(action.budgets))
+      case 'analyze': {
+        if (typeof action.path !== 'string') throw new Error('browser: trace analyze needs `path`')
+        const budgets = action.budgets === undefined ? undefined : parseBudgets(action.budgets)
+        const file = await readTraceFile(action.path, [uploadsDir, tracesDir])
+        return summaryResult(`analyzed ${file.path}`, summarizeTrace(file.events, { tracePath: file.path }), budgets)
+      }
+      default:
+        throw new Error("browser: trace `op` must be 'start', 'mark', 'stop' or 'analyze'")
+    }
+  }
+
+  async function inputAct(state: SessionState, steps: InputStep[], signal?: AbortSignal): Promise<BrowserActResult> {
+    const planned = await planSteps(state.page, steps, (target) =>
+      'selector' in target
+        ? state.page.locator(target.selector).first()
+        : resolveRef(state, (target as { ref: string }).ref)
+    )
+    // Before the first event: a mark without a trace would be lost half way.
+    if (planned.some((step) => step.type === 'mark')) runningTrace(state)
+    const result = await sendInput(await pageCdp(state), planned, {
+      mark: (name) => markTrace(state, name),
+      signal
+    })
+    return { message: `sent ${result.sent} input events`, text: JSON.stringify(result) }
+  }
+
+  async function act(
+    sessionId: string,
+    action: BrowserAct,
+    opts: { signal?: AbortSignal } = {}
+  ): Promise<BrowserActResult> {
     const state = sessions.get(sessionId)
-    if (!state) throw new Error(`browser: session ${sessionId} not open`)
+    if (!state) throw new Error(`browser: session ${sessionId} not open (closed, or expired after idle)`)
+    // Touched again at the end: a long action does not count as idle time.
     touch(state)
+    const cancel = () => releaseTrace(state, 'the caller cancelled')
+    if (opts.signal?.aborted) {
+      cancel()
+      throw opts.signal.reason
+    }
+    opts.signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      return await perform(state, action, opts.signal)
+    } finally {
+      opts.signal?.removeEventListener('abort', cancel)
+    }
+  }
+
+  async function perform(state: SessionState, action: BrowserAct, signal?: AbortSignal): Promise<BrowserActResult> {
+    const sessionId = state.sessionId
 
     const result: BrowserActResult = { message: '' }
 
@@ -310,11 +648,15 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
       }
       case 'screenshot': {
         let buf: Buffer
-        if (action.selector) {
+        if (state.emulation.deviceScaleFactor !== undefined) {
+          buf = await overrideScreenshot(state.page, await pageCdp(state), action)
+        } else if (action.selector) {
           buf = await state.page.locator(action.selector).first().screenshot({ type: 'png' })
         } else {
           buf = await state.page.screenshot({ type: 'png', fullPage: action.fullPage ?? false })
         }
+        // A capture beyond the viewport ends the touch emulation.
+        if (state.emulation.touch) await applyTouch(await pageCdp(state), true)
         result.message = `screenshot (${buf.byteLength} bytes)`
         result.imageBase64 = buf.toString('base64')
         result.imageMime = 'image/png'
@@ -322,7 +664,8 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
       }
       case 'evaluate': {
         const val = await state.page.evaluate(action.fn)
-        const text = typeof val === 'string' ? val : JSON.stringify(val)
+        // JSON has no text for `undefined` or a function.
+        const text = typeof val === 'string' ? val : (JSON.stringify(val) ?? String(val))
         result.message = `evaluated → ${text.slice(0, 80)}`
         result.text = text
         break
@@ -334,6 +677,30 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
           : await state.page.evaluate(() => document.body?.innerText?.slice(0, 8000) ?? '')
         result.message = `extracted ${text?.length ?? 0} chars`
         result.text = text ?? ''
+        break
+      }
+      case 'metrics': {
+        Object.assign(result, await metricsAct(state, action.op))
+        break
+      }
+      case 'trace': {
+        Object.assign(result, await traceAct(state, action))
+        break
+      }
+      case 'input': {
+        Object.assign(result, await inputAct(state, action.steps, signal))
+        break
+      }
+      case 'emulate': {
+        result.text = await emulate(state.page, await pageCdp(state), state.emulation, action)
+        result.message =
+          action.touch !== undefined || action.reset
+            ? 'emulation set. Reload the page so that touch support applies fully.'
+            : 'emulation set'
+        break
+      }
+      case 'throttle': {
+        result.message = `throttle: ${await throttle(await pageCdp(state), state.emulation, action)}`
         break
       }
       case 'close': {
@@ -349,6 +716,7 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     } catch {
       /* page may have closed */
     }
+    touch(state)
     return result
   }
 
@@ -356,20 +724,26 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
     const state = sessions.get(sessionId)
     if (!state) return
     sessions.delete(sessionId)
+    releaseTrace(state, 'the session closed')
     try {
       await state.context.close()
     } catch {
       /* already closed */
     }
-    if (sessions.size === 0 && sharedBrowser?.isConnected()) {
-      try {
-        await sharedBrowser.close()
-      } catch {
-        /* ignore */
-      }
-      sharedBrowser = null
-    }
+    await releaseBrowser()
   }
+
+  const sweep = setInterval(
+    () => {
+      for (const state of sessions.values()) {
+        if (Date.now() - state.lastActivity < idleTimeoutMs) continue
+        console.log(`[browser] closing idle session ${state.sessionId}`)
+        void close(state.sessionId)
+      }
+    },
+    Math.min(idleTimeoutMs, MAX_SWEEP_INTERVAL_MS)
+  )
+  sweep.unref()
 
   function list(): BrowserSessionSummary[] {
     const out: BrowserSessionSummary[] = []
@@ -388,14 +762,8 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
   // A fresh headless browser per print: the shared one may run headed (no PDF
   // support there) and must not see content from an export.
   async function printPdf(html: string): Promise<Buffer> {
-    if (!executablePath) executablePath = findChrome()
-    if (!executablePath) {
-      throw new BrowserUnavailableError(
-        `browser: no Chrome/Chromium binary found. Install Chromium or set CHROME_PATH.\n` +
-          `  Searched: ${CHROME_CANDIDATES.join(', ')}`
-      )
-    }
-    const browser = await chromium.launch({ executablePath, headless: true })
+    if (!chromiumInstalled()) throw new BrowserUnavailableError(missingBrowserMessage())
+    const browser = await chromium.launch({ channel: 'chromium', headless: true })
     try {
       const context = await browser.newContext({ javaScriptEnabled: false })
       const page = await context.newPage()
@@ -414,6 +782,7 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
   }
 
   async function dispose(): Promise<void> {
+    clearInterval(sweep)
     for (const id of sessions.keys()) {
       try {
         await close(id)
@@ -421,14 +790,9 @@ export function createBrowserService(dataDir: string, config: BrowserManagerConf
         /* ignore */
       }
     }
-    if (sharedBrowser?.isConnected()) {
-      try {
-        await sharedBrowser.close()
-      } catch {
-        /* ignore */
-      }
-    }
-    sharedBrowser = null
+    const left = [...browsers.values()].map((slot) => slot.browser)
+    browsers.clear()
+    await Promise.all(left.map((browser) => browser?.close().catch(() => {})))
   }
 
   return { open, act, close, list, printPdf, dispose }

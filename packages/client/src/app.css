@@ -797,3 +797,387 @@ pre:hover .code-copy-btn {
     opacity: 0.4;
   }
 }
+
+/* ── Forge change review (features/forge/review) ──────────────────────────── */
+
+/* Markdown of a PR description and of a change map step */
+.review-md {
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.review-md p,
+.review-md ul,
+.review-md ol,
+.review-md pre,
+.review-md table,
+.review-md blockquote {
+  margin: 0 0 6px;
+}
+.review-md > :last-child {
+  margin-bottom: 0;
+}
+.review-md ul {
+  padding-left: 1.4em;
+  list-style: disc;
+}
+.review-md ol {
+  padding-left: 1.4em;
+  list-style: decimal;
+}
+.review-md h1,
+.review-md h2,
+.review-md h3,
+.review-md h4 {
+  margin: 10px 0 4px;
+  font-weight: 600;
+}
+.review-md a {
+  color: var(--c-accent);
+  text-decoration: underline;
+}
+.review-md code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+}
+.review-md pre {
+  overflow-x: auto;
+  border-radius: 4px;
+  background: var(--c-bg);
+  padding: 8px;
+}
+.review-md table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.review-md th,
+.review-md td {
+  border: 1px solid var(--c-border);
+  padding: 4px 8px;
+  text-align: left;
+}
+.review-md blockquote {
+  border-left: 3px solid var(--c-border);
+  padding-left: 10px;
+  color: var(--c-text-muted);
+}
+
+/* Review steps */
+.gx-steps {
+  width: 340px;
+  flex: none;
+  overflow-y: auto;
+  border-right: 1px solid var(--c-border);
+  padding-bottom: 8px;
+}
+.gx-steps-narrow {
+  width: 100%;
+  max-height: 35%;
+  border-right: 0;
+  border-bottom: 1px solid var(--c-border);
+}
+.gx-status {
+  margin: 8px;
+  border-radius: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--c-border);
+  color: var(--c-text-muted);
+}
+.gx-status-ok {
+  border-color: transparent;
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+}
+.gx-status-bad {
+  border-color: transparent;
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+.gx-heading {
+  padding: 10px 10px 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--c-text-muted);
+}
+.gx-step {
+  display: flex;
+  gap: 8px;
+  cursor: pointer;
+  border-left: 3px solid transparent;
+  padding: 4px 8px 4px 7px;
+}
+.gx-step:hover,
+.gx-step[aria-selected='true'] {
+  background: var(--c-hover-bg);
+}
+.gx-step[aria-selected='true'] {
+  border-left-color: var(--c-accent);
+}
+.gx-step-text {
+  min-width: 0;
+  flex: 1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+.gx-step[aria-selected='true'] .gx-step-text {
+  display: block;
+}
+.gx-step-group {
+  margin-top: 6px;
+  font-weight: 600;
+}
+.gx-step-bullet {
+  padding-left: 21px;
+  color: var(--c-text-muted);
+}
+.gx-step-count {
+  color: var(--c-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Legend and graph */
+.gx-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  border-bottom: 1px solid var(--c-border);
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--c-text-muted);
+}
+.gx-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.gx-key::before {
+  content: '';
+  width: 12px;
+  height: 10px;
+  border: 2.2px solid var(--st);
+  border-radius: 3px;
+}
+.gx-st-added {
+  --st: #16a34a;
+}
+.gx-st-changed {
+  --st: #d97706;
+}
+.gx-st-moved {
+  --st: #0891b2;
+}
+.gx-st-removed {
+  --st: #dc2626;
+}
+.gx-st-unchanged {
+  --st: #94a3b8;
+}
+.gx-st-container {
+  --st: #818cf8;
+}
+.gx-key.gx-st-removed::before {
+  border-style: dashed;
+}
+.gx-toggle,
+.gx-fit {
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  background: var(--c-bg-raised);
+  padding: 2px 10px;
+  color: var(--c-text);
+  cursor: pointer;
+}
+.gx-toggle[aria-pressed='true'] {
+  border-color: var(--c-accent);
+  background: var(--c-hover-bg);
+}
+.gx-wrap {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+/* The graph takes what the diff pane leaves */
+.gx-canvas {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+}
+.gx-fit {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  font-size: 11px;
+}
+.gx-note {
+  padding: 8px 12px;
+  color: var(--c-text-muted);
+}
+.gx {
+  display: block;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.gx-drag {
+  cursor: grabbing;
+}
+.gx text {
+  font-size: 11.5px;
+  fill: var(--c-text);
+  pointer-events: none;
+}
+.gx-dir rect {
+  fill: color-mix(in srgb, var(--c-text-muted) 7%, transparent);
+}
+.gx-dir text {
+  fill: var(--c-text-muted);
+}
+.gx-file,
+.gx-holder,
+.gx-symbol {
+  cursor: pointer;
+}
+.gx-file rect {
+  fill: var(--c-bg-raised);
+  stroke: color-mix(in srgb, var(--c-text-muted) 45%, transparent);
+  stroke-width: 1.2;
+}
+.gx-file text {
+  font-weight: 700;
+}
+.gx-holder rect {
+  fill: rgba(129, 140, 248, 0.08);
+  stroke: var(--st);
+  stroke-width: 1.8;
+}
+.gx-symbol rect {
+  stroke: var(--st);
+  stroke-width: 2.4;
+}
+/* Symbol fills are light in both themes, so their text is dark. */
+.gx .gx-symbol text {
+  fill: #0f172a;
+}
+.gx .gx-symbol.gx-st-container text {
+  fill: var(--c-text);
+}
+.gx-symbol.gx-st-container rect {
+  fill: transparent;
+  stroke-width: 1;
+}
+.gx-kind {
+  font-size: 10px;
+  opacity: 0.65;
+}
+.gx-holder.gx-st-unchanged rect,
+.gx-holder.gx-st-container rect {
+  stroke: rgba(129, 140, 248, 0.6);
+}
+.gx-symbol.gx-st-unchanged {
+  opacity: 0.55;
+}
+.gx-symbol.gx-st-unchanged rect {
+  stroke-width: 1;
+}
+.gx-symbol.gx-st-removed,
+.gx-holder.gx-st-removed {
+  opacity: 0.8;
+}
+.gx-st-removed rect {
+  stroke-dasharray: 4 3;
+}
+.gx-st-removed text {
+  text-decoration: line-through;
+}
+.gx-symbol:hover rect,
+.gx-holder:hover > rect {
+  stroke-width: 3.2;
+}
+.gx-file:hover rect {
+  stroke: var(--c-accent);
+}
+.gx .gx-picked rect {
+  stroke-width: 3.6;
+  filter: drop-shadow(0 0 4px var(--c-accent));
+}
+.gx-e {
+  fill: none;
+  stroke: #94a3b8;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  opacity: 0.8;
+}
+.gx-e-added {
+  stroke: #16a34a;
+  stroke-width: 1.8;
+  opacity: 1;
+}
+.gx-e-removed {
+  stroke: #dc2626;
+  stroke-dasharray: 5 4;
+  opacity: 1;
+}
+.gx-k-references,
+.gx-k-type_of,
+.gx-k-returns {
+  stroke-dasharray: 1.5 3;
+}
+.gx-hi {
+  stroke-width: 3;
+  opacity: 1;
+}
+.gx-arrow-added {
+  fill: #16a34a;
+}
+.gx-arrow-removed {
+  fill: #dc2626;
+}
+.gx-arrow-kept {
+  fill: #94a3b8;
+}
+
+/* Text diff beside the graph; on a phone it takes the whole width */
+.gx-pane-box {
+  flex: 0 0 min(760px, 55%);
+  min-width: 0;
+  border-left: 1px solid var(--c-border);
+  background: var(--c-bg-raised);
+}
+.gx-narrow .gx-pane-box {
+  flex-basis: 100%;
+}
+.gx-pane {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+}
+.gx-sig {
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.gx-file-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  border-block: 1px solid var(--c-border);
+  background: var(--c-bg);
+  padding: 4px 12px;
+  font-weight: 600;
+}
+.gx-tag {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--st);
+}
+.gx-hit {
+  border-left: 3px solid var(--c-accent);
+  background: rgba(129, 140, 248, 0.12);
+}

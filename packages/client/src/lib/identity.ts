@@ -2,6 +2,7 @@
 // Defaults shown immediately; server values override on load
 
 import { createSignal } from 'solid-js'
+import { apiFetch } from './api.js'
 
 const [agentName, setAgentName] = createSignal('Sovereign')
 const [agentIcon, setAgentIcon] = createSignal('⬡')
@@ -11,7 +12,7 @@ export { agentName, agentIcon, loaded as identityLoaded }
 
 export async function loadIdentity(): Promise<void> {
   try {
-    const res = await fetch('/api/system/identity')
+    const res = await apiFetch('/api/system/identity')
     if (res.ok) {
       const data = await res.json()
       if (data.agentName) setAgentName(data.agentName)

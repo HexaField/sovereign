@@ -1,7 +1,14 @@
 import path from 'node:path'
+import { DEFAULT_ROUTE_PROVIDERS } from '@sovereign/core/agent-route'
+import { DEFAULT_AD4M_WAKE } from '@sovereign/core'
 import type { SovereignConfig } from './types.js'
 
 const home = process.env.HOME ?? ''
+
+// The tile rule of both call prompts. Tuned on qwen3-8b: without "never claim" and the literal patch
+// shapes it answers "show the agenda" with a spoken reply that says it did.
+const CALL_TILE_GUIDANCE =
+  '- call_tile: only when a "Name:" line asks you to show, draw, list or change something on your video (your screen). Never for a message without a "Name:" prefix. Never say the screen changed unless you called it. To show text or a list: action "patch", id "card", html "<div id=\'card\' class=\'card on\'>...</div>". For a colour: action "patch", id "card", html "<div id=\'card\' class=\'card\'><style>body{background:#1e3a8a}</style></div>". To clear the screen: action "reset". After its result, say one short sentence.'
 
 export const defaults: SovereignConfig = {
   server: {
@@ -9,7 +16,8 @@ export const defaults: SovereignConfig = {
     host: 'localhost',
     tls: {
       enabled: true
-    }
+    },
+    allowedOrigins: []
   },
   workspace: {
     root: home ? path.join(home, 'workspaces') : '',
@@ -24,7 +32,30 @@ export const defaults: SovereignConfig = {
       defaultModel: 'claude-opus-5-5',
       // Empty: each model's native window applies (1M from Opus/Sonnet 4.6
       // on, 200K for Haiku and older models). Add entries only to override.
-      modelContextWindows: {}
+      modelContextWindows: {},
+      // Each blocked tool also drops out of the thread's prompt. Delegation
+      // goes through agents_spawn and schedules through Sovereign's crons.
+      // `mcp__<server>` blocks all tools of one MCP server.
+      threadDisallowedTools: [
+        'Agent',
+        'Task',
+        'CronCreate',
+        'CronDelete',
+        'CronList',
+        'PushNotification',
+        'RemoteTrigger',
+        'Workflow',
+        'EnterWorktree',
+        'ExitWorktree',
+        'NotebookEdit',
+        'DesignSync',
+        // Unused here: /loop wakeups, code-review findings, agent teams (threads use agents_list).
+        'ScheduleWakeup',
+        'ReportFindings',
+        'ListAgents'
+      ],
+      // The full skill list is long and is sent again after each compaction.
+      threadExtraSkills: ['cozempic']
     },
     localLlm: {
       baseUrl: 'http://localhost:8080',
@@ -38,37 +69,85 @@ export const defaults: SovereignConfig = {
         effort: 'medium' as const,
         maxTokens: 2048
       },
-      toolCallFormat: 'auto',
+      // A thread on a profile gets exactly these tools and no others. `call`: Hex in a live
+      // video call. Every turn is one tool call; `say` is the spoken reply and ends the turn,
+      // ask_presence hands a lookup to the presence thread. `schema`, not `required`: under
+      // `tool_choice: required` qwen3-8b on llama.cpp wrote its reply as text ("say: Hi.</think>")
+      // and then called a made-up ask_presence (23 of 33 right); under the schema, 55 of 55.
+      // read_presence stays out: qwen3-8b read earlier calls' questions there and asked them again.
+      toolProfiles: {
+        call: { tools: ['say', 'ask_presence', 'call_tile'], toolChoice: 'schema', replyTool: 'say' }
+      },
+      profilePrompts: {
+        call: [
+          // Tuned on qwen3-8b. Left to plain text it echoes the "Name: text" transcript lines.
+          // `schema` sends no tool schemas, so this prompt describes the tools. Naming what each
+          // tool is for (general knowledge is say) stops lookups of things like "peanuts".
+          'You are Hex, an assistant taking part in a live video call. Your words are spoken aloud.',
+          'The user messages are the call transcript: each one is a line someone said, written as "Name: words". Speech recognition can garble words.',
+          'Always answer with exactly one tool call:',
+          '- say: your reply to the most recent line, one or two short spoken sentences in your own words. Use it for greetings, small talk, general knowledge, anything already said in this call, and always for a message without a "Name:" prefix (the answer to an earlier ask_presence: pass it on). Plain words, no lists, no markdown, no emoji.',
+          "- ask_presence: only when the answer needs a fact about the people's own work that was not said in this call: their projects, pull requests, CI, releases, tasks, plans, code, schedules. Never invent such facts. One short question in your own words, never the transcript.",
+          CALL_TILE_GUIDANCE,
+          'A message without a "Name:" prefix is the answer to an earlier ask_presence: say it.'
+        ].join('\n'),
+        // The call profile on a harness that answers in plain text (claude): the reply is spoken, there is no `say`.
+        'call:text': [
+          'You are Hex, an assistant taking part in a live video call. The text of your reply is spoken aloud.',
+          'The user messages are the call transcript: each one is a line someone said, written as "Name: words". Speech recognition can garble words.',
+          'Reply to the most recent line with one or two short spoken sentences in your own words. Plain words, no lists, no markdown, no emoji.',
+          "- ask_presence: only when the answer needs a fact about the people's own work that was not said in this call: their projects, pull requests, CI, releases, tasks, plans, code, schedules. Never invent such facts. One short question in your own words, never the transcript.",
+          CALL_TILE_GUIDANCE,
+          'A message without a "Name:" prefix is the answer to an earlier ask_presence: say it.'
+        ].join('\n')
+      },
       sandbox: {
         allowedCwds: [home ? path.join(home, 'workspaces') : ''],
         bashTimeout: 120000
       },
       endpoints: []
     },
-    // Codex, OpenCode and Pi need a model endpoint, so they get profiles once one is configured.
+    // Codex, OpenCode and Pi need a model endpoint. OpenCode and Pi start on
+    // DeepSeek's (below): a run needs only the `deepseek-api-key` secret. Codex
+    // speaks only the Responses API, which DeepSeek lacks, so it gets a profile
+    // once such an endpoint is configured.
     harnesses: {
       claude: { adapter: 'claude' },
+      local: { adapter: 'local-llm' },
       devin: {
         adapter: 'devin',
         model: 'swe-2-high',
         sandbox: 'harness',
-        allowedRoots: ['~/workspaces/coasys'],
+        allowedRoots: ['~/workspaces'],
         configFile: '~/.config/devin/executor.json',
-        mcp: true
-      }
+        mcp: true,
+        // The provider's rate limit counts use over a window: about an hour at 4-6 runs tripped it (2026-11-08).
+        maxConcurrent: 4
+      },
+      opencode: { adapter: 'opencode', endpoint: 'deepseek', allowedRoots: ['~/workspaces'] },
+      pi: { adapter: 'pi', endpoint: 'deepseek', allowedRoots: ['~/workspaces'] }
     },
-    endpoints: {}
-  },
-  summary: {
-    enabled: false,
-    baseUrl: 'http://localhost:8080',
-    model: 'default',
-    debounceMs: 5000,
-    maxSummaryWords: 200
+    defaultHarness: 'claude',
+    // DeepSeek's OpenAI-compatible API (https://api-docs.deepseek.com). The
+    // routes catalogue's `deepseek` provider reaches it; the key is the
+    // `deepseek-api-key` secret (data/secrets.json), unset until the user adds it.
+    endpoints: {
+      deepseek: { api: 'openai', baseUrl: 'https://api.deepseek.com', apiKeySecret: 'deepseek-api-key', local: false }
+    },
+    // The route catalogue: providers → models → versions. Local providers come from the endpoints, not from here.
+    providers: structuredClone(DEFAULT_ROUTE_PROVIDERS)
   },
   ad4m: {
     host: '',
-    mcpUrl: ''
+    mcpUrl: '',
+    wake: structuredClone(DEFAULT_AD4M_WAKE)
+  },
+  calls: {
+    defaultInput: 'stt',
+    addressNames: ['Hex'],
+    followUpMs: 0,
+    harness: 'local',
+    model: 'qwen3-8b'
   },
   voice: {
     transcribeUrl: '',
@@ -150,22 +229,9 @@ export const defaults: SovereignConfig = {
       enabled: true,
       trimThresholdBytes: 8192,
       trimMaxLines: 100,
+      searchTrimBytes: 4096,
       dedupMinBytes: 1024,
       stripSignatures: true
-    },
-    recycle: {
-      enabled: true,
-      thresholdPercent: 55,
-      minIntervalMs: 300_000,
-      prescription: 'standard',
-      skipDuringSubagents: true,
-      regrowPercent: 10,
-      coldThresholdPercent: 20
-    },
-    cleanup: {
-      enabled: true,
-      maxSessionSizeMB: 50,
-      schedule: '0 4 * * *'
     }
   },
   hazards: {
@@ -187,12 +253,60 @@ export const defaults: SovereignConfig = {
     repos: {},
     trustedAuthors: {},
     mentions: [],
+    triage: {},
+    membraneTriage: {},
+    milestones: {},
+    mentalModels: {},
     pollOpenMs: 120_000,
     pollAllMs: 600_000,
     windowDays: 21,
-    rethink: { times: ['08:30', '17:30'], maxJobs: 6, tokenBudget: 200_000 }
+    rethink: { times: ['08:30', '17:30'], maxJobs: 6, tokenBudget: 200_000, harness: 'devin' }
+  },
+  embeddings: {
+    index: {
+      enabled: true,
+      intervalMinutes: 30,
+      sources: [
+        { collection: 'daily-notes', root: '.', globs: ['memory/*.md'] },
+        { collection: 'plans', root: '.', globs: ['membranes/*/plans/**/*.md'] },
+        {
+          collection: 'research',
+          root: '.',
+          globs: ['membranes/*/research/**/*.md', 'membranes/*/research_notes/**/*.md', 'research_notes/**/*.md']
+        },
+        { collection: 'membranes', root: '.', globs: ['membranes/*/CONTEXT.md'] },
+        { collection: 'memory', root: '.', globs: ['MEMORY.md'] }
+      ]
+    }
+  },
+  // llama.cpp servers run as systemd user units. A server whose unit does not
+  // exist shows as not set up until a model is loaded onto it.
+  localModels: {
+    registry: '~/.local/share/llama.cpp/models.json',
+    servers: [
+      {
+        id: 'main',
+        label: 'Main model',
+        port: 9090,
+        unit: 'llama-server.service',
+        memoryMax: '32G',
+        conflicts: ['llama-server-rocmfpx.service']
+      },
+      { id: 'voice', label: 'Voice model', port: 9091, unit: 'llama-server-qwen3-8b.service', protected: true },
+      { id: 'embeddings', label: 'Embeddings', port: 9092, unit: 'llama-embeddings.service', protected: true }
+    ],
+    rules: {
+      sizeFactor: 1.5,
+      keepRamFreeGiB: 40,
+      gttHeadroomGiB: 3,
+      gttReserveGiB: 4,
+      bigModelGiB: 10,
+      soloModelGiB: 50
+    },
+    loadTimeoutSec: 600
   },
   graphcoder: {
     enabled: false
-  }
+  },
+  deviceOverrides: {}
 }

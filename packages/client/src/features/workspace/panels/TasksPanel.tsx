@@ -5,6 +5,7 @@
 // badges. Clicking a task opens a detail drawer with prompt input.
 
 import { createSignal, createResource, Show, For, onCleanup } from 'solid-js'
+import { apiFetch } from '../../../lib/api.js'
 import type { Component } from 'solid-js'
 import { ExternalLinkIcon, SendIcon, RefreshIcon } from '../../../ui/icons.js'
 
@@ -118,7 +119,7 @@ function reviewLabel(decision: string): string {
 // ── Fetch helpers ───────────────────────────────────────────────────────
 
 async function fetchTasks(): Promise<TaskListItem[]> {
-  const res = await fetch('/api/tasks')
+  const res = await apiFetch('/api/tasks')
   if (!res.ok) throw new Error(`Failed to fetch tasks: ${res.status}`)
   const data = await res.json()
   return data.tasks ?? []
@@ -127,14 +128,14 @@ async function fetchTasks(): Promise<TaskListItem[]> {
 async function fetchTaskDetail(taskId: string): Promise<TaskDetail | null> {
   // Strip task:// prefix for the URL param
   const id = taskId.replace('task://', '')
-  const res = await fetch(`/api/tasks/${id}`)
+  const res = await apiFetch(`/api/tasks/${id}`)
   if (!res.ok) return null
   return res.json()
 }
 
 async function sendPrompt(taskId: string, prompt: string): Promise<void> {
   const id = taskId.replace('task://', '')
-  const res = await fetch(`/api/tasks/${id}/send-prompt`, {
+  const res = await apiFetch(`/api/tasks/${id}/send-prompt`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt })
@@ -147,7 +148,7 @@ async function sendPrompt(taskId: string, prompt: string): Promise<void> {
 
 async function refreshTask(taskId: string): Promise<void> {
   const id = taskId.replace('task://', '')
-  await fetch(`/api/tasks/${id}/poll`, { method: 'POST' })
+  await apiFetch(`/api/tasks/${id}/poll`, { method: 'POST' })
 }
 
 // ── PR Badge ────────────────────────────────────────────────────────────

@@ -1,0 +1,72 @@
+/** What `voice-participant.ts` takes from its command line to be itself and to create its call thread. */
+
+export interface ParticipantOptions {
+  /** The assistant's name: its user in the world file, how it is addressed, how it introduces itself. */
+  name: string
+  /** Whose assistant it is; unset names no one. */
+  owner?: string
+  /** Sovereign's URL. With it the call's brain is a call thread; without it, the local LLM directly. */
+  sovereign?: string
+  /** The thread's harness profile and model; unset takes the server's `calls.harness` / `calls.model`. */
+  harness?: string
+  model?: string
+  /** The thread's input; unset takes the server's `calls.defaultInput`. */
+  listen?: { mode?: 'stt' | 'waker'; perspective?: string; record?: string }
+}
+
+export function participantOptions(argv: string[]): ParticipantOptions {
+  const flag = (name: string): string | undefined => {
+    const i = argv.indexOf(`--${name}`)
+    if (i < 0) return undefined
+    const value = argv[i + 1]
+    if (value === undefined || value.startsWith('--')) throw new Error(`--${name} needs a value`)
+    return value
+  }
+  const input = flag('input')
+  if (input !== undefined && input !== 'stt' && input !== 'waker') throw new Error('--input must be stt or waker')
+  const sovereign = flag('sovereign')
+  if (input === 'waker' && !sovereign) throw new Error('--input waker needs --sovereign')
+  const perspective = flag('perspective')
+  const record = flag('record')
+  return {
+    name: flag('name') ?? 'Hex',
+    owner: flag('owner'),
+    sovereign,
+    harness: flag('harness'),
+    model: flag('model'),
+    listen: input || perspective || record ? { mode: input, perspective, record } : undefined
+  }
+}
+
+/** The `POST /api/threads` body of the call thread. */
+export function threadCreateBody(options: ParticipantOptions, room: string, tile: string) {
+  return {
+    label: `Call: ${room.slice(-12)}`,
+    toolProfile: 'call',
+    ephemeral: true,
+    tile,
+    ...(options.harness ? { harness: options.harness } : {}),
+    ...(options.model ? { model: options.model } : {}),
+    ...(options.listen ? { listen: options.listen } : {})
+  }
+}
+
+/** Speech recognition writes "Hex" several ways. */
+const HEARD_AS: Record<string, string[]> = { hex: ['hexes', 'hexs', 'hecks', 'heks'] }
+
+export function addressPattern(name: string): RegExp {
+  const forms = [name, ...(HEARD_AS[name.toLowerCase()] ?? [])]
+  return new RegExp(`\\b(${forms.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'i')
+}
+
+export function phrases({ name, owner }: ParticipantOptions) {
+  const whose = owner ? `${owner}'s assistant` : 'an assistant'
+  const machine = owner ? `${owner}'s machine` : 'this machine'
+  return {
+    /** The system prompt of the direct-LLM mode, where every stage runs locally. */
+    system: `You are ${name}, ${whose}, present in a video call as a participant. Everything about you in this call runs locally on ${machine}: speech recognition, this model, and speech synthesis. User turns are what people in the call said, prefixed by their name; speech recognition can garble words. Answer the most recent line, building on what was said before, in one or two short spoken sentences. Never repeat an earlier answer. Plain words, no lists, no markdown, no emoji. If you do not know, say so briefly.`,
+    /** `local`: hearing, thinking and speaking all run on this machine. */
+    greeting: (local: boolean) =>
+      local ? `Hi, ${name} here. Everything I hear and say in this call stays on ${machine}.` : `Hi, ${name} here.`
+  }
+}

@@ -7,12 +7,13 @@
 //   click (no movement) still opens the thread. Touch on the row keeps
 //   scrolling, and a long-press keeps opening the ⋯ menu.
 // - Buttons, links' own controls and text fields in a row never start a drag.
-// - Near the list's top or bottom edge the list scrolls; Escape cancels.
+// - Near the list's top or bottom edge the list scrolls; Escape cancels, and so
+//   does a release the page never saw, or a list that closed under the drag.
 //
 // Rows are the elements carrying `data-thread-row="<id>"` inside `container`,
 // in the same order as `items()`.
 
-import { createSignal } from 'solid-js'
+import { createMemo, createSignal } from 'solid-js'
 import { autoScrollStep, dropIndexAt, planDrop, type DragThread, type ReorderPlan } from './thread-drag.js'
 
 /** Where a drag would drop now. `pinned` is set when the drop pins (true) or unpins (false). */
@@ -39,7 +40,17 @@ const OWN_POINTER = 'button, input, textarea, select, [contenteditable="true"], 
 
 export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T>) {
   const [draggingId, setDraggingId] = createSignal<string | null>(null)
-  const [target, setTarget] = createSignal<DropTarget | null>(null)
+  const [index, setIndex] = createSignal<number | null>(null)
+  // From the list as it is now: it can change under a pointer that rests.
+  // Null where a drop would change nothing, so no line shows there.
+  const target = createMemo<DropTarget | null>(() => {
+    const id = draggingId()
+    const at = index()
+    if (!id || at === null) return null
+    const plan = planDrop(opts.items(), id, at)
+    if (!plan) return null
+    return { index: at, ...(plan.pinned !== undefined ? { pinned: plan.pinned } : {}) }
+  })
 
   let press: { id: string; pointerId: number; x: number; y: number; threshold: number } | null = null
   let lastY = 0
@@ -52,15 +63,13 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
   }
 
   function retarget(): void {
-    const id = draggingId()
-    if (!id) return
-    const index = dropIndexAt(
-      rows().map((r) => r.getBoundingClientRect()),
-      lastY
+    if (!draggingId()) return
+    setIndex(
+      dropIndexAt(
+        rows().map((r) => r.getBoundingClientRect()),
+        lastY
+      )
     )
-    const plan = planDrop(opts.items(), id, index)
-    // No line where a drop would change nothing.
-    setTarget(plan ? { index, ...(plan.pinned !== undefined ? { pinned: plan.pinned } : {}) } : null)
   }
 
   function tick(): void {
@@ -93,17 +102,23 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
     if (frame) cancelAnimationFrame(frame)
     frame = 0
     setDraggingId(null)
-    setTarget(null)
+    setIndex(null)
     document.body.style.userSelect = bodyUserSelect
     // The click that ends a mouse drag must not also open the row.
     swallowNextClick()
-    if (!drop || !t) return
+    if (!drop || !t || !opts.container()?.isConnected) return
     const plan = planDrop(opts.items(), id, t.index)
     if (plan) opts.onReorder(plan)
   }
 
   function onMove(e: PointerEvent): void {
     if (!press || e.pointerId !== press.pointerId) return
+    // The button came up where the page got no `pointerup` (a native menu, another window).
+    if (e.buttons === 0) {
+      release()
+      end(false)
+      return
+    }
     lastY = e.clientY
     if (!draggingId()) {
       if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < press.threshold) return
@@ -131,6 +146,8 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
     e.stopPropagation()
     release()
     end(false)
+    // The button is still down: its release, later, must not open the row.
+    swallowClickOfThisPress()
   }
 
   function listen(): void {
@@ -155,6 +172,16 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
     }
     window.addEventListener('click', swallow, { capture: true, once: true })
     setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0)
+  }
+
+  function swallowClickOfThisPress(): void {
+    const done = (e: Event) => {
+      window.removeEventListener('pointerup', done, true)
+      window.removeEventListener('pointerdown', done, true)
+      if (e.type === 'pointerup') swallowNextClick()
+    }
+    window.addEventListener('pointerup', done, true)
+    window.addEventListener('pointerdown', done, true)
   }
 
   function startPress(e: PointerEvent, id: string, threshold: number): void {

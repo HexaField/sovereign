@@ -11,7 +11,6 @@ function makeState(): ClaudeSessionState {
     model: 'opus',
     effort: 'max',
     agentStatus: 'idle',
-    liveSubagents: new Set(),
     streamLastLength: 0,
     thinkingAccum: '',
     textAccum: []

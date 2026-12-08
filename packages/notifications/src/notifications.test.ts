@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import webPush from 'web-push'
 import { createEventBus } from '@sovereign/core'
 import type { EventBus, BusEvent } from '@sovereign/core'
 import type { Notification, NotificationRule } from './types.js'
@@ -209,20 +210,6 @@ describe('Notifications', () => {
     expect(notifs._pushManager.getSubscription('dev2')).toEqual(sub2)
   })
 
-  // MUST NOT generate notifications for void-classified webhook events
-  it('does not generate notification for void webhook events', async () => {
-    writeRules(dataDir, [sampleRule])
-    notifs = createNotifications(bus, dataDir)
-    bus.emit({
-      type: 'webhook.received',
-      timestamp: new Date().toISOString(),
-      source: 'github',
-      payload: { classification: 'void', action: 'push', repo: 'test' }
-    })
-    await tick()
-    expect(notifs.list().length).toBe(0)
-  })
-
   // MUST support marking as read, dismissing, and bulk operations
   it('marks notifications as read', async () => {
     writeRules(dataDir, [sampleRule])
@@ -371,6 +358,115 @@ describe('Notifications', () => {
     // Not yet generated (async)
     await tick()
     expect(notifs.list().length).toBe(1)
+  })
+})
+
+describe('Notifications made outside the rules', () => {
+  let dataDir: string
+  let bus: EventBus
+  let notifs: Notifications
+  let events: BusEvent[]
+
+  const made = (over: Partial<Notification> = {}): Notification => ({
+    id: 'n1',
+    timestamp: new Date().toISOString(),
+    severity: 'info',
+    title: 'Build done',
+    body: 'All green.',
+    source: 'sovereign-agent',
+    read: false,
+    dismissed: false,
+    ...over
+  })
+  const emitted = (type: string) => events.filter((e) => e.type === type).map((e) => e.payload)
+
+  beforeEach(() => {
+    dataDir = makeDataDir()
+    writeRules(dataDir, [sampleRule])
+    bus = createEventBus(dataDir)
+    events = []
+    bus.on('*', (e) => {
+      events.push(e)
+    })
+    notifs = createNotifications(bus, dataDir)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    notifs.dispose()
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+
+  /** Subscribes one phone and records what would go to its push service. */
+  const subscribePhone = () => {
+    const push = vi.spyOn(webPush, 'sendNotification').mockResolvedValue({ statusCode: 201, body: '', headers: {} })
+    notifs.pushSubscribe('phone', { endpoint: 'https://push.example.com/1', keys: { p256dh: 'k', auth: 'a' } })
+    return () => push.mock.calls.map(([, payload, options]) => ({ payload: JSON.parse(String(payload)), options }))
+  }
+
+  it('lists, stores and announces a created notification', () => {
+    const n = made()
+    notifs.create(n)
+
+    expect(notifs.list()).toEqual([n])
+    expect(notifs.unreadCount()).toBe(1)
+    expect(notifs._store.readAll()).toEqual([n])
+    expect(emitted('notification.created')).toEqual([n])
+  })
+
+  it('pushes a sent notification to the phone, held a day, and announces it as sent', () => {
+    const pushes = subscribePhone()
+    const n = made({ entityType: 'thread', entityId: 't1' })
+    notifs.send(n)
+
+    expect(notifs.list()).toEqual([n])
+    expect(emitted('notification.created')).toEqual([n])
+    expect(emitted('notification.sent')).toEqual([n])
+    expect(pushes()).toEqual([
+      {
+        payload: {
+          type: 'notification',
+          title: 'Build done',
+          body: 'All green.',
+          tag: 'notification-n1',
+          threadId: 't1'
+        },
+        options: { TTL: 86400 }
+      }
+    ])
+  })
+
+  it('links no thread to the push of a notification about something else', () => {
+    const pushes = subscribePhone()
+    notifs.send(made({ entityType: 'issue', entityId: '42' }))
+
+    expect(pushes()[0].payload).not.toHaveProperty('threadId')
+  })
+
+  it('neither pushes nor announces as sent a notification from a rule or a bridge', async () => {
+    const pushes = subscribePhone()
+    notifs.create(made())
+    bus.emit({
+      type: 'webhook.received',
+      timestamp: new Date().toISOString(),
+      source: 'github',
+      payload: { action: 'push', repo: 'test' }
+    })
+    await tick()
+
+    expect(emitted('notification.created')).toHaveLength(2)
+    expect(emitted('notification.sent')).toEqual([])
+    expect(pushes()).toEqual([])
+  })
+
+  it('announces the ids that became read, once', () => {
+    notifs.create(made({ id: 'n1' }))
+    notifs.create(made({ id: 'n2' }))
+    notifs.markRead(['n1', 'unknown'])
+    notifs.markRead(['n1', 'n2'])
+    notifs.markRead(['n1', 'n2'])
+
+    expect(emitted('notification.read')).toEqual([{ ids: ['n1'] }, { ids: ['n2'] }])
   })
 })
 
