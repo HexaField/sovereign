@@ -1003,11 +1003,12 @@ pre:hover .code-copy-btn {
   flex: 1;
   overflow: hidden;
 }
-/* The graph takes what the diff pane leaves */
+/* The graph takes what the diff pane leaves: on a phone nothing, so its note must not paint over the pane */
 .gx-canvas {
   position: relative;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 .gx-fit {
   position: absolute;

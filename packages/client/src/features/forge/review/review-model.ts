@@ -109,9 +109,9 @@ export function reviewSections(body: string): Array<{ title: string; text: strin
 // ── The review steps ────────────────────────────────────────────────────
 
 export interface ReviewStep {
-  /** `s<i>` a shift, `g<i>` a group, `g<i>.<j>` one of its bullets */
+  /** `s<i>` a shift, `g<i>` a group, `g<i>.<j>` one of its bullets, `other` the changes none of those holds */
   id: string
-  level: 'shift' | 'group' | 'bullet'
+  level: 'shift' | 'group' | 'bullet' | 'other'
   /** Markdown */
   text: string
   /** The change units the step covers, each once */
@@ -125,21 +125,29 @@ export interface StepBlock {
 
 const unique = (list: string[]): string[] => [...new Set(list)]
 
-/** "Mental model shifts", then "Change map": each group followed by its bullets. A group covers its bullets' units. */
-export function stepBlocks(review: ChangeMapReview): StepBlock[] {
-  const shifts: ReviewStep[] = review.shifts.map((s, i) => ({
+/**
+ * "Mental model shifts", then "Change map": each group followed by its bullets. A group covers its bullets' units.
+ * "Other changes" comes last and holds the units of the change that no shift or bullet holds, test code too, so every
+ * part of the diff is in a step. `review` is null when there is no change map to read.
+ */
+export function stepBlocks(review: ChangeMapReview | null, units: ChangeUnit[]): StepBlock[] {
+  const shifts: ReviewStep[] = (review?.shifts ?? []).map((s, i) => ({
     id: `s${i}`,
     level: 'shift',
     text: s.text,
     units: unique(s.units)
   }))
-  const groups: ReviewStep[] = review.groups.flatMap((g, i): ReviewStep[] => [
+  const groups: ReviewStep[] = (review?.groups ?? []).flatMap((g, i): ReviewStep[] => [
     { id: `g${i}`, level: 'group', text: g.title, units: unique(g.steps.flatMap((s) => s.units)) },
     ...g.steps.map((s, j): ReviewStep => ({ id: `g${i}.${j}`, level: 'bullet', text: s.text, units: unique(s.units) }))
   ])
+  const held = new Set([...shifts, ...groups].flatMap((s) => s.units))
+  const left = units.filter((u) => !held.has(u.id)).map((u) => u.id)
+  const other: ReviewStep[] = left.length ? [{ id: 'other', level: 'other', text: 'Not in any step', units: left }] : []
   return [
     { heading: 'Mental model shifts', steps: shifts },
-    { heading: 'Change map', steps: groups }
+    { heading: 'Change map', steps: groups },
+    { heading: 'Other changes', steps: other }
   ].filter((b) => b.steps.length > 0)
 }
 

@@ -9,7 +9,7 @@ A reviewer reads a PR in the order its description gives. In the Forge, a PR car
 
 - **Overview**: state, CI, reviewers and the structure summary (modules, symbols, reach, tests).
 - **Review**: the What, Why and How sections of the description.
-- **Graph diff**: the review steps of the description on the left, the changed symbols as a graph in the middle, the text diff on the right. A step filters the graph and the text diff to the code that the step names.
+- **Graph diff**: the review steps of the description on the left, the changed symbols as a graph in the middle, the text diff on the right. A step filters the graph and the text diff to the code that the step names. A last step, "Other changes", holds every change unit that no shift or bullet holds. A description that passes the check has none.
 
 The steps come from the description you write. A step shows the right code only when the description binds it to that code. This skill tells you how to write a description that does that, and how to prove it with a script. The aim: the reviewer spends attention on the change, not on finding where it is.
 
