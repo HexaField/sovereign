@@ -83,7 +83,14 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
     const r = props.data.changeMap()
     return r?.state === 'ready' ? r.review : undefined
   })
-  const blocks = createMemo(() => (review() ? stepBlocks(review()!) : []))
+  /** No change map is to come: the description is empty or unreadable, or reading it gave an answer */
+  const mapSettled = (): boolean => {
+    const body = props.data.body()
+    if (body?.state === 'failed' || (body?.state === 'ready' && !body.body.trim())) return true
+    return props.data.changeMap() !== undefined
+  }
+  // Not before then: every unit would show as an other change while the change map loads.
+  const blocks = createMemo(() => (mapSettled() ? stepBlocks(review() ?? null, props.structure.units) : []))
   const steps = createMemo(() => blocks().flatMap((b) => b.steps))
   const step = createMemo(() => steps().find((s) => s.id === props.step))
   const status = createMemo(() => (review() ? bindingStatus(review()!) : undefined))

@@ -27,8 +27,19 @@
 // the diff mode survive a reload, and that each of the three panels snaps shut
 // and comes back from its edge tab.
 //
-// --baseline (a checkout without the resizable panels): the shots that build can
-// show, without the panel checks.
+// Last it edits the pull request's description so that bullet 3.2 is gone, which
+// leaves `README.md` and `src/index.ts` (no changed symbol, so no graph box) in no
+// step, and takes:
+//
+//   <prefix>-forge-review-graph-other.png  "Other changes" selected, 1440x900
+//   <prefix>-forge-review-mobile-other.png the same at 390x844
+//
+// On the desktop it first snaps the diff pane shut: picking "Other changes" must
+// bring it back at its width.
+//
+// --baseline (a checkout without the resizable panels and "Other changes", with
+// this script and fixtures/forge-review/ copied in): the shots that build can show,
+// without the checks of either feature.
 //
 // The commit shas are the host's own build of the fixture (the same script, the
 // same fixed identity and dates), so no docker exec is needed to learn them.
@@ -61,6 +72,7 @@ const UI = {
   graphSvg: '[data-testid="graph-diff-svg"]',
   /** A step row of the graph's list: '' is "All changes", g<i>.<j> the j-th bullet of group i (0-based) */
   step: (id: string) => `[data-testid="graph-diff-steps"] [data-step="${id}"]`,
+  otherStep: '[data-testid="graph-diff-steps"] [data-step="other"]',
   diffPane: '[data-testid="diff-pane"]',
   diffFile: '[data-testid="diff-pane-file"]',
   steps: '[data-testid="graph-diff-steps"]',
@@ -73,6 +85,8 @@ const UI = {
 const STEP_ALL = ''
 const STEP_1_1 = 'g0.0' // change-map bullet 1.1 of the body, the ledger class
 const SYMBOL = 'placeOrder' // the changed function whose diff the last graph shot opens
+/** The files of bullet 3.2, which the second description drops: neither has a changed symbol */
+const LEFT_OUT = ['README.md', 'src/index.ts']
 
 /** localStorage keys the Forge view reads (membrane, board mode) */
 const STORE = { membrane: 'sovereign:forge:membrane', mode: 'sovereign:forge:mode' }
@@ -86,6 +100,11 @@ const M = 'forge-review'
 const ORG_PATH = '/app/.wt-fixtures/forge-review/org'
 const CHECKOUT = `${ORG_PATH}/pantry`
 const NODE = `github:github.com/${REPO}#7`
+const DESCRIPTION = fs.readFileSync(path.join(FIXTURE, 'pr-body.md'), 'utf-8')
+/** The same description without bullet 3.2 and its line of the block */
+const PARTIAL = DESCRIPTION.split('\n')
+  .filter((line) => !line.startsWith('- `src/index.ts`') && !line.startsWith('3.2:'))
+  .join('\n')
 const TITLE = 'Reserve stock while an order is placed'
 /** The mock GitHub's control API, published by the stack on the host */
 const MOCK = 'http://localhost:8910'
@@ -149,7 +168,7 @@ async function seed(shas: { base: string; head: string }): Promise<void> {
           {
             number: 7,
             title: TITLE,
-            body: fs.readFileSync(path.join(FIXTURE, 'pr-body.md'), 'utf-8'),
+            body: DESCRIPTION,
             head: BRANCH,
             headSha: shas.head,
             base: 'main',
@@ -242,8 +261,8 @@ async function checkApi(shas: { base: string; head: string }): Promise<void> {
   const patch = await api<{ files: Record<string, string | null> }>('GET', `/api/graphcoder/patch?${q}`)
   const files = Object.keys(patch.files)
   check(
-    files.length === 6 && files.includes('src/stock/ledger.ts'),
-    `/api/graphcoder/patch returns the six changed files (${files.length})`
+    files.length === 7 && files.includes('src/stock/ledger.ts'),
+    `/api/graphcoder/patch returns the seven changed files (${files.length})`
   )
 
   const map = await api<{ bound: boolean; problems: string[]; groups: Array<{ steps: unknown[] }> }>(
@@ -317,6 +336,7 @@ async function run(): Promise<void> {
   await waitUntilSteady()
   const shas = await fixtureShas()
   console.log(`  fixture: base ${shas.base.slice(0, 9)}, head ${shas.head.slice(0, 9)}`)
+  check(PARTIAL !== DESCRIPTION && !PARTIAL.includes('README.md'), 'the second description drops bullet 3.2')
   await seed(shas)
   await checkApi(shas)
   const symbolId = await symbolIdOf(SYMBOL)
@@ -329,12 +349,9 @@ async function run(): Promise<void> {
   try {
     // A fixed moment after the pull request's last update, so its ages read the same on every run.
     const now = new Date('2026-12-01T10:00:00Z')
-    for (const [kind, viewport] of [
-      ['desktop', { width: 1440, height: 900 }],
-      ['mobile', { width: 390, height: 844 }]
-    ] as const) {
+    const withPage = async (kind: 'desktop' | 'mobile', use: (page: Page) => Promise<void>): Promise<void> => {
       const ctx = await browser.newContext({
-        viewport,
+        viewport: kind === 'desktop' ? { width: 1440, height: 900 } : { width: 390, height: 844 },
         deviceScaleFactor: 1,
         locale: 'en-US',
         timezoneId: 'UTC',
@@ -347,26 +364,98 @@ async function run(): Promise<void> {
       await page.clock.install({ time: now })
       await page.clock.setFixedTime(now)
       try {
-        if (!(await openCard(page))) continue
-        if (kind === 'desktop') {
-          check(await page.locator(UI.overviewRoot).first().isVisible(), 'the card opens on its Overview tab')
-          await shoot(page, 'overview')
-          if (await openTab(page, UI.tab.review, UI.reviewRoot)) await shoot(page, 'review')
-          if (await openTab(page, UI.tab.graph, UI.graphRoot)) {
-            await graphShots(page, symbolId)
-            if (!baseline) await panelChecks(page, symbolId)
-          }
-        } else if (await openTab(page, UI.tab.review, UI.reviewRoot)) {
-          await shoot(page, 'mobile')
-          if (await openTab(page, UI.tab.graph, UI.graphRoot)) await mobileGraph(page)
-        }
+        if (await openCard(page)) await use(page)
       } finally {
         await ctx.close()
       }
     }
+    await withPage('desktop', async (page) => {
+      check(await page.locator(UI.overviewRoot).first().isVisible(), 'the card opens on its Overview tab')
+      await shoot(page, 'overview')
+      if (await openTab(page, UI.tab.review, UI.reviewRoot)) await shoot(page, 'review')
+      if (await openTab(page, UI.tab.graph, UI.graphRoot)) {
+        await graphShots(page, symbolId)
+        if (!baseline) await panelChecks(page, symbolId)
+      }
+    })
+    await withPage('mobile', async (page) => {
+      if (!(await openTab(page, UI.tab.review, UI.reviewRoot))) return
+      await shoot(page, 'mobile')
+      if (await openTab(page, UI.tab.graph, UI.graphRoot)) await mobileGraph(page)
+    })
+
+    // Last: this changes the description that the checks above read.
+    await mock('pr', { repo: REPO, number: 7, body: PARTIAL })
+    for (const [kind, name] of [
+      ['desktop', 'graph-other'],
+      ['mobile', 'mobile-other']
+    ] as const) {
+      await withPage(kind, async (page) => {
+        if (await openTab(page, UI.tab.graph, UI.graphRoot)) await otherShot(page, name)
+      })
+    }
   } finally {
     await browser.close()
   }
+}
+
+/** The description without bullet 3.2: "Other changes" holds what it named, and opens that diff. */
+async function otherShot(page: Page, name: string): Promise<void> {
+  await visible(page.locator(UI.graphSvg), 'the graph is laid out')
+  await visible(page.locator(UI.step(STEP_1_1)), 'the steps of the second description are listed')
+  const other = page.locator(UI.otherStep)
+  if (baseline) {
+    check((await other.count()) === 0, 'the base checkout has no Other changes row')
+    await shoot(page, name)
+    return
+  }
+  if (!(await visible(other, 'the list ends with an Other changes row'))) return
+  const last = await page.locator('[data-testid="graph-diff-steps"] [data-step]').last().getAttribute('data-step')
+  check(last === 'other', `Other changes is the last row (${last})`)
+  const count = (await other.locator('.gx-step-count').innerText()).trim()
+  check(count === String(LEFT_OUT.length), `it holds the ${LEFT_OUT.length} units left out (${count})`)
+  // The desktop starts from a diff pane snapped shut: a pick must bring it back.
+  const wide = page.viewportSize()!.width >= 600
+  let paneWidth = 0
+  if (wide) {
+    await page.locator(UI.step(STEP_1_1)).first().click()
+    await visible(page.locator(UI.diffPane), 'a step opens the diff pane')
+    await settle(page)
+    paneWidth = await widthOf(page, UI.paneBox)
+    const wrap = await boxOf(page, UI.wrap)
+    await dragTo(page, UI.divider('diff'), wrap.x + wrap.width - 60)
+    check(!(await shows(page, UI.paneBox)), 'the diff pane is snapped shut before the pick')
+  }
+  await other.scrollIntoViewIfNeeded()
+  await other.click()
+  if (!(await visible(page.locator(UI.diffPane), 'selecting it opens the diff pane'))) return
+  if (wide) {
+    await settle(page)
+    near(await widthOf(page, UI.paneBox), paneWidth, 'the pick brings the diff pane back at its width')
+  }
+  const files = page.locator(UI.diffFile)
+  const shown = await until(async () => (await files.count()) === LEFT_OUT.length, 15_000)
+  const paths = await files.evaluateAll((els) => els.map((el) => el.getAttribute('data-path')))
+  check(shown && paths.join() === LEFT_OUT.join(), `the pane shows their files (${paths.join()})`)
+  const text = await page.locator(UI.diffPane).innerText()
+  check(
+    text.includes('A reservation is released') && text.includes('ReservationLedger'),
+    'the pane shows the changed lines of both files'
+  )
+  // On a phone the pane takes the whole width: the graph's "No symbols" note beside it must not paint over it.
+  if (!wide) {
+    const through = await page.locator(UI.graphRoot).evaluate((root) => {
+      const note = root.querySelector('.gx-canvas .gx-note')
+      if (!note) return false
+      const range = document.createRange()
+      range.selectNodeContents(note)
+      return [...range.getClientRects()].some((r) =>
+        note.contains(document.elementFromPoint(r.x + 2, r.y + r.height / 2))
+      )
+    })
+    check(!through, "the graph's empty note does not show through the diff pane")
+  }
+  await shoot(page, name)
 }
 
 /** The id of the structure's symbol called `name`: what the graph box carries in data-symbol. */
@@ -391,6 +480,8 @@ async function graphShots(page: Page, symbolId: string): Promise<void> {
   await shoot(page, 'graph')
 
   await page.locator(UI.step(STEP_1_1)).first().click()
+  if (!baseline)
+    check((await page.locator(UI.otherStep).count()) === 0, 'a description that binds every unit has no Other changes')
   if (await visible(page.locator(UI.diffPane), 'selecting a step opens the diff pane')) await shoot(page, 'graph-step')
 
   await page.locator(UI.step(STEP_ALL)).first().click()
@@ -538,8 +629,10 @@ async function mobileGraph(page: Page): Promise<void> {
   await shoot(page, 'mobile-graph')
   await page.locator(UI.step(STEP_1_1)).first().click()
   await visible(page.locator(`${UI.diffFile} .whitespace-pre`), 'phone: the step’s diff shows')
-  check((await page.locator('[role="separator"][data-testid^="graph-diff-"]').count()) === 0, 'phone: no dividers')
-  near(await widthOf(page, UI.paneBox), await widthOf(page, UI.graphRoot), 'phone: the diff has the whole width')
+  if (!baseline) {
+    check((await page.locator('[role="separator"][data-testid^="graph-diff-"]').count()) === 0, 'phone: no dividers')
+    near(await widthOf(page, UI.paneBox), await widthOf(page, UI.graphRoot), 'phone: the diff has the whole width')
+  }
   await shoot(page, 'mobile-graph-step')
 }
 
