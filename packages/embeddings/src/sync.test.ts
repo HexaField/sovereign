@@ -28,6 +28,10 @@ describe('syncSources', () => {
   let baseUrl: string
   let requests: string[][]
   let failing = false
+  /** Inputs longer than this are refused as llama.cpp refuses an input over its batch size. */
+  let maxInput = Infinity
+  /** A request holding an input with this text fails with an unrelated error. */
+  let poison: string | null = null
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-sync-'))
@@ -35,6 +39,8 @@ describe('syncSources', () => {
     store = new VectorStore({ dbPath: path.join(dir, 'e.db') })
     requests = []
     failing = false
+    maxInput = Infinity
+    poison = null
     server = http.createServer((req, res) => {
       let body = ''
       req.on('data', (c) => (body += c))
@@ -45,6 +51,17 @@ describe('syncSources', () => {
         }
         const input = JSON.parse(body).input as string[]
         requests.push(input)
+        if (poison && input.some((t) => t.includes(poison!))) {
+          res.statusCode = 500
+          return res.end('model exploded')
+        }
+        const long = input.find((t) => t.length > maxInput)
+        if (long) {
+          // one oversized input fails the whole request
+          res.statusCode = 500
+          const message = `input (${long.length} tokens) is too large to process. increase the physical batch size`
+          return res.end(JSON.stringify({ error: { code: 500, message, type: 'server_error' } }))
+        }
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify({ data: input.map((t, index) => ({ index, embedding: fakeVector(t) })) }))
       })
@@ -64,6 +81,12 @@ describe('syncSources', () => {
   ]
   const run = () => syncSources(store, sources(), { embed: { baseUrl, retries: 0 } })
   const write = (rel: string, text: string) => fs.writeFileSync(path.join(dir, rel), text)
+  /** Stored chunk texts of a file, in chunk order. */
+  const chunksOf = (rel: string) =>
+    store
+      .search(fakeVector('x'), { source: path.join(dir, rel), limit: 1000 })
+      .sort((a, b) => (a.metadata.chunkIndex as number) - (b.metadata.chunkIndex as number))
+      .map((h) => h.content)
 
   it('indexes files matched by the configured globs into their collections', async () => {
     write('memory/2026-11-01.md', '# Nov 1\n- chose postgres for the ledger')
@@ -122,18 +145,85 @@ describe('syncSources', () => {
     expect(requests.length).toBeLessThan(sent.length) // batched, not one call per chunk
   })
 
-  it('fails soft: an unreachable embed server throws once, keeps the old index and retries next run', async () => {
+  it('fails soft: a failing embed server keeps the old index and retries next run', async () => {
     write('memory/a.md', '# A\n- old text')
     await run()
     write('memory/a.md', '# A\n- new text')
     write('memory/b.md', '# B\n- fresh file')
     failing = true
-    await expect(run()).rejects.toThrow()
+    const down = await run()
+    expect(down.indexed).toBe(0)
+    expect(down.failed.map((f) => path.basename(f.file))).toEqual(['a.md', 'b.md'])
+    expect(chunksOf('memory/a.md')).toEqual(['# A\n- old text'])
     expect(store.getSourceHash(path.join(dir, 'memory/b.md'))).toBeNull()
     failing = false
     const r = await run()
-    expect(r.indexed).toBe(2)
+    expect(r).toMatchObject({ indexed: 2, failed: [] })
+    expect(chunksOf('memory/a.md')).toEqual(['# A\n- new text'])
     expect(store.count('daily-notes')).toBe(2)
+  })
+
+  it('splits a chunk the server refuses as too large and indexes all of its text', async () => {
+    maxInput = 200
+    const words = Array.from({ length: 120 }, (_, i) => `w${i}`)
+    const dense = Array.from({ length: 90 }, (_, i) => i.toString(16).padStart(8, '0')).join('') // no whitespace
+    write('memory/a.md', words.join(' '))
+    write('memory/b.md', dense)
+    write('memory/c.md', '# C\n- short note')
+    const r = await run()
+    expect(r).toMatchObject({ indexed: 3, failed: [] })
+
+    const parts = chunksOf('memory/a.md')
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.join(' ').split(' ')).toEqual(words) // cut between words, nothing lost or repeated
+    expect(chunksOf('memory/b.md').join('')).toBe(dense)
+    expect(chunksOf('memory/c.md')).toEqual(['# C\n- short note'])
+    for (const chunk of [...parts, ...chunksOf('memory/b.md')]) {
+      expect(`search_document: ${chunk}`.length).toBeLessThanOrEqual(maxInput)
+    }
+    expect(store.getSourceHash(path.join(dir, 'memory/a.md'))).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('does not cut a surrogate pair when splitting text without whitespace', async () => {
+    maxInput = 40
+    const text = 'x' + '𝔸'.repeat(60)
+    write('memory/a.md', text)
+    await run()
+    const parts = chunksOf('memory/a.md')
+    expect(parts.join('')).toBe(text)
+    expect(parts.every((p) => p.isWellFormed())).toBe(true)
+  })
+
+  it('goes on past a document that fails, reports it, and retries it next run', async () => {
+    write('memory/a.md', '# A\n- first')
+    write('memory/b.md', '# B\n- poisoned note')
+    write('memory/c.md', '# C\n- third')
+    write('MEMORY.md', '# Memory\n- Alex prefers tabs')
+    poison = 'poisoned'
+    const r = await run()
+    expect(r).toMatchObject({ indexed: 3, skipped: 0 })
+    expect(r.failed).toEqual([
+      {
+        file: path.join(dir, 'memory/b.md'),
+        collection: 'daily-notes',
+        error: expect.stringContaining('model exploded')
+      }
+    ])
+    expect(store.getSourceHash(path.join(dir, 'memory/b.md'))).toBeNull()
+    expect(chunksOf('memory/c.md')).toHaveLength(1)
+    expect(chunksOf('MEMORY.md')).toHaveLength(1)
+
+    poison = null
+    expect(await run()).toMatchObject({ indexed: 1, skipped: 3, failed: [] })
+    expect(chunksOf('memory/b.md')).toEqual(['# B\n- poisoned note'])
+  })
+
+  it('drops the old chunks of a file that no longer has any text to embed', async () => {
+    write('memory/a.md', '# A\n- text')
+    await run()
+    write('memory/a.md', '# A\n')
+    expect((await run()).indexed).toBe(1)
+    expect(store.count()).toBe(0)
   })
 
   it('ranks the matching note first', async () => {

@@ -1,7 +1,7 @@
 /**
  * Background indexing of note files: keeps the vector store in step with the
  * files that configured sources match. A file is embedded only when its content
- * hash changed; a changed or vanished file loses its old chunks first.
+ * hash changed; its old chunks go once the new ones are ready, or when it vanishes.
  * `source` in the store is the absolute file path.
  */
 
@@ -21,10 +21,18 @@ export interface SyncSource {
   globs: string[]
 }
 
+export interface SyncFailure {
+  file: string
+  collection: string
+  error: string
+}
+
 export interface SyncResult {
   indexed: number
   skipped: number
   removed: number
+  /** Files this run could not index; the next run tries them again. */
+  failed: SyncFailure[]
 }
 
 /** Absolute paths of the files a source matches; a missing root matches nothing. */
@@ -41,16 +49,16 @@ export function resolveSourceFiles(source: SyncSource): string[] {
 }
 
 /**
- * Bring the store in step with the sources. Throws on the first embedding
- * failure (the server is probably down): files not reached keep their old
- * index and hash, so the next run retries them.
+ * Bring the store in step with the sources. A file that fails is reported in
+ * `failed` and the run goes on; it keeps its old chunks and hash, so the next
+ * run retries it.
  */
 export async function syncSources(
   store: VectorStore,
   sources: SyncSource[],
   opts: { embed?: EmbedOptions } = {}
 ): Promise<SyncResult> {
-  const result: SyncResult = { indexed: 0, skipped: 0, removed: 0 }
+  const result: SyncResult = { indexed: 0, skipped: 0, removed: 0, failed: [] }
   const claimed = new Set<string>()
   const wanted: Array<{ file: string; collection: string }> = []
   for (const source of sources) {
@@ -68,18 +76,19 @@ export async function syncSources(
   }
 
   for (const { file, collection } of wanted) {
-    const text = fs.readFileSync(file, 'utf8')
-    const hash = crypto.createHash('sha256').update(text).digest('hex')
-    if (store.getSourceHash(file) === hash) {
-      result.skipped++
-      continue
+    try {
+      const text = fs.readFileSync(file, 'utf8')
+      const hash = crypto.createHash('sha256').update(text).digest('hex')
+      if (store.getSourceHash(file) === hash) {
+        result.skipped++
+        continue
+      }
+      await indexText(store, text, { source: file, collection, markdown: true, replace: true, embed: opts.embed })
+      store.setSourceHash(file, collection, hash)
+      result.indexed++
+    } catch (err) {
+      result.failed.push({ file, collection, error: (err as Error)?.message ?? String(err) })
     }
-    store.deleteBySource(file)
-    if (text.trim()) {
-      await indexText(store, text, { source: file, collection, markdown: true, embed: opts.embed })
-    }
-    store.setSourceHash(file, collection, hash)
-    result.indexed++
   }
   return result
 }

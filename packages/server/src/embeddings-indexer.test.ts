@@ -15,7 +15,7 @@ describe('createEmbeddingsIndexer', () => {
 
   const make = (
     config: EmbeddingsIndexConfig,
-    sync = vi.fn().mockResolvedValue({ indexed: 1, skipped: 0, removed: 0 })
+    sync = vi.fn().mockResolvedValue({ indexed: 1, skipped: 0, removed: 0, failed: [] })
   ) => {
     const warn = vi.fn()
     const info = vi.fn()
@@ -63,7 +63,9 @@ describe('createEmbeddingsIndexer', () => {
 
   it('never overlaps runs', async () => {
     const releases: Array<() => void> = []
-    const sync = vi.fn(() => new Promise((r) => releases.push(() => r({ indexed: 0, skipped: 0, removed: 0 }))))
+    const sync = vi.fn(
+      () => new Promise((r) => releases.push(() => r({ indexed: 0, skipped: 0, removed: 0, failed: [] })))
+    )
     const { indexer } = make(cfg(), sync)
     const first = indexer.runOnce()
     expect(await indexer.runOnce()).toBeNull() // second call while one is running
@@ -80,7 +82,7 @@ describe('createEmbeddingsIndexer', () => {
     const sync = vi
       .fn()
       .mockRejectedValueOnce(new Error('connect ECONNREFUSED 127.0.0.1:9092'))
-      .mockResolvedValue({ indexed: 3, skipped: 0, removed: 0 })
+      .mockResolvedValue({ indexed: 3, skipped: 0, removed: 0, failed: [] })
     const { indexer, warn, info } = make(cfg(), sync)
     const stop = indexer.start()
     await vi.advanceTimersByTimeAsync(1000)
@@ -92,9 +94,23 @@ describe('createEmbeddingsIndexer', () => {
     stop()
   })
 
+  it('warns about each file a run could not index, and that the run had failures', async () => {
+    const failed = [{ file: '/cfg/memory/a.md', collection: 'daily-notes', error: 'model exploded' }]
+    const { indexer, warn, info } = make(
+      cfg(),
+      vi.fn().mockResolvedValue({ indexed: 2, skipped: 0, removed: 0, failed })
+    )
+    expect(await indexer.runOnce()).toMatchObject({ indexed: 2, failed })
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      '[embeddings] failed to index /cfg/memory/a.md (daily-notes): model exploded',
+      '[embeddings] index run had 1 failed files, retrying next interval'
+    ])
+    expect(info).toHaveBeenCalled()
+  })
+
   it('does nothing when disabled, and reads the config at every run', async () => {
     let config = cfg({ enabled: false })
-    const sync = vi.fn().mockResolvedValue({ indexed: 0, skipped: 0, removed: 0 })
+    const sync = vi.fn().mockResolvedValue({ indexed: 0, skipped: 0, removed: 0, failed: [] })
     const indexer = createEmbeddingsIndexer({
       configDir: '/cfg',
       dbPath: '/data/embeddings.db',

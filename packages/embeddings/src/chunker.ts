@@ -121,7 +121,11 @@ export function chunkFile(filePath: string, content: string, opts: ChunkOptions 
   }))
 }
 
-/** Chunk size for markdown notes: the embed server takes at most 512 tokens per input. */
+/**
+ * Chunk size for markdown notes. The embed server takes at most 512 tokens per
+ * input, which prose of this length fits; `indexText` splits a denser chunk the
+ * server refuses.
+ */
 export const MARKDOWN_CHUNK_SIZE = 1000
 
 const HEADING = /^#{1,6}\s/
