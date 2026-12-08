@@ -136,7 +136,7 @@ describe('ThreadList live state', () => {
 })
 
 describe('ThreadList unread dot', () => {
-  it('marks only the threads the server counts unread replies for, in the favicon dot colour', async () => {
+  it('turns the status dot blue on only the threads the server counts unread replies for', async () => {
     rows = [row('a', { unreadCount: 2 }), row('b', { unreadCount: 0 }), row('c')]
     await mount()
     expect([unreadOf('b'), unreadOf('c')]).toEqual([null, null])
@@ -144,7 +144,19 @@ describe('ThreadList unread dot', () => {
     expect(dot.getAttribute('role')).toBe('img')
     expect(dot.getAttribute('aria-label')).toBe('Unread messages')
     expect(dot.title).toBe('Unread messages')
-    expect(dot.style.background).toBe('rgb(239, 68, 68)')
+    expect(dot.style.background).toBe('rgb(59, 130, 246)')
+    // One dot per row: the unread mark is the status dot itself.
+    expect(rowOf('a').querySelectorAll('.rounded-full').length).toBe(
+      rowOf('c').querySelectorAll('.rounded-full').length
+    )
+  })
+
+  it('shows working (green) over unread', async () => {
+    rows = [row('a', { unreadCount: 1, agentStatus: 'working' })]
+    await mount()
+    expect(unreadOf('a')).toBeNull()
+    server.threadUpdated('a', { agentStatus: 'idle' })
+    expect(unreadOf('a')).not.toBeNull()
   })
 
   it('appears and goes as thread.updated changes the count', async () => {

@@ -1,12 +1,14 @@
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
-import { BADGE_COLOR } from '../../lib/favicon-badge.js'
 import { wsStore } from '../../ws/index.js'
 import { threadKey, setThreadKey } from '../threads/store.js'
 import { closeDashboardModal } from '../nav/store.js'
 import { createThreadActions } from '../threads/thread-actions.js'
 import { ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
 import { SubagentsBadge, WorkingBadge, isWorking } from '../threads/ThreadStatus.js'
+
+/** The status dot's colour for a thread with unread agent replies. */
+export const UNREAD_COLOR = '#3b82f6' // blue-500
 
 interface ThreadEntry {
   id: string
@@ -249,6 +251,7 @@ export default function ThreadList() {
                 const mb = () => (thread.membraneId ? membraneMap().get(thread.membraneId) : null)
                 const preview = () => previews()[thread.id]
                 const working = isWorking(thread.agentStatus)
+                const unread = (thread.unreadCount ?? 0) > 0
                 const isCurrent = () => threadKey() === thread.id
 
                 return (
@@ -280,12 +283,16 @@ export default function ThreadList() {
                       }}
                       onContextMenu={(e) => actions.onContextMenu(thread.id, e)}
                     >
-                      {/* Working or not */}
+                      {/* Working (green), else unread agent replies (blue), else idle (grey) */}
                       <span
+                        data-thread-unread={!working && unread ? '' : undefined}
+                        role={!working && unread ? 'img' : undefined}
+                        aria-label={!working && unread ? 'Unread messages' : undefined}
+                        title={!working && unread ? 'Unread messages' : undefined}
                         class="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full"
                         style={{
-                          background: working ? 'var(--c-success)' : 'var(--c-text-muted)',
-                          opacity: working ? 1 : 0.3
+                          background: working ? 'var(--c-success)' : unread ? UNREAD_COLOR : 'var(--c-text-muted)',
+                          opacity: working || unread ? 1 : 0.3
                         }}
                       />
 
@@ -313,18 +320,6 @@ export default function ThreadList() {
                               initial={thread.label ?? ''}
                               onSave={(label) => actions.saveRename(thread.id, label)}
                               onDone={actions.stopRename}
-                            />
-                          </Show>
-
-                          {/* After the title, so the dot moves neither the title nor the age */}
-                          <Show when={(thread.unreadCount ?? 0) > 0}>
-                            <span
-                              data-thread-unread
-                              role="img"
-                              aria-label="Unread messages"
-                              title="Unread messages"
-                              class="inline-block h-2 w-2 shrink-0 rounded-full"
-                              style={{ background: BADGE_COLOR }}
                             />
                           </Show>
 

@@ -200,33 +200,28 @@ async function shoot(page: Page, name: string): Promise<void> {
   console.log(`  📸 ${file}`)
 }
 
-/** The rows that show an unread dot. */
+/** The rows whose status dot shows unread replies. */
 const dottedRows = (page: Page): Promise<Array<string | null>> =>
   page
     .locator('[data-thread-row]:has([data-thread-unread])')
     .evaluateAll((rows) => rows.map((r) => r.getAttribute('data-thread-row')))
 
-/** The dot sits right of its title, level with it, whole and inside the row. */
+/** The unread mark is the row's status dot: first in the row, whole, blue and the row's only dot. */
 async function assertDotPlacement(page: Page, id: string, name: string): Promise<void> {
   const box = await page.locator(`[data-thread-row="${id}"]`).evaluate((row) => {
     const dot = row.querySelector('[data-thread-unread]')!
     const d = dot.getBoundingClientRect()
-    const title = dot.previousElementSibling!.getBoundingClientRect()
-    const age = dot.nextElementSibling!.getBoundingClientRect()
     return {
       width: d.width,
       height: d.height,
-      offCentre: Math.abs(d.top + d.height / 2 - (title.top + title.height / 2)),
-      afterTitle: d.left - title.right,
-      beforeAge: age.left - d.right,
-      insideRow: d.right <= row.getBoundingClientRect().right,
+      first: row.firstElementChild === dot,
+      dots: row.querySelectorAll('.rounded-full').length,
       colour: getComputedStyle(dot).backgroundColor
     }
   })
   check(box.width === 8 && box.height === 8, `${name}: the dot is a whole 8px circle`)
-  check(box.offCentre <= 1, `${name}: the dot is level with the title (${box.offCentre}px off)`)
-  check(box.afterTitle >= 0 && box.beforeAge >= 0 && box.insideRow, `${name}: the dot overlaps neither title nor age`)
-  check(box.colour === 'rgb(239, 68, 68)', `${name}: the dot has the favicon dot's colour`)
+  check(box.first && box.dots === 1, `${name}: the unread mark is the status dot on the left, the row's only dot`)
+  check(box.colour === 'rgb(59, 130, 246)', `${name}: the dot is blue`)
 }
 
 async function assertUnread(page: Page, ids: string[], name: string): Promise<void> {
