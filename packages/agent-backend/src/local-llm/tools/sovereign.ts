@@ -99,7 +99,7 @@ export interface SovereignToolsDeps {
       opts?: { collection?: string; source?: string; limit?: number }
     ): Promise<Array<{ content: string; source: string; score: number; metadata: Record<string, unknown> }>>
     index(content: string, opts: { source: string; collection?: string }): Promise<{ chunksIndexed: number }>
-    listCollections(): Array<{ collection: string; count: number }>
+    listCollections(): Promise<Array<{ collection: string; count: number }>>
     healthy(): Promise<boolean>
   }
   /** Presence-thread integration. When provided, registers presence_reply_voice
@@ -764,7 +764,7 @@ export function createSovereignToolExecutor(
         }
         case 'sovereign_embeddings_collections': {
           if (!deps.embeddings) return fail('Embeddings service not configured.')
-          return ok({ collections: deps.embeddings.listCollections() })
+          return ok({ collections: await deps.embeddings.listCollections() })
         }
         case 'sovereign_embeddings_health': {
           if (!deps.embeddings) return fail('Embeddings service not configured.')
