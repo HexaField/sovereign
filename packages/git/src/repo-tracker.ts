@@ -6,6 +6,7 @@
 // the agent actually worked in, not every repo in an org.
 
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { GitCli } from './git.js'
 
@@ -64,12 +65,39 @@ export function extractPaths(toolName: string | undefined, input: string | undef
 }
 
 export interface RepoTrackerOpts {
+  /** The repo list (`{ threadId: repoRoot[] }`). Touch times go beside it, in `<name>-touched.json`. */
   persistPath?: string
 }
 
+export interface RepoViewOptions {
+  /** Repos last touched before this (ms since epoch) are left out, unless pinned. */
+  sinceMs: number
+  /** Always shown (if on disk), first. */
+  pinned?: string[]
+  /** Touch time for a repo recorded before touch times were kept; without it, such a repo counts as old. */
+  untimedAt?: number
+  /** Checkouts under these roots are left out unless pinned. Default: the OS temp dir and /tmp. */
+  tmpRoots?: string[]
+}
+
+/** A touch moves the stored time only after this long, so tool calls do not rewrite the file each time. */
+const TOUCH_PERSIST_GRAIN_MS = 10 * 60_000
+
+function isUnder(p: string, root: string): boolean {
+  const r = path.resolve(root)
+  return p === r || p.startsWith(r.endsWith(path.sep) ? r : r + path.sep)
+}
+
 export interface RepoTracker {
-  /** Get the set of repo roots the thread has touched. */
+  /** Every repo root the thread has ever touched (the full history; never pruned). */
   getRepos(threadId: string): string[]
+  /** When the thread last touched each repo; a repo recorded before touch times were kept is absent. */
+  touchedAt(threadId: string): Map<string, number>
+  /**
+   * The repos a thread's views show: pinned ones, then those touched since `sinceMs`, newest first.
+   * Only repos on disk; temp checkouts only when pinned. The history (`getRepos`) keeps everything.
+   */
+  viewRepos(threadId: string, opts: RepoViewOptions): string[]
   /** Process a work item from the bus and track any repo roots found. */
   trackWorkItem(threadId: string, toolName: string | undefined, input: string | undefined): Promise<void>
   /**
@@ -84,20 +112,29 @@ export interface RepoTracker {
 
 export function createRepoTracker(gitCli: GitCli, opts?: RepoTrackerOpts): RepoTracker {
   const persistPath = opts?.persistPath
+  // Touch times live in their own file so the repo list keeps the format older builds read.
+  const touchedPath = persistPath ? persistPath.replace(/(\.json)?$/, '-touched.json') : undefined
   // threadId → Set of resolved repo roots
   const tracked = new Map<string, Set<string>>()
+  // threadId → repo root → last touch (ms)
+  const touched = new Map<string, Map<string, number>>()
   // path → resolved repo root (or null if not in a repo). Cache avoids repeat git calls.
   const repoRootCache = new Map<string, string | null>()
 
   function persistToDisk(): void {
-    if (!persistPath) return
+    if (!persistPath || !touchedPath) return
     try {
       const obj: Record<string, string[]> = {}
       for (const [tid, repos] of tracked) {
         if (repos.size > 0) obj[tid] = [...repos]
       }
+      const times: Record<string, Record<string, number>> = {}
+      for (const [tid, m] of touched) {
+        if (m.size > 0) times[tid] = Object.fromEntries(m)
+      }
       fs.mkdirSync(path.dirname(persistPath), { recursive: true })
       fs.writeFileSync(persistPath, JSON.stringify(obj))
+      fs.writeFileSync(touchedPath, JSON.stringify(times))
     } catch {
       /* best-effort */
     }
@@ -124,6 +161,19 @@ export function createRepoTracker(gitCli: GitCli, opts?: RepoTrackerOpts): RepoT
       /* file missing or corrupt — start fresh */
     }
   }
+  if (touchedPath) {
+    try {
+      const obj = JSON.parse(fs.readFileSync(touchedPath, 'utf-8')) as Record<string, Record<string, number>>
+      for (const [tid, times] of Object.entries(obj)) {
+        if (!times || typeof times !== 'object') continue
+        const m = new Map<string, number>()
+        for (const [repo, at] of Object.entries(times)) if (typeof at === 'number') m.set(repo, at)
+        touched.set(tid, m)
+      }
+    } catch {
+      /* none yet: repos recorded before touch times count as untimed */
+    }
+  }
 
   async function resolveRepoRoot(filePath: string): Promise<string | null> {
     // Resolve to directory — if it looks like a file, use its parent
@@ -148,22 +198,60 @@ export function createRepoTracker(gitCli: GitCli, opts?: RepoTrackerOpts): RepoT
       tracked.set(threadId, threadRepos)
     }
 
-    const sizeBefore = threadRepos.size
+    let times = touched.get(threadId)
+    if (!times) {
+      times = new Map()
+      touched.set(threadId, times)
+    }
+
+    let changed = false
     for (const p of paths) {
       try {
         const root = await resolveRepoRoot(p)
-        if (root) threadRepos.add(root)
+        if (!root) continue
+        if (!threadRepos.has(root)) {
+          threadRepos.add(root)
+          changed = true
+        }
+        const now = Date.now()
+        const prev = times.get(root)
+        if (prev === undefined || now - prev >= TOUCH_PERSIST_GRAIN_MS) changed = true
+        if (prev === undefined || now > prev) times.set(root, now)
       } catch {
         // Can't resolve — skip silently
       }
     }
-    if (threadRepos.size > sizeBefore) schedulePersist()
+    if (changed) schedulePersist()
   }
 
   return {
     getRepos(threadId: string): string[] {
       const repos = tracked.get(threadId)
       return repos ? [...repos] : []
+    },
+
+    touchedAt(threadId: string): Map<string, number> {
+      return new Map(touched.get(threadId) ?? [])
+    },
+
+    viewRepos(threadId: string, view: RepoViewOptions): string[] {
+      const tmpRoots = view.tmpRoots ?? [os.tmpdir(), '/tmp']
+      const times = touched.get(threadId)
+      const pinned = (view.pinned ?? []).filter(Boolean)
+      const recent: Array<[string, number]> = []
+      for (const repo of tracked.get(threadId) ?? []) {
+        const at = times?.get(repo) ?? view.untimedAt
+        if (at === undefined || at < view.sinceMs) continue
+        if (tmpRoots.some((r) => isUnder(repo, r))) continue
+        recent.push([repo, at])
+      }
+      recent.sort((a, b) => b[1] - a[1])
+      const out: string[] = []
+      for (const repo of [...pinned, ...recent.map(([r]) => r)]) {
+        if (out.includes(repo) || !fs.existsSync(repo)) continue
+        out.push(repo)
+      }
+      return out
     },
 
     async trackWorkItem(threadId: string, toolName: string | undefined, input: string | undefined): Promise<void> {

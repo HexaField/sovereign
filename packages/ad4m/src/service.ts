@@ -2,7 +2,8 @@ import path from 'node:path'
 import type { EventBus } from '@sovereign/core'
 import type { Application as Express } from 'express'
 import { createAd4mClientManager, type Ad4mClientManager } from './client.js'
-import { startWaker, type WatcherController, type WatchEntry } from './waker.js'
+import { startWaker, type CallHandlers, type WatcherController, type WatchEntry } from './waker.js'
+import type { CallSpec } from './call-feed.js'
 import { startNotificationBridge } from './notifications.js'
 import { createAd4mRoutes } from './routes.js'
 
@@ -21,6 +22,8 @@ export interface Ad4mConfig {
    * Falls back to the AD4M profile name if omitted.
    */
   agentName?: string
+  /** The wake text config (`ad4m.wake`); called at each wake so a config change needs no restart. */
+  wake?: () => import('@sovereign/core').Ad4mWakeConfig
 }
 
 export interface Ad4mService {
@@ -34,6 +37,10 @@ export interface Ad4mService {
   unwatchPerspective(uuid: string): void
   /** List all currently watched perspectives (user-configured + auto-discovered). */
   getWatchedPerspectives(): WatchEntry[]
+  /** Listen to a call record (a call thread's waker input). */
+  watchCall(spec: CallSpec, handlers: CallHandlers): void
+  /** Stop listening to a call record. */
+  unwatchCall(id: string): void
   close(): void
 }
 
@@ -46,7 +53,9 @@ export function createAd4mService(
 
   // Watched-perspectives store lives next to the token file
   const watchedFile = path.join(path.dirname(config.tokenFile), 'ad4m-watched.json')
-  const watcher: WatcherController = startWaker(clientManager, bus, watchedFile, config.agentName)
+  const watcher: WatcherController = startWaker(clientManager, bus, watchedFile, config.agentName, {
+    wake: config.wake
+  })
 
   const stopNotificationBridge = notifications ? startNotificationBridge(bus, notifications) : () => {}
 
@@ -60,6 +69,8 @@ export function createAd4mService(
     watchPerspective: (uuid, threadKey, label) => watcher.watchPerspective(uuid, threadKey, label),
     unwatchPerspective: (uuid) => watcher.unwatchPerspective(uuid),
     getWatchedPerspectives: () => watcher.getWatched(),
+    watchCall: (spec, handlers) => watcher.watchCall(spec, handlers),
+    unwatchCall: (id) => watcher.unwatchCall(id),
     close: () => {
       stopNotificationBridge()
       clientManager.close()

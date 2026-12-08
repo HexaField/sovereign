@@ -21,9 +21,7 @@
     "test": "vitest run --root ../.. packages/graphcoder-cli/"
   },
   "dependencies": {
+    "@sovereign/graphcoder-core": "workspace:*",
     "@sovereign/graphcoder-server": "workspace:*"
-  },
-  "devDependencies": {
-    "@sovereign/graphcoder-core": "workspace:*"
   }
 }

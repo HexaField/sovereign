@@ -75,8 +75,9 @@ describe('Status Aggregator (Server)', () => {
     agg = createStatusAggregator(bus, { modules: [] })
     emitEvent(bus, 'notification.created')
     emitEvent(bus, 'notification.created')
-    expect(agg.getStatus().unreadNotifications).toBe(2)
-    emitEvent(bus, 'notification.read')
+    emitEvent(bus, 'notification.created')
+    expect(agg.getStatus().unreadNotifications).toBe(3)
+    emitEvent(bus, 'notification.read', { ids: ['a', 'b'] })
     expect(agg.getStatus().unreadNotifications).toBe(1)
   })
 

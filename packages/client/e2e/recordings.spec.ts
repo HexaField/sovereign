@@ -5,7 +5,7 @@ test.describe('Recordings', () => {
 
     await page.goto('/')
     await page.waitForLoadState('networkidle')
-    await page.keyboard.press('Meta+2')
+
     await page.waitForTimeout(500)
     await page.getByTitle('Recordings').click()
     await page.waitForTimeout(300)

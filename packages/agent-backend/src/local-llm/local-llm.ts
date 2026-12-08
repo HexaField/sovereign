@@ -12,7 +12,6 @@ import type {
   AgentBackend,
   AgentBackendKind,
   AgentStatus,
-  BackendCapabilities,
   BackendConnectionStatus,
   ContextBudget,
   CreateSessionOptions,
@@ -25,11 +24,12 @@ import type {
   SpawnSubagentOptions,
   SubagentSummary
 } from '@sovereign/core'
+import { subagentEndedError } from '@sovereign/core'
 import { createBackendEmitter, createWriteThroughStore, parseTurns } from '@sovereign/primitives'
 import type { WriteThroughStore } from '@sovereign/primitives'
 import type { LocalLlmConfig } from './config.js'
 import { createAiSdkInferenceClient } from './ai-sdk-inference.js'
-import type { ChatMessage as WireChatMessage, InferenceClient } from './inference.js'
+import type { ChatMessage as WireChatMessage, InferenceClient, ToolChoice } from './inference.js'
 import { createToolExecutor } from './tools/index.js'
 import type { ToolResult } from './tools/index.js'
 import { CORE_TOOL_SCHEMAS } from './tools/schemas.js'
@@ -45,6 +45,9 @@ import { SEMBLE_TOOL_SCHEMAS, createSembleToolExecutor } from './tools/semble.js
 import { createMcpBridge } from './tools/mcp-bridge.js'
 import type { McpBridge, McpBridgeConfig } from './tools/mcp-bridge.js'
 import { toolSearchSchema, createToolSearchRegistry } from './tools/tool-search.js'
+import { CALL_TOOL_SCHEMAS, createCallToolExecutor } from './tools/call.js'
+import { CALL_TILE } from '../call-tile.js'
+import type { CallToolsDeps } from './tools/call.js'
 import type { ToolSearchRegistry } from './tools/tool-search.js'
 import { runToolLoop } from './tool-loop.js'
 import type { ChatMessage, ToolLoopDeps } from './tool-loop.js'
@@ -67,9 +70,10 @@ const PROVIDER = 'local-llm'
 const SESSION_STATE_SCHEMA_VERSION = 1
 const HISTORY_LIMIT = 1000
 const DEFAULT_MAX_ITERATIONS = 20
-const RECYCLE_KEEP_RECENT_MESSAGES = 20
-const RECYCLE_TRUNCATE_THRESHOLD_CHARS = 2000
-const RECYCLE_MIN_INTERVAL_MS = 300_000
+
+/** Completions of one turn on a profile with a reply tool: ask, then say, plus one spare. */
+const REPLY_PROFILE_MAX_ITERATIONS = 3
+
 /** Rough chars-per-token heuristic — no local tokenizer is bundled, so token
  *  counts reported by this backend (getSessionMeta/getContextBudget) are
  *  estimates, not exact. Good enough for a usage bar. */
@@ -78,11 +82,18 @@ const CHARS_PER_TOKEN_ESTIMATE = 4
 export interface LocalLlmBackend extends AgentBackend {
   /** Synchronously flush all file-backed session state. Call on shutdown. */
   flushState(): void
+  /** Add a line to the thread's context without starting a turn. */
+  appendContext(sessionKey: string, text: string): Promise<void>
 }
 
 export interface LocalLlmBackendDeps {
   /** Sovereign data dir. Session state persists under `{dataDir}/agent-backend/local-llm-state/`. */
   dataDir: string
+  /** Ask the local servers what they run, before the config is read for a model list. */
+  refreshEndpoints?: () => Promise<void>
+  /** Whether `key` is a thread the UI shows. When set, a session with no
+   *  parent runs only under a thread key. Unset (tests): no check. */
+  isThread?: (key: string) => boolean
   /** Override the inference client used by every session (tests). Defaults to a real HTTP client per session. */
   inferenceClient?: InferenceClient
   /** Optional shared sessions registry — mirrors session bindings into the
@@ -115,6 +126,11 @@ export interface LocalLlmBackendDeps {
   mcpBridges?: McpBridgeConfig[]
   /** Shared metrics accumulator. Optional — when absent, no metrics emitted. */
   metrics?: import('../metrics.js').MetricsAccumulator
+  /** The tool profile a thread runs on (`agentBackend.localLlm.toolProfiles`), read each turn.
+   *  Unset or undefined for a thread = the general tool set. */
+  threadToolProfile?: (sessionKey: string) => string | undefined
+  /** Backing for the `read_presence` / `ask_presence` tools of a call profile. */
+  callTools?: Omit<CallToolsDeps, 'currentThreadId'>
 }
 
 function defaultSystemPrompt(
@@ -289,10 +305,11 @@ interface LocalLlmSessionState {
   updatedAt: number
   /** Messages waiting for the current turn to finish — sendMessage never drops input. */
   pendingQueue: Array<{ text: string; attachments?: import('@sovereign/core').Attachment[] }>
+  /** Context-only messages that arrived mid-turn; they join `messages` when the next turn starts. */
+  pendingContext: ChatMessage[]
   /** True while a turn is actively running for this session. */
   processing: boolean
   abortController?: AbortController
-  lastRecycleAt?: number
   compactionCount?: number
   /** Last server-reported prompt token count from inference — used for
    *  compaction threshold checks instead of the inaccurate char estimate.
@@ -835,6 +852,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         lastPromptTokens: value.lastPromptTokens,
         reasoning,
         pendingQueue: [],
+        pendingContext: [],
         processing: false,
         filesRead,
         toolExecutor: createToolExecutor({
@@ -903,6 +921,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       updatedAt: now,
       reasoning,
       pendingQueue: [],
+      pendingContext: [],
       processing: false,
       filesRead,
       toolExecutor: createToolExecutor({
@@ -924,7 +943,39 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     return path.join(deps.dataDir, 'agent-backend', 'local-llm-state', `${encodeURIComponent(sessionKey)}.json`)
   }
 
-  // ── The actual agentic turn ─────────────────────────────────────────
+  /** The exact tools of a profile: its configured names that exist, as schemas and as a name set.
+   *  A profile with no config entry has no tools; a thread with no tile has no `call_tile`. */
+  function profileToolSet(
+    profile: string,
+    sessionKey: string
+  ): {
+    names: Set<string>
+    schemas: ToolSchema[]
+    toolChoice?: ToolChoice
+    replyTool?: string
+  } {
+    const entry = getConfig().toolProfiles?.[profile]
+    const spec = Array.isArray(entry) ? { tools: entry } : (entry ?? { tools: [] })
+    const wanted = new Set(spec.tools)
+    const catalogue = [...coreSchemas, ...deferredSchemas, ...(deps.callTools ? CALL_TOOL_SCHEMAS : [])]
+    if (!deps.callTools?.tileOf(sessionKey)) wanted.delete(CALL_TILE)
+    const schemas = catalogue.filter((s) => wanted.has(s.function.name))
+    for (const name of wanted) {
+      if (!schemas.some((s) => s.function.name === name)) {
+        console.warn(`[local-llm] tool profile "${profile}" names "${name}", which is not available; skipped`)
+      }
+    }
+    const names = new Set(schemas.map((s) => s.function.name))
+    return {
+      names,
+      schemas,
+      toolChoice: spec.toolChoice,
+      // A reply tool the profile does not offer cannot end a turn.
+      replyTool: spec.replyTool && names.has(spec.replyTool) ? spec.replyTool : undefined
+    }
+  }
+
+  // ── The actual agentic turn ─────────────────────────────────────────────────────
 
   async function runTurn(
     state: LocalLlmSessionState,
@@ -937,6 +988,12 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     state.agentStatus = 'working'
     emitter.emit('chat.status', { sessionKey: state.sessionKey, status: 'working' })
 
+    // Context-only lines that arrived while the last turn ran join the transcript
+    // ahead of this message (they are already in the history log).
+    if (state.pendingContext.length > 0) {
+      state.messages.push(...state.pendingContext)
+      state.pendingContext = []
+    }
     const userMsg: ChatMessage = { role: 'user', content: buildUserContent(text, attachments), timestamp: Date.now() }
     state.messages.push(userMsg)
     appendToHistoryLog(deps.dataDir, state.sessionKey, userMsg)
@@ -970,7 +1027,13 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // Refresh the system prompt each turn — reads live files (personality,
     // membrane CONTEXT.md, repo AGENTS.md/CLAUDE.md) that change between turns.
     // Skip for subagent sessions — they keep their lean task-focused prompt.
-    if (!state.parentSessionKey) {
+    // A thread on a tool profile gets the profile's prompt alone and exactly the
+    // profile's tools; the general prompt, personality and membrane stay out.
+    const profileName = deps.threadToolProfile?.(state.sessionKey)
+    const profileTools = profileName !== undefined ? profileToolSet(profileName, state.sessionKey) : undefined
+    if (profileName !== undefined) {
+      state.systemPrompt = getConfig().profilePrompts?.[profileName] ?? ''
+    } else if (!state.parentSessionKey) {
       const parts: string[] = []
       // 1. Global personality (~/.claude/CLAUDE.md)
       if (deps.globalPersonalityFile) {
@@ -1090,7 +1153,18 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     //   2. semble_ prefix → semble CLI executor
     //   3. MCP bridge prefix match → MCP bridge proxy
     //   4. everything else → core tool executor (Read/Write/Edit/Bash/Grep/Glob/LS)
+    const callExecutor = deps.callTools
+      ? createCallToolExecutor({ ...deps.callTools, currentThreadId: () => state.sessionKey }, profileTools?.replyTool)
+      : null
     const executeTool = async (name: string, input: Record<string, unknown>): Promise<ToolResult> => {
+      // A tool profile is enforced here as well as in the schemas the model is sent:
+      // a call to anything outside it is refused, whatever the model emits.
+      if (profileTools) {
+        if (!profileTools.names.has(name)) {
+          return { content: '', error: `Tool ${name} is not available to this thread (profile "${profileName}")` }
+        }
+        if (callExecutor && CALL_TOOL_SCHEMAS.some((s) => s.function.name === name)) return callExecutor(name, input)
+      }
       // ToolSearch — progressive disclosure meta-tool
       if (name === 'ToolSearch') {
         return toolSearchRegistry.execute(input)
@@ -1155,17 +1229,26 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       complete: (msgs, opts) =>
         _runQueued(
           state,
-          () => state.client.complete(toWireMessages(msgs), { tools: opts?.tools, signal: opts?.signal }),
+          () =>
+            state.client.complete(toWireMessages(msgs), {
+              tools: opts?.tools,
+              toolChoice: opts?.toolChoice,
+              signal: opts?.signal
+            }),
           // Subagent turns yield to interactive sessions within their tier.
           { signal: opts?.signal, priority: state.parentSessionKey ? 'low' : 'normal' }
         ),
       executeTool: metricsExecuteTool,
       emit: emitter.emit,
-      toolSchemas: coreSchemas,
+      toolSchemas: profileTools ? profileTools.schemas : coreSchemas,
       // Progressive tool disclosure: each iteration sends core schemas +
       // any schemas the model has loaded via ToolSearch this session.
-      getActiveSchemas: () => [...coreSchemas, ...toolSearchRegistry.getLoadedSchemas()],
-      maxIterations: DEFAULT_MAX_ITERATIONS,
+      getActiveSchemas: () =>
+        profileTools ? profileTools.schemas : [...coreSchemas, ...toolSearchRegistry.getLoadedSchemas()],
+      // A profile turn with a reply tool is one lookup and one spoken line at most.
+      maxIterations: profileTools?.replyTool ? REPLY_PROFILE_MAX_ITERATIONS : DEFAULT_MAX_ITERATIONS,
+      toolChoice: profileTools?.toolChoice,
+      replyTool: profileTools?.replyTool,
       // Collect thinking blocks per-turn so the final chat.turn event carries them.
       onThinking: (content: string) => {
         turnThinkingBlocks.push(content)
@@ -1508,7 +1591,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     }
 
     const trimmed = finalContent.trim()
-    const hadActivity = trimmed.length > 0 || toolCallCount > 0
+    // A reply-tool turn that only looked something up says nothing: no placeholder to speak.
+    const hadActivity = trimmed.length > 0 || (toolCallCount > 0 && !profileTools?.replyTool)
     if (outcome === 'error' || hadActivity) {
       const content =
         outcome === 'error'
@@ -1603,6 +1687,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
 
   async function connect(): Promise<void> {
     setConnectionStatus('connecting')
+    await deps.refreshEndpoints?.()
     const cfg = getConfig()
     const reachable = await probeClient.healthCheck()
     if (reachable) {
@@ -1647,7 +1732,12 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     text: string,
     attachments?: import('@sovereign/core').Attachment[]
   ): Promise<void> {
+    // A session with no parent is a thread's: never start one no one can see.
+    if (deps.isThread && !sessions.get(sessionKey)?.parentSessionKey && !deps.isThread(sessionKey))
+      throw new Error(`local-llm: ${sessionKey} is not a thread; refusing to start a session no one can see`)
     const state = ensureSession(sessionKey)
+    // A subagent's run ends when its queue drains (subagentParents drops it): a later turn has no parent waiting on it.
+    if (state.parentSessionKey && !subagentParents.has(sessionKey)) throw subagentEndedError(sessionKey)
     state.pendingQueue.push({ text, attachments })
     if (state.processing) return // already draining — the new message will be picked up in order
     // Fire-and-forget — matches Claude Code's async semantics. The tool
@@ -1663,17 +1753,27 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     })
   }
 
+  /** Add a user message to the transcript and the history log without starting a turn.
+   *  The next turn sees it; one that is running keeps its transcript until it ends. */
+  async function appendContext(sessionKey: string, text: string): Promise<void> {
+    if (deps.isThread && !sessions.get(sessionKey)?.parentSessionKey && !deps.isThread(sessionKey))
+      throw new Error(`local-llm: ${sessionKey} is not a thread; refusing to add context to a session no one can see`)
+    const state = ensureSession(sessionKey)
+    const msg: ChatMessage = { role: 'user', content: text, timestamp: Date.now() }
+    appendToHistoryLog(deps.dataDir, sessionKey, msg)
+    if (state.processing) {
+      state.pendingContext.push(msg)
+    } else {
+      state.messages.push(msg)
+      persist(state)
+    }
+  }
+
   async function abort(sessionKey: string): Promise<void> {
     const state = sessions.get(sessionKey)
     if (!state) return
     state.pendingQueue = [] // drop anything queued but not yet started
     state.abortController?.abort()
-  }
-
-  async function switchSession(_sessionKey: string): Promise<void> {
-    // No server-side "active session" concept for local-llm — every session
-    // is independently addressable by key on every call. Explicit no-op
-    // (rather than omitting the method) to document that intentionally.
   }
 
   async function createSession(label?: string, opts?: CreateSessionOptions): Promise<string> {
@@ -1686,6 +1786,9 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       contextWindow: opts?.contextWindow,
       systemPromptOverride: opts?.systemPromptOverride
     })
+    // A thread that comes back to this backend keeps its session; the model may be a new one.
+    const model = opts?.model?.model?.trim()
+    if (model && model !== state.model) await setSessionModel(sessionKey, '', model)
 
     // Seed prior conversation history when migrating from another backend.
     // Apply whenever the session has no messages — covers both fresh sessions
@@ -1872,19 +1975,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     return { turns: page, hasMore, oldestTimestamp, archiveCount: archives.length }
   }
 
-  function capabilities(): BackendCapabilities {
-    return {
-      subagents: 'sovereign-orchestrated',
-      cron: 'sovereign-managed',
-      steering: false,
-      followUp: false,
-      compaction: 'on-demand',
-      toolStreaming: true,
-      deviceIdentity: false,
-      multiProvider: true
-    }
-  }
-
   async function listSessions(filter?: { kind?: SessionKind; parentKey?: string }): Promise<SessionSummary[]> {
     const out: SessionSummary[] = []
     for (const state of sessions.values()) {
@@ -1949,7 +2039,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       parentKey: state.parentSessionKey ?? null,
       backendSessionId: state.backendSessionId,
       backendSessionFile: sessionFilePath(sessionKey),
-      lastRecycleAt: state.lastRecycleAt ?? null,
       backendKind: KIND
     }
   }
@@ -2013,6 +2102,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     defaultModel: string | null
     catalog?: ModelCatalogEntry[]
   }> {
+    await deps.refreshEndpoints?.()
     const cfg = getConfig()
 
     // ── 0. Endpoint-declared catalog (multi-endpoint path) ────────────────
@@ -2162,67 +2252,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     }
   }
 
-  /** Layer-2-style context recycle: truncate old tool-result content beyond
-   *  the most recent N messages. No live query to interrupt (local-llm is
-   *  stateless-per-request), so this is just a transcript prune + persist. */
-  async function recycleSession(
-    sessionKey: string,
-    opts?: { force?: boolean }
-  ): Promise<{
-    preTokens: number
-    postTokens: number
-    reclaimedTokens: number
-    reclaimedBytes: number
-    method: 'cozempic' | 'native'
-  } | null> {
-    const state = sessions.get(sessionKey)
-    if (!state) return null
-    if (state.processing && !opts?.force) return null
-    if (!opts?.force && state.lastRecycleAt && Date.now() - state.lastRecycleAt < RECYCLE_MIN_INTERVAL_MS) return null
-
-    const preTokens = estimateSessionTokens(state)
-
-    // Archive the full message array BEFORE truncation modifies it.
-    archiveMessagesBeforeStrategies(deps.dataDir, sessionKey, state.messages)
-
-    const keepFromIndex = Math.max(0, state.messages.length - RECYCLE_KEEP_RECENT_MESSAGES)
-    let changed = false
-    for (let i = 0; i < keepFromIndex; i++) {
-      const m = state.messages[i]
-      if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > RECYCLE_TRUNCATE_THRESHOLD_CHARS) {
-        m.content = `[pruned — ${m.content.length} chars removed by context recycle]`
-        changed = true
-      }
-    }
-
-    const postTokens = estimateSessionTokens(state)
-    state.lastRecycleAt = Date.now()
-    if (changed) persist(state)
-
-    // Record recycle metric
-    if (deps.metrics) {
-      deps.metrics.recordCompaction({
-        ts: Date.now(),
-        sessionKey,
-        backendKind: 'local-llm',
-        model: state.model,
-        preTokens,
-        postTokens,
-        tokensReclaimed: preTokens - postTokens,
-        method: 'recycle',
-        isSubagent: !!state.parentSessionKey
-      })
-    }
-
-    return {
-      preTokens,
-      postTokens,
-      reclaimedTokens: preTokens - postTokens,
-      reclaimedBytes: (preTokens - postTokens) * CHARS_PER_TOKEN_ESTIMATE,
-      method: 'native'
-    }
-  }
-
   function getDeviceInfo(): DeviceInfo {
     const cfg = getConfig()
     // Report the primary (first) endpoint URL. When no endpoints are configured,
@@ -2280,15 +2309,14 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     disconnect,
     status,
     sendMessage,
+    appendContext,
     abort,
-    switchSession,
     createSession,
     getHistory,
     getArchivedHistory,
     getFullHistory,
     on: emitter.on,
     off: emitter.off,
-    capabilities,
     listSessions,
     listSubagents,
     spawnSubagent,
@@ -2301,7 +2329,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     listAvailableEfforts,
     setSessionContextWindow,
     getContextBudget,
-    recycleSession,
     getSessionFilePath,
     getActivityMap,
     getDeviceInfo,

@@ -4,7 +4,8 @@
 //   - every audio message carries an utterance id;
 //   - one utterance belongs to one thread and one kind (ack or summary);
 //   - an utterance's chunks run 0..n in order and end with done.
-// The reply streams may interleave on the wire — players untangle them.
+// The server speaks one reply at a time per device, so the streams stay apart
+// on the wire. The player here reports each clip as played at once.
 
 import WebSocket from 'ws'
 import type { Scenario, ScenarioContext, ScenarioResult } from '../scenario.js'
@@ -45,8 +46,10 @@ export const s39OverlappingReplies: Scenario = {
     const audio: Audio[] = []
     ws.on('message', (raw) => {
       const msg = JSON.parse(raw.toString())
-      if (msg.type === 'voice.tts.audio' && msg.audio)
-        audio.push({ utterance: msg.utterance, threadId: msg.threadId, kind: msg.kind, chunk: msg.chunk })
+      if (msg.type !== 'voice.tts.audio' || !msg.audio) return
+      audio.push({ utterance: msg.utterance, threadId: msg.threadId, kind: msg.kind, chunk: msg.chunk })
+      const { utterance, chunk } = msg
+      ws.send(JSON.stringify({ type: 'voice.tts.played', utterance, index: chunk?.index, outcome: 'ended' }))
     })
     await new Promise<void>((resolve, reject) => {
       ws.on('open', () => {
@@ -95,16 +98,16 @@ export const s39OverlappingReplies: Scenario = {
     }
     const summaries = new Set(audio.filter((a) => a.kind === 'summary').map((a) => a.utterance))
     if (summaries.size < 2) problems.push(`expected 2 summary utterances, got ${summaries.size}`)
-    // Did the two streams interleave on the wire? Informational: it varies with timing.
     const order = audio.map((a) => a.utterance)
     const interleaved = order.some((u, i) => i > 0 && u !== order[i - 1] && order.slice(i + 1).includes(order[i - 1]))
+    if (interleaved) problems.push('the two replies interleaved on the wire')
 
-    const metrics = { clips: audio.length, utterances: byUtterance.size, interleaved }
+    const metrics = { clips: audio.length, utterances: byUtterance.size }
     const passed = problems.length === 0
     return {
       passed,
       summary: passed
-        ? `${audio.length} clips in ${byUtterance.size} utterances, each owned by one reply and in order (interleaved on the wire: ${interleaved})`
+        ? `${audio.length} clips in ${byUtterance.size} utterances, one reply after another, each in order`
         : problems.join('; '),
       metrics,
       samples: client.samples

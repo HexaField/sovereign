@@ -458,6 +458,142 @@ describe('SimpleConversation — assistant turn capture', () => {
   })
 })
 
+describe('SimpleConversation — a spoken summary still to come', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const AT = '2026-01-01T00:00:05Z'
+  const LATER = '2026-01-01T00:01:00Z'
+  const emit = (bus: any, type: string, payload: unknown, timestamp = AT) =>
+    bus.emit({ type, timestamp, source: 'test', payload })
+  const turn = (bus: any, content: string, timestamp = AT, threadId = GATEWAY) =>
+    emit(bus, 'chat.turn.completed', { threadId, turn: { role: 'assistant', content } }, timestamp)
+  const pending = (bus: any, replyId: string, threadId = GATEWAY, turnAt = AT) =>
+    emit(bus, 'presence.reply.pending', { threadId, replyId, turnAt })
+  const reply = (bus: any, replyId: string, text: string, threadId = GATEWAY) =>
+    emit(bus, 'presence.reply', { modality: 'voice', text, threadId, replyId }, LATER)
+  const dropped = (bus: any, replyId: string, threadId = GATEWAY) =>
+    emit(bus, 'presence.reply.dropped', { threadId, replyId })
+
+  function store(over: Partial<Parameters<typeof createSimpleConversation>[0]> = {}) {
+    const bus = makeBus()
+    const log = createSimpleConversation({ bus, config: () => ({ gatewayThreadId: GATEWAY }), ...over })
+    const texts = (threadId?: string) => log.getEntries(threadId).map((e) => e.text)
+    return { bus, log, texts }
+  }
+
+  it.each([
+    ['announced before this store hears of the turn', true],
+    ['announced after it', false]
+  ])('holds the raw turn for as long as the summary takes (%s)', (_label, first) => {
+    const { bus, log, texts } = store()
+    if (first) pending(bus, 'r1')
+    turn(bus, 'The full written answer.')
+    if (!first) pending(bus, 'r1')
+
+    vi.advanceTimersByTime(120_000) // queued behind a long reply
+    expect(texts()).toEqual([])
+
+    reply(bus, 'r1', 'The spoken summary.')
+    vi.advanceTimersByTime(10_000)
+    expect(texts()).toEqual(['The spoken summary.'])
+    log.shutdown()
+  })
+
+  it('leaves a later turn alone when an earlier turn’s summary arrives', () => {
+    const { bus, log, texts } = store()
+    pending(bus, 'r1')
+    turn(bus, 'First answer.')
+    turn(bus, 'Second answer.', LATER)
+
+    reply(bus, 'r1', 'First summary.')
+    vi.advanceTimersByTime(5100)
+
+    expect(texts()).toEqual(['First summary.', 'Second answer.'])
+    log.shutdown()
+  })
+
+  it('shows the held turn when its summary is dropped', () => {
+    const { bus, log, texts } = store()
+    pending(bus, 'r1', 'other-thread')
+    turn(bus, 'The **full** written answer.', AT, 'other-thread')
+
+    dropped(bus, 'r1', 'other-thread')
+    expect(texts('other-thread')).toEqual(['The full written answer.'])
+    expect(log.getEntries('other-thread')[0]).toMatchObject({ modality: 'text', timestamp: AT })
+
+    vi.advanceTimersByTime(10_000)
+    expect(texts('other-thread')).toHaveLength(1)
+    log.shutdown()
+  })
+
+  it('summarises a dropped summary’s turn on a thread in the simple view', async () => {
+    const summarize = vi.fn(async () => 'Written summary.')
+    const { bus, log, texts } = store({ summarize })
+    pending(bus, 'r1')
+    turn(bus, 'The full written answer.')
+
+    dropped(bus, 'r1')
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(summarize).toHaveBeenCalledWith('The full written answer.')
+    expect(texts()).toEqual(['Written summary.'])
+    log.shutdown()
+  })
+
+  it('handles the next turn normally after a summary that never held one', () => {
+    const { bus, log, texts } = store()
+    pending(bus, 'r1')
+    dropped(bus, 'r1')
+    turn(bus, 'Another answer.', LATER)
+    vi.advanceTimersByTime(5100)
+    expect(texts()).toEqual(['Another answer.'])
+    log.shutdown()
+  })
+
+  it('forgets the held turn of a deleted thread', () => {
+    const { bus, log, texts } = store()
+    pending(bus, 'r1', 'other-thread')
+    turn(bus, 'The full written answer.', AT, 'other-thread')
+    emit(bus, 'thread.deleted', { threadId: 'other-thread' })
+    dropped(bus, 'r1', 'other-thread')
+    expect(texts('other-thread')).toEqual([])
+    log.shutdown()
+  })
+
+  it('writes held turns, and turns still being summarised, to disk on shutdown', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-held-'))
+    try {
+      const summarize = vi.fn(() => new Promise<string>(() => {}))
+      const { bus, log } = store({ dataDir, summarize })
+      pending(bus, 'r1')
+      turn(bus, 'Dropped as the server stops.')
+      dropped(bus, 'r1')
+      pending(bus, 'r2', GATEWAY, LATER)
+      turn(bus, 'Still waiting for its summary.', LATER)
+
+      log.shutdown()
+
+      const reopened = createSimpleConversation({
+        bus: makeBus(),
+        config: () => ({ gatewayThreadId: GATEWAY }),
+        dataDir
+      })
+      expect(reopened.getEntries().map((e) => e.text)).toEqual([
+        'Dropped as the server stops.',
+        'Still waiting for its summary.'
+      ])
+      reopened.shutdown()
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('SimpleConversation — persistence', () => {
   const tmpDirs: string[] = []
 

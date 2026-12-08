@@ -1,4 +1,5 @@
 import { createSignal, createEffect, onCleanup, For, Show } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { ParsedTurn } from '@sovereign/core'
 import type { ChatMessage } from './types.js'
 import { ChatView } from './ChatView.js'
@@ -69,7 +70,7 @@ export function SubagentView(props: SubagentViewProps) {
     const entry = currentEntry()
     if (!entry) return
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(entry.sessionKey)}/history`)
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(entry.sessionKey)}/history`)
       if (res.ok) {
         const data = await res.json()
         const newTurns = turnsFromHistoryResponse(data)

@@ -3,7 +3,8 @@
 // Drop-in replacement for the old createInferenceClient — same external API
 // (complete, healthCheck, updateConfig) but uses the Vercel AI SDK
 // v7 internally. The tool loop, progressive disclosure, and all downstream
-// code remain unchanged.
+// code remain unchanged. `stream` adds the reply as text deltas, which the
+// voice pipeline speaks sentence by sentence.
 //
 // Uses streamText (not generateText) to keep the TCP connection alive
 // during long generations — same keep-alive strategy as the original
@@ -15,11 +16,19 @@
 //   - Tool parse failure detection (retry without tools)
 //   - Transient connection retry with health check
 
+import { randomUUID } from 'node:crypto'
 import { streamText, jsonSchema, tool as aiTool } from 'ai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { ModelMessage, ToolSet } from 'ai'
 import { ContextOverflowError } from './inference.js'
-import type { ChatMessage, CompletionResponse, InferenceClientConfig, ToolCall, ToolSchema } from './inference.js'
+import type {
+  ChatMessage,
+  CompletionResponse,
+  InferenceClientConfig,
+  ToolCall,
+  ToolChoice,
+  ToolSchema
+} from './inference.js'
 
 const MAX_RETRIES = 3
 const BASE_DELAY_MS = 2000
@@ -115,6 +124,36 @@ function toAiSdkTools(schemas: ToolSchema[]): ToolSet {
   return tools
 }
 
+/** The `response_format` schema of `toolChoice: 'schema'`: one branch per tool, `tool` first
+ *  (it names the tool), then that tool's own parameters. */
+export function toolCallSchema(schemas: ToolSchema[]): Record<string, unknown> {
+  return {
+    oneOf: schemas.map(({ function: fn }) => {
+      const params = fn.parameters as { properties?: Record<string, unknown>; required?: string[] }
+      return {
+        type: 'object',
+        additionalProperties: false,
+        required: ['tool', ...(params.required ?? [])],
+        properties: { tool: { const: fn.name }, ...params.properties }
+      }
+    })
+  }
+}
+
+/** The tool call in a `toolChoice: 'schema'` reply, or undefined when the text is not one. */
+export function toolCallFromJson(text: string): ToolCall | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined
+  const { tool, ...args } = parsed as Record<string, unknown>
+  if (typeof tool !== 'string' || !tool) return undefined
+  return { id: randomUUID(), type: 'function', function: { name: tool, arguments: JSON.stringify(args) } }
+}
+
 // ── Client factory ───────────────────────────────────────────────────
 
 export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig) {
@@ -132,7 +171,7 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
 
   /** Custom fetch that handles reasoning-mode injection, server-specific
    *  errors, and transient connection retries. */
-  function createCustomFetch(): typeof globalThis.fetch {
+  function createCustomFetch(extraBody?: Record<string, unknown>): typeof globalThis.fetch {
     return async function customFetch(url: RequestInfo | URL, init?: RequestInit): Promise<Response> {
       // Inject reasoning control fields into the request body.
       // llama.cpp uses chat_template_kwargs as a non-standard field that
@@ -153,6 +192,7 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
             ...(enabled && effort ? { reasoning_effort: effort } : {}),
             ...(enabled && maxReasoningTokens > 0 ? { max_reasoning_tokens: maxReasoningTokens } : {})
           }
+          Object.assign(body, extraBody)
           init = { ...init, body: JSON.stringify(body) }
         } catch {
           /* non-JSON body — pass through */
@@ -212,11 +252,11 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
     }
   }
 
-  function getProvider() {
+  function getProvider(extraBody?: Record<string, unknown>) {
     return createOpenAICompatible({
       name: 'local-llm',
       baseURL: state.baseUrl.replace(/\/+$/, '') + '/v1',
-      fetch: createCustomFetch()
+      fetch: createCustomFetch(extraBody)
     })
   }
 
@@ -225,7 +265,7 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
    *  and our parseToolCallsFromText in tool-loop.ts extracts valid calls). */
   async function complete(
     messages: ChatMessage[],
-    opts?: { tools?: ToolSchema[]; signal?: AbortSignal }
+    opts?: { tools?: ToolSchema[]; toolChoice?: ToolChoice; signal?: AbortSignal }
   ): Promise<CompletionResponse> {
     try {
       return await doStreamAndCollect(messages, opts)
@@ -240,24 +280,9 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
 
   async function doStreamAndCollect(
     messages: ChatMessage[],
-    opts?: { tools?: ToolSchema[]; signal?: AbortSignal }
+    opts?: { tools?: ToolSchema[]; toolChoice?: ToolChoice; signal?: AbortSignal }
   ): Promise<CompletionResponse> {
-    const { system, core } = toModelMessages(messages)
-    const tools = opts?.tools?.length ? toAiSdkTools(opts.tools) : undefined
-
-    const stream = streamText({
-      model: getProvider().chatModel(state.model),
-      system: system || undefined,
-      messages: core,
-      tools,
-      toolChoice: tools ? 'auto' : undefined,
-      // v7 default stopWhen is isStepCount(1) — single inference call.
-      // Our tool loop handles iteration, so the default works perfectly.
-      maxRetries: 0, // retries handled in custom fetch
-      temperature: state.temperature,
-      maxOutputTokens: state.maxTokens,
-      abortSignal: opts?.signal
-    })
+    const stream = startStream(messages, opts)
 
     // Collect stream parts — keeps the TCP connection alive during long
     // generations (same keep-alive strategy as the raw SSE client).
@@ -318,6 +343,15 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
     // Without this, text-only responses from thinking-mode models appear empty.
     if (!text && reasoning) text = reasoning
 
+    // `schema`: the JSON reply is the tool call. Text that does not parse stays text.
+    if (opts?.toolChoice === 'schema' && opts.tools?.length) {
+      const call = toolCallFromJson(text)
+      if (call) {
+        toolCalls.push(call)
+        text = ''
+      }
+    }
+
     const mappedFinishReason: 'stop' | 'tool_calls' | 'length' | null =
       toolCalls.length > 0
         ? 'tool_calls'
@@ -356,9 +390,63 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
     }
   }
 
+  function startStream(
+    messages: ChatMessage[],
+    opts?: { tools?: ToolSchema[]; toolChoice?: ToolChoice; signal?: AbortSignal }
+  ) {
+    const { system, core } = toModelMessages(messages)
+    const schemaTools = opts?.toolChoice === 'schema' && opts.tools?.length ? opts.tools : undefined
+    const tools = opts?.tools?.length && !schemaTools ? toAiSdkTools(opts.tools) : undefined
+    const extraBody = schemaTools
+      ? {
+          response_format: {
+            type: 'json_schema',
+            json_schema: { name: 'tool_call', schema: toolCallSchema(schemaTools) }
+          }
+        }
+      : undefined
+
+    return streamText({
+      model: getProvider(extraBody).chatModel(state.model),
+      system: system || undefined,
+      messages: core,
+      tools,
+      toolChoice: tools ? (opts?.toolChoice === 'required' ? 'required' : 'auto') : undefined,
+      // v7 default stopWhen is isStepCount(1) — single inference call.
+      // Our tool loop handles iteration, so the default works perfectly.
+      maxRetries: 0, // retries handled in custom fetch
+      temperature: state.temperature,
+      maxOutputTokens: state.maxTokens,
+      abortSignal: opts?.signal
+    })
+  }
+
+  /** The reply as text deltas, each as it arrives, in the OpenAI chunk shape.
+   *  Throws when the request fails or `signal` aborts it. A model that answers
+   *  in reasoning content alone yields that once, at the end. */
+  async function* stream(
+    messages: ChatMessage[],
+    opts?: { signal?: AbortSignal }
+  ): AsyncGenerator<{ choices: Array<{ delta: { content: string } }> }> {
+    let spoke = false
+    let reasoning = ''
+    for await (const part of startStream(messages, opts).fullStream) {
+      if (part.type === 'error') {
+        throw part.error instanceof Error ? part.error : new Error(String(part.error))
+      }
+      if (part.type === 'abort') throw new Error('Completion aborted')
+      if (part.type === 'reasoning-delta') reasoning += part.text
+      if (part.type === 'text-delta' && part.text) {
+        spoke = true
+        yield { choices: [{ delta: { content: part.text } }] }
+      }
+    }
+    if (!spoke && reasoning) yield { choices: [{ delta: { content: reasoning } }] }
+  }
+
   function updateConfig(patch: Partial<InferenceClientConfig>): void {
     Object.assign(state, patch)
   }
 
-  return { complete, healthCheck, updateConfig }
+  return { complete, stream, healthCheck, updateConfig }
 }

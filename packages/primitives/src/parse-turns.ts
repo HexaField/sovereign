@@ -5,7 +5,7 @@ import type { ParsedTurn, WorkItem } from '@sovereign/core'
 import { stripThinkingBlocks } from './thinking.js'
 
 /** Extract text from a message's content (string | ContentBlock[]). */
-export function extractText(msg: unknown): string | null {
+function extractText(msg: unknown): string | null {
   if (!msg) return null
   if (typeof msg === 'string') return msg
   if (Array.isArray(msg))
@@ -19,7 +19,7 @@ export function extractText(msg: unknown): string | null {
 }
 
 /** Convert base64 to detected MIME type. */
-export function detectImageMime(base64: string): string {
+function detectImageMime(base64: string): string {
   if (base64.startsWith('/9j/')) return 'image/jpeg'
   if (base64.startsWith('iVBOR')) return 'image/png'
   if (base64.startsWith('R0lGO')) return 'image/gif'
@@ -28,7 +28,7 @@ export function detectImageMime(base64: string): string {
 }
 
 /** Extract content including image blocks as HTML img tags — for tool result output. */
-export function extractContentOutput(msg: unknown): string | null {
+function extractContentOutput(msg: unknown): string | null {
   if (!msg) return null
   if (typeof msg === 'string') return msg
   if (Array.isArray(msg)) {
@@ -55,7 +55,7 @@ export function stripTimestamp(text: string): string {
 }
 
 /** Strip backend-agnostic directive tags ([[reply_to_current]] etc.). */
-export function stripDirectives(text: string): string {
+function stripDirectives(text: string): string {
   return text.replace(/\[\[\s*(?:reply_to_current|reply_to:\s*[^\]]*|audio_as_voice)\s*\]\]/g, '').trim()
 }
 

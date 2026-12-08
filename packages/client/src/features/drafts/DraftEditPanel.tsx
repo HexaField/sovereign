@@ -1,4 +1,5 @@
 import { Component, Show, For, createSignal, createEffect, on, onMount } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { draftsStore } from './index.js'
 import type { Draft } from './store.js'
 
@@ -39,7 +40,7 @@ const DraftEditPanel: Component = () => {
 
   onMount(async () => {
     try {
-      const res = await fetch('/api/orgs')
+      const res = await apiFetch('/api/orgs')
       if (res.ok) setOrgs(await res.json())
     } catch {
       /* ignore */
@@ -51,7 +52,7 @@ const DraftEditPanel: Component = () => {
     on(orgId, async (oid) => {
       if (oid) {
         try {
-          const res = await fetch(`/api/orgs/${encodeURIComponent(oid)}/projects`)
+          const res = await apiFetch(`/api/orgs/${encodeURIComponent(oid)}/projects`)
           if (res.ok) setProjects(await res.json())
           else setProjects([])
         } catch {

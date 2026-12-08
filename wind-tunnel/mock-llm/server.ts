@@ -39,6 +39,55 @@ const requestLog: LogEntry[] = []
 // ── Mock transcription state (STT wind-tunnel) ─────────────────────
 let mockTranscript = 'mock transcription'
 
+// ── Timed voice mode (speech wind tunnel) ───────────────────────────
+// Off by default, so every reply is instant. `POST /mock/voice-timing`
+// turns it on until the next reset: the OpenAI endpoint then takes the time a
+// local voice model takes, and the TTS endpoints the time a GPU TTS server
+// takes. The defaults are measurements of such a pair.
+
+interface VoiceTiming {
+  /** LLM prompt processing and decode speed, in tokens (4 characters) a second. */
+  promptTokensPerSec: number
+  decodeTokensPerSec: number
+  /** Speech in a synthesised word. */
+  msPerWord: number
+  /** Streamed synthesis: no chunk leaves before this, whatever the text length. */
+  firstChunkMs: number
+  /** Synthesis time over audio time. */
+  rtf: number
+  /** Audio in the first streamed chunk, and in each later one. */
+  firstChunkAudioMs: number
+  chunkAudioMs: number
+  /** Whole-clip synthesis: a fixed cost on top of `rtf` × audio. */
+  clipOverheadMs: number
+}
+
+const MEASURED_VOICE_TIMING: VoiceTiming = {
+  promptTokensPerSec: 1130,
+  decodeTokensPerSec: 41,
+  msPerWord: 260,
+  firstChunkMs: 670,
+  rtf: 0.25,
+  firstChunkAudioMs: 1200,
+  chunkAudioMs: 2000,
+  clipOverheadMs: 200
+}
+
+let voiceTiming: VoiceTiming | null = null
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)))
+
+/** The audio lengths a streamed synthesis of `totalMs` of speech is cut into:
+ *  a short first chunk, then even ones; a tail under 600 ms joins the chunk
+ *  before it. */
+function streamChunkLengths(totalMs: number, timing: VoiceTiming): number[] {
+  const lengths = [Math.min(totalMs, timing.firstChunkAudioMs)]
+  for (let left = totalMs - lengths[0]; left > 0; left -= lengths[lengths.length - 1]) {
+    lengths.push(left < timing.chunkAudioMs + 600 ? left : timing.chunkAudioMs)
+  }
+  return lengths
+}
+
 // ── Scripted response registry ──────────────────────────────────────
 // Scripts are keyed by a matcher function over the last user message.
 // First match wins. Default: echo the user message back.
@@ -70,6 +119,18 @@ const scripts: Script[] = []
 /** Register a response script. First match wins. */
 export function addScript(script: Script) {
   scripts.push(script)
+}
+
+/** Tool calls the model has made since the user prompt matching `pattern`; undefined without such a prompt. */
+function toolCallsSince(messages: any[], pattern: RegExp): number | undefined {
+  const blocks = (m: any): any[] => (Array.isArray(m.content) ? m.content : [{ type: 'text', text: m.content }])
+  let done = 0
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'assistant') done += blocks(m).filter((b) => b.type === 'tool_use').length
+    else if (blocks(m).some((b) => b.type === 'text' && pattern.test(b.text ?? ''))) return done
+  }
+  return undefined
 }
 
 function planResponse(userMsg: string, messages: any[], model: string, hasTools: boolean): ResponsePlan {
@@ -198,13 +259,22 @@ function sseDataWrite(res: http.ServerResponse, data: unknown) {
   res.write(`data: ${JSON.stringify(data)}\n\n`)
 }
 
-function streamOpenAiResponse(
+/** When the pieces of a timed completion leave: the prompt is processed first,
+ *  then one token every `tokenMs`. */
+interface Pace {
+  promptMs: number
+  tokenMs: number
+}
+
+async function streamOpenAiResponse(
   res: http.ServerResponse,
   plan: ResponsePlan,
   model: string,
-  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number },
+  pace?: Pace
 ) {
-  const chatId = `chatcmpl-mock-${Date.now()}`
+  const startedAt = Date.now()
+  const chatId = `chatcmpl-mock-${startedAt}`
   const chunk = (delta: Record<string, unknown>, finishReason: string | null = null) =>
     sseDataWrite(res, {
       id: chatId,
@@ -218,7 +288,8 @@ function streamOpenAiResponse(
 
   // 2. Tool call — one chunk announces id/name, a second carries the
   //    (already-complete) arguments string. Real providers may split
-  //    arguments across many deltas; one shot is enough for the mock.
+  //    arguments across more deltas, but a single follow-up chunk satisfies
+  //    the client's incremental accumulator just as well.
   if (plan.toolUse) {
     chunk({
       tool_calls: [
@@ -230,10 +301,16 @@ function streamOpenAiResponse(
     })
   }
 
-  // 3. Text content, streamed in fixed-size chunks for realism.
+  // 3. Text content, streamed in fixed-size chunks for realism: all at once,
+  //    or one token at a time at the paced speed.
   if (plan.text) {
-    const chunkSize = 20
+    const chunkSize = pace ? 4 : 20
     for (let i = 0; i < plan.text.length; i += chunkSize) {
+      if (pace) {
+        // Timed from the start of the request, so timer lag never adds up.
+        await sleep(startedAt + pace.promptMs + (i / chunkSize + 1) * pace.tokenMs - Date.now())
+        if (res.destroyed) return
+      }
       chunk({ content: plan.text.slice(i, i + chunkSize) })
     }
   }
@@ -331,24 +408,42 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Register script (for dynamic test setup)
-  // Accepts: { pattern, response, toolUse, delayMs }
+  // Accepts: { pattern, response, toolUse, delayMs, repeat }
   if (url.pathname === '/mock/script' && req.method === 'POST') {
     const body = JSON.parse(await readBody(req))
-    addScript({
-      match: (msg) => new RegExp(body.pattern, 'i').test(msg),
-      respond: () => ({
-        text: body.response ?? body.text,
-        toolUse: body.toolUse,
-        stopReason: body.toolUse ? 'tool_use' : 'end_turn',
-        delayMs: body.delayMs
-      }),
-      once: body.once === true,
-      // A tool_use reply makes most sense on a turn that offers tools.
-      // Scenarios can override with explicit `needsTools: false` to force
-      // the script to fire on the SDK's initial (tool-less) request — the
-      // SDK's built-in tools (Bash, Read, etc.) execute regardless.
-      needsTools: body.needsTools !== undefined ? !!body.needsTools : !!body.toolUse
-    })
+    const pattern = new RegExp(body.pattern, 'i')
+    // `repeat` makes one long turn: the tool call is answered that many times, to
+    // the prompt and then to each result, and only then comes the text reply.
+    if (body.repeat) {
+      addScript({
+        match: (_msg, messages) => toolCallsSince(messages, pattern) !== undefined,
+        respond: (_msg, messages) => {
+          const done = toolCallsSince(messages, pattern)!
+          if (done >= body.repeat) return { text: body.response, stopReason: 'end_turn', delayMs: body.delayMs }
+          return {
+            toolUse: { ...body.toolUse, id: `${body.toolUse.id}_${done}` },
+            stopReason: 'tool_use'
+          }
+        },
+        needsTools: true
+      })
+    } else {
+      addScript({
+        match: (msg) => pattern.test(msg),
+        respond: () => ({
+          text: body.response ?? body.text,
+          toolUse: body.toolUse,
+          stopReason: body.toolUse ? 'tool_use' : 'end_turn',
+          delayMs: body.delayMs
+        }),
+        once: body.once === true,
+        // A tool_use reply makes most sense on a turn that offers tools.
+        // Scenarios can override with explicit `needsTools: false` to force
+        // the script to fire on the SDK's initial (tool-less) request — the
+        // SDK's built-in tools (Bash, Read, etc.) execute regardless.
+        needsTools: body.needsTools !== undefined ? !!body.needsTools : !!body.toolUse
+      })
+    }
     res.writeHead(201, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ registered: true }))
     return
@@ -361,8 +456,19 @@ const server = http.createServer(async (req, res) => {
     scripts.length = 0
     requestLog.length = 0
     mockTranscript = 'mock transcription'
+    voiceTiming = null
     res.writeHead(204)
     res.end()
+    return
+  }
+
+  // Timed voice mode, on until the next reset. The body overrides single
+  // values of the measured defaults.
+  if (url.pathname === '/mock/voice-timing' && req.method === 'POST') {
+    const body = JSON.parse((await readBody(req)) || '{}')
+    voiceTiming = { ...MEASURED_VOICE_TIMING, ...body }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(voiceTiming))
     return
   }
 
@@ -430,10 +536,13 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/synthesize' && req.method === 'POST') {
     const body = JSON.parse(await readBody(req))
     const text = body.text ?? ''
-    // ~100ms of silence per word, minimum 200ms
+    const timing = voiceTiming
+    // ~100ms of silence per word, minimum 200ms; timed, the measured length.
     const wordCount = text.split(/\s+/).filter(Boolean).length
-    const durationMs = Math.max(200, wordCount * 100)
+    const durationMs = Math.max(200, wordCount * (timing?.msPerWord ?? 100))
     const wav = silentWav(durationMs)
+    if (timing) await sleep(timing.clipOverheadMs + durationMs * timing.rtf)
+    if (aborted) return
     if (VERBOSE) console.log(`[mock-llm] synthesize "${text.slice(0, 40)}..." → ${durationMs}ms silence`)
     res.writeHead(200, {
       'Content-Type': 'audio/wav',
@@ -444,10 +553,38 @@ const server = http.createServer(async (req, res) => {
     return
   }
 
-  // POST /synthesize/stream — NDJSON sentence-level streaming (matches qwen-tts streaming API)
+  // POST /synthesize/stream — NDJSON streaming (matches qwen-tts streaming API):
+  // one chunk per sentence at once, or in timed mode chunks of audio, each when
+  // that much would have been synthesised.
   if (url.pathname === '/synthesize/stream' && req.method === 'POST') {
     const body = JSON.parse(await readBody(req))
     const text = (body.text ?? '').trim()
+    const timing = voiceTiming
+    if (timing) {
+      const startedAt = Date.now()
+      const words = text.split(/\s+/).filter(Boolean).length
+      const lengths = streamChunkLengths(Math.max(200, words * timing.msPerWord), timing)
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+      let audioMs = 0
+      for (const [index, durationMs] of lengths.entries()) {
+        audioMs += durationMs
+        await sleep(startedAt + Math.max(timing.firstChunkMs, audioMs * timing.rtf) - Date.now())
+        if (aborted || res.destroyed) return
+        res.write(
+          JSON.stringify({
+            index,
+            total: lengths.length,
+            sentence: text,
+            audio: silentWav(durationMs).toString('base64'),
+            durationMs,
+            rtf: timing.rtf,
+            done: index === lengths.length - 1
+          }) + '\n'
+        )
+      }
+      res.end()
+      return
+    }
     // Split on sentence boundaries
     const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean)
     const total = sentences.length || 1
@@ -643,6 +780,12 @@ const server = http.createServer(async (req, res) => {
     // compact; a constant here means compaction never triggers.
     const promptTokens = Math.ceil(JSON.stringify({ messages, tools: openAiBody.tools ?? [] }).length / 4)
     const completionTokens = Math.ceil((plan.text?.length ?? 10) / 4)
+    const pace: Pace | undefined = voiceTiming
+      ? {
+          promptMs: (promptTokens / voiceTiming.promptTokensPerSec) * 1000,
+          tokenMs: 1000 / voiceTiming.decodeTokensPerSec
+        }
+      : undefined
     const usage = {
       prompt_tokens: promptTokens,
       completion_tokens: completionTokens,
@@ -672,12 +815,14 @@ const server = http.createServer(async (req, res) => {
       }
 
       // Like llama.cpp, send usage only when the client asks for it.
-      streamOpenAiResponse(res, plan, model, openAiBody.stream_options?.include_usage ? usage : undefined)
+      await streamOpenAiResponse(res, plan, model, openAiBody.stream_options?.include_usage ? usage : undefined, pace)
       res.end()
       return
     }
 
     // Non-streaming response
+    if (pace) await sleep(pace.promptMs + completionTokens * pace.tokenMs)
+    if (aborted) return
     const message: Record<string, unknown> = {
       role: 'assistant',
       content: plan.text ?? null
@@ -713,6 +858,13 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── Models endpoint (SDK + OpenAI-compatible clients probe this) ──
+  // A local OpenAI-compatible endpoint with one model (the route picker UI script).
+  if (url.pathname === '/lab/v1/models' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ data: [{ id: 'qwen3.8-27b' }] }))
+    return
+  }
+
   if (url.pathname === '/v1/models' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(

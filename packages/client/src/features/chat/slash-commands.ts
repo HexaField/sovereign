@@ -51,11 +51,6 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
     command: 'svg-infographic',
     description: 'Create a minimal SVG infographic for a GitHub README',
     usage: '/svg-infographic <description of what to show>'
-  },
-  {
-    command: 'cozempic',
-    description: 'Diagnose and prune bloated Claude Code context',
-    usage: '/cozempic <treat|reload|guard|doctor>'
   }
 ]
 

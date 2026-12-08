@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { FORGE_TOOLS } from '@sovereign/core'
 import type { ForgeMcpDeps } from './forge-tools.js'
-import { createSovereignMcpServer, type SovereignToolDeps } from './mcp-server.js'
+import { createForgeMcpServer, createSovereignMcpServer, type SovereignToolDeps } from './mcp-server.js'
 
 const RETHINK = 'rethink-thread'
 
@@ -44,6 +44,13 @@ describe('forge rethink MCP tools', () => {
     }
   })
 
+  it('the forge MCP server (a Devin rethink session) holds the forge tools and nothing else, only for a rethink thread', () => {
+    const names = (thread: string) =>
+      Object.keys((createForgeMcpServer(deps(thread, forge())) as any).instance._registeredTools).sort()
+    expect(names(RETHINK)).toEqual([...FORGE_TOOLS].sort())
+    expect(names('other-thread')).toEqual([])
+  })
+
   it('stay out of the subagent tool set', () => {
     const cfg = createSovereignMcpServer(deps(RETHINK, forge()), { include: ['browser_open'] }) as any
     expect(Object.keys(cfg.instance._registeredTools)).toEqual(['browser_open'])
@@ -65,6 +72,23 @@ describe('forge rethink MCP tools', () => {
     const cat = { membrane: 'acme', nodeId: 'a', category: 'future', reason: 'moves the parser into a library' }
     await run('forge_categorize', cat)
     expect(f.call).toHaveBeenCalledWith(RETHINK, 'forge_categorize', cat)
+  })
+
+  it('forge_place takes a page or none, a label, a milestone and a required reason', async () => {
+    const f = forge()
+    const t = tools(deps(RETHINK, f)) as any
+    const schema = t.forge_place.inputSchema
+    const ok = (v: object) => schema.safeParse({ membrane: 'acme', nodeId: 'a', reason: 'r', ...v }).success
+    expect(ok({ concept: { repo: 'acme-labs/widget', page: 'gears.md' }, label: 'Gears', milestone: 'beta' })).toBe(
+      true
+    )
+    expect(ok({ concept: { none: true } })).toBe(true)
+    expect(ok({ concept: { none: false } })).toBe(false)
+    expect(ok({ concept: 'gears.md' })).toBe(false)
+    expect(schema.safeParse({ membrane: 'acme', nodeId: 'a', label: 'x' }).success).toBe(false)
+    const args = { membrane: 'acme', nodeId: 'a', milestone: 'beta', reason: 'needed for the beta' }
+    await (t.forge_place.handler ?? t.forge_place.callback)(args, {})
+    expect(f.call).toHaveBeenCalledWith(RETHINK, 'forge_place', args)
   })
 
   it('forge_categorize takes only the four categories and says what "future" means', () => {

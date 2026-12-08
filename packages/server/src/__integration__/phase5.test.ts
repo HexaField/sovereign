@@ -106,8 +106,7 @@ describe('Phase 5 — Integration Tests', () => {
     bus = createEventBus(tmpDir)
     tracker = createMockIssueTracker()
     service = createPlanningService(bus, tmpDir, {
-      issueTracker: tracker,
-      getConfig: () => ({})
+      issueTracker: tracker
     })
   })
 

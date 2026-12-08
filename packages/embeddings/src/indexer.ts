@@ -1,16 +1,22 @@
 /**
- * Indexing pipeline — takes files or raw text, chunks them, embeds them,
- * and stores them in the vector store.
+ * Indexing pipeline — takes raw text, chunks it, embeds it, and stores it
+ * in the vector store.
  */
 
 import crypto from 'node:crypto'
 import { embedBatch, type EmbedOptions } from './embed.js'
-import { chunkFile, chunkText, type ChunkOptions } from './chunker.js'
+import { chunkMarkdown, chunkText, type ChunkOptions } from './chunker.js'
 import type { VectorStore } from './store.js'
 
-export interface IndexFileOptions {
+export interface IndexTextOptions {
+  /** Source identifier for the text. */
+  source: string
+  /** Additional metadata to attach to each chunk. */
+  metadata?: Record<string, unknown>
   /** Collection name. Default: 'default'. */
   collection?: string
+  /** Chunk as markdown notes (heading-aware, sized for the embed server) instead of plain text. */
+  markdown?: boolean
   /** Chunking options. */
   chunk?: ChunkOptions
   /** Embedding options. */
@@ -19,57 +25,10 @@ export interface IndexFileOptions {
   batchSize?: number
 }
 
-export interface IndexTextOptions extends IndexFileOptions {
-  /** Source identifier for the text. */
-  source: string
-  /** Additional metadata to attach to each chunk. */
-  metadata?: Record<string, unknown>
-}
-
 /** Generate a deterministic document ID from source + chunk index. */
 function docId(source: string, chunkIndex: number): string {
   const hash = crypto.createHash('sha256').update(`${source}:${chunkIndex}`).digest('hex')
   return hash.slice(0, 16)
-}
-
-/** Index a file's contents into the vector store. */
-export async function indexFile(
-  store: VectorStore,
-  filePath: string,
-  content: string,
-  opts: IndexFileOptions = {}
-): Promise<{ chunksIndexed: number }> {
-  const collection = opts.collection ?? 'default'
-  const batchSize = opts.batchSize ?? 32
-
-  const chunks = chunkFile(filePath, content, opts.chunk)
-  if (chunks.length === 0) return { chunksIndexed: 0 }
-
-  // Embed in batches
-  for (let i = 0; i < chunks.length; i += batchSize) {
-    const batch = chunks.slice(i, i + batchSize)
-    const embeddings = await embedBatch(
-      batch.map((c) => c.text),
-      'search_document',
-      opts.embed
-    )
-
-    const docs = batch.map((chunk, j) => ({
-      id: docId(filePath, chunk.index),
-      content: chunk.text,
-      source: filePath,
-      metadata: {
-        chunkIndex: chunk.index,
-        startChar: chunk.startChar,
-        endChar: chunk.endChar
-      },
-      embedding: embeddings[j].embedding
-    }))
-
-    store.insertMany(collection, docs)
-  }
-
-  return { chunksIndexed: chunks.length }
 }
 
 /** Index raw text (not from a file) into the vector store. */
@@ -81,7 +40,7 @@ export async function indexText(
   const collection = opts.collection ?? 'default'
   const batchSize = opts.batchSize ?? 32
 
-  const chunks = chunkText(text, opts.chunk)
+  const chunks = opts.markdown ? chunkMarkdown(text) : chunkText(text, opts.chunk)
   if (chunks.length === 0) return { chunksIndexed: 0 }
 
   for (let i = 0; i < chunks.length; i += batchSize) {

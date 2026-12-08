@@ -4,7 +4,7 @@ test.describe('Workspace — Files Panel', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/')
     await page.waitForLoadState('networkidle')
-    await page.keyboard.press('Meta+2')
+
     await expect(page.getByRole('button', { name: 'Files' }).first()).toBeVisible()
   })
 

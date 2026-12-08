@@ -70,8 +70,9 @@ export function parseDiff(raw: string): ParsedDiffFile[] {
       continue
     }
 
-    // Skip index, --- and +++ header lines (metadata)
-    if (line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) {
+    // Skip index, --- and +++ header lines (metadata). They only come before a file's first @@: inside a hunk,
+    // "--- x" is a removed "-- x" line and "+++ x" an added "++ x" line.
+    if (!currentHunk && (line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ '))) {
       continue
     }
 

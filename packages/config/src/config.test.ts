@@ -4,7 +4,8 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { createEventBus } from '@sovereign/core'
 import type { BusEvent } from '@sovereign/core'
-import { createConfigStore } from './config.js'
+import { createConfigStore, withDefaults } from './config.js'
+import { invalidConfigPaths } from './schema.js'
 import { defaults } from './defaults.js'
 import type { ConfigChange } from './types.js'
 
@@ -209,8 +210,8 @@ describe('ConfigStore', () => {
 
     it('modules pick up new values on next read', () => {
       const store = createConfigStore(bus, tmpDir)
-      store.set('summary.maxSummaryWords', 20)
-      expect(store.get('summary.maxSummaryWords')).toBe(20)
+      store.set('voice.ackDelayMs', 2000)
+      expect(store.get('voice.ackDelayMs')).toBe(2000)
     })
 
     it('onChange handler fires for subscribed path', () => {
@@ -267,6 +268,33 @@ describe('ConfigStore', () => {
         expect(store.get('ad4m.host')).toBe('https://example.com')
       } finally {
         delete process.env.SOVEREIGN_AD4M__HOST
+      }
+    })
+
+    it('camelCase env override applies and does not wipe the file config', () => {
+      process.env.SOVEREIGN_AGENTBACKEND__LOCALLLM__MODEL = 'qwen3'
+      try {
+        fs.mkdirSync(tmpDir, { recursive: true })
+        fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({ server: { port: 9998 } }))
+        const store = createConfigStore(bus, tmpDir)
+        expect(store.get('agentBackend.localLlm.model')).toBe('qwen3')
+        // The env var resolves to a known key — the file config must survive.
+        expect(store.get('server.port')).toBe(9998)
+      } finally {
+        delete process.env.SOVEREIGN_AGENTBACKEND__LOCALLLM__MODEL
+      }
+    })
+
+    it('an env var that fails schema validation is dropped, not fatal to the file config', () => {
+      process.env.SOVEREIGN_SERVER__PORT = 'not-a-number'
+      try {
+        fs.mkdirSync(tmpDir, { recursive: true })
+        fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({ server: { host: '127.0.0.1' } }))
+        const store = createConfigStore(bus, tmpDir)
+        expect(store.get('server.port')).toBe(3001) // bad env value dropped → default
+        expect(store.get('server.host')).toBe('127.0.0.1') // file config survives
+      } finally {
+        delete process.env.SOVEREIGN_SERVER__PORT
       }
     })
 
@@ -355,7 +383,21 @@ describe('ConfigStore', () => {
 describe('defaults — Claude Code context windows', () => {
   it('sets no per-family window, so each model keeps its native one (1M for current Opus)', () => {
     // A family default here overrides the backend's model-aware fallback:
-    // 200K for `opus` made 1M sessions look several times full and recycle.
+    // 200K for `opus` made 1M sessions look several times full.
     expect(defaults.agentBackend.claudeCode.modelContextWindows).toEqual({})
+  })
+})
+
+// The build's live-config check validates the file the way the store does.
+describe('withDefaults', () => {
+  it('makes a file with a partial harness profile (as a PATCH stores it) valid', () => {
+    const file = { agentBackend: { harnesses: { devin: { extraEnv: { JAVA_HOME: '/opt/java' } } } } }
+    expect(invalidConfigPaths(file)).toContain('/agentBackend/harnesses/devin')
+    const merged = withDefaults(file) as any
+    expect(invalidConfigPaths(merged)).toEqual([])
+    expect(merged.agentBackend.harnesses.devin).toMatchObject({
+      adapter: 'devin',
+      extraEnv: { JAVA_HOME: '/opt/java' }
+    })
   })
 })

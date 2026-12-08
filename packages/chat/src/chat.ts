@@ -18,6 +18,7 @@ import { createWriteThroughStore, type WriteThroughStore } from '@sovereign/prim
 import type { ThreadManager } from '@sovereign/threads'
 import { deriveSessionKey } from './derive-session-key.js'
 import { createMessageQueue, type MessageQueue } from './message-queue.js'
+import { createRunCauseTracker, isClientOrigin } from './run-cause.js'
 import type { WorkItem } from '@sovereign/core'
 
 /** Minimal subset of @sovereign/agent-backend ActiveSessions used by chat,
@@ -25,18 +26,6 @@ import type { WorkItem } from '@sovereign/core'
  * is structurally compatible. */
 export interface ChatActiveSessionsHook {
   setInFlight(sessionKey: string, info: { queueId: string; promptText: string }): void
-}
-
-/** Presence integration hook. The chat module calls into this just before
- *  delivering an inbound user message to the presence thread; the presence
- *  module returns its accumulated watched-thread digest (or null) and
- *  clears its buffer atomically. Optional — wired by bootstrap when the
- *  presence package is enabled. See plans/presence-thread-spec.md (R6). */
-export interface ChatPresenceHook {
-  /** Returns the accumulated digest as a single block of text ready to be
-   *  prepended to the user message. Clears the buffer after returning.
-   *  Return null/undefined when there's nothing to deliver. */
-  takeDigest?(): string | null | undefined
 }
 
 /** Persisted live state per thread (R1). */
@@ -77,6 +66,9 @@ export interface SendOptions {
    *  other origin → user; without an origin, `synthRole: 'system'` → system,
    *  else user. */
   via?: TurnOrigin
+  /** Add the text to the thread's transcript as a user message without starting a turn
+   *  (and without queueing): context for the next turn. The backend must support it. */
+  contextOnly?: boolean
 }
 
 /** A send's turn origin, from its options. */
@@ -103,7 +95,6 @@ export interface ChatModule {
   handleAbort(threadId: string): Promise<void>
   handleHistory(threadId: string, deviceId: string): Promise<void>
   handleFullHistory(threadId: string, deviceId: string): Promise<void>
-  handleSessionSwitch(threadId: string): Promise<void>
   handleSessionCreate(label?: string): Promise<{ threadId: string; sessionKey: string }>
   getSessionKeyForThread(threadId: string): string | undefined
   getThreadKeyForSession(sessionKey: string): string | undefined
@@ -151,13 +142,11 @@ export function createChatModule(
     dataDir?: string
     wsHandler?: WsHandler
     activeSessions?: ChatActiveSessionsHook
-    presence?: ChatPresenceHook
   }
 ): ChatModule {
   const dataDir = options?.dataDir ?? '.'
   const wsHandler = options?.wsHandler
   const activeSessionsHook = options?.activeSessions
-  const presenceHook = options?.presence
 
   // Chat-level event emitter — SSE endpoint subscribes to this
   const chatEvents = new EventEmitter()
@@ -229,6 +218,28 @@ export function createChatModule(
   /** A queued message being handed to the backend: its turn, should the backend go busy first. */
   const dispatching = new Map<string, { via: TurnOrigin; modality?: string; preview?: string; opened?: boolean }>()
 
+  /** Whether the user caused each thread's run: `chat.turn.completed` carries it. */
+  const runCause = createRunCauseTracker()
+
+  // ── Thread activity. A thread's `lastActivity` moves for a message sent to
+  // it and for what its agent's run produces: work items, streamed text, a
+  // reply. Status events, system turns (resume notices, restart
+  // continuations) and settings changes are not activity. ──
+  function touchThread(threadId: string, at?: number): void {
+    try {
+      threadManager.touch(threadId, at)
+    } catch {
+      /* the registry write failed: never lose the event over a timestamp */
+    }
+  }
+
+  /** A run's output arrives in bursts: record it at most once per interval. */
+  const OUTPUT_TOUCH_INTERVAL_MS = 15_000
+  function noteOutput(threadId: string, at: number = Date.now()): void {
+    const last = threadManager.get(threadId)?.lastActivity ?? 0
+    if (at - last >= OUTPUT_TOUCH_INTERVAL_MS) touchThread(threadId, at)
+  }
+
   /** The backend went busy: open the turn, with whatever set it going. */
   function noteBusy(threadId: string): void {
     if (openTurns.has(threadId)) return
@@ -291,6 +302,77 @@ export function createChatModule(
     emitQueueSnapshot(change.threadId)
   })
 
+  /** What the backend receives: the message, tagged with how it arrived. A
+   *  message typed in a client goes as written: it is the plain case, and a tag
+   *  would hide a leading slash command. */
+  function taggedText(threadId: string, text: string, origin: MessageOrigin | undefined): string {
+    if (!origin || (origin.modality === 'text' && isClientOrigin(origin))) return text
+    // The INTERNAL presence thread gets a `[presence:inbound …]` envelope so the
+    // agent sees the origin. The gateway thread is a normal chat surface and gets
+    // no envelope. See plans/presence-thread-spec.md (R2). (A task-event digest
+    // was once prepended here too; it cost tokens on every message and drove
+    // nothing.)
+    if (threadManager.get(threadId)?.presence === 'internal') {
+      return `[presence:inbound ${renderOriginTag(origin)}]\n${text}`
+    }
+    // Non-internal threads skip the full presence envelope — a one-word modality
+    // tag gives the agent the same origin hint without spending context on
+    // deviceId or routing fields a normal chat reply never needs. A device name
+    // turns a raw connection id into something the agent can reference directly
+    // ("your phone" beats "device k7xqf3m9b2"). The wsHandler map holds the name
+    // announced on this exact live connection; origin.deviceName (sent alongside
+    // the HTTP send) covers the rare race where that announcement hasn't landed.
+    const deviceName = (origin.deviceId && wsHandler?.getDeviceName(origin.deviceId)) || origin.deviceName
+    return `[${deviceName ? `${origin.modality}:${deviceName}` : origin.modality}]\n${text}`
+  }
+
+  /**
+   * The backend took a queued message. The synthetic turn puts it in the
+   * conversation (the JSONL history is the authoritative record), then the item
+   * leaves the queue — in that order, so a client sees the turn before the empty
+   * queue — and `chat.message.sent` reports it to everything else.
+   */
+  function delivered(item: QueuedMessage, via: TurnOrigin): void {
+    const { id, threadId, text, origin } = item
+    attachmentSidecar.delete(id)
+    const turnPayload = {
+      role: item.synthRole ?? ('user' as const),
+      content: text,
+      timestamp: item.timestamp,
+      workItems: [],
+      thinkingBlocks: [],
+      ...(origin ? { origin: { modality: origin.modality } } : {})
+    }
+    if (wsHandler) {
+      wsHandler.broadcastToChannel('chat', { type: 'chat.turn', threadId, turn: turnPayload })
+    }
+    chatEvents.emit('chat.turn', { threadId, turn: turnPayload })
+    messageQueue.removeSent(id)
+
+    const sentAt = Date.now()
+    const sentPayload = { threadId, text, timestamp: sentAt, queueId: id, via, ...(origin ? { origin } : {}) }
+    bus.emit({
+      type: 'chat.message.sent',
+      timestamp: new Date(sentAt).toISOString(),
+      source: 'chat',
+      payload: sentPayload
+    })
+    chatEvents.emit('chat.message.sent', sentPayload)
+  }
+
+  /** A queued message the backend refused: it stays in the queue, failed, to retry or cancel. */
+  function refused(item: QueuedMessage, err: unknown): void {
+    const errMsg = err instanceof Error ? err.message : String(err)
+    console.error(`[chat] queue send failed for ${item.threadId} (${item.id}): ${errMsg}`)
+    messageQueue.markFailed(item.id, errMsg)
+    // Surface the error to clients via chat.error too — keeps existing UI behaviour.
+    const errorData = { threadId: item.threadId, error: errMsg, retryAfterMs: 5000 }
+    if (wsHandler) {
+      wsHandler.broadcastToChannel('chat', { type: 'chat.error', ...errorData })
+    }
+    chatEvents.emit('chat.error', errorData)
+  }
+
   /** Attempt to send the head of the queue for a thread if no send is
    * already in flight and the head is in 'queued' status. */
   async function pumpQueue(threadId: string): Promise<void> {
@@ -310,45 +392,13 @@ export function createChatModule(
     // can correlate the queue head with the active session after a restart.
     activeSessionsHook?.setInFlight(sessionKey, { queueId: head.id, promptText: head.text })
 
-    // For the INTERNAL presence thread, wrap the user message in a
-    // `[presence:inbound …]` envelope (so the agent sees the origin) and
-    // prepend any accumulated watched-thread digest. Both hooks default to
-    // no-op when presence isn't wired. The gateway thread is a normal chat
-    // surface and gets no envelope/digest. See plans/presence-thread-spec.md
-    // (R2, R6).
-    let textToSend = head.text
-    const isInternal = presenceHook && threadManager.get(threadId)?.presence === 'internal'
-    if (isInternal) {
-      const parts: string[] = []
-      const digest = presenceHook!.takeDigest?.()
-      if (digest) parts.push(digest)
-      if (head.origin) {
-        parts.push(`[presence:inbound ${renderOriginTag(head.origin)}]\n${head.text}`)
-      } else {
-        parts.push(head.text)
-      }
-      textToSend = parts.join('\n\n')
-    } else if (head.origin) {
-      // Non-internal threads skip the full presence envelope — a one-word
-      // modality tag gives the agent the same origin hint without spending
-      // context on deviceId or routing fields a normal chat reply never needs.
-      // A device name turns a raw connection id into something the agent
-      // can reference directly ("your phone" beats "device k7xqf3m9b2").
-      // The wsHandler map holds the name announced on this exact live
-      // connection; origin.deviceName (sent alongside the HTTP send) covers
-      // the rare race where that announcement hasn't landed yet.
-      const deviceName =
-        (head.origin.deviceId && wsHandler?.getDeviceName(head.origin.deviceId)) || head.origin.deviceName
-      const modalityTag = deviceName ? `${head.origin.modality}:${deviceName}` : head.origin.modality
-      textToSend = `[${modalityTag}]\n${head.text}`
-    }
+    const textToSend = taggedText(threadId, head.text, head.origin)
 
     // Retrieve and consume any file attachments stored for this queue item.
     // Only splice the third argument in when there are actual buffers — the
     // backend's sendMessage signature is (key, text, attachments?) and tests
     // that assert on call arity must not see a spurious `undefined` third arg.
     const queuedAttachments = attachmentSidecar.get(head.id)
-    attachmentSidecar.delete(head.id)
 
     // The turn this send starts: the backend may report busy before sendMessage resolves.
     const via = viaById.get(head.id) ?? viaOf(head.origin ? { origin: head.origin } : undefined)
@@ -359,6 +409,7 @@ export function createChatModule(
       preview: previewOf(head.text)
     }
     dispatching.set(threadId, turnStart)
+    const unsent = runCause.sent(threadId, isClientOrigin(head.origin))
 
     try {
       await backend.sendMessage(
@@ -367,60 +418,14 @@ export function createChatModule(
         ...(queuedAttachments?.length ? [queuedAttachments] : ([] as []))
       )
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err)
-      console.error(`[chat] queue send failed for ${threadId} (${head.id}): ${errMsg}`)
       dispatching.delete(threadId)
+      unsent()
       inFlightByThread.delete(threadId)
-      messageQueue.markFailed(head.id, errMsg)
-      // Surface the error to clients via chat.error too — keeps existing UI behaviour.
-      const errorData = { threadId, error: errMsg, retryAfterMs: 5000 }
-      if (wsHandler) {
-        wsHandler.broadcastToChannel('chat', { type: 'chat.error', ...errorData })
-      }
-      chatEvents.emit('chat.error', errorData)
+      refused(head, err)
       return
     }
 
-    // ── Single source of truth: the queue item leaves as soon as the
-    // backend accepts it. The synthetic user turn provides immediate
-    // visual feedback; the JSONL history is the authoritative record.
-    // No 'sending' items linger in the persisted queue. ──
-
-    // Synthesize a chat.turn so clients render the user message in
-    // history immediately — emit BEFORE removeSent so the SSE order
-    // is: user turn → queue empty, giving a clean visual handover.
-    const synthRole = synthRoleById.get(head.id) ?? 'user'
-    synthRoleById.delete(head.id)
-    const turnPayload = {
-      role: synthRole,
-      content: head.text,
-      timestamp: head.timestamp,
-      workItems: [],
-      thinkingBlocks: [],
-      ...(head.origin ? { origin: { modality: head.origin.modality } } : {})
-    }
-    if (wsHandler) {
-      wsHandler.broadcastToChannel('chat', { type: 'chat.turn', threadId, turn: turnPayload })
-    }
-    chatEvents.emit('chat.turn', { threadId, turn: turnPayload })
-    messageQueue.removeSent(head.id)
-
-    const sentAt = Date.now()
-    const sentPayload = {
-      threadId,
-      text: head.text,
-      timestamp: sentAt,
-      queueId: head.id,
-      via,
-      ...(head.origin ? { origin: head.origin } : {})
-    }
-    bus.emit({
-      type: 'chat.message.sent',
-      timestamp: new Date(sentAt).toISOString(),
-      source: 'chat',
-      payload: sentPayload
-    })
-    chatEvents.emit('chat.message.sent', sentPayload)
+    delivered(head, via)
     // Unless the backend's busy status already opened it (and maybe closed it).
     if (dispatching.get(threadId) === turnStart) dispatching.delete(threadId)
     if (!turnStart.opened) openTurn(threadId, via, turnStart)
@@ -435,8 +440,10 @@ export function createChatModule(
   /** Agent finished a turn — clear the in-flight gate so the next queued
    *  message can dispatch. The queue item itself was already removed by
    *  pumpQueue when the backend accepted the send; this just unblocks
-   *  the next dispatch cycle. Idempotent — safe to call from both
-   *  chat.status:idle and chat.turn handlers. */
+   *  the next dispatch cycle. The gate does not know which turn ended, and
+   *  the next message takes it at once, so call this once per turn: at the
+   *  backend's `idle`, which follows the reply. A `chat.turn` is no end —
+   *  system turns arrive mid-run. */
   function completeInFlight(threadId: string): void {
     if (!inFlightByThread.has(threadId)) return
     inFlightByThread.delete(threadId)
@@ -506,6 +513,7 @@ export function createChatModule(
         persistLiveState(threadId)
         stopJsonlPoll(threadId)
         closeTurn(threadId, 'stuck')
+        runCause.reset(threadId)
         // Broadcast the status change to clients
         if (wsHandler) {
           wsHandler.broadcastToChannel('chat', { type: 'chat.status', threadId, status: 'idle' })
@@ -561,9 +569,9 @@ export function createChatModule(
   const currentStatus = new Map<string, string>()
   // Threads whose idle has been announced with no activity since — by the
   // backend, or by the idle synthesized for an assistant turn (below).
-  // Backends send their idle before the final assistant turn (Claude Code) or
-  // after it (local LLM); either way clients should hear it once, so a second
-  // idle in the same quiet spell still updates live state but is not re-sent.
+  // Backends send their idle after the final assistant turn, so it repeats the
+  // synthesized one; clients should hear it once. A second idle in the same
+  // quiet spell still updates live state but is not re-sent.
   const idleAnnounced = new Set<string>()
   const currentWork = new Map<string, any[]>()
   const currentStreamText = new Map<string, string>()
@@ -617,10 +625,15 @@ export function createChatModule(
     'subagent.failed'
   ]
 
+  /** The thread a session key belongs to: the mapping, else a thread whose id is the key. */
+  const threadOfKey = (key: string): string | undefined =>
+    sessionToThread.get(key) ?? (threadManager.get(key) ? key : undefined)
+
   for (const eventName of backendEvents) {
     backend.on(eventName, (data: Record<string, unknown>) => {
       const sessionKey = data.sessionKey as string | undefined
-      const threadId = sessionKey ? sessionToThread.get(sessionKey) : undefined
+      // Unmapped sessions count too: sessions_send reaches a thread's agent without this queue.
+      const threadId = sessionKey ? threadOfKey(sessionKey) : undefined
       // Subagent lifecycle events name the parent session instead.
       const activeThread =
         threadId ?? (typeof data.parentKey === 'string' ? sessionToThread.get(data.parentKey) : undefined)
@@ -630,6 +643,7 @@ export function createChatModule(
       const isAssistantTurn =
         eventName === 'chat.turn' && (data.turn as { role?: string } | undefined)?.role === 'assistant'
       if (threadId && eventName !== 'chat.status' && !isAssistantTurn) idleAnnounced.delete(threadId)
+      const userCaused = !!threadId && isAssistantTurn && runCause.turn(threadId)
 
       // Cache live state per thread for replay on reconnect
       if (threadId) {
@@ -639,6 +653,8 @@ export function createChatModule(
           statusChangedAt.set(threadId, Date.now())
           persistLiveState(threadId)
           if (data.status === 'idle') {
+            // Before completeInFlight, which sends the next message.
+            runCause.idle(threadId)
             closeTurn(threadId)
             stopJsonlPoll(threadId)
             // Agent finished a turn — clear any in-flight queue entry for this
@@ -646,6 +662,7 @@ export function createChatModule(
             // the next queued message.
             completeInFlight(threadId)
           } else {
+            runCause.busy(threadId)
             noteBusy(threadId)
           }
           if (data.status === 'working' || data.status === 'thinking') {
@@ -654,6 +671,8 @@ export function createChatModule(
             startJsonlPoll(threadId, sessionKey2)
           }
         } else if (eventName === 'chat.work') {
+          runCause.output(threadId)
+          noteOutput(threadId, (data.work as { timestamp?: number } | undefined)?.timestamp)
           const items = currentWork.get(threadId) ?? []
           items.push(data.work)
           // Cap accumulated work items to prevent unbounded growth during long agent runs
@@ -673,6 +692,8 @@ export function createChatModule(
             payload: { sessionKey, work: data.work }
           })
         } else if (eventName === 'chat.stream') {
+          runCause.output(threadId)
+          noteOutput(threadId)
           const prev = currentStreamText.get(threadId) ?? ''
           currentStreamText.set(threadId, prev + (data.text as string))
           persistLiveState(threadId)
@@ -683,24 +704,12 @@ export function createChatModule(
           currentWork.delete(threadId)
           currentStreamText.delete(threadId)
           persistLiveState(threadId)
-          // A turn completing also means we should release any in-flight
-          // queue entry for this thread, even if no separate 'idle' status
-          // event arrives. Idempotent with the chat.status handler above.
-          completeInFlight(threadId)
-          // Refresh the thread's `lastActivity` so the dropdown's "Nm ago"
-          // stays honest without a polling round-trip.
-          try {
-            threadManager.touch(threadId)
-          } catch {
-            /* thread may have been deleted mid-turn */
-          }
-          // Backend SDKs are inconsistent about whether they emit
-          // `chat.status: idle` after the final assistant turn — some only
-          // do it on the next user input, others not at all. Synthesize one
-          // here for assistant turns so the UI converges to idle without
-          // waiting on the backend — unless the backend already announced
-          // idle for this quiet spell (Claude Code). User turns (the synthetic ones we
-          // generate for queued sends) must NOT trigger this, or the
+          // The reply's own time: a turn delivered late is not new activity.
+          if (isAssistantTurn) touchThread(threadId, (data.turn as { timestamp?: number }).timestamp)
+          // Synthesize an idle for assistant turns so the UI converges to
+          // idle without waiting on the backend's own — unless one was
+          // already announced for this quiet spell. User turns (the synthetic
+          // ones we generate for queued sends) must NOT trigger this, or the
           // "Thinking…" indicator gets stomped the moment the user message
           // appears.
           if (isAssistantTurn && !idleAnnounced.has(threadId)) {
@@ -759,7 +768,7 @@ export function createChatModule(
           type: 'chat.turn.completed',
           timestamp: new Date().toISOString(),
           source: 'chat',
-          payload: { threadId, turn: data.turn }
+          payload: { threadId, turn: data.turn, userCaused }
         })
       }
 
@@ -775,9 +784,6 @@ export function createChatModule(
     })
   }
 
-  /** The thread a session key belongs to: the mapping, else a thread whose id is the key. */
-  const threadOfKey = (key: string): string | undefined =>
-    sessionToThread.get(key) ?? (threadManager.get(key) ? key : undefined)
   const subagentLabels = new Map<string, string>() // childKey -> label
   function emitSubagent(type: string, data: Record<string, unknown>): void {
     const parentKey = typeof data.parentKey === 'string' ? data.parentKey : undefined
@@ -803,18 +809,6 @@ export function createChatModule(
       }
     })
   }
-
-  // A session recycle (pruned and resumed): the timeline's line.
-  backend.on('session.recycled', (data) => {
-    const threadId = threadOfKey(data.sessionKey)
-    if (!threadId) return
-    bus.emit({
-      type: 'chat.recycled',
-      timestamp: new Date().toISOString(),
-      source: 'chat',
-      payload: { threadId, preTokens: data.preTokens, postTokens: data.postTokens, method: data.method }
-    })
-  })
 
   // ── Persistent error state — survives SSE reconnect ──────────────────
   // chat.error events arrive from two sources:
@@ -1051,13 +1045,6 @@ export function createChatModule(
 
   // deriveSessionKey is imported at module level from ./derive-session-key.js
 
-  // Per-queue-item synth role. Most sends are user-driven; cron injections
-  // tag their item id here as `'system'` so completeInFlight emits a
-  // matching live chat.turn. Persisted out-of-band (in-memory only) — losing
-  // the map on restart just means a re-queued cron message is rendered as a
-  // user turn one time, which is the original behaviour.
-  const synthRoleById = new Map<string, 'user' | 'system'>()
-
   async function handleSend(
     threadIdOrLabel: string,
     text: string,
@@ -1067,6 +1054,18 @@ export function createChatModule(
     if (!threadIdOrLabel) return // No thread — don't send
     // Accept a bare UUID or a (legacy/bookmarked) label; route by canonical id.
     const threadId = threadManager.resolve(threadIdOrLabel)?.id ?? threadIdOrLabel
+
+    // An ended ephemeral thread (a finished call) takes nothing more and starts no turn.
+    const target = threadManager.get(threadId)
+    if (target?.ephemeral && target.archived) throw new Error(`thread ${threadId} has ended`)
+
+    // Context only: no queue, no dedup (a repeated line is a repeated line), no turn.
+    if (opts?.contextOnly) {
+      if (!backend.appendContext) throw new Error("this thread's backend cannot take context-only messages")
+      if (!threadToSession.get(threadId)) setMapping(threadId, deriveSessionKey(threadId))
+      await backend.appendContext(threadToSession.get(threadId)!, text)
+      return
+    }
 
     // Server-side rapid dedup (pre-queue) to prevent accidental duplicate inbound sends
     // (e.g. user double-clicks; client retries an HTTP that already succeeded).
@@ -1086,7 +1085,7 @@ export function createChatModule(
     // Enqueue. The queue change listener will broadcast the new snapshot.
     // Then attempt to pump the queue — if the agent is idle this fires
     // immediately; if not, it'll fire when chat.status → 'idle' arrives.
-    const queued = messageQueue.enqueue(threadId, text, opts?.origin ? { origin: opts.origin } : undefined)
+    const queued = messageQueue.enqueue(threadId, text, { origin: opts?.origin, synthRole: opts?.synthRole })
 
     // Stash binary attachments in the transient sidecar keyed by the queue
     // item's id. pumpQueue retrieves them at dispatch time and passes them to
@@ -1095,19 +1094,10 @@ export function createChatModule(
     if (attachments?.length && !queued.deduplicated) {
       attachmentSidecar.set(queued.id, attachments)
     }
-    if (opts?.synthRole && !queued.deduplicated) {
-      synthRoleById.set(queued.id, opts.synthRole)
-    }
     if (!queued.deduplicated) viaById.set(queued.id, viaOf(opts))
-    // A new message is activity too: without this, a thread's time only moved
-    // when a turn finished, so a long turn showed the previous turn's time.
-    if (!queued.deduplicated) {
-      try {
-        threadManager.touch(threadId)
-      } catch {
-        /* thread may have been deleted */
-      }
-    }
+    // A new message is activity. A system notice (restart continuation, watcher
+    // report) is not: what the agent then does with it is.
+    if (!queued.deduplicated && opts?.synthRole !== 'system') touchThread(threadId)
     if (opts?.origin && !queued.deduplicated) {
       // Notify presence-aware consumers (last-origin tracker, etc.).
       bus.emit({
@@ -1118,8 +1108,8 @@ export function createChatModule(
       })
     }
 
-    // Immediate mode: bypass the queue gate and force-send right now.
-    // Falls back to normal queue pump if force-send fails.
+    // Immediate mode: bypass the queue gate and force-send right now. A send
+    // the backend refuses stays in the queue as failed.
     if (opts?.immediate && !queued.deduplicated) {
       const sent = await forceSend(queued.id)
       if (sent) return
@@ -1132,6 +1122,7 @@ export function createChatModule(
     if (sessionKey) {
       await backend.abort(sessionKey)
     }
+    runCause.reset(threadId)
     // After abort, the in-flight queue entry (if any) is moot — the agent
     // won't produce a turn for it. Drop it so the user can re-send.
     const id = inFlightByThread.get(threadId)
@@ -1164,6 +1155,7 @@ export function createChatModule(
       setMapping(threadId, sessionKey)
     }
 
+    const startedAt = performance.now()
     // Always fetch fresh history from the backend
     let history: any[]
     let hasMore = false
@@ -1183,26 +1175,21 @@ export function createChatModule(
 
       // Replay cached live state so reconnecting clients see in-progress work
       const status = currentStatus.get(threadId)
+      let replayed: unknown[] = []
       if (status && status !== 'idle') {
         wsHandler.sendTo(deviceId, { type: 'chat.status', threadId, status })
-        const work = currentWork.get(threadId)
-        if (work?.length) {
-          for (const item of work) {
-            wsHandler.sendTo(deviceId, { type: 'chat.work', threadId, work: item })
-          }
+        replayed = currentWork.get(threadId) ?? []
+        for (const item of replayed) {
+          wsHandler.sendTo(deviceId, { type: 'chat.work', threadId, work: item })
         }
         const text = currentStreamText.get(threadId)
         if (text) {
           wsHandler.sendTo(deviceId, { type: 'chat.stream', threadId, text, replay: true })
         }
       }
-    }
-  }
-
-  async function handleSessionSwitch(threadId: string): Promise<void> {
-    const sessionKey = threadToSession.get(threadId)
-    if (sessionKey) {
-      await backend.switchSession(sessionKey)
+      console.log(
+        `[ws-history] thread=${threadId} turns=${history.length} items=${replayed.length} ms=${(performance.now() - startedAt).toFixed(0)}`
+      )
     }
   }
 
@@ -1261,55 +1248,30 @@ export function createChatModule(
       setMapping(threadId, sessionKey)
     }
 
-    // Snapshot the item data before removing it from the queue.
-    const text = found.text
-    const origin = found.origin
-    const timestamp = found.timestamp
-
-    // Remove from the Sovereign queue. The queue-change listener
-    // broadcasts the updated snapshot to clients automatically.
-    messageQueue.cancel(id)
-
-    // Synthesize a user turn so the message appears in chat history
-    // immediately — same pattern as completeInFlight.
-    const turnPayload = {
-      role: 'user' as const,
-      content: text,
-      timestamp,
-      workItems: [] as unknown[],
-      thinkingBlocks: [] as unknown[],
-      ...(origin ? { origin: { modality: origin.modality } } : {})
-    }
-    if (wsHandler) {
-      wsHandler.broadcastToChannel('chat', { type: 'chat.turn', threadId, turn: turnPayload })
-    }
-    chatEvents.emit('chat.turn', { threadId, turn: turnPayload })
-
-    // Wrap text with an origin tag (same as pumpQueue, minus presence digest
-    // — consuming the digest mid-turn would inject stale context).
-    let textToSend = text
-    if (origin) {
-      const isInternal = presenceHook && threadManager.get(threadId)?.presence === 'internal'
-      if (isInternal) {
-        textToSend = `[presence:inbound ${renderOriginTag(origin)}]\n${text}`
-      } else {
-        const deviceName = (origin.deviceId && wsHandler?.getDeviceName(origin.deviceId)) || origin.deviceName
-        const modalityTag = deviceName ? `${origin.modality}:${deviceName}` : origin.modality
-        textToSend = `[${modalityTag}]\n${text}`
-      }
-    }
+    const attachments = attachmentSidecar.get(id)
+    const via = viaById.get(id) ?? viaOf(found.origin ? { origin: found.origin } : undefined)
+    viaById.delete(id)
+    messageQueue.markSending(id)
 
     // Send directly to the backend — bypasses the inFlightByThread gate.
     // For Claude Code: pushes into the live InputPump (genuine mid-turn
     // injection). For local-llm: appends to the backend's internal
     // pendingQueue (processed as the next turn after the current one).
+    const unsent = runCause.sent(threadId, isClientOrigin(found.origin))
     try {
-      await backend.sendMessage(sessionKey, textToSend)
+      await backend.sendMessage(
+        sessionKey,
+        taggedText(threadId, found.text, found.origin),
+        ...(attachments?.length ? [attachments] : ([] as []))
+      )
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err)
-      console.error(`[chat] force-send failed for ${threadId} (${id}): ${errMsg}`)
+      unsent()
+      refused(found, err)
       return false
     }
+    delivered(found, via)
+    // A turn that ended while this item headed the queue pumped nothing.
+    if (!inFlightByThread.has(threadId)) void pumpQueue(threadId)
 
     return true
   }
@@ -1320,7 +1282,6 @@ export function createChatModule(
     handleAbort,
     handleHistory,
     handleFullHistory,
-    handleSessionSwitch,
     handleSessionCreate,
     getSessionKeyForThread: (tk: string) => threadToSession.get(tk),
     getThreadKeyForSession: (sk: string) => sessionToThread.get(sk),
@@ -1388,7 +1349,7 @@ export function createChatModule(
      * Inject an assistant turn produced outside the SDK (e.g. by
      * `presence_reply_text`). Runs the same lifecycle as a backend-sourced
      * `chat.turn`: WS broadcast, chatEvents emit, bus `chat.turn.completed`,
-     * `threadManager.touch`, and idle-status synthesis.
+     * thread activity, and idle-status synthesis.
      *
      * The turn is NOT written into the SDK's JSONL (the session owns that
      * file); it lives only in the WS/SSE stream and the bus event log.
@@ -1417,15 +1378,12 @@ export function createChatModule(
         type: 'chat.turn.completed',
         timestamp: new Date().toISOString(),
         source: 'chat',
+        // No `userCaused`: no run on this thread, but a message an agent sent
+        // here on purpose, so it is pushed, and not spoken under the override.
         payload: { threadId, turn }
       })
 
-      // Update thread activity timestamp.
-      try {
-        threadManager.touch(threadId)
-      } catch {
-        /* thread may have been deleted */
-      }
+      touchThread(threadId, turn.timestamp)
 
       // Synthesize an idle status so the UI converges.
       const idleData = { threadId, status: 'idle' }

@@ -145,7 +145,7 @@ describe('category badge and select', () => {
 
   it('offers the four categories, and clear only for the user’s own choice', () => {
     const none = categoryChoices(change(R, 1))
-    expect(none).toMatchObject({ value: '', canClear: false, source: 'uncategorised' })
+    expect(none).toMatchObject({ value: '', canClear: false, source: '' })
     expect(none.options.map((o) => o.value)).toEqual(['feature', 'bug', 'design', 'future'])
     expect(none.options[3].label).toBe('future (tech debt / enabling work)')
     expect(categoryChoices(change(R, 1, { category: 'bug', categorySource: 'rule' }))).toMatchObject({
@@ -211,5 +211,14 @@ describe('card sections', () => {
       agentStatusLine(o({ ...idle, prWatch: { since: 0, events: ['ci', 'comments', 'reviews'], ciWaiting: false } }))
     ).toEqual({ label: 'Watching comments, reviews', tone: 'waiting' })
     expect(agentStatusLine(o({ ...idle, prWatch: { since: 0, events: ['ci'], ciWaiting: false } })).label).toBe('Idle')
+    // The fine CI kinds are CI too.
+    expect(
+      agentStatusLine(
+        o({ ...idle, prWatch: { since: 0, events: ['ci_failed', 'ci_passed', 'approved'], ciWaiting: false } })
+      )
+    ).toEqual({ label: 'Watching approved', tone: 'waiting' })
+    expect(agentStatusLine(o({ ...idle, prWatch: { since: 0, events: ['ci_passed'], ciWaiting: false } })).label).toBe(
+      'Idle'
+    )
   })
 })

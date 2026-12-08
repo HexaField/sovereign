@@ -1,8 +1,39 @@
 import { describe, it, expect } from 'vitest'
 import { parseDiff, countAdditions, countDeletions } from './diff-parser.js'
-import { pairLinesForSplit } from './DiffContentPanel.js'
+import { pairLinesForSplit } from './split-pairs.js'
 
 describe('parseDiff', () => {
+  it('keeps removed "-- " and added "++ " lines inside a hunk as content, not headers', () => {
+    const raw = [
+      'diff --git a/q.sql b/q.sql',
+      'index 1111111..2222222 100644',
+      '--- a/q.sql',
+      '+++ b/q.sql',
+      '@@ -1,3 +1,3 @@',
+      ' select 1;',
+      '--- old comment',
+      '+++ new counter',
+      ' select 2;',
+      'diff --git a/r.txt b/r.txt',
+      '--- a/r.txt',
+      '+++ b/r.txt',
+      '@@ -1 +1 @@',
+      '-a',
+      '+b'
+    ].join('\n')
+    const files = parseDiff(raw)
+    expect(files).toHaveLength(2)
+    expect(files[0].hunks[0].lines).toEqual([
+      { type: 'context', content: 'select 1;', oldLine: 1, newLine: 1 },
+      { type: 'del', content: '-- old comment', oldLine: 2 },
+      { type: 'add', content: '++ new counter', newLine: 2 },
+      { type: 'context', content: 'select 2;', oldLine: 3, newLine: 3 }
+    ])
+    expect(countDeletions(files[0])).toBe(1)
+    expect(countAdditions(files[0])).toBe(1)
+    expect(files[1].hunks[0].lines.map((l) => l.type)).toEqual(['del', 'add'])
+  })
+
   it('parses a simple single-file diff', () => {
     const raw = `diff --git a/src/main.ts b/src/main.ts
 index abc1234..def5678 100644

@@ -4,8 +4,9 @@ import { createMemo, createSignal, For, Show, type Component } from 'solid-js'
 import {
   defaultWorkPrompt,
   type AgentOverlay,
+  type ConceptTree,
   type EpicStatus,
-  type WorkCategory,
+  type ForgeMilestone,
   type WorkEdge,
   type WorkNode,
   type WorkStream
@@ -14,7 +15,6 @@ import {
   agentStatusLine,
   assignBody,
   categoryBadge,
-  categoryChoices,
   defaultThreadLabel,
   kindLabel,
   linkedGroups,
@@ -22,13 +22,20 @@ import {
   taskSection
 } from './card-model.js'
 import { StructureSection } from '../graphcoder/StructureSection.js'
+import { ReviewTab } from './review/ReviewTab.js'
+import { GraphDiff } from './review/GraphDiff.js'
+import { createGraphcoderApi, type GraphcoderApi } from '../graphcoder/api.js'
+import { createReviewData } from './review/review-data.js'
+import { CARD_TABS, hasReviewTabs, isWideTab, shownTab, type CardTab } from './review/review-model.js'
+import { CardPlan } from './CardPlan.js'
+import { processMarkdown } from '../chat/MarkdownContent.js'
 import { EpicStatusSelect } from './EpicStatusSelect.js'
 import { cardRethinkItems } from './rethink-model.js'
 import type { ForgeApi } from './api.js'
-import { CI_COLORS, EPIC_STATUS_COLORS, REVIEW_COLORS, STATE_COLORS } from './style.js'
+import { nodeState, stateColor, stateText } from './state-words.js'
+import { CI_COLORS, REVIEW_COLORS } from './style.js'
 import { pausable } from './filters.js'
 import { threadChoices } from './membrane.js'
-import { placeOptions } from './tree-model.js'
 
 export interface ThreadChoice {
   id: string
@@ -54,16 +61,31 @@ export interface NodeCardProps {
   onOpenThread: (id: string) => void
   /** Something changed server-side (stream membership, edge, assignment): refetch. */
   onChanged: () => void
+  /** The chosen tab of a change card; nodes without tabs show their card whatever it is. */
+  tab?: CardTab
+  onTab?: (tab: CardTab) => void
+  graphcoder?: GraphcoderApi
+  /** The membrane's milestones and concept trees, for the Plan section. */
+  milestones?: ForgeMilestone[]
+  concepts?: ConceptTree[]
 }
 
 const sectionTitle = 'mb-1 mt-3 text-[10px] font-semibold tracking-wider uppercase'
 const muted = { color: 'var(--c-text-muted)' }
 const btn = 'rounded border px-2 py-0.5 text-xs transition-colors hover:opacity-80 disabled:opacity-40'
 const btnStyle = { 'border-color': 'var(--c-border)', color: 'var(--c-text)', background: 'var(--c-bg)' }
+const defaultGraphcoder = createGraphcoderApi()
 
 const NodeCard: Component<NodeCardProps> = (props) => {
   const n = () => props.node
-  const groups = createMemo(() => linkedGroups(n().id, props.edges, props.nodesById))
+  // Prerequisites are in the Plan section.
+  const groups = createMemo(() =>
+    linkedGroups(
+      n().id,
+      props.edges.filter((e) => e.kind !== 'depends-on'),
+      props.nodesById
+    )
+  )
   const task = createMemo(() => taskSection(n(), props.streams, props.edges, props.nodesById))
   const agent = createMemo(() => agentStatusLine(props.overlay))
   const notes = createMemo(() => cardRethinkItems(n().id, n().rethink, props.edges))
@@ -110,30 +132,13 @@ const NodeCard: Component<NodeCardProps> = (props) => {
       props.onChanged()
     })
 
-  // ── Owning epic (one; '' clears it) ──
-  const setOwner = (id: string) =>
-    run(async () => {
-      if (id) await props.api.addMember(id, n().id)
-      // The server moves a PR or issue out of its old epic itself; other nodes may sit in several, so drop the rest here.
-      const moved = id && (n().kind === 'change' || n().kind === 'issue')
-      if (!moved) for (const old of n().workstreams) if (old !== id) await props.api.removeMember(old, n().id)
-      props.onChanged()
-    })
-
   const setEpicStatus = (id: string, status: EpicStatus) =>
     run(async () => {
       await props.api.setStreamStatus(props.membrane, id, status)
       props.onChanged()
     })
 
-  // ── Category (the user's choice beats the rules and rethink; null clears it) ──
-  const category = createMemo(() => categoryChoices(n()))
   const badge = createMemo(() => categoryBadge(n()))
-  const setCategory = (c: WorkCategory | null) =>
-    run(async () => {
-      await props.api.setCategory(props.membrane, n().id, c)
-      props.onChanged()
-    })
 
   const togglePaused = () =>
     run(async () => {
@@ -148,22 +153,40 @@ const NodeCard: Component<NodeCardProps> = (props) => {
       props.onChanged()
     })
 
+  // ── Tabs (a change with a computed structure) ──
+  const tab = createMemo(() => shownTab(n(), props.tab ?? 'overview'))
+  const review = createReviewData({
+    node: n,
+    membrane: () => props.membrane,
+    tab,
+    forge: props.api,
+    graphcoder: () => props.graphcoder ?? defaultGraphcoder
+  })
+  /** The selected review step; it stays across tabs while the card is open */
+  const [step, setStep] = createSignal('')
+  const size = (): string => {
+    if (props.sheet) return 'min-h-0 w-full flex-1'
+    return isWideTab(tab()) ? 'h-full w-full' : 'w-[360px] rounded-lg border shadow-xl'
+  }
+
   return (
     <div
       data-testid="forge-card"
-      class={`flex max-h-full flex-col overflow-hidden ${props.sheet ? "min-h-0 w-full flex-1" : "w-[360px] rounded-lg border shadow-xl"}`}
+      class={`flex max-h-full flex-col overflow-hidden ${size()}`}
       style={{ background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)', color: 'var(--c-text)' }}
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
       <div class="flex items-start gap-2 border-b px-3 py-2" style={{ 'border-color': 'var(--c-border)' }}>
-        <span class="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: STATE_COLORS[n().state] }} />
+        <span class="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: stateColor(n()) }} />
         <div class="min-w-0 flex-1">
           <div class="text-[11px]" style={muted}>
             {kindLabel(n())}
             <Show when={n().repo}> · {n().repo}</Show>
             <Show when={n().number !== undefined}> #{n().number}</Show> ·{' '}
-            <span data-testid="forge-card-state">{n().state}</span>
+            <span data-testid="forge-card-state" style={{ color: stateColor(n()) }}>
+              {stateText(nodeState(n()))}
+            </span>
             <Show when={badge()}>
               {(c) => (
                 <>
@@ -178,10 +201,6 @@ const NodeCard: Component<NodeCardProps> = (props) => {
                   </span>
                 </>
               )}
-            </Show>
-            <Show when={n().paused}>
-              {' · '}
-              <span style={{ color: EPIC_STATUS_COLORS.paused.fg }}>paused</span>
             </Show>
           </div>
           <div class="text-sm leading-snug font-semibold" data-testid="forge-card-title">
@@ -216,7 +235,70 @@ const NodeCard: Component<NodeCardProps> = (props) => {
         </button>
       </div>
 
-      <div class="overflow-y-auto px-3 pb-3 text-xs">
+      {/* A change has Overview, Review and Graph diff; other nodes have only the Overview, so no tabs. */}
+      <Show when={hasReviewTabs(n())}>
+        <div class="flex shrink-0 gap-1 border-b px-2" style={{ 'border-color': 'var(--c-border)' }} role="tablist">
+          <For each={CARD_TABS}>
+            {(t) => (
+              <button
+                role="tab"
+                aria-selected={tab() === t.id}
+                class="-mb-px border-b-2 px-2.5 py-1.5 text-[12.5px]"
+                classList={{ 'font-semibold': tab() === t.id }}
+                style={{
+                  'border-color': tab() === t.id ? 'var(--c-accent)' : 'transparent',
+                  color: tab() === t.id ? 'var(--c-text)' : 'var(--c-text-muted)'
+                }}
+                onClick={() => props.onTab?.(t.id)}
+                data-testid={`forge-card-tab-${t.id}`}
+              >
+                {t.label}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={isWideTab(tab())}>
+        <Show when={error()}>
+          <div class="px-3 py-1 text-xs" style={{ color: 'var(--c-error, #ef4444)' }}>
+            {error()}
+          </div>
+        </Show>
+        <Show
+          when={tab() === 'review'}
+          fallback={
+            <div class="flex min-h-0 flex-1 flex-col text-xs">
+              <GraphDiff
+                data={review}
+                node={n().structure}
+                step={step()}
+                onStep={setStep}
+                url={n().url}
+                narrow={props.sheet}
+              />
+            </div>
+          }
+        >
+          <ReviewTab body={review.body()} />
+        </Show>
+      </Show>
+
+      {/* Hidden, not removed, under the other tabs: its forms and loaded parts stay. */}
+      <div
+        class="overflow-y-auto px-3 pb-3 text-xs"
+        classList={{ hidden: tab() !== 'overview' }}
+        data-testid="forge-card-overview"
+      >
+        <Show when={n().kind === 'task' && n().description}>
+          {(d) => (
+            <div
+              class="mt-2 text-xs leading-relaxed"
+              innerHTML={processMarkdown(d())}
+              data-testid="forge-card-description"
+            />
+          )}
+        </Show>
         <Show when={n().url}>
           <a
             href={n().url}
@@ -231,35 +313,6 @@ const NodeCard: Component<NodeCardProps> = (props) => {
         </Show>
 
         <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-          <dt style={muted}>Category</dt>
-          <dd class="flex flex-wrap items-center gap-1.5">
-            <select
-              class="rounded border px-1 py-0.5 text-xs"
-              style={btnStyle}
-              value={category().value}
-              disabled={busy()}
-              onChange={(e) => e.currentTarget.value && setCategory(e.currentTarget.value as WorkCategory)}
-              data-testid="forge-card-category"
-            >
-              <Show when={!category().value}>
-                <option value="">Uncategorised</option>
-              </Show>
-              <For each={category().options}>{(o) => <option value={o.value}>{o.label}</option>}</For>
-            </select>
-            <span style={muted}>{category().source}</span>
-            <Show when={category().canClear}>
-              <button
-                class={btn}
-                style={btnStyle}
-                disabled={busy()}
-                onClick={() => setCategory(null)}
-                title="Clear your choice: the rules or rethink decide again"
-                data-testid="forge-card-category-clear"
-              >
-                Clear
-              </button>
-            </Show>
-          </dd>
           <Show when={n().branch}>
             {(b) => (
               <>
@@ -328,7 +381,20 @@ const NodeCard: Component<NodeCardProps> = (props) => {
           </Show>
         </dl>
 
-        <Show when={n().structure}>{(s) => <StructureSection structure={s()} />}</Show>
+        <CardPlan
+          node={n()}
+          nodesById={props.nodesById}
+          edges={props.edges}
+          streams={props.streams}
+          milestones={props.milestones ?? []}
+          concepts={props.concepts ?? []}
+          membrane={props.membrane}
+          api={props.api}
+          onFocus={props.onFocus}
+          onChanged={props.onChanged}
+        />
+
+        <Show when={n().structure}>{(s) => <StructureSection structure={s()} api={props.graphcoder} />}</Show>
 
         <Show when={groups().length}>
           <div class={sectionTitle} style={muted}>
@@ -353,17 +419,6 @@ const NodeCard: Component<NodeCardProps> = (props) => {
                           ? `${shortRef(item.node)} ${item.node.number !== undefined ? item.node.title : ''}`
                           : (props.streams.find((s) => s.id === item.id)?.name ?? item.id)}
                       </button>
-                      <Show when={item.edge.kind === 'depends-on'}>
-                        <button
-                          class={btn}
-                          style={btnStyle}
-                          disabled={busy()}
-                          title="Delete this dependency"
-                          onClick={() => edgeAction(item.edge, false)}
-                        >
-                          ✕
-                        </button>
-                      </Show>
                       <Show when={item.edge.kind === 'related' && item.edge.source === 'rethink'}>
                         <button
                           class={btn}
@@ -400,7 +455,7 @@ const NodeCard: Component<NodeCardProps> = (props) => {
           fallback={<div style={muted}>No task yet — assigning or adding to a stream creates one.</div>}
         >
           <div>
-            State: {n().state}
+            State: {stateText(nodeState(n()))}
             <Show when={n().status}>
               <span style={muted}> · {n().status}</span>
             </Show>
@@ -433,40 +488,6 @@ const NodeCard: Component<NodeCardProps> = (props) => {
               </button>
             )}
           </For>
-        </Show>
-        <Show when={task().options.length || task().owner}>
-          <label
-            class="mt-1 flex items-center gap-1"
-            title="Move to… the one node of the goal tree this item belongs to"
-          >
-            <span style={muted}>In node:</span>
-            <select
-              class="min-w-0 flex-1 rounded border px-1 py-0.5 text-xs"
-              style={btnStyle}
-              value={task().owner?.id ?? ''}
-              disabled={busy()}
-              onChange={(e) => setOwner(e.currentTarget.value)}
-              data-testid="forge-card-epic"
-            >
-              <option value="">{task().epic ? 'Top level (a goal)' : 'None'}</option>
-              <Show when={task().owner && !task().options.some((s) => s.id === task().owner!.id)}>
-                <option value={task().owner!.id}>{task().owner!.name}</option>
-              </Show>
-              {/* A tree node (a plan's stream) moves under another node: never under its own subtree. */}
-              <For each={placeOptions(props.streams, task().epic?.id)}>
-                {(o) => <option value={o.id}>{o.label}</option>}
-              </For>
-            </select>
-            <Show when={task().owner && props.streams.find((s) => s.id === task().owner!.id)}>
-              {(owner) => (
-                <EpicStatusSelect
-                  status={owner().status}
-                  disabled={busy()}
-                  onChange={(s) => setEpicStatus(owner().id, s)}
-                />
-              )}
-            </Show>
-          </label>
         </Show>
         <Show when={task().related.length}>
           <div

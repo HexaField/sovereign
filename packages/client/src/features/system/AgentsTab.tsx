@@ -1,7 +1,9 @@
 // Agents Tab — all threads with active session context health
 
 import { createSignal, onMount, onCleanup, For, Show, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { ClockIcon } from '../../ui/icons.js'
+import { formatRelativeTime as sharedFormatRelativeTime, formatTokens as sharedFormatTokens } from '../../lib/format.js'
 import { createThreadActions } from '../threads/thread-actions.js'
 import { PinMark, ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
 import { comparePins } from '../threads/thread-order.js'
@@ -54,11 +56,7 @@ function membraneColor(id: string, membranes: MembraneOption[]): string {
 }
 
 function formatRelativeTime(ms: number): string {
-  const diff = Date.now() - ms
-  if (diff < 60_000) return 'just now'
-  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}m ago`
-  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}h ago`
-  return new Date(ms).toLocaleDateString()
+  return sharedFormatRelativeTime(ms, { style: 'simple' })
 }
 
 function contextPct(meta: SessionMeta | null): number {
@@ -67,9 +65,7 @@ function contextPct(meta: SessionMeta | null): number {
 }
 
 function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
+  return sharedFormatTokens(n)
 }
 
 function contextBarColor(pct: number): string {
@@ -97,7 +93,7 @@ const AgentsTab: Component = () => {
 
   const loadMembranes = async () => {
     try {
-      const res = await fetch('/api/membranes')
+      const res = await apiFetch('/api/membranes')
       if (res.ok) {
         const data = await res.json()
         setMembranes(data.membranes ?? [])
@@ -109,7 +105,7 @@ const AgentsTab: Component = () => {
 
   const assignMembrane = async (threadId: string, membraneId: string | null) => {
     try {
-      await fetch(`/api/threads/${threadId}`, {
+      await apiFetch(`/api/threads/${threadId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         // Empty string clears the membrane (falsy in UI checks)
@@ -136,8 +132,8 @@ const AgentsTab: Component = () => {
   const loadThreadsAndSessions = async () => {
     try {
       const [thrRes, activeRes] = await Promise.all([
-        fetch('/api/threads').then((r) => (r.ok ? r.json() : { threads: [] })),
-        fetch('/api/system/agents/active').then((r) => (r.ok ? r.json() : { sessions: [] }))
+        apiFetch('/api/threads').then((r) => (r.ok ? r.json() : { threads: [] })),
+        apiFetch('/api/system/agents/active').then((r) => (r.ok ? r.json() : { sessions: [] }))
       ])
       const thr: Thread[] = thrRes.threads ?? thrRes ?? []
       const sessions: ActiveSession[] = activeRes.sessions ?? []
@@ -148,7 +144,7 @@ const AgentsTab: Component = () => {
       if (sessions.length > 0) {
         const metas = await Promise.allSettled(
           sessions.map((s) =>
-            fetch(`/api/threads/${s.threadKey}/session-info`)
+            apiFetch(`/api/threads/${s.threadKey}/session-info`)
               .then((r) => (r.ok ? r.json() : null))
               .then((d) => ({ key: s.threadKey, meta: d as SessionMeta | null }))
           )

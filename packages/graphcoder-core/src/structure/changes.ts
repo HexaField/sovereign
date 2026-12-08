@@ -59,7 +59,7 @@ export function symbolsOnLines(symbols: readonly GraphNode[], ranges: ReadonlyAr
 
 const byLine = (a: GraphNode, b: GraphNode) => a.startLine - b.startLine || a.startColumn - b.startColumn
 
-function groupBy<T>(items: readonly T[], key: (t: T) => string): Map<string, T[]> {
+export function groupBy<T>(items: readonly T[], key: (t: T) => string): Map<string, T[]> {
   const out = new Map<string, T[]>()
   for (const t of items) {
     const k = key(t)

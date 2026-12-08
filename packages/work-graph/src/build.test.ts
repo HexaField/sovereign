@@ -174,7 +174,7 @@ describe('buildGraph', () => {
       }
     ]
     const tasks = [
-      task({ id: 't1', name: 'Decide the gate box' }),
+      task({ id: 't1', name: 'Decide the gate box', description: '### What\nPick a box.' }),
       task({ id: 't2', state: 'completed' }),
       task({ id: 't3', state: 'paused' })
     ]
@@ -195,8 +195,10 @@ describe('buildGraph', () => {
       zone: 'future',
       state: 'planned',
       forge: 'local',
-      title: 'Decide the gate box'
+      title: 'Decide the gate box',
+      description: '### What\nPick a box.'
     })
+    expect(g.nodes.find((n) => n.id === 'task:t2')).not.toHaveProperty('description')
     expect(zone('task:t2')).toBe('past')
     expect(g.nodes.find((n) => n.id === 'task:t3')).toMatchObject({ state: 'paused', zone: 'future' })
   })
@@ -405,7 +407,7 @@ describe('windowGraph / applyView / searchGraph', () => {
     expect(windowGraph(ahead, '2026-09-01T00:00:00Z', '2026-10-01T00:00:00Z', now).nodes).toEqual([])
   })
 
-  it('applies a view: its repos, then its filters; dim keeps every node', () => {
+  it('applies a view: its repos, then its filters; retired keys of an old view are ignored', () => {
     const v = { id: 'v', membrane: 'acme', title: 'mine', repos: [WIDGET], filters: { authors: ['kit-bot'] } }
     expect(applyView(g, v).nodes.map((n) => n.id)).toEqual([id(WIDGET, 3)])
     expect(
@@ -414,7 +416,9 @@ describe('windowGraph / applyView / searchGraph', () => {
     expect(applyView(g, { ...v, repos: [], filters: { labels: ['PERF'] } }).nodes.map((n) => n.id)).toEqual([
       id(WIDGET, 3)
     ])
-    expect(applyView(g, { ...v, filters: { dim: true, authors: ['nobody'] } }).nodes).toHaveLength(g.nodes.length)
+    const old = { dim: true, zones: ['past'], states: ['closed'] } as never
+    expect(applyView(g, { ...v, filters: old }).nodes).toEqual(applyView(g, { ...v, filters: {} }).nodes)
+    expect(applyView(g, { ...v, filters: { ...(old as object), authors: ['nobody'] } }).nodes).toEqual([])
     // The Type filter: only the kinds named
     const kinds = (k: Array<'change' | 'branch'>) =>
       new Set(applyView(g, { ...v, repos: [], filters: { kinds: k } }).nodes.map((n) => n.kind))

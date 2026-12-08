@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import {
   DECISION_SOURCE_KINDS,
   DECISION_STATUSES,
+  type ConceptRef,
   WORK_CATEGORIES,
   type Decision,
   type DecisionSource,
@@ -58,10 +59,27 @@ export interface StoredCategory {
 
 export type CategorySource = 'rethink' | 'user'
 
+/**
+ * One source's place of a node or stream: `forge-place://<membrane>/<source>/<id>` (parts URI-encoded). A field
+ * that is not set is absent; the record goes when none is left.
+ */
+export interface StoredPlace {
+  id: string
+  membrane: string
+  nodeId: string
+  source: CategorySource
+  concept?: ConceptRef
+  label?: string
+  milestone?: string
+  reason: string
+  createdAt: string
+}
+
 export interface ForgeMeta {
   views: Map<string, StoredView>
   edges: Map<string, RelatedEdge>
   categories: Map<string, StoredCategory>
+  places: Map<string, StoredPlace>
   decisions: Map<string, Decision>
 }
 
@@ -72,11 +90,18 @@ export type ForgeMetaOp =
   | { type: 'edge.delete'; id: string }
   | { type: 'category.put'; category: StoredCategory }
   | { type: 'category.delete'; id: string }
+  | { type: 'place.put'; place: StoredPlace }
+  | { type: 'place.delete'; id: string }
   | { type: 'decision.put'; decision: Decision }
 
 const EDGE_SOURCES: readonly RelatedEdgeSource[] = ['sync', 'rethink', 'user']
 const CATEGORY_SOURCES: readonly CategorySource[] = ['rethink', 'user']
 const CATEGORY_PREFIX = 'forge-category://'
+const PLACE_PREFIX = 'forge-place://'
+
+export function placeId(membrane: string, source: CategorySource, nodeId: string): string {
+  return `${PLACE_PREFIX}${encodeURIComponent(membrane)}/${source}/${encodeURIComponent(nodeId)}`
+}
 
 export function categoryId(membrane: string, source: CategorySource, nodeId: string): string {
   return `${CATEGORY_PREFIX}${encodeURIComponent(membrane)}/${source}/${encodeURIComponent(nodeId)}`
@@ -95,7 +120,7 @@ const EDGE_KINDS: readonly WorkEdgeKind[] = [
 ]
 
 export function emptyForgeMeta(): ForgeMeta {
-  return { views: new Map(), edges: new Map(), categories: new Map(), decisions: new Map() }
+  return { views: new Map(), edges: new Map(), categories: new Map(), places: new Map(), decisions: new Map() }
 }
 
 function cloneView<V extends ForgeView>(v: V): V {
@@ -121,6 +146,12 @@ export function applyMetaOp(m: ForgeMeta, op: ForgeMetaOp): void {
       return
     case 'category.delete':
       m.categories.delete(op.id)
+      return
+    case 'place.put':
+      m.places.set(op.place.id, structuredClone(op.place))
+      return
+    case 'place.delete':
+      m.places.delete(op.id)
       return
     case 'decision.put':
       m.decisions.set(op.decision.id, structuredClone(op.decision))
@@ -175,6 +206,30 @@ function reviveCategory(raw: any): StoredCategory | undefined {
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined)
 
+function reviveConcept(raw: any): ConceptRef | undefined {
+  if (raw?.none === true) return { none: true }
+  return text(raw?.repo) && text(raw?.page) ? { repo: raw.repo, page: raw.page } : undefined
+}
+
+function revivePlace(raw: any): StoredPlace | undefined {
+  if (!raw || typeof raw.id !== 'string' || typeof raw.nodeId !== 'string' || typeof raw.membrane !== 'string')
+    return undefined
+  if (!CATEGORY_SOURCES.includes(raw.source)) return undefined
+  const concept = reviveConcept(raw.concept)
+  const place: StoredPlace = {
+    id: raw.id,
+    membrane: raw.membrane,
+    nodeId: raw.nodeId,
+    source: raw.source,
+    ...(concept ? { concept } : {}),
+    ...(text(raw.label) ? { label: raw.label } : {}),
+    ...(text(raw.milestone) ? { milestone: raw.milestone } : {}),
+    reason: String(raw.reason ?? ''),
+    createdAt: String(raw.createdAt ?? new Date(0).toISOString())
+  }
+  return place.concept || place.label || place.milestone ? place : undefined
+}
+
 function reviveDecisionSource(raw: any): DecisionSource | undefined {
   if (!raw || typeof raw !== 'object' || !DECISION_SOURCE_KINDS.includes(raw.kind) || !text(raw.ref)) return undefined
   return { kind: raw.kind, ref: raw.ref, ...(text(raw.label) ? { label: raw.label } : {}) }
@@ -222,6 +277,10 @@ export function reviveMetaOp(raw: unknown): ForgeMetaOp | undefined {
       const category = reviveCategory(op.category)
       return category ? { type: 'category.put', category } : undefined
     }
+    case 'place.put': {
+      const place = revivePlace(op.place)
+      return place ? { type: 'place.put', place } : undefined
+    }
     case 'decision.put': {
       const decision = reviveDecision(op.decision)
       return decision ? { type: 'decision.put', decision } : undefined
@@ -229,6 +288,7 @@ export function reviveMetaOp(raw: unknown): ForgeMetaOp | undefined {
     case 'view.delete':
     case 'edge.delete':
     case 'category.delete':
+    case 'place.delete':
       return typeof op.id === 'string' ? { type: op.type, id: op.id } : undefined
     default:
       return undefined
@@ -282,6 +342,21 @@ export function metaOpMutations(op: ForgeMetaOp): { add: LinkTriple[]; removeMat
       ]
       return { add, removeMatching: [{ source: c.id }] }
     }
+    case 'place.put': {
+      const p = op.place
+      const add: LinkTriple[] = [
+        { source: p.id, predicate: RDF_TYPE, target: T.NodePlace },
+        { source: p.id, predicate: P.membrane, target: toLiteral(p.membrane) },
+        { source: p.id, predicate: P.node, target: toLiteral(p.nodeId) },
+        { source: p.id, predicate: P.source, target: toLiteral(p.source) },
+        { source: p.id, predicate: P.reason, target: toLiteral(p.reason) },
+        { source: p.id, predicate: P.createdAt, target: toLiteral(p.createdAt) }
+      ]
+      if (p.concept) add.push({ source: p.id, predicate: P.concept, target: toLiteral(JSON.stringify(p.concept)) })
+      if (p.label) add.push({ source: p.id, predicate: P.label, target: toLiteral(p.label) })
+      if (p.milestone) add.push({ source: p.id, predicate: P.milestone, target: toLiteral(p.milestone) })
+      return { add, removeMatching: [{ source: p.id }] }
+    }
     case 'decision.put': {
       const d = op.decision
       const add: LinkTriple[] = [
@@ -307,6 +382,7 @@ export function metaOpMutations(op: ForgeMetaOp): { add: LinkTriple[]; removeMat
     case 'view.delete':
     case 'edge.delete':
     case 'category.delete':
+    case 'place.delete':
       return { add: [], removeMatching: [{ source: op.id }] }
   }
 }
@@ -316,12 +392,14 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
   const views = new Map<string, Record<string, any>>()
   const edges = new Map<string, Record<string, any>>()
   const categories = new Map<string, Record<string, any>>()
+  const places = new Map<string, Record<string, any>>()
   const decisions = new Map<string, Record<string, any>>()
   for (const l of links) {
     if (l.predicate !== RDF_TYPE) continue
     if (l.target === T.ForgeView) views.set(l.source, { id: l.source, repos: [] })
     else if (l.target === T.RelatedEdge) edges.set(l.source, { id: l.source })
     else if (l.target === T.NodeCategory) categories.set(l.source, { id: l.source })
+    else if (l.target === T.NodePlace) places.set(l.source, { id: l.source })
     else if (l.target === T.Decision) decisions.set(l.source, { id: l.source })
   }
   for (const l of links) {
@@ -367,6 +445,25 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
       else if (l.predicate === P.createdAt) c.createdAt = value
       continue
     }
+    const pl = places.get(l.source)
+    if (pl) {
+      const value = fromLiteral(l.target)
+      if (l.predicate === P.membrane) pl.membrane = value
+      else if (l.predicate === P.node) pl.nodeId = value
+      else if (l.predicate === P.source) pl.source = value
+      else if (l.predicate === P.reason) pl.reason = value
+      else if (l.predicate === P.createdAt) pl.createdAt = value
+      else if (l.predicate === P.label) pl.label = value
+      else if (l.predicate === P.milestone) pl.milestone = value
+      else if (l.predicate === P.concept) {
+        try {
+          pl.concept = JSON.parse(value)
+        } catch {
+          /* an unreadable concept is left out */
+        }
+      }
+      continue
+    }
     const d = decisions.get(l.source)
     if (d) {
       const value = fromLiteral(l.target)
@@ -402,6 +499,10 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
   for (const raw of categories.values()) {
     const c = reviveCategory(raw)
     if (c) m.categories.set(c.id, c)
+  }
+  for (const raw of places.values()) {
+    const p = revivePlace(raw)
+    if (p) m.places.set(p.id, p)
   }
   for (const raw of decisions.values()) {
     const d = reviveDecision(raw)
@@ -456,6 +557,20 @@ export interface ForgeMetaStore {
   /** Mark an edge accepted by the user; false when there is no such edge. */
   acceptEdge(id: string): boolean
   deleteEdge(id: string): boolean
+  listPlaces(membrane?: string): StoredPlace[]
+  /**
+   * Change one source's place of a node or stream: a field left out stays, null clears it; the record goes
+   * when none is left (null). `reason` replaces the stored one when given.
+   */
+  setPlace(input: {
+    membrane: string
+    nodeId: string
+    source: CategorySource
+    concept?: ConceptRef | null
+    label?: string | null
+    milestone?: string | null
+    reason?: string
+  }): StoredPlace | null
   listCategories(membrane?: string): StoredCategory[]
   /** Set one source's category of a node (replacing that source's previous one); null clears it. */
   setCategory(input: {
@@ -504,6 +619,7 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       views: [...m.views.values()],
       edges: [...m.edges.values()],
       categories: [...m.categories.values()],
+      places: [...m.places.values()],
       decisions: [...m.decisions.values()]
     }),
     deserialize: (raw: any) => {
@@ -520,6 +636,10 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
         const category = reviveCategory(c)
         if (category) m.categories.set(category.id, category)
       }
+      for (const p of raw?.places ?? []) {
+        const place = revivePlace(p)
+        if (place) m.places.set(place.id, place)
+      }
       for (const d of raw?.decisions ?? []) {
         const decision = reviveDecision(d)
         if (decision) m.decisions.set(decision.id, decision)
@@ -531,9 +651,15 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       ...[...m.views.values()].map((view): ForgeMetaOp => ({ type: 'view.put', view })),
       ...[...m.edges.values()].map((edge): ForgeMetaOp => ({ type: 'edge.put', edge })),
       ...[...m.categories.values()].map((category): ForgeMetaOp => ({ type: 'category.put', category })),
+      ...[...m.places.values()].map((place): ForgeMetaOp => ({ type: 'place.put', place })),
       ...[...m.decisions.values()].map((decision): ForgeMetaOp => ({ type: 'decision.put', decision }))
     ],
-    isEmpty: (m) => m.views.size === 0 && m.edges.size === 0 && m.categories.size === 0 && m.decisions.size === 0,
+    isEmpty: (m) =>
+      m.views.size === 0 &&
+      m.edges.size === 0 &&
+      m.categories.size === 0 &&
+      m.places.size === 0 &&
+      m.decisions.size === 0,
     retryMs: opts.retryMs,
     callTimeoutMs: opts.callTimeoutMs,
     snapshotDelayMs: opts.snapshotDelayMs,
@@ -642,6 +768,39 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       }
       durable.write({ type: 'category.put', category })
       return { ...category }
+    },
+    listPlaces(membrane) {
+      return [...state().places.values()]
+        .filter((p) => membrane === undefined || p.membrane === membrane)
+        .map((p) => structuredClone(p))
+    },
+    setPlace(input) {
+      if (!input.membrane || !input.nodeId) throw new Error('A place needs a membrane and a node')
+      if (!CATEGORY_SOURCES.includes(input.source)) throw new Error(`Unknown place source: ${input.source}`)
+      const id = placeId(input.membrane, input.source, input.nodeId)
+      const before = state().places.get(id)
+      const field = <K extends 'concept' | 'label' | 'milestone'>(k: K, next: StoredPlace[K] | null | undefined) =>
+        next === undefined ? before?.[k] : (next ?? undefined)
+      const concept = field('concept', input.concept)
+      const label = field('label', input.label)
+      const milestone = field('milestone', input.milestone)
+      if (!concept && !label && !milestone) {
+        if (before) durable.write({ type: 'place.delete', id })
+        return null
+      }
+      const place: StoredPlace = {
+        id,
+        membrane: input.membrane,
+        nodeId: input.nodeId,
+        source: input.source,
+        ...(concept ? { concept } : {}),
+        ...(label ? { label } : {}),
+        ...(milestone ? { milestone } : {}),
+        reason: input.reason ?? before?.reason ?? '',
+        createdAt: new Date().toISOString()
+      }
+      durable.write({ type: 'place.put', place })
+      return structuredClone(place)
     },
     listDecisions(membrane) {
       return [...state().decisions.values()]

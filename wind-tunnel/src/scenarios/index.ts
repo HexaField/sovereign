@@ -12,15 +12,11 @@ import { s8ConfigMembranes } from './s8-config-membranes.js'
 import { s9SessionResume } from './s9-session-resume.js'
 import { s10Ad4mWaker } from './s10-ad4m-waker.js'
 import { s11ContextFilter } from './s11-context-filter.js'
-import { s12SessionRecycle } from './s12-session-recycle.js'
-import { s13SessionCleanup } from './s13-session-cleanup.js'
 import { s14LocalLlmBackend } from './s14-local-llm-backend.js'
 import { s15SummaryService } from './s15-summary-service.js'
-import { s16AutoRecycle } from './s16-auto-recycle.js'
 import { s17BackendMixing } from './s17-backend-mixing.js'
 import { s18LlmBenchmark } from './s18-llm-benchmark.js'
 import { s19PresenceTools } from './s19-presence-tools.js'
-import { s20ForestIndex } from './s20-forest-index.js'
 import { s21SttRoundtrip } from './s21-stt-roundtrip.js'
 import { s22VoiceResponse } from './s22-voice-response.js'
 import { s23LocalLlmCompaction } from './s23-local-llm-compaction.js'
@@ -41,7 +37,6 @@ import { s37OneSpeaker } from './s37-one-speaker.js'
 import { s38StreamingStt } from './s38-streaming-stt.js'
 import { s39OverlappingReplies } from './s39-overlapping-replies.js'
 import { s40PttStream } from './s40-ptt-stream.js'
-import { s41RecycleGate } from './s41-recycle-gate.js'
 import { s42DeviceFiles } from './s42-device-files.js'
 import { s43ForgeGithub } from './s43-forge-github.js'
 import { s44TaskPersistence } from './s44-task-persistence.js'
@@ -50,6 +45,15 @@ import { s46ForgeWired } from './s46-forge-wired.js'
 import { s47ForgeRethink } from './s47-forge-rethink.js'
 import { s48Graphcoder } from './s48-graphcoder.js'
 import { s49GraphcoderStructure } from './s49-graphcoder-structure.js'
+import { s50SpeechQueue } from './s50-speech-queue.js'
+import { s51DeviceVoice } from './s51-device-voice.js'
+import { s52SpokenNotifications } from './s52-spoken-notifications.js'
+import { s53ThreadOverview } from './s53-thread-overview.js'
+import { s54HistoryLargeTranscripts } from './s54-history-large-transcripts.js'
+import { s55SessionMetaLargeTranscripts } from './s55-session-meta-large-transcripts.js'
+import { s56ForgeOverlay } from './s56-forge-overlay.js'
+import { s57TurnSyncLargeTranscripts } from './s57-turn-sync-large-transcripts.js'
+import { s58QueueOrder } from './s58-queue-order.js'
 
 export const ALL_SCENARIOS: Scenario[] = [
   s1ColdStart,
@@ -63,19 +67,16 @@ export const ALL_SCENARIOS: Scenario[] = [
   s9SessionResume,
   // Self-skips unless the ad4m lane is active (docker-compose.ad4m.yml).
   s10Ad4mWaker,
-  // Context management (plans/context-management.md) — self-skip when
+  // Context management (plans/archive/context-management.md) — self-skip when
   // feature endpoints return 404 (pre-implementation baseline).
   s11ContextFilter,
-  s12SessionRecycle,
-  s13SessionCleanup,
   // local-llm-backend.md (plans/) — s14 tests the mock's OpenAI-compatible
   // surface directly (no real backend to route through yet); s15 self-skips
   // when the summary service's endpoints return 404 (pre-implementation).
   s14LocalLlmBackend,
   s15SummaryService,
-  // Auto-recycle (Layer 2 auto-trigger) and backend mixing (per-thread
-  // backend selection). Both self-skip when their endpoints return 404.
-  s16AutoRecycle,
+  // Backend mixing (per-thread backend selection). Self-skips when its
+  // endpoints return 404.
   s17BackendMixing,
   // LLM benchmark — configurable prompt via SWT_BENCHMARK_PROMPT env var.
   // Self-skips when the variable has no value or local-llm backend absent.
@@ -83,9 +84,6 @@ export const ALL_SCENARIOS: Scenario[] = [
   // Presence MCP tools — verifies the /api/mcp endpoint advertises all 9
   // presence tools via the MCP protocol and handles a tools/call.
   s19PresenceTools,
-  // Forest knowledge graph API — verifies index/rebuild response shape.
-  // Self-skips when the endpoints return 404 (pre-implementation baseline).
-  s20ForestIndex,
   // STT roundtrip — mock transcription → chat message with voice origin → LLM response.
   s21SttRoundtrip,
   // Voice response — TTS ack + summary pipeline + streaming endpoint.
@@ -146,7 +144,6 @@ export const ALL_SCENARIOS: Scenario[] = [
   s38StreamingStt,
   s39OverlappingReplies,
   s40PttStream,
-  s41RecycleGate,
   s42DeviceFiles,
   // Forge: the GitHub adapter (packages/forges) driven from the runner
   // against the mock GitHub container.
@@ -162,5 +159,23 @@ export const ALL_SCENARIOS: Scenario[] = [
   // Graphcoder P0: status and stats of an indexed checkout the code index found.
   s48Graphcoder,
   // Graphcoder P1: the structure of a change (symbols, module, reach, tests), then cached.
-  s49GraphcoderStructure
+  s49GraphcoderStructure,
+  // The server speech queue at measured voice speeds: latency, no gaps, stop, mute, silent device.
+  s50SpeechQueue,
+  // One device name, a voice node and tabs: who speaks, and the shared mute.
+  s51DeviceVoice,
+  // Only user-caused runs are spoken; agent notifications reach a voice node and are spoken.
+  s52SpokenNotifications,
+  // The thread list: real activity only (also across a restart), live working and subagent state.
+  // Restarts the Sovereign container.
+  s53ThreadOverview,
+  // Large transcripts: history, session-info and sessions/tree never hold /health.
+  s54HistoryLargeTranscripts,
+  s55SessionMetaLargeTranscripts,
+  // Idle Forge cost with overlapping membranes, subagents and PR watches. Restarts the Sovereign container.
+  s56ForgeOverlay,
+  // Turns on large transcripts: the history log sync after each result never holds /health.
+  s57TurnSyncLargeTranscripts,
+  // Three queued messages run one at a time: message and reply alternate, on both backends.
+  s58QueueOrder
 ]

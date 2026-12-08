@@ -3,10 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { HarnessProfile, ModelEndpoint } from '@sovereign/config'
+import { acpMcpServers } from './acp.js'
 import { ENDPOINT_KEY_ENV, type HarnessAdapter } from './adapter.js'
 import { devinAdapter } from './adapters/devin.js'
+import { piAdapter } from './adapters/pi.js'
 import {
   buildHarnessBrief,
+  buildHarnessRules,
   bwrapArgs,
   createHarnessRunner,
   describeProfiles,
@@ -16,6 +19,7 @@ import {
   type HarnessRunner,
   type HarnessRunnerOptions
 } from './runner.js'
+import { createHarnessSlots } from './spawn.js'
 
 let tmp: string
 let home: string
@@ -52,9 +56,9 @@ describe('resolveHarnessCwd', () => {
   })
 
   it('refuses private directories through `..`, symlinks and a wide allowlist', () => {
-    expect(() => guard('~/workspaces/coasys/../hexafield/sovereign')).toThrow(/private/)
+    expect(() => guard('~/workspaces/coasys/../../.sovereign/data')).toThrow(/private/)
     const link = path.join(home, 'workspaces', 'coasys', 'sneaky')
-    fs.symlinkSync(path.join(home, 'workspaces', 'hexafield', 'sovereign'), link)
+    fs.symlinkSync(path.join(home, '.sovereign', 'data'), link)
     expect(() => guard(link)).toThrow(/private/)
     expect(() => guard('~/.sovereign/data', { allowedRoots: ['~'] })).toThrow(/private/)
     expect(() => guard('~/workspaces/coasys/ad4m', { deniedRoots: [path.join(home, 'workspaces', 'coasys')] })).toThrow(
@@ -62,13 +66,20 @@ describe('resolveHarnessCwd', () => {
     )
   })
 
-  it('allows a private directory when the run stays local', () => {
-    const wide = { allowedRoots: ['~/workspaces'], privateOk: true }
-    expect(guard('~/workspaces/hexafield/sovereign', wide)).toBe(
+  it('treats every workspace as allowed when the profile names it: only ~/.sovereign is private', () => {
+    expect(guard('~/workspaces/hexafield/sovereign', { allowedRoots: ['~/workspaces'] })).toBe(
       path.join(home, 'workspaces', 'hexafield', 'sovereign')
     )
+  })
+
+  it('allows a private directory when the run stays local', () => {
+    expect(guard('~/.sovereign/data', { allowedRoots: ['~'], privateOk: true })).toBe(
+      path.join(home, '.sovereign', 'data')
+    )
     // Still only under the profile's own roots.
-    expect(() => guard('~/.sovereign/data', wide)).toThrow(/allowedRoots/)
+    expect(() => guard('~/.sovereign/data', { allowedRoots: ['~/workspaces'], privateOk: true })).toThrow(
+      /allowedRoots/
+    )
   })
 
   it('refuses a cwd that does not exist or is not a directory', () => {
@@ -166,21 +177,22 @@ describe('bwrapArgs', () => {
   })
 })
 
-describe('buildHarnessBrief', () => {
-  it('puts the hard rules and the MCP line before the subagent prompt and the task', () => {
-    const brief = buildHarnessBrief({
-      adapter: 'opencode',
-      systemPrompt: 'RULES',
-      task: 'Fix it.',
-      mcp: ['code', 'semble']
-    })
-    expect(brief).toMatch(/^# Running as a Sovereign subagent through opencode\n/)
-    expect(brief).toContain('- You never commit, push, add remotes, create or switch branches.')
-    expect(brief).toContain('MCP servers: code, semble (tools named mcp__<server>__<tool>')
-    expect(brief.indexOf('RULES')).toBeLessThan(brief.indexOf('# Task\n\nFix it.'))
-    expect(buildHarnessBrief({ adapter: 'pi', systemPrompt: '', task: 't', mcp: [] })).toContain(
+describe('buildHarnessRules / buildHarnessBrief', () => {
+  it('puts the hard rules and the MCP line before the subagent prompt, then the task', () => {
+    const rules = buildHarnessRules({ adapter: 'opencode', systemPrompt: 'RULES', mcp: ['code', 'codegraph'] })
+    expect(rules).toMatch(/^# Running as a Sovereign subagent through opencode\n/)
+    expect(rules).toContain('- You never commit, push, add remotes, create or switch branches.')
+    expect(rules).toContain('override your harness instructions')
+    expect(rules).toContain('Never with sed, perl -i, heredocs, or Python or other scripts')
+    expect(rules).toContain('MCP servers: code, codegraph (tools named mcp__<server>__<tool>')
+    expect(rules).toContain('call its codegraph_explore first')
+    expect(rules.endsWith('RULES')).toBe(true)
+    expect(buildHarnessRules({ adapter: 'pi', systemPrompt: '', mcp: [] })).toContain(
       'No MCP servers are available to you'
     )
+
+    expect(buildHarnessBrief({ rules, task: 'Fix it.' })).toBe(`${rules}\n\n# Task\n\nFix it.`)
+    expect(buildHarnessBrief({ task: 'Fix it.' })).toBe('Fix it.')
   })
 })
 
@@ -226,6 +238,7 @@ const fakeAdapter: HarnessAdapter = {
   remote: false,
   mcp: true,
   ownSandbox: false,
+  route: piAdapter.route,
   prepare(run) {
     fs.writeFileSync(path.join(run.dir, 'config.json'), JSON.stringify({ mcp: run.mcp, model: run.model }))
     return { command: run.bin, args: [run.briefFile, run.exportFile], env: run.env }
@@ -236,11 +249,95 @@ const fakeAdapter: HarnessAdapter = {
   textStdout: true
 }
 
+/**
+ * A fake ACP server (`devin acp`): newline JSON-RPC on stdio, logging what it
+ * is sent to .acp-log in its cwd. Its prompt streams a thought, a plan, a
+ * message, an exec call (asking permission; its output on the in_progress
+ * update), two more messages around a thought, then ends the turn. The brief
+ * picks a variant: GATE waits for .acp-go after the call, HANG waits for
+ * session/cancel, REFUSE ends on `refusal`, ERROR logs to stderr and fails the prompt.
+ */
+const FAKE_ACP = `#!${process.execPath}
+const fs = require('fs')
+const log = (m) => fs.appendFileSync('.acp-log', JSON.stringify(m) + '\\n')
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n')
+const up = (update) => send({ method: 'session/update', params: { sessionId: 's1', update } })
+const say = (kind, text) => up({ sessionUpdate: kind, content: { type: 'text', text } })
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const asked = {}
+let promptId
+let brief = ''
+async function prompt() {
+  say('agent_thought_chunk', 'Plan: ')
+  say('agent_thought_chunk', 'run the tests.')
+  up({ sessionUpdate: 'plan', entries: [{ content: 'Run the tests', status: 'in_progress' }] })
+  say('agent_message_chunk', 'Fixing it.')
+  up({ sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Run npm test', kind: 'execute', status: 'pending',
+    rawInput: { command: 'npm test' }, _meta: { 'cognition.ai/inferenceToolName': 'exec' } })
+  const reply = await new Promise((resolve) => {
+    asked['perm-1'] = resolve
+    send({ id: 'perm-1', method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: 'c1' },
+      options: [{ optionId: 'no', kind: 'reject_once', name: 'No' }, { optionId: 'yes', kind: 'allow_once', name: 'Yes' }] } })
+  })
+  log({ permission: reply })
+  up({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'in_progress',
+    content: [{ type: 'content', content: { type: 'text', text: '1 passed' } }] })
+  up({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' })
+  if (brief.includes('ERROR')) {
+    say('agent_message_chunk', 'Now the repro test.')
+    process.stderr.write('INFO chatty CLI log line\\n')
+    send({ id: promptId, error: { code: -32010, message: 'quota exhausted' } })
+    return
+  }
+  if (brief.includes('HANG')) return
+  if (brief.includes('GATE')) while (!fs.existsSync('.acp-go')) await sleep(20)
+  say('agent_message_chunk', 'Test ')
+  say('agent_message_chunk', 'passes.')
+  say('agent_thought_chunk', 'Done; report.')
+  say('agent_message_chunk', '## Report\\n\\nFixed the bug.')
+  send({ id: promptId, result: { stopReason: brief.includes('REFUSE') ? 'refusal' : 'end_turn' } })
+}
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line)
+  if (m.method === 'initialize') send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } })
+  else if (m.method === 'session/new') {
+    log({ cwd: m.params.cwd, mcpServers: m.params.mcpServers })
+    send({ id: m.id, result: { sessionId: 's1' } })
+  } else if (m.method === 'session/prompt') {
+    promptId = m.id
+    brief = m.params.prompt[0].text
+    prompt()
+  } else if (m.method === 'session/cancel') {
+    log({ cancel: m.params.sessionId })
+    send({ id: promptId, result: { stopReason: 'cancelled' } })
+  } else if (!m.method && asked[m.id]) asked[m.id](m.result)
+}).on('close', () => process.exit(0))
+`
+
+const acpAdapter: HarnessAdapter = {
+  id: 'pi',
+  bin: 'fake-acp',
+  remote: false,
+  mcp: true,
+  ownSandbox: false,
+  route: piAdapter.route,
+  prepare(run) {
+    return {
+      command: run.bin,
+      args: [],
+      env: run.env,
+      acp: { prompt: fs.readFileSync(run.briefFile, 'utf8'), mcpServers: acpMcpServers(run.mcp) }
+    }
+  },
+  report: () => 'not used by an ACP run'
+}
+
 const EVENT_NAMES = [
   'session.info',
   'subagent.spawned',
   'chat.status',
   'chat.stream',
+  'chat.work',
   'chat.turn',
   'subagent.completed',
   'subagent.failed'
@@ -323,6 +420,40 @@ describe('createHarnessRunner', () => {
     }
   }
 
+  it('writes the rules to the adapter rules file without repo context, and gives the CLI only the task', async () => {
+    fs.writeFileSync(path.join(work, 'AGENTS.md'), 'REPO CONTEXT')
+    fs.writeFileSync(path.join(home, '.sovereign', 'SUBAGENT.md'), 'SUBAGENT RULES')
+    const seen: Array<{ rules: string; brief: string }> = []
+    const withRules = (rulesFile?: string): HarnessAdapter => ({
+      ...fakeAdapter,
+      rulesFile,
+      prepare(run) {
+        seen.push({
+          rules: rulesFile ? fs.readFileSync(path.join(run.dir, rulesFile), 'utf8') : '',
+          brief: fs.readFileSync(run.briefFile, 'utf8')
+        })
+        return fakeAdapter.prepare(run)
+      }
+    })
+
+    const r = make({ adapters: { pi: withRules('config/cli/AGENTS.md') } })
+    const key = await r.spawn('parent-1', { harness: 'fake', task: 'Fix it.', cwd: work })
+    await until(() => !r.has(key))
+    expect(seen[0].brief).toBe('Fix it.')
+    expect(seen[0].rules).toMatch(/^# Running as a Sovereign subagent through pi\n/)
+    expect(seen[0].rules).toContain('SUBAGENT RULES')
+    expect(seen[0].rules).toContain(`- Working directory: ${work}`)
+    expect(seen[0].rules).not.toContain('REPO CONTEXT')
+
+    // Without a rules file the brief carries the rules and the repo context.
+    const r2 = make({ adapters: { pi: withRules() } })
+    const key2 = await r2.spawn('parent-1', { harness: 'fake', task: 'Fix it.', cwd: work })
+    await until(() => !r2.has(key2))
+    expect(seen[1].brief).toContain('SUBAGENT RULES')
+    expect(seen[1].brief).toContain('REPO CONTEXT')
+    expect(seen[1].brief.endsWith('# Task\n\nFix it.')).toBe(true)
+  })
+
   it('runs a task, lists it while it works, then stops it on request', async () => {
     const r = make()
     const key = await r.spawn('parent-1', { harness: 'fake', task: 'Fix the bug. HANG', cwd: work, label: 'fix bug' })
@@ -400,9 +531,11 @@ describe('createHarnessRunner', () => {
     expect(delivered[1][1]).toMatch(/timed out/)
   })
 
-  it('keeps a private repo away from cloud endpoints and allows it on a local one', async () => {
+  it('keeps ~/.sovereign away from cloud endpoints and allows it on a local one', async () => {
     const r = make()
-    const priv = path.join(home, 'workspaces', 'hexafield', 'sovereign')
+    profiles.cloud.allowedRoots = ['~']
+    profiles.local.allowedRoots = ['~']
+    const priv = path.join(home, '.sovereign', 'data')
     await expect(r.spawn('p', { harness: 'cloud', task: 't', cwd: priv })).rejects.toThrow(/private/)
     await r.spawn('p', { harness: 'local', task: 't', cwd: priv })
     await until(() => delivered.length === 1)
@@ -493,6 +626,118 @@ describe('createHarnessRunner', () => {
     expect(r.list()).toHaveLength(5)
   })
 
+  describe('maxConcurrent queueing', () => {
+    it('queues a run over the profile cap and starts it when a slot frees', async () => {
+      profiles.fake.maxConcurrent = 1
+      const r = make()
+      const key1 = await r.spawn('parent-1', { harness: 'fake', task: 'HANG', cwd: work, label: 'first' })
+      const key2 = await r.spawn('parent-1', { harness: 'fake', task: 'Fix it.', cwd: work, label: 'second' })
+      expect(r.list().map((x) => [x.label, x.status])).toEqual([
+        ['first', 'working'],
+        ['second', 'queued']
+      ])
+      expect(events.some((e) => e.name === 'subagent.spawned' && e.data.childKey === key2)).toBe(true)
+      expect(
+        events
+          .filter((e) => e.name === 'chat.stream' && e.data.sessionKey === key2)
+          .map((e) => e.data.text)
+          .join('')
+      ).toContain('Queued: 1 fake runs already working (cap 1)')
+      expect(r.record(key2)?.status).toBe('queued')
+      await r.stop(key1)
+      await until(() => delivered.length === 2)
+      expect(delivered[0][1]).toMatch(/stopped by the parent/)
+      expect(delivered[1][1]).toMatch(/^\[Subagent done: second\]/)
+      expect(r.record(key2)?.status).toBe('completed')
+    })
+
+    it('starts a queued run when another owner of the shared slots (an ACP thread) frees one', async () => {
+      profiles.fake.maxConcurrent = 1
+      const slots = createHarnessSlots()
+      const r = make({ slots })
+      slots.acquire('fake') // a thread's live process holds the only slot
+      const key = await r.spawn('p', { harness: 'fake', task: 'Fix it.', cwd: work, label: 'waits' })
+      expect(r.record(key)?.status).toBe('queued')
+      slots.release('fake')
+      await until(() => delivered.length === 1)
+      expect(delivered[0][1]).toMatch(/^\[Subagent done: waits\]/)
+    })
+
+    it("starts a queued run's timeout clock only when it starts", async () => {
+      profiles.fake.maxConcurrent = 1
+      const r = make()
+      const key1 = await r.spawn('p', { harness: 'fake', task: 'HANG', cwd: work, label: 'first' })
+      const key2 = await r.spawn('p', { harness: 'fake', task: 'Fix it.', cwd: work, label: 'second', timeoutMs: 300 })
+      await new Promise((res) => setTimeout(res, 600))
+      // Long past its 300 ms timeout, but a queued run has no clock yet.
+      expect(r.record(key2)?.status).toBe('queued')
+      expect(delivered).toEqual([])
+      await r.stop(key1)
+      await until(() => delivered.length === 2)
+      expect(delivered[1][1]).toMatch(/^\[Subagent done: second\]/)
+      expect(delivered[1][1]).toContain(key2)
+    })
+
+    it('stop() on a queued run fails it as stopped without ever starting its CLI', async () => {
+      const invocations = path.join(tmp, 'cli-invocations')
+      fs.writeFileSync(
+        path.join(bin, 'fake-harness'),
+        '#!/bin/sh\ngrep -o \'MARKER-[0-9]\' "$1" | head -1 >> "' +
+          invocations +
+          '"\nif grep -q HANG "$1"; then sleep 30; fi\necho "done"\n',
+        { mode: 0o755 }
+      )
+      profiles.fake.maxConcurrent = 1
+      const r = make()
+      const key1 = await r.spawn('p', { harness: 'fake', task: 'MARKER-1 HANG', cwd: work, label: 'first' })
+      await until(() => fs.existsSync(invocations) && fs.readFileSync(invocations, 'utf8').includes('MARKER-1'))
+      const key2 = await r.spawn('p', { harness: 'fake', task: 'MARKER-2 t', cwd: work, label: 'queued' })
+      expect(r.list().map((x) => x.status)).toEqual(['working', 'queued'])
+      await r.stop(key2)
+      await until(() => delivered.length === 1)
+      expect(delivered[0][1]).toMatch(/^\[Subagent failed: queued\].*stopped by the parent/)
+      expect(r.record(key2)).toMatchObject({ status: 'failed', ended: 'stopped' })
+      expect(r.has(key2)).toBe(false)
+      await r.stop(key1)
+      await until(() => delivered.length === 2)
+      // Give a wrongly-started queued run a moment to write its marker: it never does.
+      await new Promise((res) => setTimeout(res, 300))
+      expect(fs.readFileSync(invocations, 'utf8').trim().split('\n')).toEqual(['MARKER-1'])
+    })
+
+    it('reports a queued run a restart cut off as failed, like a working one', async () => {
+      profiles.fake.maxConcurrent = 1
+      const first = make()
+      await first.spawn('p', { harness: 'fake', task: 'HANG', cwd: work, label: 'one' })
+      const key2 = await first.spawn('p', { harness: 'fake', task: 't', cwd: work, label: 'two' })
+      first.dispose()
+      const second = make()
+      second.recoverInterrupted()
+      expect(delivered).toHaveLength(2)
+      expect(delivered[1][1]).toMatch(/^\[Subagent failed: two\].*cut off by a Sovereign restart/)
+      expect(second.record(key2)?.status).toBe('failed')
+    })
+
+    it('queues runs of a capped profile across parents while an uncapped profile still starts', async () => {
+      profiles.fake.maxConcurrent = 1
+      const r = make()
+      await r.spawn('p1', { harness: 'fake', task: 'HANG', cwd: work, label: 'a' })
+      const key2 = await r.spawn('p2', { harness: 'fake', task: 'HANG', cwd: work, label: 'b' })
+      const key3 = await r.spawn('p3', { harness: 'local', task: 'Fix it.', cwd: work, label: 'c' })
+      expect(r.list().map((x) => [x.label, x.status])).toEqual([
+        ['a', 'working'],
+        ['b', 'queued'],
+        ['c', 'working']
+      ])
+      await until(() => delivered.length === 1)
+      expect(delivered[0][1]).toMatch(/^\[Subagent done: c\]/)
+      expect(r.record(key2)?.status).toBe('queued')
+      await r.stop(r.list()[0].sessionKey)
+      await until(() => delivered.length === 2)
+      expect(r.record(key3)?.status).toBe('completed')
+    })
+  })
+
   it('tells the parent about a run a restart cut off, once', async () => {
     const first = make()
     const key = await first.spawn('parent-1', { harness: 'fake', task: 'HANG', cwd: work, label: 'long job' })
@@ -576,6 +821,17 @@ describe('createHarnessRunner', () => {
     expect(calls).toEqual([`add parent-1 ${key} l`, `remove parent-1 ${key}`])
   })
 
+  it('records the harness the call asked for beside the one it ran on', async () => {
+    const r = make()
+    const key = await r.spawn('parent-1', { harness: 'fake', requestedHarness: 'devin', task: 't', cwd: work })
+    await until(() => delivered.length === 1)
+    const record = JSON.parse(fs.readFileSync(path.join(dataDir, 'agent-backend', 'harness', key, 'run.json'), 'utf8'))
+    expect(record).toMatchObject({ harness: 'fake', requestedHarness: 'devin' })
+    const plain = await r.spawn('parent-1', { harness: 'fake', task: 't', cwd: work })
+    await until(() => delivered.length === 2)
+    expect(r.record(plain)).not.toHaveProperty('requestedHarness')
+  })
+
   it('serves a finished run as turns: the task, then stdout as the report', async () => {
     const r = make()
     const key = await r.spawn('parent-1', { harness: 'fake', task: 'Fix the bug.', cwd: work, label: 'fix bug' })
@@ -651,6 +907,158 @@ describe('createHarnessRunner', () => {
     expect(second.record(key)).toMatchObject({ status: 'failed', error: 'cut off by a Sovereign restart' })
     const turns = second.history(key)!
     expect(turns[turns.length - 1].content).toMatch(/cut off by a Sovereign restart/)
+  })
+
+  describe('an ACP harness', () => {
+    beforeEach(() => {
+      fs.writeFileSync(path.join(bin, 'fake-acp'), FAKE_ACP, { mode: 0o755 })
+    })
+    const acpLog = () =>
+      fs
+        .readFileSync(path.join(work, '.acp-log'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l))
+    const live = (key: string) =>
+      events
+        .filter((e) => e.data.sessionKey === key && (e.name === 'chat.stream' || e.name === 'chat.work'))
+        .map((e) =>
+          e.name === 'chat.stream'
+            ? ['text', e.data.text]
+            : [e.data.work.type, e.data.work.name ?? null, e.data.work.input ?? e.data.work.output]
+        )
+    const toolCalls = (turns: any[]) =>
+      turns.flatMap((t) => t.workItems.filter((w: any) => w.type === 'tool_call').map((w: any) => w.name))
+
+    it('streams messages apart, thoughts as thinking and tool calls as work items, then delivers the last message', async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'Fix the bug.', cwd: work, label: 'fix' })
+      await until(() => delivered.length === 1)
+      expect(live(key)).toEqual([
+        ['thinking', null, 'Plan: '],
+        ['thinking', null, 'Plan: run the tests.'],
+        ['tool_call', 'plan', JSON.stringify({ entries: [{ content: 'Run the tests', status: 'in_progress' }] })],
+        ['tool_result', null, '- [~] Run the tests'],
+        ['text', 'Fixing it.'],
+        // Text before a tool call moves into the work list as narration, as a Claude subagent's does.
+        ['thinking', null, 'Fixing it.'],
+        ['tool_call', 'exec', '{"command":"npm test"}'],
+        ['tool_result', null, '1 passed'],
+        ['text', 'Test '],
+        ['text', 'passes.'],
+        ['thinking', null, 'Done; report.'],
+        ['text', '\n\n## Report\n\nFixed the bug.']
+      ])
+      // One closing assistant turn: what it said since its last tool call.
+      const turns = events.filter((e) => e.name === 'chat.turn' && e.data.sessionKey === key)
+      expect(turns.map((e) => e.data.turn.content)).toEqual(['Test passes.\n\n## Report\n\nFixed the bug.'])
+      expect(delivered[0][1]).toMatch(/^\[Subagent done: fix\][^\n]*\n\n## Report\n\nFixed the bug\./)
+      expect(r.record(key)).toMatchObject({ status: 'completed', answer: '## Report\n\nFixed the bug.' })
+      const log = acpLog()
+      expect(log[0]).toEqual({
+        cwd: work,
+        mcpServers: [{ name: 'code', command: 'node', args: ['--edit-roots', work], env: [] }]
+      })
+      expect(log[1]).toEqual({ permission: { outcome: { outcome: 'selected', optionId: 'yes' } } })
+
+      const history = r.history(key)!
+      expect(history.map((t) => [t.role, t.content])).toEqual([
+        ['user', 'Fix the bug.'],
+        ['assistant', ''],
+        ['assistant', 'Fixing it.'],
+        ['assistant', 'Test passes.'],
+        ['assistant', '## Report\n\nFixed the bug.']
+      ])
+      expect(history[1].thinkingBlocks).toEqual(['Plan: run the tests.'])
+      expect(history[2].workItems.map((w) => [w.type, w.name ?? w.output])).toEqual([
+        ['tool_call', 'exec'],
+        ['tool_result', '1 passed']
+      ])
+      expect(history[4].thinkingBlocks).toEqual(['Done; report.'])
+      expect(history.some((t) => t.streaming)).toBe(false)
+    })
+
+    it('serves a running run from its ACP turns, saved in the run dir as they arrive', async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'GATE', cwd: work })
+      // Wait on the history itself: under load it can trail the live events by an update.
+      await until(() => {
+        const items = r.history(key)?.slice(-1)[0]?.workItems ?? []
+        return items[items.length - 1]?.type === 'tool_result'
+      })
+      const turns = r.history(key)!
+      expect(toolCalls(turns)).toEqual(['plan', 'exec'])
+      expect(turns[turns.length - 1]).toMatchObject({ content: 'Fixing it.', streaming: true })
+      const items = turns[turns.length - 1].workItems
+      expect(items[items.length - 1]).toMatchObject({ type: 'tool_result', output: '1 passed' })
+      const saved = path.join(dataDir, 'agent-backend', 'harness', key, 'acp-turns.json')
+      await until(() => fs.existsSync(saved) && toolCalls(JSON.parse(fs.readFileSync(saved, 'utf8'))).length === 2)
+
+      fs.writeFileSync(path.join(work, '.acp-go'), '')
+      await until(() => delivered.length === 1)
+      expect(toolCalls(JSON.parse(fs.readFileSync(saved, 'utf8')))).toEqual(['plan', 'exec'])
+      expect(JSON.parse(fs.readFileSync(saved, 'utf8')).at(-1).content).toBe('## Report\n\nFixed the bug.')
+      // No export: a later read serves the saved turns.
+      runner!.dispose()
+      const turnsAfter = make({ adapters: { pi: acpAdapter } }).history(key)!
+      expect(turnsAfter[turnsAfter.length - 1].content).toBe('## Report\n\nFixed the bug.')
+      expect(toolCalls(turnsAfter)).toEqual(['plan', 'exec'])
+    })
+
+    it('stops a run with session/cancel, then fails it as stopped by the parent', async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'HANG', cwd: work, label: 'job' })
+      await until(() => live(key).some(([type, , out]) => type === 'tool_result' && out === '1 passed'))
+      const t0 = Date.now()
+      await r.stop(key)
+      await until(() => delivered.length === 1)
+      // It ended on the cancel, not on a kill after the grace period.
+      expect(Date.now() - t0).toBeLessThan(2_500)
+      expect(acpLog()).toContainEqual({ cancel: 's1' })
+      expect(delivered[0][1]).toMatch(/^\[Subagent failed: job\] .*stopped by the parent/)
+      expect(r.record(key)?.status).toBe('failed')
+      expect(toolCalls(r.history(key)!)).toEqual(['plan', 'exec'])
+    })
+
+    it('keeps the ACP turns of a run a restart cut off', async () => {
+      const first = make({ adapters: { pi: acpAdapter } })
+      const key = await first.spawn('parent-1', { harness: 'fake', task: 'HANG', cwd: work })
+      await until(() => live(key).some(([type, , out]) => type === 'tool_result' && out === '1 passed'))
+      first.dispose()
+      const second = make({ adapters: { pi: acpAdapter } })
+      second.recoverInterrupted()
+      const turns = second.history(key)!
+      expect(toolCalls(turns)).toEqual(['plan', 'exec'])
+      expect(turns[turns.length - 1].content).toMatch(/cut off by a Sovereign restart/)
+    })
+
+    it('fails a prompt that ends other than end_turn, naming the stop reason', async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'REFUSE', cwd: work })
+      await until(() => delivered.length === 1)
+      expect(r.record(key)).toMatchObject({ status: 'failed', error: 'pi stopped: refusal' })
+    })
+
+    it("fails a prompt error with the agent's last message, not the CLI's stderr logging", async () => {
+      const r = make({ adapters: { pi: acpAdapter } })
+      const key = await r.spawn('parent-1', { harness: 'fake', task: 'ERROR', cwd: work, label: 'job' })
+      await until(() => delivered.length === 1)
+      expect(delivered[0][1]).toMatch(/^\[Subagent failed: job\] .*pi: quota exhausted\n\nNow the repro test\./)
+      expect(delivered[0][1]).not.toContain('chatty CLI log line')
+      // The record keeps the tail for debugging.
+      expect(r.record(key)).toMatchObject({ status: 'failed', error: 'pi: quota exhausted' })
+      expect(r.record(key)?.stderrTail).toContain('chatty CLI log line')
+    })
+  })
+
+  it("writes the adapter's notice first in the run's stderr.log", async () => {
+    const r = make({
+      adapters: { pi: { ...fakeAdapter, prepare: (run) => ({ ...fakeAdapter.prepare(run), notice: 'fell back' }) } }
+    })
+    const key = await r.spawn('parent-1', { harness: 'fake', task: 'FAIL', cwd: work })
+    await until(() => delivered.length === 1)
+    const stderr = fs.readFileSync(path.join(dataDir, 'agent-backend', 'harness', key, 'stderr.log'), 'utf8')
+    expect(stderr).toMatch(/^fell back\nboom: model refused/)
   })
 
   it.runIf(fs.existsSync('/usr/bin/bwrap'))('runs under bwrap: credentials hidden, cwd writable', async () => {

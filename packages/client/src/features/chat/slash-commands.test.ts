@@ -242,11 +242,12 @@ describe('§UI.SlashCommands', () => {
       expect(tokens).toContain('word-roots')
       expect(tokens).toContain('electron-cdp')
       expect(tokens).toContain('svg-infographic')
-      expect(tokens).toContain('cozempic')
+      // Cozempic is no longer offered: its `guard` writes hooks into the user's settings.
+      expect(tokens).not.toContain('cozempic')
     })
 
     it('all skill commands include a usage hint', () => {
-      const skillCommands = ['asd-ste100', 'plain-writing', 'word-roots', 'electron-cdp', 'svg-infographic', 'cozempic']
+      const skillCommands = ['asd-ste100', 'plain-writing', 'word-roots', 'electron-cdp', 'svg-infographic']
       for (const token of skillCommands) {
         const cmd = SLASH_COMMANDS.find((c) => c.command === token)
         expect(cmd?.usage, `${token} should have a usage hint`).toBeTruthy()

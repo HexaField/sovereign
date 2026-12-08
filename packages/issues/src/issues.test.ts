@@ -389,18 +389,4 @@ describe('IssueTracker', () => {
       expect(bus.events.some((e) => e.type === 'issue.synced')).toBe(true)
     })
   })
-
-  describe('config change listener', () => {
-    it('listens for config.changed events to pick up provider changes', () => {
-      makeTracker()
-      expect(bus.handlers.has('config.changed')).toBe(true)
-    })
-
-    it('reconfigures providers when remotes change', () => {
-      makeTracker()
-      // Providers are created per-call, so config changes are automatically picked up
-      bus.emit({ type: 'config.changed', timestamp: new Date().toISOString(), source: 'config', payload: {} })
-      // No error means the handler exists and runs
-    })
-  })
 })

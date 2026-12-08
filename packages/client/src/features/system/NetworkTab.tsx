@@ -3,6 +3,7 @@
 // Data: GET /api/system/network (server scans every device over SSH).
 
 import { createSignal, createEffect, createMemo, on, onMount, onCleanup, For, Show, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 
 // ── Types (mirror packages/system/src/network-map.ts) ──────────────────
 
@@ -454,7 +455,7 @@ const NetworkTab: Component = () => {
     if (loading()) return
     setLoading(true)
     try {
-      const res = await fetch('/api/system/network')
+      const res = await apiFetch('/api/system/network')
       const body = await res.json()
       if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`)
       setMap(body)

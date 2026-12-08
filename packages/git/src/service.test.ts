@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import express from 'express'
 import request from 'supertest'
 import { createGitCli, type GitCli } from './git.js'
-import { createGitService, type GitService, type ResolveProject } from './service.js'
+import { createGitService, GitProjectNotFoundError, type GitService, type ResolveProject } from './service.js'
 import { createGitRoutes } from './routes.js'
 import type { EventBus, BusEvent } from '@sovereign/core'
 
@@ -332,6 +332,51 @@ describe('Git Routes', () => {
   })
 
   const auth = { Authorization: 'Bearer test-token' }
+
+  it('GET /api/git/status answers 404 for a project whose repo is gone, running no git', async () => {
+    const gone = join(tmpdir(), 'git-svc-gone-' + Date.now())
+    const status = vi.fn()
+    const svc = createGitService(bus, { status } as unknown as GitCli, () => ({
+      repoPath: gone,
+      defaultBranch: 'main'
+    }))
+    const a = express().use(
+      '/api/git',
+      createGitRoutes(svc, (_q, _s, next) => next())
+    )
+    const res = await request(a).get('/api/git/status').query({ orgId: 'org1', projectId: 'proj1' })
+    expect(res.status).toBe(404)
+    expect(res.body.error).toMatch(/not found/i)
+    expect(status).not.toHaveBeenCalled()
+  })
+
+  it('GET /api/git/status answers 404 for an unknown project', async () => {
+    const svc = createGitService(bus, createGitCli(), (o, p) => {
+      throw new GitProjectNotFoundError(`Project not found: ${o}/${p}`)
+    })
+    const a = express().use(
+      '/api/git',
+      createGitRoutes(svc, (_q, _s, next) => next())
+    )
+    const res = await request(a).get('/api/git/status').query({ orgId: 'x', projectId: 'y' })
+    expect(res.status).toBe(404)
+  })
+
+  it('GET /api/git/diff shows a staged file with staged=1 and an untracked file with untracked=1', async () => {
+    await writeFile(join(repoDir, 'README.md'), '# staged edit')
+    await gitCmd(repoDir, ['add', 'README.md'])
+    await writeFile(join(repoDir, 'new.txt'), 'new file body\n')
+    const staged = await request(app)
+      .get('/api/git/diff')
+      .query({ orgId: 'org1', projectId: 'proj1', path: 'README.md', staged: '1' })
+      .set(auth)
+    expect(staged.body.diff).toContain('+# staged edit')
+    const untracked = await request(app)
+      .get('/api/git/diff')
+      .query({ orgId: 'org1', projectId: 'proj1', path: 'new.txt', untracked: '1' })
+      .set(auth)
+    expect(untracked.body.diff).toContain('+new file body')
+  })
 
   it('GET /api/git/status returns git status', async () => {
     const res = await request(app).get('/api/git/status').query({ orgId: 'org1', projectId: 'proj1' }).set(auth)

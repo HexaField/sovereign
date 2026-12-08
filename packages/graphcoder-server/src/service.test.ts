@@ -28,7 +28,15 @@ function sourceOf(repos: string[], opened: string[] = []): GraphSource {
 
 /** Stats never reach git; any call is a test failure */
 const used = () => Promise.reject(new Error('git used'))
-const noGit: GitPort = { resolve: used, mergeBase: used, fetch: used, diffRefs: used, checkout: used, log: used }
+const noGit: GitPort = {
+  resolve: used,
+  mergeBase: used,
+  fetch: used,
+  diffRefs: used,
+  patch: used,
+  checkout: used,
+  log: used
+}
 /** Stats never reach the structure cache */
 const noCache = { cacheDir: '/nonexistent/graphcoder-cache' }
 

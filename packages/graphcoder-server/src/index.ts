@@ -23,6 +23,7 @@ export {
   type ConceptStoreOptions
 } from './concepts.js'
 export { createSerialQueue, type SerialQueue } from './queue.js'
+export type { ChangePatch } from './patch.js'
 export { readSide, takeSnapshot } from './side.js'
 export { parseTestCases, readTestFiles } from './test-files.js'
 export { createNodeRepoFiles } from './repo-files.js'

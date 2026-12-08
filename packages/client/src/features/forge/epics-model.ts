@@ -194,22 +194,16 @@ export function epicFocus(
 }
 
 /**
- * What a panel shows: the filter result narrowed to the epic focus (or, in
- * dim mode, with the nodes outside the focus faded). The canvas draws
- * `visible` with `dimmed` faded; the Kanban lists `visible` minus `dimmed`.
+ * What a panel shows: the filter result with the nodes outside the focus faded.
+ * Filters hide; a focus dims. The canvas draws `visible` with `dimmed` faded;
+ * the Kanban lists `visible` minus `dimmed`.
  */
 export function panelVisibility(
-  filtered: { visible: Set<string>; dimmed: Set<string> },
-  focus: Set<string> | null,
-  dim: boolean | undefined
+  filtered: { visible: Set<string> },
+  focus: Set<string> | null
 ): { visible: Set<string>; dimmed: Set<string> } {
-  if (!focus) return { visible: filtered.visible, dimmed: filtered.dimmed }
-  if (dim) {
-    const dimmed = new Set(filtered.dimmed)
-    for (const id of filtered.visible) if (!focus.has(id)) dimmed.add(id)
-    return { visible: filtered.visible, dimmed }
-  }
-  return { visible: new Set([...filtered.visible].filter((id) => focus.has(id))), dimmed: filtered.dimmed }
+  if (!focus) return { visible: filtered.visible, dimmed: new Set() }
+  return { visible: filtered.visible, dimmed: new Set([...filtered.visible].filter((id) => !focus.has(id))) }
 }
 
 /** The ids a panel shows undimmed. */
@@ -270,11 +264,6 @@ export function setEpicNeighbours(f: ForgeFilters, on: boolean): ForgeFilters {
 export function setEpicRelated(f: ForgeFilters, on: boolean): ForgeFilters {
   const { epicRelated: _drop, ...rest } = f
   return on ? { ...rest, epicRelated: true } : rest
-}
-
-export function setDim(f: ForgeFilters, on: boolean): ForgeFilters {
-  const { dim: _drop, ...rest } = f
-  return on ? { ...rest, dim: true } : rest
 }
 
 export const toggleEpicStatus = (f: ForgeFilters, s: EpicStatus): ForgeFilters => toggleFilterValue(f, 'epicStatus', s)

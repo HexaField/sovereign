@@ -5,7 +5,7 @@
 ```
 Client (SolidJS)                    Server (Express)                    Claude Code SDK
      │                                   │                                    │
-     ├──GET /api/threads/:key/history────►│──readRecentMessages(JSONL)─────────┤
+     ├──GET /api/threads/:key/history────►│──readClaudeCodePage(JSONL tail)────┤
      │◄─────────JSON {turns, hasMore}─────┤                                    │
      │                                   │                                    │
      ├──GET /api/threads/:key/events─────►│ SSE connection                     │
@@ -17,7 +17,7 @@ Client (SolidJS)                    Server (Express)                    Claude C
 
 ## History Loading
 
-- **HTTP GET** `/api/threads/:key/history` — fast, file-based JSONL parsing (reads last 2000 messages)
+- **HTTP GET** `/api/threads/:key/history` — reads the JSONL from its end: the last 2000 messages, or with `limit` / `before` only as far as the page needs (`packages/agent-backend/AGENTS.md`, Reading transcripts)
 - Cached:
   - `historyResponseCache` in routes.ts — 5s TTL, prevents re-serialization (auto-cleaned every 30s)
 - Client fetches history immediately on SSE connect, with 3 retries on failure
@@ -29,6 +29,13 @@ Client (SolidJS)                    Server (Express)                    Claude C
 - On connect: sends `backend-status` and `queue`, replays cached live state (status, work items, stream text)
 - Backend events → chat.ts EventEmitter → SSE endpoint
 - Keep-alive ping every 30s
+
+## Outbound Queue
+
+- One queued message per thread is in flight: `pumpQueue` sends the head and holds the gate (`inFlightByThread`)
+- Only the backend's `chat.status: idle` ends the turn and releases the gate (also: abort and stuck-status recovery). A `chat.turn` never does: system turns (compaction, hook output) arrive mid-run
+- The gate does not name a turn, so a backend MUST send exactly one `idle` per turn, after the reply. An earlier or second `idle` releases two messages, and a queued message then shows above the reply it waited for
+- "Send now" (`forceSend`) bypasses the gate
 
 ## JSONL Polling
 

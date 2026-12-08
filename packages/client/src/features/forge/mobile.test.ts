@@ -60,10 +60,9 @@ describe('activeFilterCount', () => {
         updatedWithinDays: 7,
         text: 'fix',
         showPaused: true,
-        showEmpty: true,
-        dim: true
+        showEmpty: true
       })
-    ).toBe(13)
+    ).toBe(12)
   })
 
   it('ignores blank text, tree picks and status chips (the Tree panel owns those)', () => {
@@ -71,7 +70,7 @@ describe('activeFilterCount', () => {
   })
 
   it('keeps counting the display toggles that Clear keeps', () => {
-    const f = { repos: ['acme/a'], dim: true, showPaused: true }
+    const f = { repos: ['acme/a'], showEmpty: true, showPaused: true }
     expect(activeFilterCount(clearFilters(f))).toBe(2)
   })
 })
@@ -88,7 +87,7 @@ describe('activeDecisionFilterCount', () => {
         sourceKinds: ['plan'],
         q: 'deploy',
         sort: 'oldest',
-        groupBy: 'thread'
+        groupBy: 'group'
       })
     ).toBe(6)
     expect(activeDecisionFilterCount({ ...DEFAULT_DECISION_FILTERS, q: '  ' })).toBe(0)

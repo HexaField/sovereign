@@ -14,30 +14,12 @@ const WorkspaceHeaderContent = lazy(() =>
 )
 import { SummaryBubble } from '../chat/SummaryBubble.js'
 import { TtsToggle } from '../chat/TtsToggle.js'
-
-// ── Exported helpers (used by tests) ─────────────────────────────────
-export const VIEW_MODES = ['chat', 'voice', 'dashboard', 'recording'] as const
-
-export function getViewModeIcon(mode: string): string {
-  const icons: Record<string, string> = { chat: 'chat', voice: 'voice', dashboard: 'dashboard', recording: 'recording' }
-  return icons[mode] || 'list'
-}
-
-export function getViewModeLabel(mode: string): string {
-  const labels: Record<string, string> = {
-    chat: 'Chat',
-    voice: 'Voice',
-    dashboard: 'Dashboard',
-    recording: 'Recordings'
-  }
-  return labels[mode] || mode
-}
+const ThreadDecisions = lazy(() => import('../forge/ThreadDecisions.js'))
 
 // ── Agent-context tab bar ───────────────────────────────────────────
 
 const AGENT_TAB_DEFS: Array<{ tab: AgentTab; label: string }> = [
   { tab: 'overview', label: 'Overview' },
-  { tab: 'forest', label: 'Forest' },
   { tab: 'forge', label: 'Forge' },
   { tab: 'system', label: 'System' }
 ]
@@ -74,8 +56,8 @@ export function Header() {
     onCleanup(cleanup)
   })
 
-  // The TTS and summary toggles act on the open thread, which only the
-  // workspace shows.
+  // The Decisions button and the summary toggle act on the open thread, which
+  // only the workspace shows.
   const threadOpen = createMemo(() => activeView() === 'workspace' && !!threadKey())
 
   const statusStyle = createMemo(() => {
@@ -123,11 +105,16 @@ export function Header() {
           </Show>
         </div>
 
-        {/* TTS + simple-conversation toggles for the open thread. */}
+        {/* Decisions + simple conversation for the open thread. */}
         <Show when={threadOpen()}>
-          <TtsToggle />
+          <Suspense>
+            <ThreadDecisions />
+          </Suspense>
           <SummaryBubble />
         </Show>
+
+        {/* This device's speech mute, in every view. */}
+        <TtsToggle />
 
         {/* Status dot */}
         <button

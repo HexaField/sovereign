@@ -188,3 +188,36 @@ describe('testEdgeFilter', () => {
     expect(keep(link(other, parse, 'calls', guess), other, parse)).toBe(true)
   })
 })
+
+describe('computeChangeStructure: units and graph', () => {
+  const files = [changed('app/src/math/ops.ts', [[1, 7, 1, 8]])]
+  const run = (changedFiles = files) =>
+    computeChangeStructure({
+      base: 'b',
+      head: 'h',
+      files: changedFiles,
+      baseSide: base,
+      headSide: side([ops, view, test, add, mul, render], [link(render, add), link(mul, add)])
+    })
+
+  it('lists the change units', () => {
+    expect(run().units.map((u) => `${u.id} ${u.status}`)).toEqual([
+      'app/src/math/ops.ts file',
+      'app/src/math/ops.ts#add changed',
+      'app/src/math/ops.ts#sub removed',
+      'app/src/math/ops.ts#mul added'
+    ])
+  })
+
+  it('draws the graph of the change, each changed symbol naming its unit', () => {
+    const { graph, units } = run()
+    expect(graph.symbols.map((s) => `${s.name} ${s.status}`)).toEqual(['add changed', 'sub removed', 'mul added'])
+    expect(graph.symbols.map((s) => s.unit)).toEqual(units.filter((u) => u.kind === 'symbol').map((u) => u.id))
+    expect(graph.edges.map((e) => e.status)).toEqual(['added'])
+  })
+
+  it('has no units and an empty graph for an empty diff', () => {
+    const s = run([])
+    expect([s.units, s.graph]).toEqual([[], { symbols: [], edges: [] }])
+  })
+})

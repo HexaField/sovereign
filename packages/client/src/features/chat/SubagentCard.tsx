@@ -1,4 +1,5 @@
 import { createSignal, createEffect, onCleanup, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { ParsedTurn, WorkItem } from '@sovereign/core'
 import { SplitIcon } from '../../ui/icons.js'
 import { renderMarkdown } from '../../lib/markdown.js'
@@ -32,7 +33,7 @@ export function SubagentCard(props: SubagentCardProps) {
     try {
       if (!expanded()) return
       setLoading(true)
-      const res = await fetch(`/api/threads/${encodeURIComponent(props.sessionKey)}/history`)
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(props.sessionKey)}/history`)
       if (res.ok) {
         const data = await res.json()
         const turns = turnsFromHistoryResponse(data)

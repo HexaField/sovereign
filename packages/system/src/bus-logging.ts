@@ -19,11 +19,6 @@ export function wireBusLogging(bus: EventBus, logsChannel: LogsChannel): void {
     moduleLogger.info(`Issue updated: ${payload?.title ?? 'unknown'}`, { entityId: payload?.id as string })
   })
 
-  bus.on('review.merged', (event) => {
-    const payload = event.payload as Record<string, unknown>
-    moduleLogger.info(`Review merged: ${payload?.title ?? 'unknown'}`, { entityId: payload?.id as string })
-  })
-
   bus.on('scheduler.job.failed', (event) => {
     const payload = event.payload as Record<string, unknown>
     moduleLogger.error(`Scheduled job failed: ${payload?.jobName ?? 'unknown'}`)
@@ -32,10 +27,5 @@ export function wireBusLogging(bus: EventBus, logsChannel: LogsChannel): void {
   bus.on('config.changed', (event) => {
     const payload = event.payload as Record<string, unknown>
     moduleLogger.info(`Config changed: ${payload?.path ?? 'unknown'}`)
-  })
-
-  bus.on('webhook.received', (event) => {
-    const payload = event.payload as Record<string, unknown>
-    moduleLogger.info(`Webhook received from ${event.source}`, { metadata: { type: payload?.type } })
   })
 }

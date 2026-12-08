@@ -9,8 +9,7 @@
 // reply tool.
 
 import { randomUUID } from 'node:crypto'
-import { Link } from '@coasys/ad4m'
-import type { Ad4mClientManager } from '@sovereign/ad4m'
+import { sdk, type Ad4mClientManager } from '@sovereign/ad4m'
 import type { Ad4mPoster } from './response-tools.js'
 
 const HAS_CHILD = 'ad4m://has_child'
@@ -29,11 +28,11 @@ export function createAd4mPoster(clientManager: Ad4mClientManager): Ad4mPoster {
 
       await client.perspective.addLink(
         perspectiveUuid,
-        new Link({ source: channelAddress, predicate: HAS_CHILD, target: messageAddress })
+        new (sdk().Link)({ source: channelAddress, predicate: HAS_CHILD, target: messageAddress })
       )
       await client.perspective.addLink(
         perspectiveUuid,
-        new Link({ source: messageAddress, predicate: MESSAGE_BODY, target: literalBody })
+        new (sdk().Link)({ source: messageAddress, predicate: MESSAGE_BODY, target: literalBody })
       )
 
       return { messageAddress }

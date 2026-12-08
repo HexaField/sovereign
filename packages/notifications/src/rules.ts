@@ -54,22 +54,6 @@ const DEFAULT_RULES: NotificationRule[] = [
     entityIdField: 'payload.id'
   },
   {
-    eventPattern: 'review.created',
-    severity: 'info',
-    titleTemplate: 'New Review',
-    bodyTemplate: 'Review created for {{payload.title}}',
-    entityType: 'pr',
-    entityIdField: 'payload.id'
-  },
-  {
-    eventPattern: 'review.merged',
-    severity: 'info',
-    titleTemplate: 'Review Merged',
-    bodyTemplate: 'Review merged: {{payload.title}}',
-    entityType: 'pr',
-    entityIdField: 'payload.id'
-  },
-  {
     eventPattern: 'scheduler.job.failed',
     severity: 'error',
     titleTemplate: 'Job Failed',

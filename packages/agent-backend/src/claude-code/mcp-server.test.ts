@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createSovereignMcpServer, type SovereignToolDeps } from './mcp-server.js'
 
 /**
@@ -200,18 +202,32 @@ describe('claude-code/mcp-server', () => {
       return schema.safeParse(args).success as boolean
     }
 
-    it('watches a PR for the calling thread, CI only by default', async () => {
+    it('watches a PR for the calling thread with the events asked for', async () => {
       const { prWatch, tools } = prDeps()
-      await invoke(tools, 'pr_watch', { repo: 'coasys/ad4m', pr: 1193, checks: ['integration-tests-js'] })
+      await invoke(tools, 'pr_watch', {
+        repo: 'coasys/ad4m',
+        pr: 1193,
+        events: ['ci_passed'],
+        checks: ['integration-tests-js'],
+        label: 'merge after green'
+      })
       expect(prWatch.watch).toHaveBeenCalledWith(
         expect.objectContaining({
           threadKey: 'neural-nets',
           repo: 'coasys/ad4m',
           target: { kind: 'pr', number: 1193 },
-          events: ['ci'],
-          checks: ['integration-tests-js']
+          events: ['ci_passed'],
+          checks: ['integration-tests-js'],
+          label: 'merge after green'
         })
       )
+    })
+
+    it('has no default events: a call without them is refused', async () => {
+      const { prWatch, tools } = prDeps()
+      expect(parse(tools, { repo: 'o/r', pr: 1 })).toBe(false)
+      await expect(invoke(tools, 'pr_watch', { repo: 'o/r', pr: 1 })).rejects.toThrow(/events is required/)
+      expect(prWatch.watch).not.toHaveBeenCalled()
     })
 
     it('passes the events through, without duplicates', async () => {
@@ -222,9 +238,11 @@ describe('claude-code/mcp-server', () => {
 
     it('needs exactly one of pr, branch, sha', async () => {
       const { prWatch, tools } = prDeps()
-      await expect(invoke(tools, 'pr_watch', { repo: 'o/r' })).rejects.toThrow(/exactly one/)
-      await expect(invoke(tools, 'pr_watch', { repo: 'o/r', pr: 1, sha: 'abc' })).rejects.toThrow(/exactly one/)
-      await invoke(tools, 'pr_watch', { repo: 'o/r', branch: 'dev' })
+      await expect(invoke(tools, 'pr_watch', { repo: 'o/r', events: ['ci'] })).rejects.toThrow(/exactly one/)
+      await expect(invoke(tools, 'pr_watch', { repo: 'o/r', pr: 1, sha: 'abc', events: ['ci'] })).rejects.toThrow(
+        /exactly one/
+      )
+      await invoke(tools, 'pr_watch', { repo: 'o/r', branch: 'dev', events: ['ci_failed'] })
       expect(prWatch.watch.mock.calls[0][0].target).toEqual({ kind: 'branch', name: 'dev' })
     })
 
@@ -236,39 +254,53 @@ describe('claude-code/mcp-server', () => {
       await expect(invoke(tools, 'pr_watch', { repo: 'o/r', sha: 'abcdef1', events: ['ci', 'state'] })).rejects.toThrow(
         /need a pr/
       )
-      await expect(invoke(tools, 'pr_watch', { repo: 'o/r', pr: 1, timeoutMinutes: 3000 })).rejects.toThrow(
-        /at most 2880/
-      )
+      await expect(
+        invoke(tools, 'pr_watch', { repo: 'o/r', branch: 'dev', events: ['ci_passed', 'bot_comments'] })
+      ).rejects.toThrow(/need a pr/)
+      await expect(
+        invoke(tools, 'pr_watch', { repo: 'o/r', pr: 1, events: ['ci_failed', 'ci_passed'], timeoutMinutes: 3000 })
+      ).rejects.toThrow(/at most 2880/)
       await invoke(tools, 'pr_watch', { repo: 'o/r', pr: 1, events: ['reviews'], timeoutMinutes: 20160 })
       expect(prWatch.watch).toHaveBeenCalledTimes(1)
     })
 
     it('validates the input schema: known events only, at least one, timeout up to 14 days', () => {
       const { tools } = prDeps()
-      expect(parse(tools, { repo: 'o/r', pr: 1, events: ['ci', 'comments', 'reviews', 'state'] })).toBe(true)
+      const fine = ['ci_failed', 'ci_passed', 'changes_requested', 'approved', 'comments', 'bot_comments', 'state']
+      expect(parse(tools, { repo: 'o/r', pr: 1, events: fine })).toBe(true)
+      expect(parse(tools, { repo: 'o/r', pr: 1, events: ['ci', 'reviews'] })).toBe(true)
       expect(parse(tools, { repo: 'o/r', pr: 1, events: ['pushes'] })).toBe(false)
       expect(parse(tools, { repo: 'o/r', pr: 1, events: [] })).toBe(false)
-      expect(parse(tools, { repo: 'o/r', pr: 1, timeoutMinutes: 20160 })).toBe(true)
-      expect(parse(tools, { repo: 'o/r', pr: 1, timeoutMinutes: 20161 })).toBe(false)
-      expect(parse(tools, { repo: 'o/r', pr: 0 })).toBe(false)
+      expect(parse(tools, { repo: 'o/r', pr: 1, events: ['ci'], timeoutMinutes: 20160 })).toBe(true)
+      expect(parse(tools, { repo: 'o/r', pr: 1, events: ['ci'], timeoutMinutes: 20161 })).toBe(false)
+      expect(parse(tools, { repo: 'o/r', pr: 0, events: ['ci'] })).toBe(false)
     })
 
-    it('describes events, trust, own login, batching, lifetimes and the after-push habit', () => {
+    it('describes the opt-in kinds, aliases, trust, own login, batching and lifetimes; no after-push habit', () => {
       const { tools } = prDeps()
       const d: string = (tools.pr_watch as unknown as { description: string }).description
       for (const s of [
-        'ci:',
-        'comments:',
-        'reviews:',
-        'state:',
+        'Ask only for the events that change your next step',
+        'name that step in label',
+        'There is no default',
+        'A watch with only CI kinds ends after the result',
+        '- ci_failed:',
+        '- ci_passed:',
+        '- changes_requested:',
+        '- approved:',
+        '- comments:',
+        '- bot_comments:',
+        '- state:',
+        'ci = ci_failed + ci_passed',
         '(untrusted), not read',
         'own GitHub login',
         '60 s',
         '5 minutes',
-        '14 days',
-        'After pushing a PR, call pr_watch with events ["ci","comments","reviews"] and end your turn; do not schedule crons for reviews.'
+        '14 days'
       ])
         expect(d).toContain(s)
+      expect(d).not.toContain('After pushing a PR')
+      expect(d).not.toContain('default ["ci"]')
     })
 
     it('lists the calling thread by default, every thread with all=true, and unwatches', async () => {
@@ -298,10 +330,10 @@ describe('claude-code/mcp-server', () => {
       expect(deps.cron.list).toHaveBeenCalledWith(true)
     })
 
-    it('filters by threadKey — exact match', async () => {
+    it('filters by threadKey', async () => {
       const listSpy = vi.fn().mockResolvedValue([
-        { id: 'c1', sessionTarget: 'neural-nets' },
-        { id: 'c2', sessionTarget: 'experiments' }
+        { id: 'c1', threadKey: 'neural-nets' },
+        { id: 'c2', threadKey: 'experiments' }
       ])
       const deps = makeDeps({ cron: { createUserMessageCron: vi.fn(), list: listSpy, remove: vi.fn() } as any })
       const tools = getTools(deps)
@@ -311,17 +343,12 @@ describe('claude-code/mcp-server', () => {
       expect(parsed.crons[0].id).toBe('c1')
     })
 
-    it('filters by threadKey — canonical suffix match', async () => {
-      const listSpy = vi.fn().mockResolvedValue([
-        { id: 'c1', sessionTarget: 'agent:main:thread:neural-nets' },
-        { id: 'c2', sessionTarget: 'agent:main:thread:experiments' }
-      ])
+    it('does not match a legacy compound key to a bare thread key', async () => {
+      const listSpy = vi.fn().mockResolvedValue([{ id: 'c1', threadKey: 'agent:main:thread:neural-nets' }])
       const deps = makeDeps({ cron: { createUserMessageCron: vi.fn(), list: listSpy, remove: vi.fn() } as any })
       const tools = getTools(deps)
       const result = await invoke(tools, 'cron_list', { threadKey: 'neural-nets' })
-      const parsed = parseResult(result) as any
-      expect(parsed.crons).toHaveLength(1)
-      expect(parsed.crons[0].id).toBe('c1')
+      expect((parseResult(result) as any).crons).toHaveLength(0)
     })
   })
 
@@ -419,6 +446,33 @@ describe('claude-code/mcp-server', () => {
       })
     })
 
+    it('passes gpu and deviceScaleFactor', async () => {
+      const deps = makeDeps()
+      const tools = getTools(deps)
+      await invoke(tools, 'browser_open', { url: 'https://example.com', gpu: true, deviceScaleFactor: 2 })
+      expect(deps.browser.open).toHaveBeenCalledWith(expect.objectContaining({ gpu: true, deviceScaleFactor: 2 }))
+    })
+
+    it('aborts the open signal when the client times out the call', async () => {
+      let signal: AbortSignal | undefined
+      const open = vi.fn((opts: { signal?: AbortSignal }) => {
+        signal = opts.signal
+        return new Promise<never>(() => {})
+      })
+      const deps = makeDeps({ browser: { open, act: vi.fn(), close: vi.fn() } })
+      const { instance } = createSovereignMcpServer(deps, { include: ['browser_open'] })
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      const client = new Client({ name: 'test', version: '1.0.0' })
+      await instance.connect(serverSide)
+      await client.connect(clientSide)
+      const call = client.callTool({ name: 'browser_open', arguments: { url: 'https://example.com' } }, undefined, {
+        timeout: 50
+      })
+      await expect(call).rejects.toThrow(/timed out/i)
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true))
+      await client.close()
+    })
+
     it('reuses an existing session when sessionId provided', async () => {
       const deps = makeDeps()
       const tools = getTools(deps)
@@ -435,10 +489,47 @@ describe('claude-code/mcp-server', () => {
         sessionId: 'b-1',
         action: { kind: 'click', ref: 'r1' }
       })
-      expect(deps.browser.act).toHaveBeenCalledWith('b-1', { kind: 'click', ref: 'r1' })
+      expect(deps.browser.act).toHaveBeenCalledWith('b-1', { kind: 'click', ref: 'r1' }, { signal: undefined })
       const textBlock = result.content.find((c: any) => c.type === 'text')
       const parsed = JSON.parse(textBlock.text)
       expect(parsed.message).toBe('clicked')
+    })
+
+    it('accepts the metrics and trace kinds, and aborts the act signal when the client times out', async () => {
+      let signal: AbortSignal | undefined
+      const act = vi.fn((_id: string, action: { kind: string }, opts?: { signal?: AbortSignal }) => {
+        signal = opts?.signal
+        return action.kind === 'trace' ? new Promise<never>(() => {}) : Promise.resolve({ message: action.kind })
+      })
+      const deps = makeDeps({ browser: { open: vi.fn(), act, close: vi.fn() } })
+      const { instance } = createSovereignMcpServer(deps, { include: ['browser_act'] })
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      const client = new Client({ name: 'test', version: '1.0.0' })
+      await instance.connect(serverSide)
+      await client.connect(clientSide)
+      const metrics = (await client.callTool({
+        name: 'browser_act',
+        arguments: { sessionId: 'b-1', action: { kind: 'metrics', op: 'start' } }
+      })) as any
+      expect(metrics.content[0].text).toContain('"message": "metrics"')
+      for (const action of [
+        { kind: 'input', steps: [{ type: 'pause', ms: 1 }] },
+        { kind: 'emulate', touch: true },
+        { kind: 'throttle', cpuRate: 4 }
+      ]) {
+        const reply = (await client.callTool({ name: 'browser_act', arguments: { sessionId: 'b-1', action } })) as any
+        expect(reply.content[0].text).toContain(action.kind)
+        // Every field of the action reaches the service.
+        expect(act).toHaveBeenLastCalledWith('b-1', action, expect.anything())
+      }
+      const call = client.callTool(
+        { name: 'browser_act', arguments: { sessionId: 'b-1', action: { kind: 'trace', op: 'stop' } } },
+        undefined,
+        { timeout: 50 }
+      )
+      await expect(call).rejects.toThrow(/timed out/i)
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true))
+      await client.close()
     })
 
     it('returns image as separate content block when present', async () => {
@@ -597,7 +688,8 @@ describe('claude-code/mcp-server', () => {
         title: 'Build done',
         body: undefined,
         severity: 'info',
-        entityId: undefined
+        entityId: undefined,
+        sessionKey: 'agent:main:thread:t1'
       })
       const parsed = parseResult(result) as any
       expect(parsed.id).toBe('n-1')
@@ -616,7 +708,8 @@ describe('claude-code/mcp-server', () => {
         title: 'Deploy failed',
         body: 'Check logs',
         severity: 'error',
-        entityId: 'deploy-123'
+        entityId: 'deploy-123',
+        sessionKey: 'agent:main:thread:t1'
       })
     })
   })

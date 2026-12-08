@@ -7,12 +7,12 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createEventBus, type EventBus } from '@sovereign/core'
+import { createEventBus, type EventBus, type PrWatchEvent } from '@sovereign/core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ScopeSource } from './scope.js'
 import { createForgeService, type ForgeService } from './service.js'
 import { change, createFakeForge, createTestTaskPort, issue, type FakeForge, type TestTaskPort } from './testing.js'
-import type { ForgeConfig } from './types.js'
+import type { ActivePrWatch, ForgeConfig } from './types.js'
 
 const THING = 'other-org/thing'
 const WIDGET = 'acme-labs/widget'
@@ -120,6 +120,64 @@ describe('tracked items (pr-poll parity)', () => {
     const reads = forge.calls.filter((c) => c.op === 'getChange').length
     await service.pollTracked()
     expect(forge.calls.filter((c) => c.op === 'getChange')).toHaveLength(reads)
+  })
+
+  it("a review or comment the owner thread's PR watch hears is sent once: by the watch, not the forge", async () => {
+    let watches: ActivePrWatch[] = []
+    service.stop()
+    service = createForgeService({
+      dataDir: path.join(tmp, 'data'),
+      config: () => config,
+      scope,
+      forgeRegistry: { forgeFor: () => forge },
+      tasks: port,
+      bus,
+      threads: {
+        createThread: async () => 'new-thread',
+        sendToThread: async (threadId, text) => void sent.push({ threadId, text }),
+        presence: () => ({ label: 'T', status: 'working' })
+      },
+      prWatch: { list: () => watches },
+      log: () => {}
+    })
+    const watch = (events: PrWatchEvent[], extra: Partial<ActivePrWatch> = {}): ActivePrWatch => ({
+      threadKey: 'th-1',
+      repo: THING,
+      target: { kind: 'pr', number: 5 },
+      createdAt: 1,
+      events,
+      eventsVersion: 2,
+      ciWaiting: false,
+      ...extra
+    })
+    forge.put(change(THING, 5))
+    await port.importTask(key(THING, 5), 'change', 'PR #5', 'th-1')
+    await service.pollTracked()
+
+    // The owner watches changes_requested and comments: the forge stays quiet on both.
+    watches = [watch(['changes_requested', 'comments'])]
+    forge.put(change(THING, 5, { reviewers: [{ login: 'sam-reviewer', state: 'changes_requested' }] }))
+    await service.pollTracked()
+    forge.commentsOf.set(`${THING}#5`, [{ author: 'sam-reviewer', body: 'nit', createdAt: '2026-10-02T00:00:00Z' }])
+    await service.pollTracked()
+    expect(sent).toEqual([])
+
+    // A watch on another thread, or one that does not hear the kind, leaves the forge's copy.
+    watches = [watch(['changes_requested', 'comments'], { threadKey: 'someone-else' }), watch(['bot_comments'])]
+    forge.commentsOf.set(`${THING}#5`, [
+      { author: 'sam-reviewer', body: 'nit', createdAt: '2026-10-02T00:00:00Z' },
+      { author: 'kim', body: 'one more', createdAt: '2026-10-02T00:01:00Z' }
+    ])
+    await service.pollTracked()
+    expect(texts()).toEqual(['[PR #5] 1 new comment. Run `gh pr view 5 -R other-org/thing --comments` to review.'])
+
+    // A watch stored before the fine kinds: reviews hear every review.
+    watches = [watch(['reviews'], { eventsVersion: undefined })]
+    forge.put(change(THING, 5, { reviewers: [{ login: 'sam-reviewer', state: 'approved' }] }))
+    await service.pollTracked()
+    forge.put(change(THING, 5, { reviewers: [{ login: 'sam-reviewer', state: 'changes_requested' }] }))
+    await service.pollTracked()
+    expect(sent).toHaveLength(1)
   })
 
   it('a PR closed unmerged cancels its task without a message', async () => {

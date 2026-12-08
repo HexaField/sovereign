@@ -1,13 +1,16 @@
-// Sovereign Service Worker — handles Web Push notifications for agent
-// thread-turn completions and dismisses outstanding notifications when the
-// thread is iterated.
+// Sovereign Service Worker — handles Web Push for agent thread-turn
+// completions and agent notifications, and dismisses outstanding thread
+// notifications when the thread is iterated.
 //
-// Two push types:
+// Push types shown or cleared here:
 //   { type: 'thread.turn',  threadId, title, body, tag, unreadCount }
 //   { type: 'thread.clear', threadId, tag }
+//   { type: 'notification', title, body, tag, threadId? }  (notifications_send)
+//   { type: 'voice.reply',  threadId, text }
 //
 // `tag: 'thread-<id>'` lets a fresh push replace an outstanding one for the
-// same thread, and lets us dismiss by tag on clear.
+// same thread, and lets us dismiss by tag on clear. An agent notification has
+// its own tag, so a thread clear leaves it.
 
 const _SW_VERSION = 'sovereign-v1' // Reserved for cache-keyed upgrades
 
@@ -60,10 +63,10 @@ self.addEventListener('push', (event) => {
     return
   }
 
-  if (data.type !== 'thread.turn') return
+  if (data.type !== 'thread.turn' && data.type !== 'notification') return
 
   const title = data.title || 'Sovereign'
-  const body = data.body || 'Agent finished a turn.'
+  const body = data.body || (data.type === 'thread.turn' ? 'Agent finished a turn.' : '')
   const tag = data.tag || (data.threadId ? `thread-${data.threadId}` : undefined)
   const options = {
     body,

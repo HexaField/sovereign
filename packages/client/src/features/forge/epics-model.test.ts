@@ -19,7 +19,6 @@ import {
   pickedEpics,
   searchEpics,
   selectedEpics,
-  setDim,
   setEpicNeighbours,
   setEpicRelated,
   shownEpics,
@@ -30,7 +29,7 @@ import {
   withSubEpics
 } from './epics-model.js'
 import { applyFilters, clearFilters, hasActiveFilters, pausable } from './filters.js'
-import { streamCardId } from './layout.js'
+import { treeCardId } from './layout.js'
 import { change, edge, issue, merged, NOW, shuffled, stream, task } from './test-fixtures.js'
 import { treeButtonLabel } from './tree-model.js'
 
@@ -84,14 +83,14 @@ describe('searchEpics', () => {
 
 describe('selection', () => {
   it('toggles epics in the saved filters, clears them, and ignores ids no longer listed', () => {
-    let f = toggleEpic({ dim: true }, 's2')
+    let f = toggleEpic({ repos: [R] }, 's2')
     f = toggleEpic(f, 'archived-one')
-    expect(f).toEqual({ dim: true, workstreams: ['s2', 'archived-one'] })
+    expect(f).toEqual({ repos: [R], workstreams: ['s2', 'archived-one'] })
     expect(selectedEpics(f, streams)).toEqual(['s2'])
     // 'indexer rework' is a plan that owns no items: hidden from the tree
     expect(treeButtonLabel(f, streams)).toBe('Tree (1/6)')
     expect(treeButtonLabel({}, streams)).toBe('Tree (6)')
-    expect(clearEpics(f)).toEqual({ dim: true })
+    expect(clearEpics(f)).toEqual({ repos: [R] })
     expect(toggleEpic(toggleEpic({}, 's2'), 's2')).toEqual({})
   })
 
@@ -100,11 +99,9 @@ describe('selection', () => {
     expect(withSubEpics(['s10'], streams)).toEqual(['s10'])
   })
 
-  it('toggles: neighbours default on, dim', () => {
+  it('toggles: neighbours default on', () => {
     expect(setEpicNeighbours({ workstreams: ['s2'] }, false)).toEqual({ workstreams: ['s2'], epicNeighbours: false })
     expect(setEpicNeighbours({ epicNeighbours: false }, true)).toEqual({})
-    expect(setDim({}, true)).toEqual({ dim: true })
-    expect(setDim({ dim: true, repos: [R] }, false)).toEqual({ repos: [R] })
   })
 
   it('toggles Owned | Owned + related (default owned), kept by clear filters', () => {
@@ -235,12 +232,11 @@ describe('status chips', () => {
     const focus = epicFocus(f, all, nodes, [])
     expect(focus).toEqual(new Set([inIdentity.id, inIndexer.id]))
     expect(ids(canvasStreams(f, all))).toEqual(['act1', 'act2'])
-    // The Kanban lists panelShown(panelVisibility(…)), the same sets the canvas draws.
+    // The Kanban lists panelShown(panelVisibility(…)): the canvas draws the same sets, the rest dimmed.
     const filtered = applyFilters(nodes, f, { now: NOW })
-    expect(panelShown(panelVisibility(filtered, focus, false))).toEqual(new Set([inIdentity.id, inIndexer.id]))
-    const dimmed = panelVisibility(filtered, focus, true)
-    expect(dimmed.visible.size).toBe(4)
-    expect(panelShown(dimmed)).toEqual(new Set([inIdentity.id, inIndexer.id]))
+    const v = panelVisibility(filtered, focus)
+    expect(v.visible.size).toBe(4)
+    expect(panelShown(v)).toEqual(new Set([inIdentity.id, inIndexer.id]))
     // Picking one active epic narrows it to that epic.
     expect(epicFocus({ ...f, workstreams: ['act2'] }, all, nodes, [])).toEqual(new Set([inIndexer.id]))
     // No status, no pick: no focus; lanes for every active and planned epic.
@@ -257,7 +253,7 @@ describe('status chips', () => {
     expect(treeButtonLabel(f, all)).toBe('Tree: Active, Paused (4)')
     expect(treeButtonLabel({ ...f, workstreams: ['act1'] }, all)).toBe('Tree (1/4)')
     expect(treeButtonLabel({}, all)).toBe('Tree (3)')
-    expect(clearEpics({ ...f, workstreams: ['act1'], dim: true })).toEqual({ dim: true })
+    expect(clearEpics({ ...f, workstreams: ['act1'], showPaused: true })).toEqual({ showPaused: true })
     expect(hasActiveFilters({ epicStatus: ['planned'] })).toBe(true)
     expect(wantsArchived(f)).toBe(false)
     expect(wantsArchived({ epicStatus: ['archived'] })).toBe(true)
@@ -287,8 +283,6 @@ describe('paused', () => {
     const nodes = [pausedItem, underGoal, alsoElsewhere, loose]
     const ctx = { now: NOW, pausedStreams: pausedStreams({}, all) }
     expect(applyFilters(nodes, {}, ctx).visible).toEqual(new Set([alsoElsewhere.id, loose.id]))
-    // Hidden, not dimmed
-    expect(applyFilters(nodes, { dim: true }, ctx).visible.has(pausedItem.id)).toBe(false)
     expect(applyFilters(nodes, { showPaused: true }, ctx).visible.size).toBe(4)
     expect(clearFilters({ showPaused: true, repos: [R] })).toEqual({ showPaused: true })
   })
@@ -300,7 +294,10 @@ describe('paused', () => {
     const planStream = stream('ps', 'Plan', { plan: 'plan:demo/x.md' })
     const open = change(R, 4)
     const byId = new Map([open, merged(R, 5, 1)].map((n) => [n.id, n]))
-    expect(canvasMenuTarget(streamCardId('o'), [other, planStream], byId)).toEqual({ kind: 'stream', stream: other })
+    expect(canvasMenuTarget(treeCardId('alpha', 'o'), [other, planStream], byId)).toEqual({
+      kind: 'stream',
+      stream: other
+    })
     expect(canvasMenuTarget('plan:demo/x.md', [other, planStream], byId)).toEqual({
       kind: 'stream',
       stream: planStream

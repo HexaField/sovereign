@@ -39,16 +39,19 @@ export function appendToHistoryLog(dataDir: string, sessionKey: string, message:
   }
 }
 
-/** Append multiple messages to the session's history log in one write. */
-export function appendBatchToHistoryLog(dataDir: string, sessionKey: string, messages: unknown[]): void {
-  if (messages.length === 0) return
+/** Append multiple messages to the session's history log in one write.
+ *  Returns false when the write failed. */
+export function appendBatchToHistoryLog(dataDir: string, sessionKey: string, messages: unknown[]): boolean {
+  if (messages.length === 0) return true
   const filePath = historyLogPath(dataDir, sessionKey)
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true })
     const lines = messages.map((m) => JSON.stringify(m)).join('\n') + '\n'
     fs.appendFileSync(filePath, lines)
+    return true
   } catch (err) {
     console.warn(`[history-log] batch append failed for ${sessionKey}:`, err)
+    return false
   }
 }
 
@@ -89,25 +92,46 @@ export function seedHistoryLog(dataDir: string, sessionKey: string, messages: un
   appendBatchToHistoryLog(dataDir, sessionKey, messages)
 }
 
+/** The timestamps a log holds, and the file state they were read from. */
+export const loggedTimestamps = new Map<string, { version: string; seen: Set<number> }>()
+
+function fileVersion(filePath: string): string {
+  const stat = fs.statSync(filePath, { throwIfNoEntry: false })
+  return stat ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : ''
+}
+
+function addTimestamps(seen: Set<number>, messages: unknown[]): void {
+  for (const m of messages) {
+    const ts = (m as any)?.timestamp
+    if (typeof ts === 'number') seen.add(ts)
+  }
+}
+
 /** Merge messages into an existing history log, deduplicating by timestamp.
  *  Used during backend switches: the outgoing backend's full history gets
  *  merged into the log so turns from both eras are preserved. When the log
  *  doesn't exist yet, all messages are written (equivalent to seedHistoryLog).
  *  When it does exist, only messages with timestamps not already in the log
- *  get appended. */
-export function mergeIntoHistoryLog(dataDir: string, sessionKey: string, messages: unknown[]): void {
-  if (messages.length === 0) return
-  const existing = readHistoryLog(dataDir, sessionKey)
-  const seen = new Set<number>()
-  for (const m of existing) {
-    const ts = (m as any)?.timestamp
-    if (typeof ts === 'number') seen.add(ts)
+ *  get appended. Claude Code merges after every turn, so the log is read again
+ *  only when something else changed it. Returns false when the write failed. */
+export function mergeIntoHistoryLog(dataDir: string, sessionKey: string, messages: unknown[]): boolean {
+  if (messages.length === 0) return true
+  const filePath = historyLogPath(dataDir, sessionKey)
+  const version = fileVersion(filePath)
+  let logged = loggedTimestamps.get(filePath)
+  if (logged?.version !== version) {
+    logged = { version, seen: new Set() }
+    addTimestamps(logged.seen, readHistoryLog(dataDir, sessionKey))
+    loggedTimestamps.set(filePath, logged)
   }
+  const { seen } = logged
   const fresh = messages.filter((m) => {
     const ts = (m as any)?.timestamp
     return typeof ts !== 'number' || !seen.has(ts)
   })
-  if (fresh.length > 0) {
-    appendBatchToHistoryLog(dataDir, sessionKey, fresh)
-  }
+  if (fresh.length === 0) return true
+  if (!appendBatchToHistoryLog(dataDir, sessionKey, fresh)) return false
+  addTimestamps(seen, fresh)
+  logged.version = fileVersion(filePath)
+  return true
 }

@@ -4,6 +4,20 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // Since ChatSettings is a SolidJS component with inline fetch calls,
 // we test the API contract and data flow expectations.
 
+describe('contextWindowChoice', () => {
+  it('shows the window in use when the thread stores none (Opus 5.5 runs at 1M)', async () => {
+    const { contextWindowChoice } = await import('./ChatSettings.js')
+    expect(contextWindowChoice(undefined, 1_000_000)).toBe('1000000')
+    expect(contextWindowChoice(null, 200_000)).toBe('200000')
+  })
+
+  it('shows the stored window when the thread sets one', async () => {
+    const { contextWindowChoice } = await import('./ChatSettings.js')
+    expect(contextWindowChoice(200_000, 1_000_000)).toBe('200000')
+    expect(contextWindowChoice(1_000_000, 200_000)).toBe('1000000')
+  })
+})
+
 describe('ChatSettings — Model Selector', () => {
   beforeEach(() => {
     vi.restoreAllMocks()

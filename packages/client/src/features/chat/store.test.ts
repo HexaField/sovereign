@@ -37,8 +37,19 @@ import {
   setInputValue,
   mergeLiveWorkItems,
   ttsDeliveredTurns,
+  clientOrigin,
+  historyState,
+  outgoing,
+  reloadHistory,
+  syncChatThread,
+  serverQueue,
+  sendError,
+  loadOlderPage,
+  loadingMore,
+  setHasMoreHistory,
   _resetState
 } from './store.js'
+import { pendingUserTurns } from './outgoing.js'
 import type { ParsedTurn, WorkItem } from '@sovereign/core'
 
 function createMockWs() {
@@ -61,6 +72,12 @@ function createMockWs() {
     }
   }
 }
+
+describe('clientOrigin', () => {
+  it('carries a device ID before the socket has assigned one', () => {
+    expect(clientOrigin('voice')).toEqual({ modality: 'voice', deviceId: expect.stringMatching(/.+/) })
+  })
+})
 
 describe('mergeLiveWorkItems', () => {
   it('replaces the last thinking item when the new text extends the same live block', () => {
@@ -159,12 +176,20 @@ describe('§3.2 Chat Store', () => {
 
   it('sendMessage POSTs to /api/chat/send with threadId + message', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as Response)
+    vi.stubGlobal('__sovereignDeviceId', 'tab-1')
     await sendMessage('hello')
+    vi.unstubAllGlobals()
     expect(fetchSpy).toHaveBeenCalledWith(
       '/api/chat/send',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ threadId: 'main', message: 'hello' })
+        // A typed message names the connection it came from: the server speaks
+        // a reply under "Speak every reply" only for such a message.
+        body: JSON.stringify({
+          threadId: 'main',
+          message: 'hello',
+          origin: { modality: 'text', deviceId: 'tab-1' }
+        })
       })
     )
     // No optimistic turn in `turns()` — the server queue is the source of
@@ -236,14 +261,6 @@ describe('§3.2 Chat Store', () => {
     expect(turns()).toEqual([])
     expect(streamingHtml()).toBe('')
     expect(liveWork()).toEqual([])
-  })
-
-  it('MUST send chat.session.switch via WS when thread changes', () => {
-    // Test by directly calling what thread change does
-    ws.send({ type: 'chat.session.switch', threadKey: 'feature-x' })
-    expect(ws.send).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'chat.session.switch', threadKey: 'feature-x' })
-    )
   })
 
   it('MUST await chat.session.info response to populate turns after thread switch', () => {
@@ -607,5 +624,366 @@ describe('§3.2 Chat Store', () => {
       // This test documents the behavior, not asserts the ideal.
       expect(last.content).toBe('Done.')
     })
+  })
+})
+
+describe('a thread whose event stream drops and comes back', () => {
+  /** The browser's EventSource, driven by the test. It reconnects on its own: 'error', then 'open'. */
+  class FakeEventSource {
+    static last: FakeEventSource
+    private listeners = new Map<string, (e: unknown) => void>()
+    constructor() {
+      FakeEventSource.last = this
+    }
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      this.listeners.set(type, fn)
+    }
+    close() {}
+    emit(type: string, data?: unknown) {
+      this.listeners.get(type)?.(data === undefined ? {} : { data: JSON.stringify(data) })
+    }
+  }
+
+  const turn = (content: string, timestamp: number): ParsedTurn => ({
+    role: 'assistant',
+    content,
+    timestamp,
+    workItems: [],
+    thinkingBlocks: []
+  })
+  const work: WorkItem = { type: 'tool_call', name: 'read', input: '{}', timestamp: 3 }
+
+  let down: boolean
+  let history: ParsedTurn[]
+  let reports: unknown[]
+  let cleanup: (() => void) | void
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    down = false
+    history = [turn('first', 1)]
+    reports = []
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (down) throw new TypeError('Failed to fetch')
+      if (url.endsWith('/load-timing')) reports.push(JSON.parse(init!.body as string))
+      if (!url.endsWith('/history')) return new Response('{}')
+      const body = JSON.stringify({ turns: history })
+      const etag = `"${body}"`
+      const known = (init!.headers as Record<string, string>)['If-None-Match']
+      if (known === etag) return new Response(null, { status: 304 })
+      return new Response(body, { headers: { ETag: etag } })
+    })
+    _resetState()
+  })
+
+  afterEach(() => {
+    if (cleanup) cleanup()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('loads the history when every request for it failed while the network was down', async () => {
+    down = true
+    cleanup = initChatStore(() => 'main', createMockWs() as any)
+    FakeEventSource.last.emit('error')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(turns()).toEqual([])
+
+    down = false
+    FakeEventSource.last.emit('open')
+    FakeEventSource.last.emit('replay-end', { items: 0 })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(turns().map((t) => t.content)).toEqual(['first'])
+    // One report for the whole wait, failures included.
+    expect(reports).toEqual([expect.objectContaining({ reason: 'open', failures: 4 })])
+  })
+
+  it('shows the turns it missed, and does not double the replayed work', async () => {
+    cleanup = initChatStore(() => 'main', createMockWs() as any)
+    FakeEventSource.last.emit('replay-end', { items: 0 })
+    await vi.advanceTimersByTimeAsync(100)
+    FakeEventSource.last.emit('work', { work })
+
+    history = [turn('first', 1), turn('missed', 2)]
+    FakeEventSource.last.emit('error')
+    FakeEventSource.last.emit('open')
+    // The server replays the whole live state on every connection.
+    FakeEventSource.last.emit('work', { work })
+    expect(liveWork()).toEqual([work])
+    FakeEventSource.last.emit('replay-end', { items: 1 })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(turns().map((t) => t.content)).toEqual(['first', 'missed'])
+    // As on a first open, the history holds the turn in progress and replaces the replay.
+    expect(liveWork()).toEqual([])
+    expect(reports[reports.length - 1]).toMatchObject({ reason: 'reconnect', replayItems: 1, turns: 2 })
+  })
+
+  it('does not double the replayed work when the history has not changed', async () => {
+    cleanup = initChatStore(() => 'main', createMockWs() as any)
+    await vi.advanceTimersByTimeAsync(100)
+
+    FakeEventSource.last.emit('error')
+    FakeEventSource.last.emit('open')
+    FakeEventSource.last.emit('work', { work })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(turns().map((t) => t.content)).toEqual(['first'])
+    expect(liveWork()).toEqual([])
+  })
+})
+
+describe('switching threads and sending messages', () => {
+  class FakeEventSource {
+    static last: FakeEventSource
+    private listeners = new Map<string, (e: unknown) => void>()
+    constructor() {
+      FakeEventSource.last = this
+    }
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      this.listeners.set(type, fn)
+    }
+    close() {}
+    emit(type: string, data?: unknown, id?: number) {
+      const lastEventId = id === undefined ? '' : String(id)
+      this.listeners.get(type)?.(data === undefined ? {} : { data: JSON.stringify(data), lastEventId })
+    }
+  }
+
+  const said = (role: 'user' | 'assistant', content: string, timestamp: number): ParsedTurn => ({
+    role,
+    content,
+    timestamp,
+    workItems: [],
+    thinkingBlocks: []
+  })
+
+  /** Each thread's history answers when the test resolves it. */
+  let answers: Map<string, (turns: ParsedTurn[]) => void>
+  let failHistory: boolean
+  let sendStatus: number
+  let releaseSend: () => void
+  let answerDraft: (text: string) => void
+  let answerOlder: (turns: unknown[]) => void
+  let key: ReturnType<typeof createSignal<string>>
+  let cleanup: (() => void) | void
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    answers = new Map()
+    failHistory = false
+    sendStatus = 200
+    releaseSend = () => {}
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubGlobal('fetch', (url: string) => {
+      const thread = /\/api\/threads\/([^/]+)\/history$/.exec(url)?.[1]
+      if (thread) {
+        if (failHistory) return Promise.reject(new TypeError('Failed to fetch'))
+        return new Promise<Response>((resolve) =>
+          answers.set(thread, (turns) => resolve(new Response(JSON.stringify({ turns }))))
+        )
+      }
+      // An older page, and the draft of a thread: they answer when the test says.
+      if (url.includes('/history?')) {
+        return new Promise<Response>((resolve) => {
+          answerOlder = (turns) => resolve(new Response(JSON.stringify({ turns })))
+        })
+      }
+      if (url.includes('/api/chat/draft?thread=alpha')) {
+        return new Promise<Response>((resolve) => {
+          answerDraft = (text) => resolve(new Response(JSON.stringify({ text })))
+        })
+      }
+      if (url.endsWith('/api/uploads')) return Promise.resolve(new Response('{}', { status: 500 }))
+      if (url.endsWith('/api/chat/send')) {
+        return new Promise<Response>((resolve) => {
+          releaseSend = () => resolve(new Response('{}', { status: sendStatus }))
+        })
+      }
+      return Promise.resolve(new Response('{}'))
+    })
+    _resetState()
+    key = createSignal('alpha')
+    cleanup = initChatStore(key[0], createMockWs() as any)
+  })
+
+  afterEach(() => {
+    if (cleanup) cleanup()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  /** Open a thread the way the picker, the overview list, Cmd+K and folders all do: by changing the thread key. */
+  const open = (thread: string) => {
+    key[1](thread)
+    syncChatThread()
+  }
+
+  it('says the conversation is loading, not empty, until its history answers', async () => {
+    expect(historyState()).toBe('loading')
+    answers.get('alpha')!([said('user', 'hi', 1)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(historyState()).toBe('loaded')
+    expect(turns().map((t) => t.content)).toEqual(['hi'])
+  })
+
+  it('reports an empty thread as loaded with no turns', async () => {
+    answers.get('alpha')!([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(historyState()).toBe('loaded')
+    expect(turns()).toEqual([])
+  })
+
+  it("never shows a slow thread's history in the thread opened after it", async () => {
+    open('beta')
+    open('gamma')
+    expect(historyState()).toBe('loading')
+    answers.get('gamma')!([said('user', 'gamma message', 1)])
+    await vi.advanceTimersByTimeAsync(0)
+    // Beta's history answers late, after the user has moved on to gamma.
+    answers.get('beta')!([said('user', 'beta message', 2)])
+    answers.get('alpha')!([said('user', 'alpha message', 3)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(turns().map((t) => t.content)).toEqual(['gamma message'])
+    expect(historyState()).toBe('loaded')
+  })
+
+  it('says the history failed after every retry, and loads it on Try again', async () => {
+    cleanup?.()
+    failHistory = true
+    _resetState()
+    cleanup = initChatStore(key[0], createMockWs() as any)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(historyState()).toBe('failed')
+
+    failHistory = false
+    reloadHistory()
+    expect(historyState()).toBe('loading')
+    answers.get('alpha')!([said('user', 'hi', 1)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(historyState()).toBe('loaded')
+    expect(turns().map((t) => t.content)).toEqual(['hi'])
+  })
+
+  it('shows a sent message at once, and once only after the server confirms it', async () => {
+    answers.get('alpha')!([said('user', 'hi', 1), said('assistant', 'hello', 2)])
+    await vi.advanceTimersByTimeAsync(0)
+
+    const sending = sendMessage('are you there?')
+    const pending = () => pendingUserTurns(turns(), serverQueue(), outgoing(), 'alpha').map((t) => t.content)
+    // Before the POST answers.
+    expect(pending()).toEqual(['are you there?'])
+
+    // The agent is busy: the server queues the message.
+    const item = { id: 'q1', threadId: 'alpha', text: 'are you there?', timestamp: 50, status: 'queued' }
+    FakeEventSource.last.emit('queue', { threadKey: 'alpha', items: [item] })
+    releaseSend()
+    await sending
+    expect(outgoing()).toEqual([])
+    expect(pending()).toEqual(['are you there?'])
+
+    // Dispatch: the item is sending, then its user turn arrives before it leaves the queue.
+    FakeEventSource.last.emit('queue', { threadKey: 'alpha', items: [{ ...item, status: 'sending' }] })
+    expect(pending()).toEqual(['are you there?'])
+    FakeEventSource.last.emit('turn', { turn: said('user', 'are you there?', 50) })
+    expect(pending()).toEqual([])
+    FakeEventSource.last.emit('queue', { threadKey: 'alpha', items: [] })
+    expect(pending()).toEqual([])
+    expect(turns().filter((t) => t.content === 'are you there?')).toHaveLength(1)
+  })
+
+  it('takes the message back off the screen when the send fails', async () => {
+    answers.get('alpha')!([])
+    await vi.advanceTimersByTimeAsync(0)
+    sendStatus = 500
+    const sending = sendMessage('lost in transit')
+    expect(outgoing().map((o) => o.text)).toEqual(['lost in transit'])
+    releaseSend()
+    await sending
+    expect(outgoing()).toEqual([])
+  })
+
+  it('counts every numbered event, so a queue update is not read as a gap', async () => {
+    const warn = vi.spyOn(console, 'warn')
+
+    // The server numbers every event of a connection.
+    const events: Array<[string, unknown]> = [
+      ['backend-status', { status: 'connected' }],
+      ['queue', { items: [] }],
+      ['replay-end', { items: 0 }],
+      ['queue', { items: [] }],
+      ['status', { status: 'working' }],
+      ['compacting', { active: false }],
+      ['stream', { text: 'a' }],
+      ['error', { error: 'one send failed' }],
+      ['status', { status: 'idle' }],
+      ['backend-status', { status: 'connected' }],
+      ['status', { status: 'idle' }]
+    ]
+    events.forEach(([type, data], i) => FakeEventSource.last.emit(type, data, i + 1))
+
+    expect(warn.mock.calls.flat().filter((line) => String(line).includes('SSE gap'))).toEqual([])
+  })
+
+  it('drops a pending message the server never shows, such as a duplicate it ignored', async () => {
+    answers.get('alpha')!([])
+    await vi.advanceTimersByTimeAsync(0)
+    FakeEventSource.last.emit('queue', {
+      threadKey: 'alpha',
+      items: [{ id: 'q1', threadId: 'alpha', text: 'again', timestamp: 50, status: 'queued' }]
+    })
+    const sending = sendMessage('again')
+    releaseSend()
+    await sending
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(outgoing()).toEqual([])
+  })
+
+  it('says so when the attachments could not be uploaded', async () => {
+    await sendMessage('see attached', [new File(['x'], 'a.txt')])
+    expect(outgoing()).toEqual([])
+    expect(sendError()).toBe('File upload failed: 500')
+  })
+
+  it('can load older messages again after a reload overtook a page in flight', async () => {
+    answers.get('alpha')!([said('user', 'hi', 5)])
+    await vi.advanceTimersByTimeAsync(0)
+    setHasMoreHistory(true)
+    loadOlderPage()
+    expect(loadingMore()).toBe(true)
+    reloadHistory()
+    expect(loadingMore()).toBe(false)
+  })
+
+  it("never shows a left thread's older page in the thread opened after it", async () => {
+    answers.get('alpha')!([said('user', 'alpha newest', 5)])
+    await vi.advanceTimersByTimeAsync(0)
+    setHasMoreHistory(true)
+    loadOlderPage()
+    open('beta')
+    answers.get('beta')!([said('user', 'beta message', 6)])
+    answerOlder([said('user', 'alpha older', 1)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(turns().map((t) => t.content)).toEqual(['beta message'])
+  })
+
+  it("keeps a left thread's late draft out of the input", async () => {
+    open('beta')
+    answerDraft('a draft of alpha')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputValue()).toBe('')
+  })
+
+  it('does not carry a pending message into the next thread', () => {
+    void sendMessage('for alpha only')
+    open('beta')
+    expect(outgoing()).toEqual([])
   })
 })

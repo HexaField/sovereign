@@ -26,8 +26,11 @@ function open(baseUrl: string, label: string, userAgent: string): Promise<Conn> 
   ws.on('message', (raw) => {
     const msg = JSON.parse(raw.toString())
     if (msg.type !== 'voice.tts.audio') return
-    if (msg.audio) conn.audio.push(msg.kind)
-    else conn.silent++
+    if (!msg.audio) return void conn.silent++
+    conn.audio.push(msg.kind)
+    // The connection that plays a clip reports it, so the speech queue moves on.
+    const { utterance, chunk } = msg
+    ws.send(JSON.stringify({ type: 'voice.tts.played', utterance, index: chunk.index, outcome: 'ended' }))
   })
   return new Promise((resolve, reject) => {
     ws.on('open', () => {

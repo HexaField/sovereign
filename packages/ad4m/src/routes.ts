@@ -36,6 +36,17 @@ export function createAd4mRoutes(
     }
   })
 
+  // POST /api/ad4m/reload — run the SDK build now on disk (after a pin update), without a restart
+  router.post('/api/ad4m/reload', async (_req: Request, res: Response) => {
+    try {
+      const { did, version } = await clientManager.reload()
+      res.json({ connected: true, did, version })
+    } catch (err) {
+      console.warn('[ad4m] SDK reload failed:', err)
+      res.status(500).json({ error: String(err) })
+    }
+  })
+
   // GET /api/ad4m/perspectives — list all joined perspectives (used by ChatSettings)
   router.get('/api/ad4m/perspectives', async (_req: Request, res: Response) => {
     const client = clientManager.getClient()
@@ -190,7 +201,7 @@ export function createAd4mRoutes(
       await new Promise((r) => setTimeout(r, 500))
       const newClient = clientManager.getClient()
       if (newClient) {
-        const status = await newClient.agent.status().catch(() => null)
+        const status = await Promise.resolve(newClient.agent.status()).catch(() => null)
         res.json({ ok: true, did: status?.did ?? 'unknown', message: 'Token saved. AD4M connected.' })
         return
       }

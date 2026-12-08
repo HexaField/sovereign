@@ -2,10 +2,11 @@
 // tree panel and node card.
 
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, Show, type Component } from 'solid-js'
-import type { AgentOverlay, EpicStatus, ForgeFilters, ForgeView } from '@sovereign/core'
+import type { AgentOverlay, CanvasPosition, EpicStatus, ForgeFilters, ForgeView } from '@sovereign/core'
 import ForgeCanvas, { type CanvasHandle } from './ForgeCanvas.js'
 import FilterBar from './FilterBar.js'
-import NodeCard, { type ThreadChoice } from './NodeCard.js'
+import { NodeCardBox, sideBoxClass, sideBoxStyle } from './NodeCardBox.js'
+import type { ThreadChoice } from './NodeCard.js'
 import TreePanel, { type TreePanelProps } from './TreePanel.js'
 import type { ForgeApi } from './api.js'
 import { keyDirection, walkEdge } from './edge-walk.js'
@@ -23,10 +24,16 @@ import {
   wantsArchived
 } from './epics-model.js'
 import KanbanBoard from './KanbanBoard.js'
+import OutlineView from './OutlineView.js'
+import { conceptFocus, conceptPages, intersectFocus } from './concept-model.js'
 import { kanbanCards, type PanelMode } from './kanban-model.js'
 import { activeFilterCount, applyFilters, filterOptions, stableOptions, type FilterOptions } from './filters.js'
 import { viewFilters } from './graphs.js'
-import { computeLayout, streamCardId, streamOfCard, xToTime } from './layout.js'
+import { computeLayout, rectsOverlap, streamOfCard, treeCardId, xToTime, type Rect } from './layout.js'
+import CanvasKey from './CanvasKey.js'
+import { canvasVisibility } from './focus.js'
+import { mergePositions } from './positions.js'
+import { computeRuler, MAX_GOALS } from './ruler.js'
 import StreamCard from './StreamCard.js'
 import MobileSheet from './MobileSheet.js'
 import { panelStatusParts, type PanelControls } from './mobile.js'
@@ -68,6 +75,8 @@ export interface ForgePanelProps {
   narrow?: boolean
   /** Phone layout: hands the top bar this panel's filter count, sheet, tree and ⋯ items. */
   onMobileControls?: (c: PanelControls | null) => void
+  /** Nodes an open decision names (their state word reads "Decision open"). */
+  openDecisionNodes?: Set<string>
 }
 
 const SEARCH_MIN = 3
@@ -116,7 +125,16 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
   const nodes = createMemo(() => [...win().nodes.values()])
   const nodesById = createMemo(() => win().nodes)
   const filters = createMemo(() => viewFilters(props.view))
-  const tree = createMemo(() => canvasTree(filters(), win().workstreams))
+  // A stream or goal focus dims the canvas and never reshapes its tree.
+  const tree = createMemo(() => canvasTree({ ...filters(), workstreams: undefined }, win().workstreams))
+  // Where the user put cards: the server's, with this panel's moves on top until a refetch brings them.
+  const [positions, setPositions] = createSignal<CanvasPosition[]>([])
+  createEffect(
+    on(
+      () => win().positions,
+      (p) => setPositions(p ?? [])
+    )
+  )
   const layout = createMemo(() =>
     computeLayout({
       nodes: nodes(),
@@ -124,19 +142,25 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
       workstreams: tree().streams,
       now: layoutNow(),
       since: win().since,
-      related: filters().epicRelated === true
+      related: filters().epicRelated === true,
+      milestones: win().milestones,
+      positions: positions()
     })
   )
-  const filtered = createMemo(() =>
-    applyFilters(nodes(), filters(), {
-      me: win().identity,
-      overlays: props.overlays(),
-      now: Date.now(),
-      pausedStreams: pausedStreams(filters(), win().workstreams)
-    })
+  const filterCtx = createMemo(() => ({
+    me: win().identity,
+    overlays: props.overlays(),
+    now: Date.now(),
+    pausedStreams: pausedStreams(filters(), win().workstreams)
+  }))
+  const filtered = createMemo(() => applyFilters(nodes(), filters(), filterCtx()))
+  const focus = createMemo(() =>
+    intersectFocus(
+      epicFocus(filters(), win().workstreams, nodes(), layout().edges),
+      conceptFocus(filters(), win().concepts ?? [], nodes())
+    )
   )
-  const focus = createMemo(() => epicFocus(filters(), win().workstreams, nodes(), layout().edges))
-  const visibility = createMemo(() => panelVisibility(filtered(), focus(), filters().dim))
+  const visibility = createMemo(() => panelVisibility(filtered(), focus()))
   const kanban = createMemo(() =>
     props.mode === 'kanban'
       ? kanbanCards({
@@ -149,10 +173,53 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
       : null
   )
   const scene = createMemo(() => {
-    if (!nodes().length) return null
-    const v = visibility()
+    if (!nodes().length || props.mode !== 'graph') return null
+    const v = canvasVisibility(nodes(), filters(), filterCtx(), focus())
     return buildScene(layout(), nodesById(), v.visible, v.dimmed, lod().scale, tree().context)
   })
+  const ruler = createMemo(() => {
+    const s = scene()
+    return s ? computeRuler(s) : undefined
+  })
+
+  // ── Cards the user places ─────────────────────────────────────────
+  // Moves apply at once; the saves go out in one batch once the user pauses.
+  const showError = (e: unknown): void => void setError(e instanceof Error ? e.message : String(e))
+  const unsaved = new Map<string, CanvasPosition>()
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  const flushPositions = (): void => {
+    clearTimeout(saveTimer)
+    if (!unsaved.size) return
+    const batch = [...unsaved.values()]
+    unsaved.clear()
+    props.api.savePositions(props.membrane, batch).catch(showError)
+  }
+  const moveCards = (moved: CanvasPosition[]): void => {
+    setPositions((p) => mergePositions(p, moved))
+    for (const m of moved) unsaved.set(m.id, m)
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(flushPositions, 400)
+  }
+  onCleanup(flushPositions)
+  // The canvas's view, for Re-layout.
+  let view: Rect | null = null
+  /** Re-layout: forget the stored places of the cards in view and lay them out again. */
+  const relayout = (): void => {
+    const v = view
+    if (!v) return
+    flushPositions()
+    const placed = layout().nodes
+    const ids = positions()
+      .map((p) => p.id)
+      .filter((id) => {
+        const p = placed.get(id)
+        return p !== undefined && rectsOverlap(p, v)
+      })
+    if (!ids.length) return
+    const gone = new Set(ids)
+    setPositions((p) => p.filter((x) => !gone.has(x.id)))
+    props.api.clearPositions(props.membrane, ids).catch(showError)
+  }
   // Option order holds across loads and picks (stableOptions).
   let lastOptions: FilterOptions | undefined
   const options = createMemo(() => (lastOptions = stableOptions(lastOptions, filterOptions(nodes()), filters())))
@@ -167,6 +234,7 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
     const key = vp.scale < COLLAPSE_SCALE ? binDaysFor(vp.scale) : 0
     if (key !== lod().key) setLod({ key, scale: vp.scale })
     const w = visibleWorld(vp, width, height)
+    view = w
     const now = layoutNow()
     lastFocusTime = xToTime(Math.min(w.x + w.w / 2, 0), now)
     clearTimeout(viewTimer)
@@ -215,18 +283,24 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
 
   // A canvas click selects: a work item opens its node card, a goal-tree card (a plan's too) its stream card.
   const selectOnCanvas = (id: string | null): void => void setSelected(id)
-  // A plan card's stream card offers "Plan details": the plan's node card, until the selection changes.
+  // A plan's stream card offers "Plan details": the plan's node card, until the selection changes.
   const [planDetails, setPlanDetails] = createSignal(false)
   createEffect(on(selected, () => setPlanDetails(false)))
+  const selectedPlan = createMemo(() => {
+    const plan = layout().tree.cards.get(selected() ?? '')?.plan
+    return plan && nodesById().has(plan) ? plan : null
+  })
   const selectedStream = createMemo(() => {
     const id = selected()
-    if (!id || planDetails()) return null
-    return streamOfCard(id) ?? layout().tree.cards.get(id)?.id ?? null
+    return id && !planDetails() ? streamOfCard(id) : null
   })
-  /** The canvas card of a stream: its plan node, or its synthetic card. */
+  /** The node card's node: the selected item, or the plan behind a tree card. */
+  const selectedNode = (): string | null => (planDetails() ? selectedPlan() : selected())
+  /** A stream's canvas card: in the first region that draws it, else (not drawn) in the last region. */
   const cardIdOf = (streamId: string): string => {
     for (const [id, s] of layout().tree.cards) if (s.id === streamId) return id
-    return streamCardId(streamId)
+    const regions = layout().regions
+    return treeCardId(regions[regions.length - 1].id, streamId)
   }
   // The stream card's "Focus the graph": pick that node in the Tree panel, so the canvas shows its subtree with it as the root.
   const focusGraphOn = (streamId: string): void => {
@@ -252,13 +326,8 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
     menuAction(() => props.api.setStreamStatus(props.membrane, id, status))
   const setPaused = (id: string, paused: boolean) => menuAction(() => props.api.setPaused(props.membrane, id, paused))
 
-  const focusNode = (raw: string): void => {
-    // A branch drawn as its change focuses the change. A node hidden by the
-    // filters still gets selected, and the view pans to where it would be.
-    const id = layout().alias.get(raw) ?? raw
-    setSelected(id)
-    if (props.mode === 'graph') canvas?.focusNode(id)
-  }
+  // A branch drawn as its change selects the change. Only the user moves the camera: selecting never pans.
+  const focusNode = (raw: string): void => void setSelected(layout().alias.get(raw) ?? raw)
 
   // A node asked for from outside (the Decisions view): selected as soon as the window holds it.
   const [pendingFocus, setPendingFocus] = createSignal<string | null>(null)
@@ -291,11 +360,13 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
     }
     if (e.key === 'Escape') {
       if (menu()) setMenu(null)
+      else if (canvas?.clearSelection()) return
       else if (selected()) setSelected(null)
       else if (filters().workstreams?.length || filters().epicStatus?.length) setFilters(clearEpics(props.view.filters))
       else if (filters().text) setFilters({ ...props.view.filters, text: undefined })
       return
     }
+    // The arrows (with or without Alt) walk the edges from the selected node.
     const dir = keyDirection(e.key)
     const cur = selected()
     if (dir && cur) {
@@ -358,15 +429,9 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
       onFocusNode={focusNode}
       onOpenThread={props.onOpenThread}
       controlled={p.controlled}
+      concepts={win().concepts}
     />
   )
-  /** Where a node or stream card opens: a side panel on desktop, a bottom sheet on a phone. */
-  const cardBox = (): string =>
-    props.narrow
-      ? 'absolute inset-x-0 top-[18%] bottom-0 z-20 flex flex-col overflow-hidden rounded-t-xl border-t shadow-xl'
-      : 'absolute top-2 right-2 bottom-2 z-10 flex flex-col'
-  const cardBoxStyle = () =>
-    props.narrow ? { background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' } : undefined
 
   return (
     <div
@@ -438,6 +503,34 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
             ← History
           </button>
           <Show when={props.mode === 'graph'}>
+            <Show when={ruler()}>
+              {(r) => (
+                <span class="flex items-center gap-1.5 tabular-nums" data-testid="forge-ruler">
+                  <span
+                    style={{ color: r().goals > MAX_GOALS ? 'var(--c-error, #ef4444)' : undefined }}
+                    title={`Goals in focus (more than ${MAX_GOALS} scatters the work)`}
+                    data-testid="forge-ruler-goals"
+                  >
+                    {r().goals} goals
+                  </span>
+                  <Show when={r().late.size}>
+                    <span style={{ color: 'var(--c-error, #ef4444)' }} data-testid="forge-ruler-late">
+                      · {r().late.size} before a prerequisite
+                    </span>
+                  </Show>
+                </span>
+              )}
+            </Show>
+            <CanvasKey />
+            <button
+              class="rounded border px-2 py-0.5"
+              style={{ 'border-color': 'var(--c-border)', color: 'var(--c-text)' }}
+              onClick={relayout}
+              title="Forget where you put the cards in view and lay them out again"
+              data-testid="forge-relayout"
+            >
+              Re-layout
+            </button>
             <button
               class="rounded border px-2 py-0.5"
               style={{ 'border-color': 'var(--c-border)', color: 'var(--c-text)' }}
@@ -470,7 +563,10 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
             when={kanban()}
             fallback={
               <ForgeCanvas
+                membrane={() => props.membrane}
                 scene={scene}
+                marks={ruler}
+                onMove={moveCards}
                 overlays={props.overlays}
                 selectedId={selected}
                 highlight={highlight}
@@ -482,8 +578,31 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
             }
           >
             {(columns) => (
-              <KanbanBoard columns={columns()} overlays={props.overlays} selectedId={selected} onSelect={setSelected} />
+              <KanbanBoard
+                columns={columns()}
+                overlays={props.overlays}
+                selectedId={selected}
+                onSelect={setSelected}
+                milestones={win().milestones}
+              />
             )}
+          </Show>
+          <Show when={props.mode === 'outline'}>
+            <OutlineView
+              scope={props.view.title}
+              selectedId={selected}
+              onSelect={focusNode}
+              input={() => ({
+                nodes: nodes(),
+                shown: panelShown(visibility()),
+                edges: win().edges,
+                streams: tree().streams,
+                pages: conceptPages(win().concepts ?? []),
+                milestones: win().milestones,
+                placed: layout().nodes,
+                decisionOpen: props.openDecisionNodes
+              })}
+            />
           </Show>
           <Show when={!nodes().length && !loading()}>
             <div
@@ -556,7 +675,7 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
           </Show>
           <Show when={selectedStream()} keyed>
             {(streamId) => (
-              <div class={cardBox()} style={cardBoxStyle()} data-testid="forge-card-box">
+              <div class={sideBoxClass(props.narrow)} style={sideBoxStyle(props.narrow)} data-testid="forge-card-box">
                 <StreamCard
                   sheet={props.narrow}
                   streamId={streamId}
@@ -564,8 +683,9 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
                   nodes={nodes()}
                   membrane={props.membrane}
                   api={props.api}
+                  milestones={win().milestones}
                   onOpen={(id, kind) => focusNode(kind === 'stream' ? cardIdOf(id) : id)}
-                  onPlanDetails={nodesById().has(selected() ?? '') ? () => setPlanDetails(true) : undefined}
+                  onPlanDetails={selectedPlan() ? () => setPlanDetails(true) : undefined}
                   onFocusGraph={focusGraphOn}
                   focused={filters().workstreams?.length === 1 && filters().workstreams![0] === streamId}
                   onClose={() => setSelected(null)}
@@ -575,27 +695,27 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
             )}
           </Show>
           {/* Keyed on the id, not the node: a refetch replaces the node object and must not reset the card. */}
-          <Show when={!selectedStream() && selected()} keyed>
+          <Show when={!selectedStream() && selectedNode()} keyed>
             {(id) => (
               <Show when={nodesById().get(id)}>
                 {(node) => (
-                  <div class={cardBox()} style={cardBoxStyle()} data-testid="forge-card-box">
-                    <NodeCard
-                      sheet={props.narrow}
-                      node={node()}
-                      nodesById={nodesById()}
-                      edges={win().edges}
-                      streams={win().workstreams}
-                      overlay={props.overlays().get(id)}
-                      membrane={props.membrane}
-                      api={props.api}
-                      threads={props.threads}
-                      onFocus={focusNode}
-                      onClose={() => setSelected(null)}
-                      onOpenThread={props.onOpenThread}
-                      onChanged={() => void load(initialRequest(Date.now()))}
-                    />
-                  </div>
+                  <NodeCardBox
+                    narrow={props.narrow}
+                    node={node()}
+                    nodesById={nodesById()}
+                    edges={win().edges}
+                    streams={win().workstreams}
+                    overlay={props.overlays().get(id)}
+                    membrane={props.membrane}
+                    api={props.api}
+                    threads={props.threads}
+                    milestones={win().milestones}
+                    concepts={win().concepts}
+                    onFocus={focusNode}
+                    onClose={() => setSelected(null)}
+                    onOpenThread={props.onOpenThread}
+                    onChanged={() => void load(initialRequest(Date.now()))}
+                  />
                 )}
               </Show>
             )}

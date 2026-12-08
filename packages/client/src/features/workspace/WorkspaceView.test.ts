@@ -17,9 +17,10 @@ Object.defineProperty(globalThis, 'localStorage', { value: localStorageMock, wri
 import {
   activeSidebarTab,
   setActiveSidebarTab,
-  chatExpanded,
-  setChatExpanded,
-  toggleChatExpanded,
+  splitState,
+  setSplitState,
+  toggleSplit,
+  showWorkspace,
   chatPanelWidth,
   setChatPanelWidth,
   activeThreadKey,
@@ -28,8 +29,6 @@ import {
   setSidebarCollapsed,
   SIDEBAR_TABS,
   CHAT_PANEL_DEFAULT_WIDTH,
-  CHAT_PANEL_MIN_WIDTH,
-  CHAT_PANEL_MAX_WIDTH,
   activeWorkspace,
   _setActiveWorkspace,
   type SidebarTab
@@ -38,8 +37,8 @@ import {
 beforeEach(() => {
   localStorageMock.clear()
   _setActiveWorkspace({ orgId: '_global', orgName: 'Global', activeProjectId: null, activeProjectName: null })
-  setActiveSidebarTab('files')
-  setChatExpanded(false)
+  setActiveSidebarTab('git')
+  setSplitState('split')
   setChatPanelWidth(CHAT_PANEL_DEFAULT_WIDTH)
   setActiveThreadKey('main')
   setSidebarCollapsed(false)
@@ -55,9 +54,9 @@ describe('WorkspaceView', () => {
     })
 
     it('§3.1 — sidebar has tab bar at top switching sidebar content', () => {
-      expect(activeSidebarTab()).toBe('files')
-      setActiveSidebarTab('git')
       expect(activeSidebarTab()).toBe('git')
+      setActiveSidebarTab('planning')
+      expect(activeSidebarTab()).toBe('planning')
     })
 
     it('§3.1 — sidebar tabs include: Git, Diff, Planning, Tasks, Notifications, Terminal, Recordings, Meetings, Logs', () => {
@@ -108,54 +107,44 @@ describe('WorkspaceView', () => {
     })
   })
 
-  describe('§3.2 — Expand Chat Mode', () => {
-    it('§3.2 — chat panel has expand button to fill entire workspace view', () => {
-      expect(chatExpanded()).toBe(false)
-      toggleChatExpanded()
-      expect(chatExpanded()).toBe(true)
+  describe('§3.2 — The workspace/chat split', () => {
+    it('§3.2 — the toggle closes the workspace and opens it again', () => {
+      expect(splitState()).toBe('split')
+      toggleSplit()
+      expect(splitState()).toBe('chat')
+      toggleSplit()
+      expect(splitState()).toBe('split')
     })
 
-    it('§3.2 — expanded chat looks identical to current voice-ui chat interface', () => {
-      setChatExpanded(true)
-      // When expanded, the ExpandedChatView component renders the full chat interface
-      expect(chatExpanded()).toBe(true)
+    it('§3.2 — the toggle brings a closed chat back', () => {
+      setSplitState('ide')
+      toggleSplit()
+      expect(splitState()).toBe('split')
     })
 
-    it('§3.2 — expanded chat shows collapse button to return to multi-panel view', () => {
-      setChatExpanded(true)
-      toggleChatExpanded()
-      expect(chatExpanded()).toBe(false)
+    it('§3.2 — closing and reopening a pane keeps the split width', () => {
+      setChatPanelWidth(720)
+      setSplitState('ide')
+      toggleSplit()
+      toggleSplit()
+      toggleSplit()
+      expect(splitState()).toBe('split')
+      expect(chatPanelWidth()).toBe(720)
     })
 
-    it('§3.2 — expanded/collapsed state stored in workspace store', () => {
-      expect(chatExpanded()).toBe(false)
-      setChatExpanded(true)
-      expect(chatExpanded()).toBe(true)
-      setChatExpanded(false)
-      expect(chatExpanded()).toBe(false)
-    })
-
-    it('§3.2 — expanded chat includes header, input, message list, voice controls, thread drawer', () => {
-      // ExpandedChatView renders the full chat interface components
-      // This is structural — the component reuses ChatView, InputArea, etc.
-      setChatExpanded(true)
-      expect(chatExpanded()).toBe(true)
-    })
-
-    it('§3.2 — Cmd+Shift+E toggles expand/collapse', () => {
-      // Keyboard handler is registered in the component via createEffect
-      // We test the toggle function it calls
-      expect(chatExpanded()).toBe(false)
-      toggleChatExpanded() // simulates Cmd+Shift+E
-      expect(chatExpanded()).toBe(true)
-      toggleChatExpanded()
-      expect(chatExpanded()).toBe(false)
+    it('§3.2 — showing the workspace opens it only when the chat covers it', () => {
+      setSplitState('chat')
+      showWorkspace()
+      expect(splitState()).toBe('split')
+      setSplitState('ide')
+      showWorkspace()
+      expect(splitState()).toBe('ide')
     })
   })
 
   describe('§3.5 — Right Panel Chat', () => {
     it('§3.5 — reuses existing ChatView, InputArea, MessageBubble components', () => {
-      // ChatPanel component imports and renders ChatView etc. — structural
+      // ChatPane component imports and renders ChatView etc. — structural
       expect(activeThreadKey()).toBe('main')
     })
 
@@ -185,10 +174,8 @@ describe('WorkspaceView', () => {
       expect(chatPanelWidth()).toBe(400)
     })
 
-    it('§3.5 — default width 360px, min 280px, max 600px', () => {
+    it('§3.5 — default width 360px', () => {
       expect(CHAT_PANEL_DEFAULT_WIDTH).toBe(360)
-      expect(CHAT_PANEL_MIN_WIDTH).toBe(280)
-      expect(CHAT_PANEL_MAX_WIDTH).toBe(600)
     })
   })
 
@@ -229,14 +216,14 @@ describe('WorkspaceView', () => {
     })
 
     it('§7.3 — header shows active tab name', () => {
-      expect(activeSidebarTab()).toBe('files')
-      setActiveSidebarTab('git')
       expect(activeSidebarTab()).toBe('git')
+      setActiveSidebarTab('planning')
+      expect(activeSidebarTab()).toBe('planning')
     })
 
     it('§7.3 — swiping left/right switches between tabs', () => {
       // Swipe gesture handling is a UI concern — tabs switch via setActiveSidebarTab
-      const tabs: SidebarTab[] = ['files', 'git', 'planning']
+      const tabs: SidebarTab[] = ['git', 'planning', 'logs']
       tabs.forEach((t) => {
         setActiveSidebarTab(t)
         expect(activeSidebarTab()).toBe(t)
@@ -280,8 +267,8 @@ describe('WorkspaceView', () => {
 
     it('§7.3 — tapping file in Files auto-switches to File Viewer tab', () => {
       // File click handler switches to file viewer in main content
-      setActiveSidebarTab('files')
-      expect(activeSidebarTab()).toBe('files')
+      setActiveSidebarTab('terminal')
+      expect(activeSidebarTab()).toBe('terminal')
     })
 
     it('§7.3 — selecting thread updates active thread key', () => {

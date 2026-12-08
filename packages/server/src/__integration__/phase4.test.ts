@@ -5,20 +5,14 @@ import os from 'node:os'
 import express from 'express'
 import request from 'supertest'
 import { createEventBus } from '@sovereign/core'
-import { createChangeSetManager } from '@sovereign/diff'
 import { createIssueTracker } from '@sovereign/issues'
 import { createIssueCache } from '@sovereign/issues'
 import type { Issue, IssueComment, IssueProvider, Remote, IssueFilter } from '@sovereign/issues'
-import { createReviewSystem } from '@sovereign/review'
-import type { Review, ReviewComment, ReviewProvider, ReviewDeps } from '@sovereign/review'
-// review cache not needed directly — system creates its own
 import { createRadicleManager } from '@sovereign/radicle'
 import * as radCli from '@sovereign/radicle/cli'
 import { createAuth } from '@sovereign/auth'
 import { createAuthMiddleware } from '@sovereign/auth'
-import { createDiffRouter } from '@sovereign/diff'
 import { createIssueRouter } from '@sovereign/issues'
-import { createReviewRouter } from '@sovereign/review'
 import { createRadicleRouter } from '@sovereign/radicle'
 import { createWsHandler, type WsLike } from '@sovereign/primitives'
 
@@ -47,27 +41,6 @@ function makeIssue(overrides: Partial<Issue> = {}): Issue {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     commentCount: 0,
-    ...overrides
-  }
-}
-
-function makeReview(overrides: Partial<Review> = {}): Review {
-  return {
-    id: 'pr-1',
-    changeSetId: '',
-    projectId: 'proj1',
-    orgId: 'org1',
-    remote: 'origin',
-    provider: 'github',
-    title: 'Test PR',
-    description: 'Test description',
-    status: 'open',
-    author: 'alice',
-    reviewers: ['bob'],
-    baseBranch: 'main',
-    headBranch: 'feature',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
     ...overrides
   }
 }
@@ -119,71 +92,6 @@ function makeMockIssueProvider(issues: Issue[] = []): IssueProvider {
   }
 }
 
-function makeMockReviewProvider(reviews: Review[] = []): ReviewProvider {
-  const store = [...reviews]
-  const comments: ReviewComment[] = []
-  return {
-    async create(
-      _repoPath: string,
-      data: { title: string; body?: string; baseBranch: string; headBranch: string }
-    ): Promise<Review> {
-      const r = makeReview({
-        id: `pr-${store.length + 1}`,
-        title: data.title,
-        description: data.body ?? '',
-        baseBranch: data.baseBranch,
-        headBranch: data.headBranch
-      })
-      store.push(r)
-      return r
-    },
-    async list(): Promise<Review[]> {
-      return store
-    },
-    async get(_rp: string, id: string): Promise<Review | undefined> {
-      return store.find((r) => r.id === id)
-    },
-    async approve(_rp: string, id: string): Promise<void> {
-      const r = store.find((r) => r.id === id)
-      if (r) r.status = 'approved'
-    },
-    async requestChanges(): Promise<void> {},
-    async merge(_rp: string, id: string): Promise<void> {
-      const r = store.find((r) => r.id === id)
-      if (r) {
-        r.status = 'merged'
-        r.mergedAt = new Date().toISOString()
-      }
-    },
-    async addComment(
-      _rp: string,
-      reviewId: string,
-      comment: { filePath: string; lineNumber: number; body: string; side: 'old' | 'new' }
-    ): Promise<ReviewComment> {
-      const rc: ReviewComment = {
-        id: `c-${comments.length + 1}`,
-        reviewId,
-        filePath: comment.filePath,
-        lineNumber: comment.lineNumber,
-        side: comment.side,
-        body: comment.body,
-        author: 'test',
-        createdAt: new Date().toISOString(),
-        resolved: false
-      }
-      comments.push(rc)
-      return rc
-    },
-    async listComments(): Promise<ReviewComment[]> {
-      return comments
-    },
-    async resolveComment(_rp: string, _rid: string, commentId: string): Promise<void> {
-      const c = comments.find((c) => c.id === commentId)
-      if (c) c.resolved = true
-    }
-  }
-}
-
 describe('Phase 4 Integration', () => {
   let tmpDir: string
   let dataDir: string
@@ -196,78 +104,6 @@ describe('Phase 4 Integration', () => {
 
   afterEach(() => {
     cleanup(tmpDir)
-  })
-
-  describe('worktree → change set → diff', () => {
-    it('creates worktree, creates change set from worktree, diff shows branch changes', async () => {
-      const bus = createEventBus(dataDir)
-      const csManager = createChangeSetManager(bus, dataDir)
-
-      const events: unknown[] = []
-      bus.on('changeset.created', (e) => {
-        events.push(e)
-      })
-
-      const cs = await csManager.createChangeSet({
-        orgId: 'org1',
-        projectId: 'proj1',
-        worktreeId: 'wt-1',
-        baseBranch: 'main',
-        headBranch: 'feature/test',
-        title: 'Test change set',
-        description: 'Testing changeset creation'
-      })
-
-      expect(cs.id).toBeTruthy()
-      expect(cs.title).toBe('Test change set')
-      expect(cs.status).toBe('open')
-      expect(cs.worktreeId).toBe('wt-1')
-      expect(cs.baseBranch).toBe('main')
-      expect(cs.headBranch).toBe('feature/test')
-      expect(events.length).toBe(1)
-
-      // Verify persistence
-      const loaded = csManager.getChangeSet(cs.id)
-      expect(loaded).toBeDefined()
-      expect(loaded!.title).toBe('Test change set')
-
-      // Verify file on disk
-      const diskPath = path.join(dataDir, 'reviews', `${cs.id}.json`)
-      expect(fs.existsSync(diskPath)).toBe(true)
-    })
-
-    it('change set files list matches actual changed files', async () => {
-      const bus = createEventBus(dataDir)
-      const csManager = createChangeSetManager(bus, dataDir)
-
-      // Without a real git repo, files will be empty — but the changeset structure is correct
-      const cs = await csManager.createChangeSet({
-        orgId: 'org1',
-        projectId: 'proj1',
-        baseBranch: 'main',
-        headBranch: 'feature/x',
-        title: 'File list test'
-      })
-
-      expect(Array.isArray(cs.files)).toBe(true)
-
-      // Update with files manually (simulating what would happen with git)
-      const updated = csManager.updateChangeSet(cs.id, {
-        files: [
-          { path: 'src/index.ts', status: 'modified', additions: 10, deletions: 2 },
-          { path: 'src/new.ts', status: 'added', additions: 50, deletions: 0 }
-        ]
-      })
-
-      expect(updated.files).toHaveLength(2)
-      expect(updated.files[0].path).toBe('src/index.ts')
-      expect(updated.files[1].status).toBe('added')
-
-      // List with filter
-      const all = csManager.listChangeSets({ orgId: 'org1' })
-      expect(all).toHaveLength(1)
-      expect(all[0].id).toBe(cs.id)
-    })
   })
 
   describe('issue create → sync → list', () => {
@@ -530,195 +366,7 @@ describe('Phase 4 Integration', () => {
     })
   })
 
-  describe('review lifecycle', () => {
-    let bus: ReturnType<typeof createEventBus>
-    let mockProvider: ReturnType<typeof makeMockReviewProvider>
-    let csManager: ReturnType<typeof createChangeSetManager>
-    let reviewSystem: ReturnType<typeof createReviewSystem>
-    let worktreeRemoved: string[]
-
-    beforeEach(() => {
-      bus = createEventBus(dataDir)
-      mockProvider = makeMockReviewProvider()
-      csManager = createChangeSetManager(bus, dataDir)
-      worktreeRemoved = []
-
-      const deps: ReviewDeps = {
-        removeWorktree: async (id: string) => {
-          worktreeRemoved.push(id)
-        },
-        getChangeSet: (id: string) => csManager.getChangeSet(id),
-        updateChangeSet: (id: string, patch) => csManager.updateChangeSet(id, patch),
-        getProvider: () => mockProvider
-      }
-
-      reviewSystem = createReviewSystem(bus, dataDir, deps, {
-        getRemotes: () => [{ name: 'origin', provider: 'github', repo: 'owner/repo' }],
-        createChangeSet: (data) => csManager.createChangeSet(data)
-      })
-    })
-
-    it('creates review from worktree branch', async () => {
-      const events: string[] = []
-      bus.on('review.created', () => {
-        events.push('review.created')
-      })
-      bus.on('changeset.created', () => {
-        events.push('changeset.created')
-      })
-
-      const review = await reviewSystem.create('org1', 'proj1', {
-        remote: 'origin',
-        worktreeId: 'wt-1',
-        title: 'My PR',
-        description: 'Description',
-        baseBranch: 'main',
-        headBranch: 'feature/x'
-      })
-
-      expect(review.title).toBe('My PR')
-      expect(review.status).toBe('open')
-      expect(review.changeSetId).toBeTruthy()
-      expect(events).toContain('changeset.created')
-      expect(events).toContain('review.created')
-    })
-
-    it('adds inline comments to review', async () => {
-      const review = await reviewSystem.create('org1', 'proj1', {
-        remote: 'origin',
-        title: 'PR',
-        baseBranch: 'main',
-        headBranch: 'feat'
-      })
-
-      const comment = await reviewSystem.addComment('org1', 'proj1', review.id, {
-        filePath: 'src/index.ts',
-        lineNumber: 42,
-        side: 'new' as const,
-        body: 'Looks good here'
-      })
-
-      expect(comment.filePath).toBe('src/index.ts')
-      expect(comment.lineNumber).toBe(42)
-      expect(comment.body).toBe('Looks good here')
-
-      const comments = await reviewSystem.listComments('org1', 'proj1', review.id)
-      expect(comments.length).toBeGreaterThanOrEqual(1)
-    })
-
-    it('approves review', async () => {
-      const review = await reviewSystem.create('org1', 'proj1', {
-        remote: 'origin',
-        title: 'PR',
-        baseBranch: 'main',
-        headBranch: 'feat'
-      })
-
-      const events: string[] = []
-      bus.on('review.approved', () => {
-        events.push('review.approved')
-      })
-
-      const approved = await reviewSystem.approve('org1', 'proj1', review.id, 'LGTM')
-      expect(approved.status).toBe('approved')
-      expect(events).toContain('review.approved')
-    })
-
-    it('merges review', async () => {
-      const events: string[] = []
-      bus.on('review.merged', () => {
-        events.push('review.merged')
-      })
-
-      const review = await reviewSystem.create('org1', 'proj1', {
-        remote: 'origin',
-        title: 'PR',
-        baseBranch: 'main',
-        headBranch: 'feat'
-      })
-
-      const merged = await reviewSystem.merge('org1', 'proj1', review.id)
-      expect(merged.status).toBe('merged')
-      expect(merged.mergedAt).toBeTruthy()
-      expect(events).toContain('review.merged')
-    })
-
-    it('merge cleans up worktree', async () => {
-      const review = await reviewSystem.create('org1', 'proj1', {
-        remote: 'origin',
-        worktreeId: 'wt-cleanup',
-        title: 'PR',
-        baseBranch: 'main',
-        headBranch: 'feat'
-      })
-
-      // The changeset was created with worktreeId
-      const cs = csManager.getChangeSet(review.changeSetId)
-      expect(cs?.worktreeId).toBe('wt-cleanup')
-
-      await reviewSystem.merge('org1', 'proj1', review.id)
-      expect(worktreeRemoved).toContain('wt-cleanup')
-    })
-
-    it('merge updates change set status to merged', async () => {
-      const review = await reviewSystem.create('org1', 'proj1', {
-        remote: 'origin',
-        title: 'PR',
-        baseBranch: 'main',
-        headBranch: 'feat'
-      })
-
-      await reviewSystem.merge('org1', 'proj1', review.id)
-
-      const cs = csManager.getChangeSet(review.changeSetId)
-      expect(cs?.status).toBe('merged')
-    })
-  })
-
   describe('cross-module events', () => {
-    it('review.merged triggers notification.created', async () => {
-      const bus = createEventBus(dataDir)
-      const csManager = createChangeSetManager(bus, dataDir)
-      const mockProvider = makeMockReviewProvider()
-
-      // Set up a listener that simulates a notification module
-      const notifications: unknown[] = []
-      bus.on('review.merged', (event) => {
-        bus.emit({
-          type: 'notification.created',
-          timestamp: new Date().toISOString(),
-          source: 'notifications',
-          payload: { reason: 'review.merged', data: event.payload }
-        })
-      })
-      bus.on('notification.created', (e) => {
-        notifications.push(e.payload)
-      })
-
-      const deps: ReviewDeps = {
-        removeWorktree: async () => {},
-        getChangeSet: (id) => csManager.getChangeSet(id),
-        updateChangeSet: (id, patch) => csManager.updateChangeSet(id, patch),
-        getProvider: () => mockProvider
-      }
-
-      const reviewSystem = createReviewSystem(bus, dataDir, deps, {
-        getRemotes: () => [{ name: 'origin', provider: 'github', repo: 'owner/repo' }],
-        createChangeSet: (data) => csManager.createChangeSet(data)
-      })
-
-      const review = await reviewSystem.create('org1', 'proj1', {
-        remote: 'origin',
-        title: 'PR',
-        baseBranch: 'main',
-        headBranch: 'feat'
-      })
-      await reviewSystem.merge('org1', 'proj1', review.id)
-
-      expect(notifications.length).toBe(1)
-      expect((notifications[0] as any).reason).toBe('review.merged')
-    })
-
     it('notification.created triggers ws push to client', () => {
       const bus = createEventBus(dataDir)
       const wsHandler = createWsHandler(bus)
@@ -749,7 +397,7 @@ describe('Phase 4 Integration', () => {
       // Simulate notification push via broadcastToChannel
       wsHandler.broadcastToChannel('notifications', {
         type: 'notification.created',
-        data: { reason: 'review.merged', reviewId: 'pr-1' }
+        data: { reason: 'issue.updated', issueId: '1' }
       })
 
       expect(sendFn).toHaveBeenCalledWith(expect.stringContaining('notification.created'))
@@ -828,8 +476,6 @@ describe('Phase 4 Integration', () => {
       const bus = createEventBus(dataDir)
       const auth = createAuth(bus, dataDir, { tokenExpiry: '1h', trustedProxies: [] })
       const middleware = createAuthMiddleware(auth)
-      const csManager = createChangeSetManager(bus, dataDir)
-      const diffRouter = createDiffRouter(csManager)
 
       const mockIssueProvider = makeMockIssueProvider()
       const remotes: Remote[] = [{ name: 'origin', provider: 'github', repo: 'owner/repo' }]
@@ -837,18 +483,6 @@ describe('Phase 4 Integration', () => {
         createProvider: () => mockIssueProvider
       })
       const issueRouter = createIssueRouter(tracker)
-
-      const mockReviewProvider = makeMockReviewProvider()
-      const reviewDeps: ReviewDeps = {
-        removeWorktree: async () => {},
-        getChangeSet: (id) => csManager.getChangeSet(id),
-        updateChangeSet: (id, patch) => csManager.updateChangeSet(id, patch),
-        getProvider: () => mockReviewProvider
-      }
-      const reviewSys = createReviewSystem(bus, dataDir, reviewDeps, {
-        getRemotes: () => remotes.map((r) => ({ ...r }))
-      })
-      const reviewRouter = createReviewRouter(reviewSys)
 
       // Mock radicle CLI to avoid real calls
       vi.spyOn(radCli, 'isRadAvailable').mockResolvedValue(true)
@@ -860,27 +494,12 @@ describe('Phase 4 Integration', () => {
       app = express()
       app.use(express.json())
       // All routes behind auth
-      app.use(middleware, diffRouter)
       app.use(middleware, issueRouter)
-      app.use(middleware, reviewRouter)
       app.use('/api/radicle', middleware, radicleRouter)
     })
 
     afterEach(() => {
       vi.restoreAllMocks()
-    })
-
-    it('diff endpoints require authentication', async () => {
-      const res1 = await request(app).get('/api/changesets')
-      expect(res1.status).toBe(401)
-
-      const res2 = await request(app)
-        .post('/api/changesets')
-        .send({ orgId: 'org1', projectId: 'p1', baseBranch: 'main', headBranch: 'feat', title: 'x' })
-      expect(res2.status).toBe(401)
-
-      const res3 = await request(app).get('/api/diff?path=x&base=a&head=b&projectId=p')
-      expect(res3.status).toBe(401)
     })
 
     it('issue endpoints require authentication', async () => {
@@ -893,19 +512,6 @@ describe('Phase 4 Integration', () => {
       expect(res2.status).toBe(401)
 
       const res3 = await request(app).post('/api/orgs/org1/projects/proj1/issues/sync')
-      expect(res3.status).toBe(401)
-    })
-
-    it('review endpoints require authentication', async () => {
-      const res1 = await request(app).get('/api/orgs/org1/reviews')
-      expect(res1.status).toBe(401)
-
-      const res2 = await request(app)
-        .post('/api/orgs/org1/projects/proj1/reviews')
-        .send({ title: 'x', baseBranch: 'main', headBranch: 'feat' })
-      expect(res2.status).toBe(401)
-
-      const res3 = await request(app).post('/api/orgs/org1/projects/proj1/reviews/pr-1/merge')
       expect(res3.status).toBe(401)
     })
 

@@ -44,8 +44,78 @@ export type AgentStatus = 'idle' | 'working' | 'thinking'
 /**
  * Identifies which concrete backend implementation owns a session/event.
  * Sovereign supports multiple backends concurrently (one per thread).
+ * A stored record may still name the retired `'pi'` kind — readers treat an
+ * unknown kind as "route to the default backend" (see the factory's
+ * resolveBackend fallback); the kind itself is no longer selectable.
  */
-export type AgentBackendKind = 'pi' | 'claude-code' | 'local-llm' | 'harness'
+export type AgentBackendKind = 'claude-code' | 'local-llm' | 'harness' | 'acp'
+
+/**
+ * Harness adapters whose `HarnessAdapter` declares ACP support
+ * (`threadCapable`): they can run a thread on a long-lived ACP session.
+ * The flag lives on the adapter (`agent-backend/harness/`), the
+ * kind mapping here needs the id — keep the two in sync; this is the single
+ * place to extend.
+ */
+const ACP_THREAD_ADAPTERS: readonly string[] = ['devin', 'opencode', 'pi']
+
+/**
+ * The thread-capable backend kind a harness profile's adapter maps to, or
+ * null when the adapter cannot run a thread.
+ */
+export function threadBackendKindFor(profile: { adapter: string } | null | undefined): AgentBackendKind | null {
+  if (!profile) return null
+  if (profile.adapter === 'claude') return 'claude-code'
+  if (profile.adapter === 'local-llm') return 'local-llm'
+  if (ACP_THREAD_ADAPTERS.includes(profile.adapter)) return 'acp'
+  return null
+}
+
+/**
+ * Why a thread with a tool profile (a call thread) cannot run on `kind`, or
+ * undefined when it can. Such a thread may use only its profile's tools, and the
+ * backend has to enforce that: local-llm and claude-code do. No `acp` thread
+ * can: Devin offers only a deny list, so its shell and file tools cannot be
+ * ruled out, and OpenCode and Pi threads keep their built-in tools.
+ */
+export function toolProfileKindError(kind: AgentBackendKind): string | undefined {
+  if (kind === 'claude-code' || kind === 'local-llm') return undefined
+  return `A call thread cannot run on the "${kind}" backend: it cannot be limited to the call tools (no shell, no file access). Use a claude or local-llm harness.`
+}
+
+/**
+ * The adapter id that serves a thread backend kind — the inverse of
+ * `threadBackendKindFor`. 'acp' has no fixed adapter: it maps back through
+ * the session's stored profile (`harnessNameForBackendKind` handles that).
+ */
+export function harnessAdapterForBackendKind(kind: string | null | undefined): string | null {
+  if (kind === 'claude-code') return 'claude'
+  if (kind === 'local-llm') return 'local-llm'
+  return null
+}
+
+/**
+ * The configured profile name whose adapter serves a backend kind — how a
+ * thread's legacy `subagentBackend` (a kind string) reads as a harness
+ * profile. Falls back to the conventional default profile names when no
+ * profile of that adapter is configured.
+ */
+export function harnessNameForBackendKind(
+  kind: string | null | undefined,
+  profiles: Record<string, { adapter: string }>
+): string | undefined {
+  // 'acp' is served by whichever ACP-capable profile the thread bound to —
+  // with no stored name, any ACP-capable profile stands in.
+  if (kind === 'acp') {
+    return Object.keys(profiles).find((name) => threadBackendKindFor(profiles[name]) === 'acp')
+  }
+  const adapter = harnessAdapterForBackendKind(kind)
+  if (!adapter) return undefined
+  return (
+    Object.keys(profiles).find((name) => profiles[name]?.adapter === adapter) ??
+    (adapter === 'claude' ? 'claude' : adapter === 'local-llm' ? 'local' : undefined)
+  )
+}
 
 /**
  * A single unit of agent work: tool call, result, thinking block, or system event.
@@ -146,15 +216,6 @@ export interface AgentBackendEvents {
     errorType?: string
     backendKind?: AgentBackendKind
   }
-  /** A session was recycled: its transcript pruned, to resume on the next message. */
-  'session.recycled': {
-    sessionKey: string
-    preTokens: number
-    postTokens: number
-    reclaimedBytes: number
-    method: 'recycle' | 'auto-recycle'
-    backendKind?: AgentBackendKind
-  }
   /** A subagent was spawned by a parent session */
   'subagent.spawned': {
     parentKey: string
@@ -203,7 +264,7 @@ export interface TokenUsage {
 /**
  * Classification of a session as exposed by a backend.
  */
-export type SessionKind = 'main' | 'thread' | 'cron' | 'subagent' | 'event-agent' | 'unknown'
+export type SessionKind = 'main' | 'thread' | 'cron' | 'subagent' | 'unknown'
 
 /**
  * Lightweight summary of a backend session — used for listing UIs.
@@ -295,8 +356,6 @@ export interface SessionMeta {
   backendSessionId?: string | null
   /** Absolute path to the backend session file (e.g. Claude Code JSONL). */
   backendSessionFile?: string | null
-  /** Wall-clock ms of the last context recycle (Layer 2). Null when never recycled. */
-  lastRecycleAt?: number | null
   /** Which backend kind owns this session. */
   backendKind?: AgentBackendKind | null
 }
@@ -305,7 +364,7 @@ export interface SessionMeta {
  * Detailed context-budget report for the system view.
  */
 export interface ContextBudget {
-  source: 'gateway' | 'mock' | 'sovereign'
+  source: 'mock' | 'sovereign'
   generatedAt: number
   provider?: string
   model?: string
@@ -327,10 +386,7 @@ export interface ContextBudget {
 export interface DeviceInfo {
   backendKind: AgentBackendKind
   deviceId: string
-  publicKey?: string
   connectionStatus: string
-  gatewayUrl?: string
-  reconnectAttempt?: number
 }
 
 /**
@@ -351,6 +407,9 @@ export interface CreateSessionOptions {
   /** Context window size in tokens. Values above 200k enable the 1M-context beta. */
   contextWindow?: number
   systemPromptOverride?: string
+  /** Harness profile name (`agentBackend.harnesses`) the session runs through —
+   *  read by the ACP thread backend; the other backends ignore it. */
+  harness?: string
   /** Prior conversation history to seed into the session. Used when migrating
    *  a thread from one backend to another — the new backend receives the old
    *  conversation so the model has context and the UI shows history. */
@@ -367,8 +426,9 @@ export interface SpawnSubagentOptions {
   cwd?: string
   model?: { provider: string; model: string }
   thinkingLevel?: string
-  toolAllowlist?: string[]
   timeoutMs?: number
+  /** Resolved harness profile name ('claude' for the built-in subagent). */
+  harness?: string
 }
 
 /**
@@ -383,21 +443,16 @@ export interface ContextFilterStats {
   dedupBytesReclaimed: number
   signatureStripCount: number
   seenHashes: number
-  turnCounter: number
 }
 
 /**
- * Snapshot of Sovereign's built-in context management (Layer 1 filter +
- * Layer 2 recycle) for one session. Backends without native context
+ * Snapshot of Sovereign's built-in context management (the Layer 1 filter)
+ * for one session. Backends without native context
  * management omit `getContextManagementStatus` entirely.
  */
 export interface ContextManagementStatus {
   /** Layer 1 filter telemetry, or null when this session runs no filter. */
   filter: ContextFilterStats | null
-  /** Recycles completed since process start (in-memory only — resets on restart). */
-  recycleCount: number
-  /** Wall-clock ms of the last recycle, or null when the session never recycled. */
-  lastRecycleAt: number | null
 }
 
 /**
@@ -407,20 +462,6 @@ export interface McpServerStatus {
   name: string
   status: 'connected' | 'disconnected' | 'unknown'
   error?: string
-}
-
-/**
- * Declared capabilities of a backend — drives routing and feature toggles.
- */
-export interface BackendCapabilities {
-  subagents: 'native' | 'sovereign-orchestrated' | 'unsupported'
-  cron: 'backend-managed' | 'sovereign-managed'
-  steering: boolean
-  followUp: boolean
-  compaction: 'on-demand' | 'automatic-only'
-  toolStreaming: boolean
-  deviceIdentity: boolean
-  multiProvider: boolean
 }
 
 /**
@@ -439,10 +480,20 @@ export interface AgentBackend {
   status(): BackendConnectionStatus
   /** Send a chat message to a session */
   sendMessage(sessionKey: string, text: string, attachments?: Attachment[]): Promise<void>
+  /**
+   * OPTIONAL — add a user message to a session's transcript without starting a turn.
+   * The session's next turn sees it. Only backends that can do it implement it
+   * (local-llm, claude-code).
+   */
+  appendContext?(sessionKey: string, text: string): Promise<void>
   /** Abort in-progress generation for a session */
   abort(sessionKey: string): Promise<void>
-  /** Switch to / activate a session */
-  switchSession(sessionKey: string): Promise<void>
+  /**
+   * Start the session's next prompt in a new backend session (no transcript
+   * carried over), after any prompt already queued. The thread history stays.
+   * Only backends that can do it implement it (acp).
+   */
+  resetSession?(sessionKey: string): Promise<void>
   /** Create a new session */
   createSession(label?: string, opts?: CreateSessionOptions): Promise<string>
   /** Get conversation history for a session, optionally paginated.
@@ -453,7 +504,7 @@ export interface AgentBackend {
     opts?: { before?: number; limit?: number }
   ): Promise<{ turns: ParsedTurn[]; hasMore: boolean; oldestTimestamp?: number }>
   getFullHistory(sessionKey: string): Promise<ParsedTurn[]>
-  /** Load pre-compaction archived history, optionally paginated.
+  /** Load archived history (older than the live transcript), optionally paginated.
    *  `before` — cursor: return only turns with timestamp < this value.
    *  `limit` — page size (default 50). */
   getArchivedHistory?(
@@ -464,9 +515,6 @@ export interface AgentBackend {
   on<K extends keyof AgentBackendEvents>(event: K, handler: (data: AgentBackendEvents[K]) => void): void
   /** Unregister a callback */
   off<K extends keyof AgentBackendEvents>(event: K, handler: (data: AgentBackendEvents[K]) => void): void
-
-  /** Declared capabilities — drives Sovereign routing. */
-  capabilities(): BackendCapabilities
 
   /** List sessions managed by this backend. Replaces direct sessions.json reads. */
   listSessions(filter?: { kind?: SessionKind; parentKey?: string }): Promise<SessionSummary[]>
@@ -496,25 +544,8 @@ export interface AgentBackend {
   getContextBudget(sessionKey: string): Promise<ContextBudget | null>
 
   /**
-   * OPTIONAL — recycle a session: interrupt the live query, prune the JSONL
-   * transcript, resume with a smaller context. Returns a summary of reclaimed
-   * tokens/bytes, or null if the session has no live query or recycle failed.
-   */
-  recycleSession?(
-    sessionKey: string,
-    opts?: { force?: boolean }
-  ): Promise<{
-    preTokens: number
-    postTokens: number
-    reclaimedTokens: number
-    reclaimedBytes: number
-    method: 'cozempic' | 'native'
-  } | null>
-
-  /**
    * OPTIONAL — snapshot of Sovereign's built-in context management (Layer 1
-   * filter telemetry + Layer 2 recycle count) for a session. Returns null
-   * when the backend tracks no live state for the given session key.
+   * filter telemetry) for a session. Returns null when the backend tracks no live state for the given session key.
    */
   getContextManagementStatus?(sessionKey: string): Promise<ContextManagementStatus | null>
 

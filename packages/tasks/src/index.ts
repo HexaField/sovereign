@@ -1,8 +1,7 @@
 // @sovereign/tasks — holonic task graph for cross-thread task coordination
 // and the Forge work graph. Tasks form a DAG persisted in the
 // `sovereign-forge` AD4M perspective (with an outbox and a local snapshot
-// while AD4M is down). Sovereign MCP tools wrap the service layer; the
-// TaskDigest feeds the presence system.
+// while AD4M is down). Sovereign MCP tools wrap the service layer.
 
 export type {
   Task,
@@ -73,14 +72,23 @@ export { createForgeMetaStore, META_OUTBOX_FILE, META_SNAPSHOT_FILE } from './me
 export type { ForgePersistence, ForgePersistenceOptions } from './bootstrap.js'
 export { createForgePersistence } from './bootstrap.js'
 
-export type { TaskDigest, TaskDigestEntry } from './task-digest.js'
-export { createTaskDigest } from './task-digest.js'
-
 export type { ForgeTaskPortDeps } from './forge-port.js'
 export { createForgeTaskPort, statusOf, withStatus, toPortTask } from './forge-port.js'
 
 export type { ImportTarget, ImportInput, ImportOpts, ImportResult, TaskImporter, TaskImporterDeps } from './import.js'
 export { parseImportTarget, parseForgeUrl, createTaskImporter } from './import.js'
+
+export type {
+  ItemRef,
+  ItemInput,
+  OwnedItem,
+  ItemWatch,
+  ItemWatches,
+  ItemOwnership,
+  ItemOwnershipDeps,
+  ClaimResult
+} from './ownership.js'
+export { createItemOwnership, itemOfTask } from './ownership.js'
 
 export type { TaskRouteDeps } from './routes.js'
 export { createTaskRoutes } from './routes.js'

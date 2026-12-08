@@ -1,28 +1,33 @@
-// Forge layout — pure: nodes + edges + streams in, world coordinates out.
+// Forge layout — pure: nodes, edges, streams, milestones and stored positions in, world coordinates out.
 //
-// X is time in three zones around a fixed "now" divider at x = 0:
-//   past    (x < 0)  closed/merged items, right edge at their close date;
-//   present (x > 0)  open changes and live branches, in columns by last
-//                    activity (stale at the divider, fresh towards the future);
-//                    stacked changes chain left → right along their base edges;
-//   future  (right)  issues, plans and planned tasks, in columns by dependency depth
-//                    (wrapped to the height the past and present need);
-//   tree    (far right) the goal tree: one card per work stream, a column per
-//                    tree depth, roots furthest right, so the tree breaks down
-//                    right → left from the goals towards the work near now.
-//                    A plan's stream uses the plan node as its card; a
-//                    hand-made stream gets a synthetic card (`epic:<id>`).
-// Y comes from the connections, on one grid of rows. Each item links to the card
-// of the stream that owns it (`tree.members`). Items start grouped in tree order;
-// then each pass moves every unit (a node with its branch line, or a stack)
-// towards the mean height of its card and its edge neighbours, and packs it into
-// the free row nearest that height, so connected work sits together and lines
-// cross as little as the time axis allows. A card sits at the mean height of its
-// items and child cards; cards in one column never overlap.
+// X has a fixed "now" divider at x = 0:
+//   past    (x < 0)  closed/merged items, right edge at their close date (History);
+//   regions (x > 0)  one per milestone, in the config's order, then "Not scheduled" for untagged work
+//                    (one "Open work" region with no milestones). Every open or planned item sits in
+//                    the region of its milestone; the region's goal cards stand at its right edge.
+// Inside a region (`milestoneLayout`) an item's column is the longest chain of items that need it:
+// column 0, beside the goals, holds what nothing needs, one block per stream in tree order, each up to
+// `blockWidth` cards wide, done work first; a prerequisite sits a column left of everything that needs
+// it, in the free row nearest the mean row of those items. Goals line up across regions: a goal's
+// blocks start on one row in every region.
+// Only goals (root streams) get a card (`tree:<region>:<goal>`), one column at the region's right, each
+// at the mean height of its items in the region. Streams below a goal have no card.
+// A card the user dragged keeps its stored place (`CanvasPosition`, region-local x, world y) while it
+// stays in that region; auto placed cards keep clear of it. A place stored in another region is ignored.
+// Past items keep their time x; their rows follow their edge neighbours and their goal's cards.
 //
 // Every sort ends on the id, so the same graph always gives the same layout.
 
-import type { WorkEdge, WorkNode, WorkStream, Zone } from '@sovereign/core'
+import type {
+  CanvasPosition,
+  ForgeMilestone,
+  StreamProgress,
+  WorkEdge,
+  WorkNode,
+  WorkStream,
+  Zone
+} from '@sovereign/core'
+import { leafState, OPEN_REGION, UNSCHEDULED_REGION } from '@sovereign/core/forge'
 import { stackModel, type StackModel } from './stacks.js'
 
 export const DAY_MS = 86_400_000
@@ -31,23 +36,25 @@ export const NODE_W = 200
 export const NODE_H = 44
 export const ROW_H = 60
 export const COL_W = 240
-/** Gap between the "now" divider and the first present column. */
-export const NOW_GAP = 60
+/** Gap between the "now" divider and the first region. */
+export const NOW_GAP = 40
 /** Past nodes end at least this far left of the divider. */
 export const PAST_GAP = 24
-/** Gap between the present and future zones. */
-export const ZONE_GAP = 80
-/** Minimum horizontal space between two units sharing a row. */
+/** Space between two regions: a thin strip of the background, so the bands read apart. */
+export const REGION_GAP = 24
+/** Space inside a region's edges. */
+export const REGION_PAD = 24
+/** Space between a region's items and its goal tree. */
+export const TREE_GAP = 56
+/** A region is at least this wide: three cards, so its header (name, counts) has room. */
+export const MIN_REGION_W = 2 * COL_W + NODE_W
+/** Minimum horizontal space between two past units sharing a row. */
 export const UNIT_GAP = 16
 /** Minimum vertical space between two cards of one tree column. */
 export const CARD_GAP = 16
-/** A future depth column wraps into sub-columns past this many rows (or the rows the past and present need, if more). */
-export const MIN_FUTURE_ROWS = 6
-/** Passes that pull units towards their connections. */
+/** Passes that pull past units towards their connections. */
 export const LAYOUT_PASSES = 4
-/** Present columns by last activity: older than 21 d, ≤ 21 d, ≤ 7 d, ≤ 3 d, ≤ 1 d. */
-export const ACTIVITY_BUCKETS_DAYS = [21, 7, 3, 1]
-export const PRESENT_MIN_COLS = ACTIVITY_BUCKETS_DAYS.length + 1
+export { OPEN_REGION, UNSCHEDULED_REGION }
 
 export interface PlacedNode {
   id: string
@@ -57,28 +64,15 @@ export interface PlacedNode {
   h: number
   /** What the node belongs to: `stream:<id>` (its owning stream on the canvas), `repo:<owner/name>` or `other`. */
   group: string
-  /** Row on the shared grid (0 for a tree card). */
+  /** Row on the shared grid. */
   row: number
   zone: Zone
-  /** Future zone only: dependency depth. */
-  depth?: number
-  /** In the group of an epic it is only related to (not owned by): drawn with a related cue. */
-  related?: true
-  /** A goal-tree card: the id of the work stream it stands for (`depth` is then its tree depth, 0 = a root). */
+  /** The region it is drawn in (not set for the past). */
+  region?: string
+  /** An item: the card of its goal in its region. */
+  card?: string
+  /** A goal card: the id of the goal (root stream) it stands for. */
   stream?: string
-}
-
-/** A goal-tree connector: child card → parent card. */
-export interface TreeLink {
-  from: string
-  to: string
-}
-
-/** An item → the card of the stream it belongs to (`related`: only related, with "Owned + related"). */
-export interface MemberLink {
-  from: string
-  to: string
-  related?: true
 }
 
 /** A branch drawn as a horizontal line from its fork point to its change. */
@@ -91,6 +85,18 @@ export interface BranchLine {
   clipped: boolean
 }
 
+/** A milestone's band right of now. */
+export interface Region {
+  id: string
+  name: string
+  note?: string
+  x0: number
+  x1: number
+  /** Its open items and its done work (the past included). */
+  open: number
+  done: number
+}
+
 export interface Layout {
   nodes: Map<string, PlacedNode>
   branches: BranchLine[]
@@ -98,12 +104,14 @@ export interface Layout {
   edges: WorkEdge[]
   /** Branch nodes drawn as their change: branch id → change id. */
   alias: Map<string, string>
-  presentStart: number
-  futureStart: number
+  regions: Region[]
   bounds: { minX: number; maxX: number; minY: number; maxY: number }
   now: number
-  /** The goal tree: card id → the stream it stands for, child → parent connectors, item → card connectors. */
-  tree: { cards: Map<string, WorkStream>; links: TreeLink[]; members: MemberLink[] }
+  /** The goal cards: card id → the goal it stands for, and each card's progress over its region's items. */
+  tree: {
+    cards: Map<string, WorkStream>
+    progress: Map<string, StreamProgress>
+  }
   /** PR stacks and pairs, for the frames and badges the renderer draws. */
   stacks: StackModel
 }
@@ -111,7 +119,7 @@ export interface Layout {
 export interface LayoutInput {
   nodes: WorkNode[]
   edges: WorkEdge[]
-  /** The streams the canvas draws as tree cards; one whose parent is not listed is a root. */
+  /** The shown streams; one whose parent is not listed is a goal (a root), the only kind with a card. */
   workstreams: WorkStream[]
   /** ms epoch the "now" divider stands for. */
   now: number
@@ -119,14 +127,28 @@ export interface LayoutInput {
   since?: number
   /** "Owned + related": a node no drawn stream owns belongs to one it is related to. */
   related?: boolean
+  /** The membrane's milestones in time order (then "Not scheduled"); none gives one "Open work" region. */
+  milestones?: ForgeMilestone[]
+  /** Where the user put cards. */
+  positions?: CanvasPosition[]
 }
 
-const CARD_PREFIX = 'epic:'
-/** The id of a hand-made stream's synthetic tree card. */
-export const streamCardId = (streamId: string): string => CARD_PREFIX + streamId
-/** The stream a synthetic tree card stands for; null for any other id (a plan card is its plan node). */
-export const streamOfCard = (id: string): string | null =>
-  id.startsWith(CARD_PREFIX) ? id.slice(CARD_PREFIX.length) : null
+export interface Rect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+const CARD_PREFIX = 'tree:'
+/** The id of a stream's tree card in a region. Region ids hold no ':'. */
+export const treeCardId = (region: string, streamId: string): string => `${CARD_PREFIX}${region}:${streamId}`
+/** The stream a tree card stands for; null for any other id. */
+export const streamOfCard = (id: string): string | null => {
+  if (!id.startsWith(CARD_PREFIX)) return null
+  const at = id.indexOf(':', CARD_PREFIX.length)
+  return at < 0 ? null : id.slice(at + 1)
+}
 
 export function timeToX(t: number, now: number): number {
   return ((t - now) / DAY_MS) * PX_PER_DAY
@@ -143,14 +165,36 @@ const ms = (iso: string | undefined): number => {
 }
 
 const byId = (a: { id: string }, b: { id: string }): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-
-/** The last-activity column a present unit wants (0 = stale, next to "now"). */
-export function activityColumn(updatedAt: number, now: number): number {
-  const age = (now - updatedAt) / DAY_MS
-  let col = 0
-  for (const days of ACTIVITY_BUCKETS_DAYS) if (age <= days) col++
-  return col
+const mean = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length
+export const rowY = (row: number): number => row * ROW_H + (ROW_H - NODE_H) / 2
+const push = <K, V>(m: Map<K, V[]>, k: K, v: V): void => {
+  const list = m.get(k)
+  if (list) list.push(v)
+  else m.set(k, [v])
 }
+
+/** Finished work: in the past, or in a closing state. */
+export const isDone = (n: Pick<WorkNode, 'zone' | 'state'>): boolean =>
+  n.zone === 'past' || n.state === 'merged' || n.state === 'done' || n.state === 'closed' || n.state === 'cancelled'
+
+/** Order inside a stream block: done work first, then running, open, paused, planned. */
+const STATE_RANK: Record<WorkNode['state'], number> = {
+  merged: 0,
+  done: 0,
+  closed: 0,
+  cancelled: 0,
+  in_progress: 1,
+  open: 2,
+  draft: 2,
+  paused: 3,
+  planned: 4
+}
+
+/** The regions a membrane's milestones make, in order: the milestones then "Not scheduled", or "Open work". */
+export const regionsOf = (milestones: ForgeMilestone[] | undefined): ForgeMilestone[] =>
+  milestones?.length
+    ? [...milestones, { id: UNSCHEDULED_REGION, name: 'Not scheduled', note: 'No milestone tag' }]
+    : [{ id: OPEN_REGION, name: 'Open work' }]
 
 /** Streams in tree order: parents before children, siblings as the server lists them. */
 export function orderStreams(streams: WorkStream[]): WorkStream[] {
@@ -174,11 +218,8 @@ export function streamTree(streams: WorkStream[]): StreamTree {
   const kids = new Map<string, WorkStream[]>()
   const roots: WorkStream[] = []
   for (const s of streams) {
-    if (s.parentId && ids.has(s.parentId) && s.parentId !== s.id) {
-      const list = kids.get(s.parentId) ?? []
-      list.push(s)
-      kids.set(s.parentId, list)
-    } else roots.push(s)
+    if (s.parentId && ids.has(s.parentId) && s.parentId !== s.id) push(kids, s.parentId, s)
+    else roots.push(s)
   }
   const order: WorkStream[] = []
   const depth = new Map<string, number>()
@@ -189,7 +230,7 @@ export function streamTree(streams: WorkStream[]): StreamTree {
     depth.set(s.id, d)
     if (from) {
       parent.set(s.id, from)
-      children.set(from, [...(children.get(from) ?? []), s.id])
+      push(children, from, s.id)
     }
     order.push(s)
     for (const c of kids.get(s.id) ?? []) walk(c, d + 1, s.id)
@@ -219,12 +260,7 @@ function groupOf(node: WorkNode, streamRank: Map<string, number>, related: boole
   return 'other'
 }
 
-/** The node belongs to an epic it is related to but not owned by. */
-const relatedIn = (n: WorkNode, group: string): boolean => {
-  if (!group.startsWith('stream:')) return false
-  const id = group.slice('stream:'.length)
-  return !n.workstreams.includes(id) && (n.relatedStreams ?? []).includes(id)
-}
+const streamOfGroup = (g: string): string | undefined => (g.startsWith('stream:') ? g.slice(7) : undefined)
 
 /** Branch nodes that are the head of a change in the same repo collapse into that change. */
 export function branchAliases(nodes: WorkNode[]): Map<string, string> {
@@ -252,61 +288,12 @@ export function branchAliases(nodes: WorkNode[]): Map<string, string> {
   return alias
 }
 
-/** Edge kinds that order the future zone: from comes before (left of) to. */
-const DEPTH_KINDS = new Set<WorkEdge['kind']>([
-  'plans',
-  'subtask',
-  'references',
-  'closes',
-  'related',
-  'base',
-  'depends-on'
-])
-
-/** Longest-path depth over future nodes; nodes in a cycle keep the depth reached before it. */
-export function futureDepths(nodes: WorkNode[], edges: WorkEdge[]): Map<string, number> {
-  const ids = new Set(nodes.filter((n) => n.zone === 'future').map((n) => n.id))
-  const out = new Map<string, string[]>()
-  const indeg = new Map<string, number>()
-  for (const id of ids) indeg.set(id, 0)
-  const seenPair = new Set<string>()
-  for (const e of [...edges].sort(edgeOrder)) {
-    if (!DEPTH_KINDS.has(e.kind) || !ids.has(e.from) || !ids.has(e.to) || e.from === e.to) continue
-    // A dependent goes after what it needs, so its column follows the need's.
-    const [first, then] = e.kind === 'depends-on' ? [e.to, e.from] : [e.from, e.to]
-    const pair = `${first}\u0000${then}`
-    if (seenPair.has(pair)) continue
-    seenPair.add(pair)
-    const list = out.get(first) ?? []
-    list.push(then)
-    out.set(first, list)
-    indeg.set(then, (indeg.get(then) ?? 0) + 1)
-  }
-  const depth = new Map<string, number>()
-  for (const id of ids) depth.set(id, 0)
-  const queue = [...ids].filter((id) => indeg.get(id) === 0).sort()
-  while (queue.length) {
-    const id = queue.shift()!
-    for (const to of out.get(id) ?? []) {
-      depth.set(to, Math.max(depth.get(to)!, depth.get(id)! + 1))
-      const d = indeg.get(to)! - 1
-      indeg.set(to, d)
-      if (d === 0) queue.push(to)
-    }
-  }
-  // A need always sits left of its dependent, even where other edges close a cycle around them
-  // (depends-on edges alone have none; the pass bound covers a bad input).
-  const needs = edges.filter((e) => e.kind === 'depends-on' && ids.has(e.from) && ids.has(e.to) && e.from !== e.to)
-  for (let pass = 0, moved = true; moved && pass <= ids.size; pass++) {
-    moved = false
-    for (const e of needs) {
-      if (depth.get(e.from)! > depth.get(e.to)!) continue
-      depth.set(e.from, depth.get(e.to)! + 1)
-      moved = true
-    }
-  }
-  return depth
-}
+/**
+ * `from` needs `to`: a dependency, or a PR stacked on another change (`base` to a change). A PR's base
+ * branch (`main`) is not work to finish first, so its `base` edge is no prerequisite and is not drawn.
+ */
+export const isPrerequisite = (e: Pick<WorkEdge, 'kind'>, to: Pick<WorkNode, 'kind'> | undefined): boolean =>
+  e.kind === 'depends-on' || (e.kind === 'base' && to?.kind === 'change')
 
 function edgeOrder(a: WorkEdge, b: WorkEdge): number {
   return a.from < b.from
@@ -324,21 +311,193 @@ function edgeOrder(a: WorkEdge, b: WorkEdge): number {
               : 0
 }
 
+/** Rectangles overlap (strictly, touching edges do not count). */
+export function rectsOverlap(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+// ── Inside a region ─────────────────────────────────────────────────
+
+/** How many cards wide a stream block of column 0 may grow, for a region of `n` items. */
+export const blockWidth = (n: number): number => Math.max(2, Math.round(Math.sqrt(n / 12)))
+
+/**
+ * Each item's column: the longest chain of items that need it (0: nothing listed needs it).
+ * `needs` holds [needer, prerequisite] pairs; an edge that closes a cycle adds nothing.
+ */
+export function chainColumns(ids: string[], needs: Array<[string, string]>): Map<string, number> {
+  const set = new Set(ids)
+  const needers = new Map<string, string[]>()
+  for (const [a, b] of needs) if (a !== b && set.has(a) && set.has(b)) push(needers, b, a)
+  const col = new Map<string, number>()
+  const onPath = new Set<string>()
+  const visit = (id: string): number => {
+    const known = col.get(id)
+    if (known !== undefined) return known
+    if (onPath.has(id)) return -1
+    onPath.add(id)
+    let c = 0
+    for (const n of needers.get(id) ?? []) c = Math.max(c, visit(n) + 1)
+    onPath.delete(id)
+    col.set(id, c)
+    return c
+  }
+  for (const id of [...ids].sort()) visit(id)
+  return col
+}
+
+export interface MilestoneItem {
+  id: string
+  /** Its stream block: the node's group (`stream:<id>`, `repo:<name>` or `other`). */
+  block: string
+  /** Order inside the block (done first). */
+  rank: number
+}
+
+export interface MilestoneLayoutInput {
+  items: MilestoneItem[]
+  /** [needer, prerequisite] pairs among the items. */
+  needs: Array<[string, string]>
+  /** Block order: streams in tree order, then the rest. */
+  blocks: string[]
+  /** The first row of a block (a goal's row, shared across regions); blocks never overlap. */
+  blockRow?: Map<string, number>
+  /** User-placed cards, region-local: auto placed cards keep clear of them. */
+  fixed?: Rect[]
+}
+
+export interface MilestoneLayout {
+  /** Region-local places. */
+  at: Map<string, { x: number; y: number; col: number }>
+  /** The right edge of the items. */
+  right: number
+}
+
+/** Lay out one region's items (region-local coordinates; the region's tree goes right of `right`). */
+export function milestoneLayout(input: MilestoneLayoutInput): MilestoneLayout {
+  const { items, fixed = [] } = input
+  const col = chainColumns(
+    items.map((i) => i.id),
+    input.needs
+  )
+  const maxCol = Math.max(0, ...col.values())
+  const k = blockWidth(items.length)
+  const blockRank = new Map(input.blocks.map((b, i) => [b, i]))
+  const rankOf = (b: string): number => blockRank.get(b) ?? input.blocks.length
+  const sorted = [...items].sort(
+    (a, b) =>
+      rankOf(a.block) - rankOf(b.block) ||
+      (a.block < b.block ? -1 : a.block > b.block ? 1 : 0) ||
+      a.rank - b.rank ||
+      byId(a, b)
+  )
+
+  const taken = new Map<number, Set<number>>()
+  const free = (x: number, row: number): boolean =>
+    !taken.get(x)?.has(row) && !fixed.some((f) => rectsOverlap(f, { x, y: rowY(row), w: NODE_W, h: NODE_H }))
+  const at = new Map<string, { x: number; y: number; col: number }>()
+  const rowOf = new Map<string, number>()
+  const put = (id: string, x: number, row: number, c: number): void => {
+    const set = taken.get(x)
+    if (set) set.add(row)
+    else taken.set(x, new Set([row]))
+    rowOf.set(id, row)
+    at.set(id, { x, y: rowY(row), col: c })
+  }
+
+  // Column 0: a block per stream, up to k cards wide, rows filled left to right.
+  const x0 = REGION_PAD + maxCol * COL_W
+  const blocks = new Map<string, MilestoneItem[]>()
+  for (const it of sorted) if (col.get(it.id) === 0) push(blocks, it.block, it)
+  let width = 0
+  let cursor = 0
+  for (const [block, list] of blocks) {
+    const start = Math.max(cursor, input.blockRow?.get(block) ?? 0)
+    width = Math.max(width, Math.min(k, list.length))
+    list.forEach((it, i) => {
+      const x = x0 + (i % k) * COL_W
+      let row = start + Math.floor(i / k)
+      while (!free(x, row)) row++
+      put(it.id, x, row, 0)
+      cursor = Math.max(cursor, row + 1)
+    })
+  }
+
+  // Further columns: a prerequisite takes the free row nearest the mean row of what needs it.
+  const needers = new Map<string, string[]>()
+  for (const [a, b] of input.needs) push(needers, b, a)
+  for (let c = 1; c <= maxCol; c++) {
+    const x = REGION_PAD + (maxCol - c) * COL_W
+    const want = new Map<string, number>()
+    const list = sorted.filter((it) => col.get(it.id) === c)
+    for (const it of list) {
+      const rows = (needers.get(it.id) ?? []).map((n) => rowOf.get(n)).filter((r) => r !== undefined)
+      want.set(it.id, rows.length ? mean(rows) : 0)
+    }
+    list.sort((a, b) => want.get(a.id)! - want.get(b.id)!)
+    for (const it of list) {
+      const target = Math.max(0, Math.round(want.get(it.id)!))
+      for (let d = 0; ; d++) {
+        const row = [target + d, target - d].find((r) => r >= 0 && free(x, r))
+        if (row === undefined) continue
+        put(it.id, x, row, c)
+        break
+      }
+    }
+  }
+  const right = items.length ? x0 + (Math.max(1, width) - 1) * COL_W + NODE_W : REGION_PAD
+  return { at, right }
+}
+
+/**
+ * The goal cards of one region: one column at `start`. A card sits at the mean y of its items, cards
+ * never overlap, auto placed cards keep clear of `fixed`, and a `stored` place wins. Returns
+ * region-local places and the right edge.
+ */
+export function placeGoals(
+  goals: string[],
+  itemYs: Map<string, number[]>,
+  start: number,
+  fixed: Rect[],
+  stored: Map<string, { x: number; y: number }>
+): { at: Map<string, { x: number; y: number }>; right: number } {
+  const at = new Map<string, { x: number; y: number }>()
+  if (!goals.length) return { at, right: start }
+  const rank = new Map(goals.map((g, i) => [g, i]))
+  const want = new Map(goals.map((g) => [g, itemYs.get(g)?.length ? mean(itemYs.get(g)!) : 0]))
+  const list = [...goals].sort((a, b) => want.get(a)! - want.get(b)! || rank.get(a)! - rank.get(b)!)
+  let floor = -Infinity
+  for (const g of list) {
+    const own = stored.get(g)
+    if (own) {
+      at.set(g, own)
+      continue
+    }
+    let y = Math.max(want.get(g)!, floor)
+    for (let hit = fixed.find((f) => rectsOverlap(f, { x: start, y, w: NODE_W, h: NODE_H })); hit; ) {
+      y = hit.y + hit.h + CARD_GAP
+      hit = fixed.find((f) => rectsOverlap(f, { x: start, y, w: NODE_W, h: NODE_H }))
+    }
+    floor = y + NODE_H + CARD_GAP
+    at.set(g, { x: start, y })
+  }
+  return { at, right: start + NODE_W }
+}
+
+// ── The past ────────────────────────────────────────────────────────
+
 interface Unit {
-  /** Node ids left → right. */
-  ids: string[]
+  id: string
   group: string
-  /** x of the first node. */
   x: number
   /** Leftmost x the unit occupies (its branch line's fork, clipped). */
   start: number
   end: number
   fork?: { x: number; clipped: boolean }
-  /** Its row on the grid; set by packing. */
   row: number
 }
 
-/** The shared row grid: each row holds the [start, end] spans of its units, so units never overlap. */
+/** The past's row grid: each row holds the [start, end] spans of its units, so units never overlap. */
 class Grid {
   private rows: Array<Array<[number, number]>> = []
   private fits(r: number, u: Unit): boolean {
@@ -355,20 +514,9 @@ class Grid {
       }
     }
   }
-  /** The lowest free row at or below `from`, for the first fill. */
-  placeFrom(u: Unit, from: number): number {
-    for (let r = from; ; r++) {
-      if (!this.fits(r, u)) continue
-      ;(this.rows[r] ??= []).push([u.start, u.end])
-      return r
-    }
-  }
-  get height(): number {
-    return this.rows.length
-  }
 }
 
-const mean = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length
+// ── The whole canvas ────────────────────────────────────────────────
 
 export function computeLayout(input: LayoutInput): Layout {
   const { now } = input
@@ -380,43 +528,199 @@ export function computeLayout(input: LayoutInput): Layout {
 
   const tree = streamTree(input.workstreams)
   const streams = tree.order
-  // Tree cards: a plan's stream takes its plan node (when loaded), any other stream a synthetic card.
-  const cardOf = new Map<string, string>()
-  const cards = new Map<string, WorkStream>()
-  for (const s of streams) {
-    const id = s.plan && nodeById.has(s.plan) && !cards.has(s.plan) ? s.plan : streamCardId(s.id)
-    cardOf.set(s.id, id)
-    cards.set(id, s)
-  }
-  // Everything else lives on the timeline.
-  const live = [...nodeById.values()].filter((n) => !cards.has(n.id))
-
+  const streamById = new Map(streams.map((s) => [s.id, s]))
+  // A shown stream's plan is the document behind the stream, not an item of its own.
+  const planOf = new Map<string, string>()
+  for (const s of streams) if (s.plan && nodeById.has(s.plan) && !planOf.has(s.plan)) planOf.set(s.plan, s.id)
+  const live = [...nodeById.values()].filter((n) => !planOf.has(n.id))
   const streamRank = new Map(streams.map((s, i) => [s.id, i]))
-  const groupById = new Map<string, string>()
-  for (const n of live) groupById.set(n.id, groupOf(n, streamRank, input.related === true))
-  // A stack belongs with its root: an open change follows its open base change
-  // down the base edges, whatever other streams it belongs to.
+  const groupById = new Map(live.map((n) => [n.id, groupOf(n, streamRank, input.related === true)]))
+  const rootOf = (s: string): string => {
+    let r = s
+    while (tree.parent.has(r)) r = tree.parent.get(r)!
+    return r
+  }
+  const goals = streams.filter((s) => !tree.parent.has(s.id))
+  /** The goal of an item's group, if it has one. */
+  const goalOfItem = (id: string): string | undefined => {
+    const s = streamOfGroup(groupById.get(id)!)
+    return s === undefined ? undefined : rootOf(s)
+  }
+
+  // ── Regions and their items ──
+  const milestones = regionsOf(input.milestones)
+  const regionIds = new Set(milestones.map((m) => m.id))
+  const lastRegion = milestones[milestones.length - 1].id
+  const regionOf = (n: WorkNode): string => (n.milestone && regionIds.has(n.milestone.id) ? n.milestone.id : lastRegion)
+  const items = live.filter((n) => n.zone !== 'past')
+  const itemRegion = new Map(items.map((n) => [n.id, regionOf(n)]))
+
+  const needs: Array<[string, string]> = []
   {
-    const openBase = new Map<string, string>()
-    for (const e of input.edges) {
-      if (e.kind !== 'base') continue
-      const from = resolve(e.from)
-      const to = resolve(e.to)
-      if (from !== to && nodeById.get(from)?.zone === 'present' && nodeById.get(to)?.zone === 'present')
-        openBase.set(from, to)
+    const seen = new Set<string>()
+    for (const e of [...input.edges].sort(edgeOrder)) {
+      const a = resolve(e.from)
+      const b = resolve(e.to)
+      if (!isPrerequisite(e, nodeById.get(b))) continue
+      const key = `${a}\u0000${b}`
+      if (a === b || seen.has(key) || !groupById.has(a) || !groupById.has(b)) continue
+      seen.add(key)
+      needs.push([a, b])
     }
-    for (const id of openBase.keys()) {
-      let root = id
-      const seen = new Set([id])
-      while (openBase.has(root) && !seen.has(openBase.get(root)!)) seen.add((root = openBase.get(root)!))
-      groupById.set(id, groupById.get(root)!)
+  }
+  const prereqsOf = new Map<string, string[]>()
+  for (const [a, b] of needs) push(prereqsOf, a, b)
+
+  // Which goals have a card in which region: those with work there. A goal with no open work anywhere
+  // stands in the region its own tag names, else the last.
+  const cardGoals = new Map<string, Set<string>>(milestones.map((m) => [m.id, new Set()]))
+  for (const n of items) {
+    const g = goalOfItem(n.id)
+    if (g !== undefined) cardGoals.get(itemRegion.get(n.id)!)!.add(g)
+  }
+  const hasCard = new Set([...cardGoals.values()].flatMap((set) => [...set]))
+  for (const g of goals)
+    if (!hasCard.has(g.id))
+      cardGoals.get(g.milestone && regionIds.has(g.milestone) ? g.milestone : lastRegion)!.add(g.id)
+  const cardExists = (region: string, g: string): boolean => cardGoals.get(region)?.has(g) === true
+
+  // Stored places that still mean something: an item's in its own region, a goal card's in its own.
+  const stored = new Map<string, CanvasPosition>()
+  for (const p of input.positions ?? []) {
+    const g = streamOfCard(p.id)
+    if (g !== null ? p.id === treeCardId(p.region, g) && cardExists(p.region, g) : itemRegion.get(p.id) === p.region)
+      stored.set(p.id, p)
+  }
+  const fixed = new Map<string, Rect[]>(milestones.map((m) => [m.id, []]))
+  for (const p of stored.values()) fixed.get(p.region)!.push({ x: p.x, y: p.y, w: NODE_W, h: NODE_H })
+
+  // Goals line up across regions: a goal's band starts on the same row everywhere, as tall as it needs.
+  const blocks = [
+    ...streams.map((s) => `stream:${s.id}`),
+    ...[...new Set(groupById.values())].filter((g) => !g.startsWith('stream:')).sort()
+  ]
+  const autoByRegion = new Map<string, MilestoneItem[]>(milestones.map((m) => [m.id, []]))
+  for (const n of items)
+    if (!stored.has(n.id))
+      autoByRegion
+        .get(itemRegion.get(n.id)!)!
+        .push({ id: n.id, block: groupById.get(n.id)!, rank: STATE_RANK[n.state] ?? 2 })
+  const goalOf = (block: string): string => {
+    const s = streamOfGroup(block)
+    return s === undefined ? '' : rootOf(s)
+  }
+  const bandRows = new Map<string, number>()
+  for (const list of autoByRegion.values()) {
+    const col = chainColumns(
+      list.map((i) => i.id),
+      needs
+    )
+    const k = blockWidth(list.length)
+    const perBlock = new Map<string, number>()
+    for (const it of list) if (col.get(it.id) === 0) perBlock.set(it.block, (perBlock.get(it.block) ?? 0) + 1)
+    const perGoal = new Map<string, number>()
+    for (const [b, count] of perBlock) perGoal.set(goalOf(b), (perGoal.get(goalOf(b)) ?? 0) + Math.ceil(count / k))
+    for (const [g, rows] of perGoal) bandRows.set(g, Math.max(bandRows.get(g) ?? 0, rows))
+  }
+  const goalRow = new Map<string, number>()
+  {
+    let row = 0
+    for (const g of [...goals.map((s) => s.id), '']) {
+      const rows = bandRows.get(g)
+      if (!rows) continue
+      goalRow.set(g, row)
+      row += rows
+    }
+  }
+  const blockRow = new Map(blocks.map((b) => [b, goalRow.get(goalOf(b)) ?? 0]))
+
+  // ── Each region, in local coordinates: items, then its goal cards. ──
+  const local = new Map<string, { region: string; x: number; y: number }>()
+  for (const p of stored.values()) local.set(p.id, { region: p.region, x: p.x, y: p.y })
+  const widths = new Map<string, number>()
+  for (const m of milestones) {
+    const list = autoByRegion.get(m.id)!
+    const inRegion = new Set(list.map((i) => i.id))
+    const auto = milestoneLayout({
+      items: list,
+      needs: needs.filter(([a, b]) => inRegion.has(a) && inRegion.has(b)),
+      blocks,
+      blockRow,
+      fixed: fixed.get(m.id)
+    })
+    for (const [id, p] of auto.at) local.set(id, { region: m.id, x: p.x, y: p.y })
+    const itemYs = new Map<string, number[]>()
+    for (const n of items) {
+      const g = goalOfItem(n.id)
+      if (g !== undefined && itemRegion.get(n.id) === m.id) push(itemYs, g, local.get(n.id)!.y)
+    }
+    const storedCards = new Map<string, { x: number; y: number }>()
+    for (const g of cardGoals.get(m.id)!) {
+      const p = stored.get(treeCardId(m.id, g))
+      if (p) storedCards.set(g, p)
+    }
+    const goalAt = placeGoals(
+      goals.filter((g) => cardExists(m.id, g.id)).map((g) => g.id),
+      itemYs,
+      auto.right + TREE_GAP,
+      fixed.get(m.id)!,
+      storedCards
+    )
+    for (const [g, p] of goalAt.at) local.set(treeCardId(m.id, g), { region: m.id, ...p })
+    let right = Math.max(MIN_REGION_W, (goalAt.at.size ? goalAt.right : auto.right) + REGION_PAD)
+    for (const f of fixed.get(m.id)!) right = Math.max(right, f.x + f.w + REGION_PAD)
+    widths.set(m.id, right)
+  }
+  const regionX = new Map<string, number>()
+  {
+    let x = NOW_GAP
+    for (const m of milestones) {
+      regionX.set(m.id, x)
+      x += widths.get(m.id)! + REGION_GAP
     }
   }
 
-  const units: Unit[] = []
-  const unit = (ids: string[], x: number, end: number, fork?: { x: number; clipped: boolean }): void => {
-    units.push({ ids, group: groupById.get(ids[0])!, x, start: fork ? Math.min(fork.x, x) : x, end, fork, row: 0 })
+  const placed = new Map<string, PlacedNode>()
+  const rowOfY = (y: number): number => Math.round((y - (ROW_H - NODE_H) / 2) / ROW_H)
+  for (const n of items) {
+    const at = local.get(n.id)!
+    const g = goalOfItem(n.id)
+    placed.set(n.id, {
+      id: n.id,
+      x: regionX.get(at.region)! + at.x,
+      y: at.y,
+      w: NODE_W,
+      h: NODE_H,
+      group: groupById.get(n.id)!,
+      row: rowOfY(at.y),
+      zone: n.zone,
+      region: at.region,
+      ...(g !== undefined ? { card: treeCardId(at.region, g) } : {})
+    })
   }
+  const cards = new Map<string, WorkStream>()
+  for (const m of milestones) {
+    for (const g of goals) {
+      if (!cardExists(m.id, g.id)) continue
+      const id = treeCardId(m.id, g.id)
+      const at = local.get(id)!
+      cards.set(id, g)
+      placed.set(id, {
+        id,
+        x: regionX.get(m.id)! + at.x,
+        y: at.y,
+        w: NODE_W,
+        h: NODE_H,
+        group: `stream:${g.id}`,
+        row: rowOfY(at.y),
+        zone: 'future',
+        region: m.id,
+        stream: g.id
+      })
+    }
+  }
+
+  // ── The past: time x; rows pulled towards edge neighbours and the goal's cards. ──
   const forkOf = (n: WorkNode, nodeX: number): { x: number; clipped: boolean } | undefined => {
     if (n.kind !== 'change' && n.kind !== 'branch') return undefined
     const t = ms(n.createdAt)
@@ -424,347 +728,125 @@ export function computeLayout(input: LayoutInput): Layout {
     const fx = Math.min(timeToX(t, now), nodeX)
     return fx < clipX ? { x: clipX, clipped: true } : { x: fx, clipped: false }
   }
-
-  // ── Past: right edge at the close date. ────────────────────────────
+  const units: Unit[] = []
   for (const n of live) {
     if (n.zone !== 'past') continue
     const t = ms(n.closedAt) || ms(n.updatedAt) || ms(n.createdAt) || now
     const x = Math.min(timeToX(t, now), -PAST_GAP) - NODE_W
-    unit([n.id], x, x + NODE_W, forkOf(n, x))
-  }
-
-  // ── Present: stacks as chains along base edges. ────────────────────
-  const present = live.filter((n) => n.zone === 'present')
-  const presentIds = new Set(present.map((n) => n.id))
-  // child (head change) → its base change, within one group only.
-  const baseOf = new Map<string, string>()
-  for (const e of [...input.edges].sort(edgeOrder)) {
-    if (e.kind !== 'base') continue
-    const from = resolve(e.from)
-    const to = resolve(e.to)
-    if (from === to || !presentIds.has(from) || !presentIds.has(to)) continue
-    if (groupById.get(from) !== groupById.get(to) || baseOf.has(from)) continue
-    // Refuse a link that would close a cycle.
-    let cur: string | undefined = to
-    let cycle = false
-    while (cur) {
-      if (cur === from) {
-        cycle = true
-        break
-      }
-      cur = baseOf.get(cur)
-    }
-    if (!cycle) baseOf.set(from, to)
-  }
-  const kids = new Map<string, string[]>()
-  for (const [child, base] of baseOf) {
-    const list = kids.get(base) ?? []
-    list.push(child)
-    kids.set(base, list)
-  }
-  const createdOf = (id: string): number => ms(nodeById.get(id)!.createdAt) || 0
-  const activityOf = (id: string): number => {
-    const n = nodeById.get(id)!
-    return ms(n.updatedAt) || ms(n.createdAt) || now
-  }
-  for (const list of kids.values()) list.sort((a, b) => createdOf(a) - createdOf(b) || (a < b ? -1 : 1))
-
-  // Linear chains: the first child continues its parent's chain; others start their own,
-  // at least one column right of their base.
-  const chains: { ids: string[]; parent?: string }[] = []
-  const pending: { id: string; parent?: string }[] = present.filter((n) => !baseOf.has(n.id)).map((n) => ({ id: n.id }))
-  while (pending.length) {
-    const { id: head, parent } = pending.shift()!
-    const ids: string[] = []
-    let cur: string | undefined = head
-    while (cur) {
-      ids.push(cur)
-      const ch: string[] = kids.get(cur) ?? []
-      for (const other of ch.slice(1)) pending.push({ id: other, parent: cur })
-      cur = ch[0]
-    }
-    chains.push({ ids, parent })
-  }
-  // An open change sits right of every open change it depends on.
-  const needsOf = new Map<string, string[]>()
-  for (const e of input.edges) {
-    if (e.kind !== 'depends-on') continue
-    const from = resolve(e.from)
-    const to = resolve(e.to)
-    if (from !== to && presentIds.has(from) && presentIds.has(to))
-      (needsOf.get(from) ?? needsOf.set(from, []).get(from)!).push(to)
-  }
-  const colOf = new Map<string, number>()
-  const startOf = new Map<number, number>()
-  const activityCol = chains.map((c) => activityColumn(Math.max(...c.ids.map(activityOf)), now) - (c.ids.length - 1))
-  // Parents are placed before the chains that branch off them (queue order); a need can come later
-  // in that order, so repeat until no chain moves. Starts only grow, and the pass bound stops a cycle.
-  for (let pass = 0; pass <= chains.length; pass++) {
-    let moved = false
-    chains.forEach((chain, ci) => {
-      let minCol = chain.parent !== undefined ? (colOf.get(chain.parent) ?? 0) + 1 : 0
-      chain.ids.forEach((id, i) => {
-        for (const need of needsOf.get(id) ?? []) {
-          const c = colOf.get(need)
-          if (c !== undefined) minCol = Math.max(minCol, c + 1 - i)
-        }
-      })
-      const startCol = Math.max(minCol, activityCol[ci], startOf.get(ci) ?? 0)
-      if (startOf.get(ci) === startCol) return
-      moved = true
-      startOf.set(ci, startCol)
-      chain.ids.forEach((id, i) => colOf.set(id, startCol + i))
-    })
-    if (!moved) break
-  }
-  let presentCols = PRESENT_MIN_COLS
-  for (const [ci, chain] of chains.entries()) {
-    const startCol = startOf.get(ci)!
-    presentCols = Math.max(presentCols, startCol + chain.ids.length)
-    const x = NOW_GAP + startCol * COL_W
-    const first = nodeById.get(chain.ids[0])!
-    unit(
-      chain.ids,
+    const fork = forkOf(n, x)
+    units.push({
+      id: n.id,
+      group: groupById.get(n.id)!,
       x,
-      x + (chain.ids.length - 1) * COL_W + NODE_W,
-      chain.parent === undefined ? forkOf(first, x) : undefined
-    )
-  }
-  const presentStart = NOW_GAP
-  const futureStart = NOW_GAP + presentCols * COL_W + ZONE_GAP
-
-  const groupOrder = [
-    ...streams.map((s) => `stream:${s.id}`),
-    ...[...new Set(groupById.values())].filter((g) => !g.startsWith('stream:')).sort()
-  ]
-  const groupRank = new Map(groupOrder.map((g, i) => [g, i]))
-  const unitOrder = (a: Unit, b: Unit): number =>
-    a.start - b.start || a.x - b.x || (a.ids[0] < b.ids[0] ? -1 : a.ids[0] > b.ids[0] ? 1 : 0)
-
-  // ── Future: a column per dependency depth, wrapped to the height the past and present need. ──
-  const depth = futureDepths(live, input.edges)
-  const needed = new Grid()
-  for (const u of [...units].sort(unitOrder)) needed.placeFrom(u, 0)
-  const wrap = Math.max(MIN_FUTURE_ROWS, needed.height)
-  const byDepth = new Map<number, WorkNode[]>()
-  for (const n of live) {
-    if (n.zone !== 'future') continue
-    const d = depth.get(n.id) ?? 0
-    ;(byDepth.get(d) ?? byDepth.set(d, []).get(d)!).push(n)
-  }
-  let colOffset = 0
-  for (const d of [...byDepth.keys()].sort((a, b) => a - b)) {
-    // A group's items share a sub-column where they can.
-    const list = byDepth
-      .get(d)!
-      .sort(
-        (a, b) =>
-          groupRank.get(groupById.get(a.id)!)! - groupRank.get(groupById.get(b.id)!)! ||
-          (ms(a.createdAt) || 0) - (ms(b.createdAt) || 0) ||
-          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-      )
-    list.forEach((n, i) => {
-      const x = futureStart + (colOffset + Math.floor(i / wrap)) * COL_W
-      unit([n.id], x, x + NODE_W)
+      start: fork ? Math.min(fork.x, x) : x,
+      end: x + NODE_W,
+      fork,
+      row: 0
     })
-    colOffset += Math.ceil(list.length / wrap)
   }
-
-  // ── Y: the first fill groups units in tree order, then the passes pull each towards its connections. ──
-  units.sort((a, b) => (groupRank.get(a.group) ?? 0) - (groupRank.get(b.group) ?? 0) || unitOrder(a, b))
-  {
-    const grid = new Grid()
-    let base = 0
-    let group: string | undefined
-    for (const u of units) {
-      if (u.group !== group) {
-        base = grid.height
-        group = u.group
-      }
-      u.row = grid.placeFrom(u, base)
-    }
+  const goalCardRow = new Map<string, number>()
+  for (const g of goals) {
+    const ys = [...cards.keys()].filter((id) => cards.get(id)!.id === g.id).map((id) => placed.get(id)!.row)
+    if (ys.length) goalCardRow.set(g.id, mean(ys))
   }
-
-  const unitOf = new Map<string, Unit>()
-  for (const u of units) for (const id of u.ids) unitOf.set(id, u)
-  // Neighbours along the work graph's edges (between distinct units).
-  const neighbours = new Map<Unit, Unit[]>()
-  for (const e of [...input.edges].sort(edgeOrder)) {
-    const a = unitOf.get(resolve(e.from))
-    const b = unitOf.get(resolve(e.to))
-    if (!a || !b || a === b) continue
-    ;(neighbours.get(a) ?? neighbours.set(a, []).get(a)!).push(b)
-    ;(neighbours.get(b) ?? neighbours.set(b, []).get(b)!).push(a)
+  const unitById = new Map(units.map((u) => [u.id, u]))
+  const neighbours = new Map<string, string[]>()
+  for (const e of input.edges) {
+    const a = resolve(e.from)
+    const b = resolve(e.to)
+    if (a === b) continue
+    if (unitById.has(a) && (unitById.has(b) || placed.has(b))) push(neighbours, a, b)
+    if (unitById.has(b) && (unitById.has(a) || placed.has(a))) push(neighbours, b, a)
   }
-  const streamOfGroup = (g: string): string | undefined =>
-    g.startsWith('stream:') && cardOf.has(g.slice(7)) ? g.slice(7) : undefined
-  const membersOf = new Map<string, Unit[]>()
-  for (const u of units) {
-    const s = streamOfGroup(u.group)
-    if (s) (membersOf.get(s) ?? membersOf.set(s, []).get(s)!).push(u)
-  }
-  /** Each stream's height in rows: the mean of its members and child streams (bottom-up); NaN with neither. */
-  const streamRows = (): Map<string, number> => {
-    const at = new Map<string, number>()
-    for (const s of [...streams].reverse()) {
-      const ys = [
-        ...(membersOf.get(s.id) ?? []).map((u) => u.row),
-        ...(tree.children.get(s.id) ?? []).map((c) => at.get(c)!).filter((y) => !Number.isNaN(y))
-      ]
-      at.set(s.id, ys.length ? mean(ys) : NaN)
-    }
-    return at
-  }
-  for (let pass = 0; pass < LAYOUT_PASSES; pass++) {
-    const at = streamRows()
+  const rowNow = (id: string): number => unitById.get(id)?.row ?? placed.get(id)!.row
+  const groupRank = new Map(blocks.map((g, i) => [g, i]))
+  const unitOrder = (a: Unit, b: Unit): number => a.start - b.start || a.x - b.x || byId(a, b)
+  for (let pass = 0; pass <= LAYOUT_PASSES; pass++) {
     const want = new Map<Unit, number>()
     for (const u of units) {
-      const s = streamOfGroup(u.group)
-      const pulls = (neighbours.get(u) ?? []).map((n) => n.row)
-      if (s && !Number.isNaN(at.get(s)!)) pulls.push(at.get(s)!)
-      want.set(u, pulls.length ? mean(pulls) : u.row)
+      const pulls = pass ? (neighbours.get(u.id) ?? []).map(rowNow) : []
+      const g = goalOfItem(u.id)
+      const card = g === undefined ? undefined : goalCardRow.get(g)
+      if (card !== undefined) pulls.push(card)
+      want.set(u, pulls.length ? mean(pulls) : (groupRank.get(u.group) ?? 0))
     }
     const grid = new Grid()
     for (const u of [...units].sort((a, b) => want.get(a)! - want.get(b)! || a.row - b.row || unitOrder(a, b)))
       u.row = grid.place(u, want.get(u)!)
   }
-  // Close the rows the passes left empty; the order stays.
-  {
-    const used = [...new Set(units.map((u) => u.row))].sort((a, b) => a - b)
-    const index = new Map(used.map((r, i) => [r, i]))
-    for (const u of units) u.row = index.get(u.row)!
-  }
-
-  const rowY = (row: number): number => row * ROW_H + (ROW_H - NODE_H) / 2
-  const placed = new Map<string, PlacedNode>()
   const branches: BranchLine[] = []
   for (const u of units) {
-    u.ids.forEach((id, i) => {
-      const n = nodeById.get(id)!
-      placed.set(id, {
-        id,
-        x: u.x + i * COL_W,
-        y: rowY(u.row),
-        w: NODE_W,
-        h: NODE_H,
-        group: u.group,
-        row: u.row,
-        zone: n.zone,
-        ...(n.zone === 'future' ? { depth: depth.get(id) ?? 0 } : {}),
-        ...(relatedIn(n, u.group) ? { related: true as const } : {})
-      })
+    placed.set(u.id, {
+      id: u.id,
+      x: u.x,
+      y: rowY(u.row),
+      w: NODE_W,
+      h: NODE_H,
+      group: u.group,
+      row: u.row,
+      zone: 'past'
     })
     if (u.fork && u.fork.x < u.x)
-      branches.push({ nodeId: u.ids[0], y: rowY(u.row) + NODE_H / 2, x0: u.fork.x, x1: u.x, clipped: u.fork.clipped })
+      branches.push({ nodeId: u.id, y: rowY(u.row) + NODE_H / 2, x0: u.fork.x, x1: u.x, clipped: u.fork.clipped })
   }
   branches.sort((a, b) => (a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0))
 
-  // ── Goal tree: a column per depth right of the future zone, roots furthest right. ──
-  const links: TreeLink[] = []
-  const members: MemberLink[] = []
-  if (streams.length) {
-    let futureEnd = -Infinity
-    for (const u of units)
-      if (u.ids.some((id) => placed.get(id)!.zone === 'future')) futureEnd = Math.max(futureEnd, u.end)
-    const treeStart = Number.isFinite(futureEnd) ? futureEnd + ZONE_GAP : futureStart
-    const maxDepth = Math.max(...tree.depth.values())
-    // A card wants the centre of its items and child cards; one with neither follows the card before it in tree order.
-    const at = streamRows()
-    const want = new Map<string, number>()
-    let last = 0
-    for (const s of streams) {
-      const r = at.get(s.id)!
-      const y = Number.isNaN(r) ? last + 1 : r
-      want.set(s.id, y)
-      last = y
-    }
-    const byColumn = new Map<number, WorkStream[]>()
-    for (const s of streams) {
-      const d = tree.depth.get(s.id)!
-      ;(byColumn.get(d) ?? byColumn.set(d, []).get(d)!).push(s)
-    }
-    // Inside a tree column, a stream sits a sub-column right of each sibling stream it depends on.
-    const sub = new Map<string, number>()
-    const siblingNeeds = input.edges.filter(
-      (e) =>
-        e.kind === 'depends-on' &&
-        e.from !== e.to &&
-        tree.depth.has(e.from) &&
-        tree.depth.get(e.from) === tree.depth.get(e.to)
-    )
-    for (let pass = 0, moved = true; moved && pass <= streams.length; pass++) {
-      moved = false
-      for (const e of siblingNeeds) {
-        const want = (sub.get(e.to) ?? 0) + 1
-        if ((sub.get(e.from) ?? 0) < want) {
-          sub.set(e.from, want)
-          moved = true
-        }
-      }
-    }
-    // Columns run from the deepest (left) to the roots (right), each as wide as its sub-columns.
-    const colX = new Map<number, number>()
-    for (let d = maxDepth, x = treeStart; d >= 0; d--) {
-      colX.set(d, x)
-      const list = byColumn.get(d) ?? []
-      x += (1 + Math.max(0, ...list.map((s) => sub.get(s.id) ?? 0))) * COL_W
-    }
-    for (const [d, list] of byColumn) {
-      let floor = -Infinity
-      list.sort((a, b) => want.get(a.id)! - want.get(b.id)! || streamRank.get(a.id)! - streamRank.get(b.id)!)
-      for (const s of list) {
-        const id = cardOf.get(s.id)!
-        const y = Math.max(rowY(want.get(s.id)!), floor)
-        floor = y + NODE_H + CARD_GAP
-        placed.set(id, {
-          id,
-          x: colX.get(d)! + (sub.get(s.id) ?? 0) * COL_W,
-          y,
-          w: NODE_W,
-          h: NODE_H,
-          group: `stream:${s.id}`,
-          row: 0,
-          zone: 'future',
-          depth: d,
-          stream: s.id
-        })
-      }
-    }
-    for (const s of streams) {
-      const parent = tree.parent.get(s.id)
-      if (parent) links.push({ from: cardOf.get(s.id)!, to: cardOf.get(parent)! })
-    }
-    for (const u of units) {
-      const s = streamOfGroup(u.group)
-      if (!s) continue
-      for (const id of u.ids) {
-        const p = placed.get(id)!
-        members.push({ from: id, to: cardOf.get(s)!, ...(p.related ? { related: true as const } : {}) })
-      }
-    }
-    members.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
+  // ── Each goal card's progress over its region's items. ──
+  const progress = new Map<string, StreamProgress>(
+    [...cards.keys()].map((id) => [id, { done: 0, total: 0, blocked: 0 }])
+  )
+  const regionCount = new Map(milestones.map((m) => [m.id, { open: 0, done: 0 }]))
+  for (const n of live) {
+    const region = itemRegion.get(n.id) ?? regionOf(n)
+    const count = regionCount.get(region)!
+    if (isDone(n)) count.done++
+    else count.open++
+    const leaf = leafState(n)
+    const g = goalOfItem(n.id)
+    if (leaf === undefined || leaf === 'cancelled' || g === undefined || !cardExists(region, g)) continue
+    const p = progress.get(treeCardId(region, g))!
+    p.total++
+    if (leaf === 'done') p.done++
+    else if ((prereqsOf.get(n.id) ?? []).some((b) => !isDone(nodeById.get(b)!))) p.blocked++
   }
 
-  // ── Edges through aliases, both ends placed; a stream end (depends-on) is its tree card. ──
+  // ── Prerequisite edges through aliases, both ends placed; a stream or its plan stands for its goal's card. ──
+  const cardFor = (s: string, near: string): string | undefined => {
+    const g = rootOf(s)
+    const region = placed.get(near)?.region
+    if (region !== undefined && cardExists(region, g)) return treeCardId(region, g)
+    const first = milestones.find((m) => cardExists(m.id, g))
+    return first && treeCardId(first.id, g)
+  }
+  const end = (id: string, other: string): string | undefined => {
+    const s = streamById.has(id) ? id : planOf.get(id)
+    return s !== undefined ? cardFor(s, resolve(other)) : resolve(id)
+  }
   const seen = new Set<string>()
   const edges: WorkEdge[] = []
-  const end = (id: string) => cardOf.get(id) ?? resolve(id)
   for (const e of [...input.edges].sort(edgeOrder)) {
-    const from = end(e.from)
-    const to = end(e.to)
-    if (from === to || !placed.has(from) || !placed.has(to)) continue
+    if (!isPrerequisite(e, nodeById.get(resolve(e.to)))) continue
+    const from = end(e.from, e.to)
+    const to = end(e.to, e.from)
+    if (from === undefined || to === undefined || from === to || !placed.has(from) || !placed.has(to)) continue
     const key = `${from}\u0000${to}\u0000${e.kind}`
     if (seen.has(key)) continue
     seen.add(key)
     edges.push(from === e.from && to === e.to ? e : { ...e, from, to })
   }
 
+  const regions: Region[] = milestones.map((m) => ({
+    id: m.id,
+    name: m.name,
+    ...(m.note ? { note: m.note } : {}),
+    x0: regionX.get(m.id)!,
+    x1: regionX.get(m.id)! + widths.get(m.id)!,
+    ...regionCount.get(m.id)!
+  }))
   let minX = 0
-  let maxX = futureStart
-  let maxY = 0
+  let maxY = rowY(1)
   for (const p of placed.values()) {
     minX = Math.min(minX, p.x)
-    maxX = Math.max(maxX, p.x + p.w)
     maxY = Math.max(maxY, p.y + p.h + (ROW_H - NODE_H) / 2)
   }
   for (const b of branches) minX = Math.min(minX, b.x0)
@@ -773,19 +855,10 @@ export function computeLayout(input: LayoutInput): Layout {
     branches,
     edges,
     alias,
-    presentStart,
-    futureStart,
-    bounds: { minX, maxX, minY: 0, maxY },
+    regions,
+    bounds: { minX, maxX: regions[regions.length - 1].x1, minY: 0, maxY },
     now,
-    tree: { cards, links, members },
+    tree: { cards, progress },
     stacks: stackModel(new Map(nodes.map((n) => [n.id, n])), input.edges)
   }
-}
-
-/** Rectangles overlap (strictly, touching edges do not count). */
-export function rectsOverlap(
-  a: { x: number; y: number; w: number; h: number },
-  b: { x: number; y: number; w: number; h: number }
-): boolean {
-  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }

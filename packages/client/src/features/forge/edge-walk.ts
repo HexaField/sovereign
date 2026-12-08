@@ -6,7 +6,13 @@ import type { PlacedNode } from './layout.js'
 
 export type Direction = 'left' | 'right' | 'up' | 'down'
 
-const VEC: Record<Direction, [number, number]> = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }
+/** A direction as a unit step (screen axes: y grows down). */
+const DIRECTION_VEC: Record<Direction, [number, number]> = {
+  left: [-1, 0],
+  right: [1, 0],
+  up: [0, -1],
+  down: [0, 1]
+}
 
 export function walkEdge(
   fromId: string,
@@ -19,7 +25,7 @@ export function walkEdge(
   if (!a) return null
   const ax = a.x + a.w / 2
   const ay = a.y + a.h / 2
-  const [vx, vy] = VEC[dir]
+  const [vx, vy] = DIRECTION_VEC[dir]
   let best: string | null = null
   let bestScore = Infinity
   const seen = new Set<string>()

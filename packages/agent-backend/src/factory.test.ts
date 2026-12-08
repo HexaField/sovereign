@@ -2,23 +2,13 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import type { AgentBackend, AgentBackendKind, BackendCapabilities } from '@sovereign/core'
+import type { AgentBackend, AgentBackendKind } from '@sovereign/core'
 import { createBackend } from './factory.js'
 import { createSessionsRegistry } from '@sovereign/primitives'
 import { createBackendEmitter } from '@sovereign/primitives'
 
 function makeStub(kind: AgentBackendKind): AgentBackend {
   const emitter = createBackendEmitter(kind)
-  const capabilities: BackendCapabilities = {
-    subagents: 'native',
-    cron: 'backend-managed',
-    steering: false,
-    followUp: false,
-    compaction: 'automatic-only',
-    toolStreaming: true,
-    deviceIdentity: false,
-    multiProvider: false
-  }
   let status: 'connected' | 'disconnected' = 'disconnected'
   return {
     kind,
@@ -31,13 +21,11 @@ function makeStub(kind: AgentBackendKind): AgentBackend {
     status: () => status,
     sendMessage: async () => {},
     abort: async () => {},
-    switchSession: async () => {},
     createSession: async () => `${kind}-session`,
     getHistory: async () => ({ turns: [], hasMore: false }),
     getFullHistory: async () => [],
     on: emitter.on,
     off: emitter.off,
-    capabilities: () => capabilities,
     listSessions: async () => [],
     listSubagents: async () => [],
     getSessionMeta: async () => null,
@@ -59,18 +47,40 @@ describe('createBackend / RoutingBackend', () => {
   it('routes a registered session to the owning backend', () => {
     const registry = createSessionsRegistry(dataDir, { debounceMs: 0 })
     const cc = makeStub('claude-code')
-    const pi = makeStub('pi')
-    registry.upsert({ threadKey: 'pi-thread', sessionKey: 'agent:main:thread:pi-thread', backendKind: 'pi' })
+    const ll = makeStub('local-llm')
+    registry.upsert({ threadKey: 'll-thread', sessionKey: 'agent:main:thread:ll-thread', backendKind: 'local-llm' })
 
     const routing = createBackend({
-      enabled: ['claude-code', 'pi'],
+      enabled: ['claude-code', 'local-llm'],
       default: 'claude-code',
       registry,
-      factories: { 'claude-code': () => cc, pi: () => pi }
+      factories: { 'claude-code': () => cc, 'local-llm': () => ll }
     })
 
-    expect(routing.forSession('agent:main:thread:pi-thread').kind).toBe('pi')
+    expect(routing.forSession('agent:main:thread:ll-thread').kind).toBe('local-llm')
     expect(routing.forSession('agent:main:thread:other').kind).toBe('claude-code')
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+
+  it('reads a stored record naming a retired kind (pi) as the default backend', () => {
+    // Old sessions.json records may carry backendKind 'pi' — it is no longer
+    // selectable, so resolution falls through to the configured default.
+    const registry = createSessionsRegistry(dataDir, { debounceMs: 0 })
+    const cc = makeStub('claude-code')
+    registry.upsert({
+      threadKey: 'pi-thread',
+      sessionKey: 'agent:main:thread:pi-thread',
+      backendKind: 'pi' as AgentBackendKind
+    })
+
+    const routing = createBackend({
+      enabled: ['claude-code'],
+      default: 'claude-code',
+      registry,
+      factories: { 'claude-code': () => cc }
+    })
+
+    expect(routing.forSession('agent:main:thread:pi-thread').kind).toBe('claude-code')
     rmSync(dataDir, { recursive: true, force: true })
   })
 
@@ -103,7 +113,7 @@ describe('createBackend / RoutingBackend', () => {
     expect(() =>
       createBackend({
         enabled: ['claude-code'],
-        default: 'pi',
+        default: 'local-llm',
         registry,
         factories: { 'claude-code': () => makeStub('claude-code') }
       })
@@ -113,72 +123,72 @@ describe('createBackend / RoutingBackend', () => {
   it('multiplexes events from every enabled backend', async () => {
     const registry = createSessionsRegistry(dataDir, { debounceMs: 0 })
     const cc = makeStub('claude-code') as AgentBackend & { __emit: any }
-    const pi = makeStub('pi') as AgentBackend & { __emit: any }
+    const ll = makeStub('local-llm') as AgentBackend & { __emit: any }
     const routing = createBackend({
-      enabled: ['claude-code', 'pi'],
+      enabled: ['claude-code', 'local-llm'],
       default: 'claude-code',
       registry,
-      factories: { 'claude-code': () => cc, pi: () => pi }
+      factories: { 'claude-code': () => cc, 'local-llm': () => ll }
     })
 
     const seen: any[] = []
     routing.on('chat.stream', (d) => seen.push(d))
 
     cc.__emit('chat.stream', { sessionKey: 'k1', text: 'from cc' })
-    pi.__emit('chat.stream', { sessionKey: 'k2', text: 'from pi' })
+    ll.__emit('chat.stream', { sessionKey: 'k2', text: 'from ll' })
 
     expect(seen.find((e) => e.text === 'from cc' && e.backendKind === 'claude-code')).toBeDefined()
-    expect(seen.find((e) => e.text === 'from pi' && e.backendKind === 'pi')).toBeDefined()
+    expect(seen.find((e) => e.text === 'from ll' && e.backendKind === 'local-llm')).toBeDefined()
   })
 
   it('connectAll / disconnectAll cycles every backend', async () => {
     const registry = createSessionsRegistry(dataDir, { debounceMs: 0 })
     const cc = makeStub('claude-code')
-    const pi = makeStub('pi')
+    const ll = makeStub('local-llm')
     const routing = createBackend({
-      enabled: ['claude-code', 'pi'],
+      enabled: ['claude-code', 'local-llm'],
       default: 'claude-code',
       registry,
-      factories: { 'claude-code': () => cc, pi: () => pi }
+      factories: { 'claude-code': () => cc, 'local-llm': () => ll }
     })
     await routing.connectAll()
     const connected = routing.statusAll()
     expect(connected['claude-code']).toBe('connected')
-    expect(connected.pi).toBe('connected')
+    expect(connected['local-llm']).toBe('connected')
 
     await routing.disconnectAll()
     const disconnected = routing.statusAll()
     expect(disconnected['claude-code']).toBe('disconnected')
-    expect(disconnected.pi).toBe('disconnected')
+    expect(disconnected['local-llm']).toBe('disconnected')
   })
 
   it('routes unmapped agent: keys to the configured default', () => {
     const registry = createSessionsRegistry(dataDir, { debounceMs: 0 })
     const routing = createBackend({
-      enabled: ['claude-code', 'pi'],
-      default: 'pi',
+      enabled: ['claude-code', 'local-llm'],
+      default: 'local-llm',
       registry,
-      factories: { 'claude-code': () => makeStub('claude-code'), pi: () => makeStub('pi') }
+      factories: { 'claude-code': () => makeStub('claude-code'), 'local-llm': () => makeStub('local-llm') }
     })
-    expect(routing.forSession('agent:main:thread:legacy').kind).toBe('pi')
+    expect(routing.forSession('agent:main:thread:legacy').kind).toBe('local-llm')
   })
 
   describe('enabledKinds live filter', () => {
     it('all() returns only backends matching the live enabled list', () => {
       const registry = createSessionsRegistry(dataDir, { debounceMs: 0 })
-      let liveEnabled: AgentBackendKind[] = ['claude-code', 'pi']
+      let liveEnabled: AgentBackendKind[] = ['claude-code', 'local-llm']
 
       const routing = createBackend({
-        enabled: ['claude-code', 'pi'],
+        enabled: ['claude-code', 'local-llm'],
         default: 'claude-code',
         registry,
-        factories: { 'claude-code': () => makeStub('claude-code'), pi: () => makeStub('pi') },
+        factories: { 'claude-code': () => makeStub('claude-code'), 'local-llm': () => makeStub('local-llm') },
         enabledKinds: () => liveEnabled
       })
 
-      expect(routing.all().map((b) => b.kind)).toEqual(['claude-code', 'pi'])
+      expect(routing.all().map((b) => b.kind)).toEqual(['claude-code', 'local-llm'])
 
-      // Simulate removing pi from config at runtime — no restart needed.
+      // Simulate removing local-llm from config at runtime — no restart needed.
       liveEnabled = ['claude-code']
       expect(routing.all().map((b) => b.kind)).toEqual(['claude-code'])
     })
@@ -186,13 +196,13 @@ describe('createBackend / RoutingBackend', () => {
     it('all() returns all instantiated backends when enabledKinds is omitted', () => {
       const registry = createSessionsRegistry(dataDir, { debounceMs: 0 })
       const routing = createBackend({
-        enabled: ['claude-code', 'pi'],
+        enabled: ['claude-code', 'local-llm'],
         default: 'claude-code',
         registry,
-        factories: { 'claude-code': () => makeStub('claude-code'), pi: () => makeStub('pi') }
+        factories: { 'claude-code': () => makeStub('claude-code'), 'local-llm': () => makeStub('local-llm') }
       })
 
-      expect(routing.all().map((b) => b.kind)).toEqual(['claude-code', 'pi'])
+      expect(routing.all().map((b) => b.kind)).toEqual(['claude-code', 'local-llm'])
     })
 
     it('forSession still routes correctly to a backend excluded from all()', () => {
@@ -200,21 +210,21 @@ describe('createBackend / RoutingBackend', () => {
       // already running when the config changed. Removing from all() only
       // hides it from listing (e.g. the UI dropdown); it does not destroy it.
       const registry = createSessionsRegistry(dataDir, { debounceMs: 0 })
-      registry.upsert({ threadKey: 'pi-thread', sessionKey: 'agent:main:thread:pi-thread', backendKind: 'pi' })
+      registry.upsert({ threadKey: 'll-thread', sessionKey: 'agent:main:thread:ll-thread', backendKind: 'local-llm' })
       let liveEnabled: AgentBackendKind[] = ['claude-code']
 
       const routing = createBackend({
-        enabled: ['claude-code', 'pi'],
+        enabled: ['claude-code', 'local-llm'],
         default: 'claude-code',
         registry,
-        factories: { 'claude-code': () => makeStub('claude-code'), pi: () => makeStub('pi') },
+        factories: { 'claude-code': () => makeStub('claude-code'), 'local-llm': () => makeStub('local-llm') },
         enabledKinds: () => liveEnabled
       })
 
-      // pi excluded from listing...
+      // local-llm excluded from listing...
       expect(routing.all().map((b) => b.kind)).toEqual(['claude-code'])
       // ...but existing session still routes to it.
-      expect(routing.forSession('agent:main:thread:pi-thread').kind).toBe('pi')
+      expect(routing.forSession('agent:main:thread:ll-thread').kind).toBe('local-llm')
     })
   })
 })

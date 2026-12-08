@@ -3,7 +3,7 @@
 //
 //   GraphSource ← the code index: every checkout under the org roots that has a
 //                 codegraph index, kept fresh by code-index; opened read-only.
-//   GitPort     ← git (refs, merge bases, fetches, zero-context diffs) and
+//   GitPort     ← git (refs, merge bases, fetches, diffs) and
 //                 @sovereign/worktrees' worktree commands. Checkouts are
 //                 detached worktrees under <dataDir>/graphcoder/checkouts,
 //                 never inside the user's repo.
@@ -14,11 +14,9 @@
 // packages/graphcoder-* takes this file, its call in bootstrap.ts and the
 // `structureOf` the work graph gets from it.
 
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { promisify } from 'node:util'
 import type { Express, NextFunction, Request, Response } from 'express'
 import type { CodeIndex } from '@sovereign/code-index'
 import { hasIndex } from '@sovereign/code-index'
@@ -26,9 +24,8 @@ import { createGitCli, type GitCli } from '@sovereign/git'
 import { parseUnifiedDiff, type Checkout, type GitPort, type GraphSource } from '@sovereign/graphcoder-core'
 import type { StructureOf } from '@sovereign/graphcoder-core/contract'
 import { createGraphcoderRouter, createGraphcoderService, openCodegraphIndex } from '@sovereign/graphcoder-server'
+import { runGit } from '@sovereign/primitives'
 import { worktreeAddDetached, worktreeRemove } from '@sovereign/worktrees'
-
-const execFileAsync = promisify(execFile)
 
 const isWithin = (root: string, p: string) => p === root || p.startsWith(root + path.sep)
 
@@ -62,14 +59,12 @@ export interface SovereignGitPort extends GitPort {
 const FULL_SHA = /^[0-9a-f]{40}$/
 const FETCH_TIMEOUT_MS = 120_000
 
-/** git in `cwd`, stdout trimmed; never prompts for credentials */
-async function run(cwd: string, args: string[], timeout = 60_000): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
-    cwd,
-    timeout,
-    maxBuffer: 256 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-  })
+/**
+ * git in `cwd`, stdout trimmed; never prompts for credentials. Graphcoder's analyses are batch work: they queue in
+ * the shared limiter's background lane, behind the git a user waits on.
+ */
+async function run(cwd: string, args: string[], timeoutMs = 60_000): Promise<string> {
+  const stdout = await runGit(cwd, args, { lane: 'background', timeoutMs, maxBuffer: 256 * 1024 * 1024 })
   return stdout.trim()
 }
 
@@ -77,12 +72,8 @@ export function createSovereignGitPort(git: GitCli, checkoutsDir: string): Sover
   const root = path.resolve(checkoutsDir)
 
   /** The main checkout a linked worktree belongs to */
-  const mainRepoOf = async (worktree: string): Promise<string> => {
-    const { stdout } = await execFileAsync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
-      cwd: worktree
-    })
-    return path.dirname(stdout.trim())
-  }
+  const mainRepoOf = async (worktree: string): Promise<string> =>
+    path.dirname(await run(worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
 
   const resolve = async (repoPath: string, ref: string): Promise<string | null> => {
     assertRef(ref)
@@ -149,6 +140,30 @@ export function createSovereignGitPort(git: GitCli, checkoutsDir: string): Sover
       )
     },
 
+    // Not through `run`: trimming would cut the context lines at the end of a patch
+    patch: async (repoPath, base, head) => {
+      assertRef(base)
+      assertRef(head)
+      return runGit(
+        repoPath,
+        [
+          '-c',
+          'core.quotePath=off',
+          'diff',
+          '-M',
+          '--no-color',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--src-prefix=a/',
+          '--dst-prefix=b/',
+          '--end-of-options',
+          base,
+          head
+        ],
+        { lane: 'background', timeoutMs: 60_000, maxBuffer: 256 * 1024 * 1024 }
+      )
+    },
+
     checkout: async (repoPath, ref): Promise<Checkout> => {
       assertRef(ref)
       const repo = path.resolve(repoPath)
@@ -162,7 +177,8 @@ export function createSovereignGitPort(git: GitCli, checkoutsDir: string): Sover
         path: dir,
         switchTo: async (to) => {
           assertRef(to)
-          await run(dir, ['checkout', '--quiet', '--detach', to])
+          // No --end-of-options: an older git checkout (2.39, Debian bookworm) reads it as a second ref; assertRef refuses a leading '-'
+          await run(dir, ['checkout', '--quiet', '--detach', to, '--'])
         },
         release: () =>
           (released ??= worktreeRemove(repo, dir).catch((err) => {
@@ -210,7 +226,7 @@ export interface MountGraphcoderOptions {
 export function mountGraphcoder(app: Express, opts: MountGraphcoderOptions): StructureOf | undefined {
   if (!opts.enabled) return undefined
   const dir = path.join(opts.dataDir, 'graphcoder')
-  const git = createSovereignGitPort(createGitCli(), path.join(dir, 'checkouts'))
+  const git = createSovereignGitPort(createGitCli({ lane: 'background' }), path.join(dir, 'checkouts'))
   git.releaseLeftovers().catch((err) => console.error('[graphcoder] leftover checkouts:', (err as Error).message))
   const service = createGraphcoderService(
     { graph: createCodeIndexGraphSource(opts.codeIndex), git },

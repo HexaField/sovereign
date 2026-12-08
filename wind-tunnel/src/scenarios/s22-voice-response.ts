@@ -108,6 +108,14 @@ export const s22VoiceResponse: Scenario = {
             metrics.ackText = msg.text
             break
           case 'voice.tts.audio':
+            // Report the clip as played, as a player does, so the next one follows.
+            if (msg.audio)
+              client.wsSend({
+                type: 'voice.tts.played',
+                utterance: msg.utterance,
+                index: msg.chunk?.index,
+                outcome: 'ended'
+              })
             if (msg.kind === 'ack') {
               collected.ackAudio = true
               metrics.ackAudioSize = msg.audio?.length ?? 0

@@ -1,6 +1,7 @@
 // Timeline panel model — pure: formatting, filters, day groups, live inserts.
 
 import { TIMELINE_KINDS, type TimelineEntry, type TimelineKind, type TurnOrigin } from '@sovereign/core/timeline'
+import { formatRelativeTime } from '../../lib/format.js'
 
 export type OriginGroup = 'user' | 'automated' | 'subagent'
 
@@ -40,11 +41,7 @@ export function entryColor(e: Pick<TimelineEntry, 'kind' | 'action'>): string {
 }
 
 export function formatRelative(at: string, now: number): string {
-  const diff = Math.max(0, now - Date.parse(at))
-  if (diff < 60_000) return 'now'
-  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}m`
-  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}h`
-  return `${Math.floor(diff / 86400_000)}d`
+  return formatRelativeTime(Date.parse(at), { now, style: 'compact' })
 }
 
 export function formatAbsolute(at: string): string {

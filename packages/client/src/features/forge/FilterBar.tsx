@@ -1,6 +1,6 @@
-// Filter chips for one graph: the most used fields as chips (Repo, Type, the
-// category chip group, State, Assignee, Requested from me, Not in a tree,
-// Agent, Updated), the rest behind "More", a text filter. Tree nodes are picked in the tree panel, not here.
+// Filter chips for one graph: a text filter, Repo, Assignee and the category chips; everything
+// else (Type, Author, Reviewer, Label, Requested from me, Not in a tree, Agent, Updated, Paused,
+// Empty plans) behind "More". Filters hide; tree nodes and concepts are picked in the tree panel.
 
 import { createSignal, For, Show, type Component, type JSX } from 'solid-js'
 import type { ForgeFilters, WorkCategory } from '@sovereign/core'
@@ -87,7 +87,7 @@ const FilterBar: Component<FilterBarProps> = (props) => {
     </Show>
   )
 
-  // One toggle per category, in its colour, beside the Type menu.
+  // One toggle per category, in its colour.
   const CategoryChips: Component = () => (
     <div
       class="inline-flex items-center gap-0.5"
@@ -173,61 +173,16 @@ const FilterBar: Component<FilterBarProps> = (props) => {
                 </div>
               </Show>
             </div>
-            <Show when={m.key === 'kinds'}>
-              <CategoryChips />
-            </Show>
           </>
         )}
       </For>
-      <button
-        class={chip}
-        style={chipStyle(!!props.filters.requestedFromMe)}
-        disabled={!props.hasIdentity}
-        title={props.hasIdentity ? 'Review requested from you' : 'The server has not reported a forge identity'}
-        onClick={() => set({ requestedFromMe: !props.filters.requestedFromMe })}
-        data-testid="forge-filter-mine"
-      >
-        Requested from me
-      </button>
-      <button
-        class={chip}
-        style={chipStyle(!!props.filters.orphans)}
-        title="Open issues and PRs that no node of the goal tree owns"
-        onClick={() => set({ orphans: !props.filters.orphans })}
-        data-testid="forge-filter-orphans"
-      >
-        Not in a tree
-      </button>
-      <select
-        class={chip}
-        style={chipStyle(!!props.filters.agent)}
-        value={props.filters.agent ?? ''}
-        onChange={(e) => set({ agent: (e.currentTarget.value || undefined) as ForgeFilters['agent'] })}
-        data-testid="forge-filter-agent"
-      >
-        <option value="">Agent: any state</option>
-        <option value="any">Has agent</option>
-        <option value="waiting-ci">Waiting on CI</option>
-        <option value="waiting-review">Waiting on review</option>
-      </select>
-      <select
-        class={chip}
-        style={chipStyle(!!props.filters.updatedWithinDays)}
-        value={String(props.filters.updatedWithinDays ?? '')}
-        onChange={(e) => set({ updatedWithinDays: e.currentTarget.value ? Number(e.currentTarget.value) : undefined })}
-        data-testid="forge-filter-updated"
-      >
-        <option value="">Updated: any time</option>
-        <option value="1">Updated today</option>
-        <option value="7">Updated ≤ 7 days</option>
-        <option value="30">Updated ≤ 30 days</option>
-      </select>
+      <CategoryChips />
       <div class="relative">
         <button
           class={chip}
           style={chipStyle(moreActiveCount(props.filters) > 0)}
           onClick={(e) => toggleOpen('more', e)}
-          title="Zone, author, reviewer, label"
+          title="Type, author, reviewer, label, and the review, tree, agent, age and paused toggles"
           data-testid="forge-filter-more"
         >
           More
@@ -237,7 +192,72 @@ const FilterBar: Component<FilterBarProps> = (props) => {
           <span style={{ color: 'var(--c-text-muted)' }}>▾</span>
         </button>
         <Show when={open() === 'more'}>
-          <div class={`${menuBox} min-w-[220px]`} style={menuStyle} data-testid="forge-filter-menu-more">
+          <div class={`${menuBox} min-w-[240px]`} style={menuStyle} data-testid="forge-filter-menu-more">
+            <div class="flex flex-wrap gap-1 px-3 py-1.5">
+              <button
+                class={chip}
+                style={chipStyle(!!props.filters.requestedFromMe)}
+                disabled={!props.hasIdentity}
+                title={props.hasIdentity ? 'Review requested from you' : 'The server has not reported a forge identity'}
+                onClick={() => set({ requestedFromMe: !props.filters.requestedFromMe })}
+                data-testid="forge-filter-mine"
+              >
+                Requested from me
+              </button>
+              <button
+                class={chip}
+                style={chipStyle(!!props.filters.orphans)}
+                title="Open issues and PRs that no node of the goal tree owns"
+                onClick={() => set({ orphans: !props.filters.orphans })}
+                data-testid="forge-filter-orphans"
+              >
+                Not in a tree
+              </button>
+              <button
+                class={chip}
+                style={chipStyle(!!props.filters.showPaused)}
+                title="Show paused items and goals (hidden by default)"
+                onClick={() => set({ showPaused: !props.filters.showPaused })}
+                data-testid="forge-filter-paused"
+              >
+                Paused
+              </button>
+              <button
+                class={chip}
+                style={chipStyle(!!props.filters.showEmpty)}
+                title="Show plans that own no work items yet (hidden from the goal tree by default)"
+                onClick={() => set({ showEmpty: !props.filters.showEmpty })}
+                data-testid="forge-filter-empty"
+              >
+                Empty plans
+              </button>
+              <select
+                class={chip}
+                style={chipStyle(!!props.filters.agent)}
+                value={props.filters.agent ?? ''}
+                onChange={(e) => set({ agent: (e.currentTarget.value || undefined) as ForgeFilters['agent'] })}
+                data-testid="forge-filter-agent"
+              >
+                <option value="">Agent: any state</option>
+                <option value="any">Has agent</option>
+                <option value="waiting-ci">Waiting on CI</option>
+                <option value="waiting-review">Waiting on review</option>
+              </select>
+              <select
+                class={chip}
+                style={chipStyle(!!props.filters.updatedWithinDays)}
+                value={String(props.filters.updatedWithinDays ?? '')}
+                onChange={(e) =>
+                  set({ updatedWithinDays: e.currentTarget.value ? Number(e.currentTarget.value) : undefined })
+                }
+                data-testid="forge-filter-updated"
+              >
+                <option value="">Updated: any time</option>
+                <option value="1">Updated today</option>
+                <option value="7">Updated ≤ 7 days</option>
+                <option value="30">Updated ≤ 30 days</option>
+              </select>
+            </div>
             <For each={MORE_MENUS}>
               {(m) => (
                 <div data-testid={`forge-filter-menu-${m.key}`}>
@@ -254,33 +274,6 @@ const FilterBar: Component<FilterBarProps> = (props) => {
           </div>
         </Show>
       </div>
-      <button
-        class={chip}
-        style={chipStyle(!!props.filters.dim)}
-        title="Dim non-matching nodes instead of hiding them"
-        onClick={() => set({ dim: !props.filters.dim })}
-        data-testid="forge-filter-dim"
-      >
-        Dim instead
-      </button>
-      <button
-        class={chip}
-        style={chipStyle(!!props.filters.showPaused)}
-        title="Show paused items and goals (hidden by default)"
-        onClick={() => set({ showPaused: !props.filters.showPaused })}
-        data-testid="forge-filter-paused"
-      >
-        Paused
-      </button>
-      <button
-        class={chip}
-        style={chipStyle(!!props.filters.showEmpty)}
-        title="Show plans that own no work items yet (hidden from the goal tree by default)"
-        onClick={() => set({ showEmpty: !props.filters.showEmpty })}
-        data-testid="forge-filter-empty"
-      >
-        Empty plans
-      </button>
       <Show when={hasActiveFilters(props.filters)}>
         <button
           class={chip}
@@ -393,81 +386,8 @@ const FilterSheet: Component<
           </div>
         </Show>
       </div>
-      <For each={PRIMARY_MENUS}>
-        {(m) => (
-          <>
-            <MenuSection m={m} />
-            <Show when={m.key === 'kinds'}>
-              <MenuSection m={{ key: 'categories', label: 'Category' }} />
-            </Show>
-          </>
-        )}
-      </For>
-      <Section title="Show">
-        <div class="flex flex-wrap gap-1.5">
-          <Toggle
-            on={!!props.filters.requestedFromMe}
-            label="Requested from me"
-            disabled={!props.hasIdentity}
-            onClick={() => props.set({ requestedFromMe: !props.filters.requestedFromMe })}
-            testid="forge-filter-mine"
-          />
-          <Toggle
-            on={!!props.filters.orphans}
-            label="Not in a tree"
-            onClick={() => props.set({ orphans: !props.filters.orphans })}
-            testid="forge-filter-orphans"
-          />
-          <Toggle
-            on={!!props.filters.showPaused}
-            label="Paused"
-            onClick={() => props.set({ showPaused: !props.filters.showPaused })}
-            testid="forge-filter-paused"
-          />
-          <Toggle
-            on={!!props.filters.showEmpty}
-            label="Empty plans"
-            onClick={() => props.set({ showEmpty: !props.filters.showEmpty })}
-            testid="forge-filter-empty"
-          />
-          <Toggle
-            on={!!props.filters.dim}
-            label="Dim instead of hide"
-            onClick={() => props.set({ dim: !props.filters.dim })}
-            testid="forge-filter-dim"
-          />
-        </div>
-      </Section>
-      <Section title="Agent">
-        <select
-          class={sheetField}
-          style={fieldStyle}
-          value={props.filters.agent ?? ''}
-          onChange={(e) => props.set({ agent: (e.currentTarget.value || undefined) as ForgeFilters['agent'] })}
-          data-testid="forge-filter-agent"
-        >
-          <option value="">Any state</option>
-          <option value="any">Has agent</option>
-          <option value="waiting-ci">Waiting on CI</option>
-          <option value="waiting-review">Waiting on review</option>
-        </select>
-      </Section>
-      <Section title="Updated">
-        <select
-          class={sheetField}
-          style={fieldStyle}
-          value={String(props.filters.updatedWithinDays ?? '')}
-          onChange={(e) =>
-            props.set({ updatedWithinDays: e.currentTarget.value ? Number(e.currentTarget.value) : undefined })
-          }
-          data-testid="forge-filter-updated"
-        >
-          <option value="">Any time</option>
-          <option value="1">Today</option>
-          <option value="7">Within 7 days</option>
-          <option value="30">Within 30 days</option>
-        </select>
-      </Section>
+      <For each={PRIMARY_MENUS}>{(m) => <MenuSection m={m} />}</For>
+      <MenuSection m={{ key: 'categories', label: 'Category' }} />
       <div class="px-4 py-2">
         <button
           class="flex min-h-10 w-full items-center gap-2 rounded border px-3 text-left text-sm"
@@ -477,13 +397,72 @@ const FilterSheet: Component<
           data-testid="forge-filter-more"
         >
           <span class="flex-1">
-            More: zone, author, reviewer, label
+            More: type, author, reviewer, label, toggles
             <Show when={moreActiveCount(props.filters)}> ({moreActiveCount(props.filters)})</Show>
           </span>
           <span>{more() ? '▴' : '▾'}</span>
         </button>
       </div>
       <Show when={more()}>
+        <Section title="Show">
+          <div class="flex flex-wrap gap-1.5">
+            <Toggle
+              on={!!props.filters.requestedFromMe}
+              label="Requested from me"
+              disabled={!props.hasIdentity}
+              onClick={() => props.set({ requestedFromMe: !props.filters.requestedFromMe })}
+              testid="forge-filter-mine"
+            />
+            <Toggle
+              on={!!props.filters.orphans}
+              label="Not in a tree"
+              onClick={() => props.set({ orphans: !props.filters.orphans })}
+              testid="forge-filter-orphans"
+            />
+            <Toggle
+              on={!!props.filters.showPaused}
+              label="Paused"
+              onClick={() => props.set({ showPaused: !props.filters.showPaused })}
+              testid="forge-filter-paused"
+            />
+            <Toggle
+              on={!!props.filters.showEmpty}
+              label="Empty plans"
+              onClick={() => props.set({ showEmpty: !props.filters.showEmpty })}
+              testid="forge-filter-empty"
+            />
+          </div>
+        </Section>
+        <Section title="Agent">
+          <select
+            class={sheetField}
+            style={fieldStyle}
+            value={props.filters.agent ?? ''}
+            onChange={(e) => props.set({ agent: (e.currentTarget.value || undefined) as ForgeFilters['agent'] })}
+            data-testid="forge-filter-agent"
+          >
+            <option value="">Any state</option>
+            <option value="any">Has agent</option>
+            <option value="waiting-ci">Waiting on CI</option>
+            <option value="waiting-review">Waiting on review</option>
+          </select>
+        </Section>
+        <Section title="Updated">
+          <select
+            class={sheetField}
+            style={fieldStyle}
+            value={String(props.filters.updatedWithinDays ?? '')}
+            onChange={(e) =>
+              props.set({ updatedWithinDays: e.currentTarget.value ? Number(e.currentTarget.value) : undefined })
+            }
+            data-testid="forge-filter-updated"
+          >
+            <option value="">Any time</option>
+            <option value="1">Today</option>
+            <option value="7">Within 7 days</option>
+            <option value="30">Within 30 days</option>
+          </select>
+        </Section>
         <For each={MORE_MENUS}>{(m) => <MenuSection m={m} />}</For>
       </Show>
       <Show when={hasActiveFilters(props.filters)}>

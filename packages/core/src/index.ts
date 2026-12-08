@@ -1,6 +1,6 @@
 export * from './bus/index.js'
 export * from './ws/types.js'
-export { isWsMessage, isWsSubscribe, isWsError, isBuiltinType, validateMessage } from './ws/protocol.js'
+export { isWsMessage } from './ws/protocol.js'
 export * from './agent-backend.js'
 export * from './shared.js'
 export * from './transcription.js'
@@ -12,12 +12,15 @@ export {
   foldSystemEventsIntoWork,
   absorbFoldableTurn,
   foldableToWorkItem,
+  isFoldableTurn,
   isSessionResumedMarker
 } from './fold-system-events.js'
 export * from './ask-user-question.js'
 export * from './subagent-result.js'
 export * from './forge.js'
+export * from './milestones.js'
 export * from './timeline.js'
+export * from './agent-route.js'
 
 /**
  * A message in the server-side queue waiting to be sent to the agent.
@@ -41,6 +44,10 @@ export interface QueuedMessage {
    *  Used by the presence thread to choose a reply tool; absent on normal
    *  text sends. See `plans/presence-thread-spec.md`. */
   origin?: import('./message-origin.js').MessageOrigin
+  /** `system` for a notice Sovereign sends itself (cron, subagent report,
+   *  restart continuation): its turn is a system turn, and the client shows no
+   *  user bubble while it waits. */
+  synthRole?: 'user' | 'system'
 }
 
 /**
@@ -52,3 +59,4 @@ export interface ChatQueueSnapshot {
   threadId: string
   items: QueuedMessage[]
 }
+export * from './ad4m-wake.js'

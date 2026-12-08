@@ -7,12 +7,15 @@
 // invoke, compaction, error) are decoded.
 
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import type { ParsedTurn } from '@sovereign/core'
-import { parseTurns as parseTurnsGeneric, stripTimestamp } from '@sovereign/primitives'
-import { readAllMessages as sharedReadAll, readRecentMessages as sharedReadRecent } from '@sovereign/primitives'
-import { foldSystemEventsIntoWork } from '@sovereign/core'
+import { foldSystemEventsIntoWork, type ParsedTurn } from '@sovereign/core'
+import {
+  parseTurns as parseTurnsGeneric,
+  readLinesFromEnd,
+  readMessagesFromEnd,
+  readRecentMessages as sharedReadRecent,
+  stripTimestamp
+} from '@sovereign/primitives'
 import { classifyClaudeCodeTurn } from './classify.js'
 
 /**
@@ -129,80 +132,6 @@ export function normalizeClaudeCodeEntry(entry: any): any | null {
   return null
 }
 
-// ── Cozempic receipt enrichment ─────────────────────────────────────
-// Cozempic guard runs as PreCompact/PostCompact hooks that don't
-// persist to the JSONL. Receipts live in ~/.cozempic/receipts/index.jsonl.
-// Read them and inject synthetic system turns next to compaction events
-// so the UI surfaces what cozempic did during each compaction.
-
-interface CozempicReceipt {
-  ts: string
-  epoch: number
-  tier?: string
-  outcome?: string
-  tokens_reclaimed?: number
-  bytes_reclaimed?: number
-}
-
-let _receiptCache: { mtime: number; receipts: CozempicReceipt[] } | null = null
-const RECEIPT_PATH = path.join(os.homedir(), '.cozempic', 'receipts', 'index.jsonl')
-
-function readCozempicReceipts(): CozempicReceipt[] {
-  try {
-    const stat = fs.statSync(RECEIPT_PATH)
-    if (_receiptCache && _receiptCache.mtime === stat.mtimeMs) return _receiptCache.receipts
-    const content = fs.readFileSync(RECEIPT_PATH, 'utf-8')
-    const receipts: CozempicReceipt[] = []
-    for (const line of content.split('\n')) {
-      if (!line.trim()) continue
-      try {
-        const r = JSON.parse(line)
-        if (r.ts) receipts.push({ ...r, epoch: Date.parse(r.ts) || 0 })
-      } catch {
-        /* skip */
-      }
-    }
-    _receiptCache = { mtime: stat.mtimeMs, receipts }
-    return receipts
-  } catch {
-    return []
-  }
-}
-
-const RECEIPT_MATCH_WINDOW_MS = 30_000
-
-function enrichWithCozempicReceipts(turns: ParsedTurn[]): ParsedTurn[] {
-  const receipts = readCozempicReceipts()
-  if (receipts.length === 0) return turns
-
-  const out: ParsedTurn[] = []
-  for (const turn of turns) {
-    out.push(turn)
-    if (turn.kind?.variant !== 'compaction') continue
-
-    const ts = turn.timestamp
-    const match = receipts.find((r) => Math.abs(r.epoch - ts) < RECEIPT_MATCH_WINDOW_MS)
-    if (!match) continue
-
-    const parts: string[] = []
-    if (match.outcome) parts.push(match.outcome)
-    if (match.tier) parts.push(`tier: ${match.tier}`)
-    if (match.tokens_reclaimed) parts.push(`${match.tokens_reclaimed.toLocaleString()} tokens reclaimed`)
-    if (match.bytes_reclaimed) parts.push(`${(match.bytes_reclaimed / 1024).toFixed(1)} KB reclaimed`)
-
-    const label = `Cozempic: ${parts.join(', ') || 'guard fired'}`
-    out.push({
-      role: 'system',
-      content: label,
-      timestamp: ts + 1,
-      workItems: [],
-      thinkingBlocks: [],
-      kind: { variant: 'hook-output', label, payload: { cozempic: true } }
-    })
-  }
-  return out
-}
-
 /** Apply Claude Code-specific classification on top of the shared parser. */
 export function parseClaudeCodeTurns(messages: any[]): ParsedTurn[] {
   const turns = parseTurnsGeneric(messages, {
@@ -216,62 +145,101 @@ export function parseClaudeCodeTurns(messages: any[]): ParsedTurn[] {
     }
   })
   const classified = turns.map(classifyClaudeCodeTurn)
-  const enriched = enrichWithCozempicReceipts(classified)
-  return foldSystemEventsIntoWork(enriched)
-}
-
-/** Read all messages from a Claude Code session JSONL file. */
-export function readAllClaudeCodeMessages(filePath: string): any[] {
-  return sharedReadAll(filePath, normalizeClaudeCodeEntry)
+  return foldSystemEventsIntoWork(classified)
 }
 
 /** Read the tail of a Claude Code session JSONL file (recent N messages). */
-export function readRecentClaudeCodeMessages(filePath: string, limit = 200): { messages: any[]; hasMore: boolean } {
+export function readRecentClaudeCodeMessages(
+  filePath: string,
+  limit = 200
+): Promise<{ messages: any[]; hasMore: boolean }> {
   return sharedReadRecent(filePath, limit, normalizeClaudeCodeEntry)
+}
+
+/** How many messages back a history read without a cursor looks. */
+export const RECENT_MESSAGE_WINDOW = 2000
+
+/** The shared parser drops a prompt that repeats within this long. */
+export const DUPLICATE_PROMPT_MS = 10_000
+
+/** A message that ends the round before it: a user message that is more than tool results. */
+export function startsRound(msg: any): boolean {
+  if (msg.role !== 'user') return false
+  if (!Array.isArray(msg.content)) return true
+  const blocks = msg.content as any[]
+  return blocks.some((b) => b.type === 'text' && b.text) || !blocks.some((b) => b.type === 'tool_result')
+}
+
+/**
+ * Whether the last `limit` turns parsed from a tail match a whole-file parse.
+ * The turns before them must hold a reply (the anchor that system events from
+ * older rounds would otherwise attach to) and span the duplicate-prompt window.
+ */
+function pageIsSettled(turns: ParsedTurn[], limit: number): boolean {
+  const head = turns.length - limit
+  return (
+    head > 0 &&
+    turns.slice(0, head).some((t) => t.role === 'assistant') &&
+    turns[head].timestamp - turns[0].timestamp > DUPLICATE_PROMPT_MS
+  )
+}
+
+/**
+ * One page of a transcript's turns: the last `limit` turns, or the last `limit`
+ * (default 50) older than `before`. Without a cursor it looks no further back
+ * than `RECENT_MESSAGE_WINDOW` messages. Reads from the end of the file and
+ * stops once the page is complete, parsing little more than the page itself.
+ */
+export async function readClaudeCodePage(
+  filePath: string,
+  opts: { before?: number; limit?: number }
+): Promise<{ turns: ParsedTurn[]; hasMore: boolean }> {
+  const { before } = opts
+  const limit = opts.limit ?? (before ? 50 : undefined)
+  const window = before ? Infinity : RECENT_MESSAGE_WINDOW
+  const parse = (newestFirst: any[]): ParsedTurn[] => {
+    const turns = parseClaudeCodeTurns(newestFirst.slice().reverse())
+    return before ? turns.filter((t) => t.timestamp < before) : turns
+  }
+
+  const messages: any[] = [] // newest first
+  let truncated = false
+  let roundBegin = 0 // where in `messages` the round being read begins
+  let rounds = 0
+  let nextCheck = limit && limit > 0 ? Math.ceil(limit / 2) + 2 : Infinity
+  for await (const msg of readMessagesFromEnd(filePath, normalizeClaudeCodeEntry)) {
+    if (messages.length >= window) {
+      truncated = true
+      break
+    }
+    messages.push(msg)
+    if (!startsRound(msg)) continue
+    const begin = roundBegin
+    roundBegin = messages.length
+    if (before && msg.timestamp >= before) {
+      // A round past the cursor that has a reply takes every event that newer
+      // rounds would attach backwards, so those newer rounds can go.
+      if (parseClaudeCodeTurns(messages.slice(begin).reverse()).some((t) => t.role === 'assistant')) {
+        messages.splice(0, begin)
+        roundBegin = messages.length
+      }
+      continue
+    }
+    if (++rounds < nextCheck) continue
+    nextCheck = Math.ceil(rounds * 1.5)
+    const turns = parse(messages)
+    if (pageIsSettled(turns, limit!)) return { turns: turns.slice(-limit!), hasMore: true }
+  }
+
+  const turns = parse(messages)
+  const cut = limit !== undefined && turns.length > limit
+  return { turns: cut ? turns.slice(-limit) : turns, hasMore: cut || truncated }
 }
 
 /** Resolve the on-disk session file path for a (projectsDir, sessionId) pair. */
 export function findSessionFile(projectsDir: string, sessionId: string): string | null {
   const candidate = path.join(projectsDir, `${sessionId}.jsonl`)
   return fs.existsSync(candidate) ? candidate : null
-}
-
-/** Compute aggregate (cumulative) usage from a session file's `result` entries.
- *  NOTE: Each turn's `input_tokens` already includes the full conversation
- *  context, so the SUM across turns does NOT represent current context fill —
- *  use `latestUsageFromFile` for that.  This function remains useful only for
- *  lifetime cost accounting. */
-export function computeUsageFromFile(filePath: string): {
-  inputTokens: number
-  outputTokens: number
-  cacheRead: number
-  cacheWrite: number
-  costUsd: number
-} {
-  const out = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }
-  try {
-    const content = fs.readFileSync(filePath, 'utf-8')
-    for (const line of content.split('\n')) {
-      if (!line.trim()) continue
-      try {
-        const entry = JSON.parse(line)
-        const usage = entry?.message?.usage
-        if (usage) {
-          out.inputTokens += usage.input_tokens ?? 0
-          out.outputTokens += usage.output_tokens ?? 0
-          out.cacheRead += usage.cache_read_input_tokens ?? 0
-          out.cacheWrite += usage.cache_creation_input_tokens ?? 0
-        }
-        const cost = entry?.total_cost_usd ?? entry?.message?.total_cost_usd
-        if (typeof cost === 'number') out.costUsd += cost
-      } catch {
-        /* malformed line */
-      }
-    }
-  } catch {
-    /* file missing */
-  }
-  return out
 }
 
 /** Usage of the API calls a session made at or after `sinceMs`, read from its
@@ -284,49 +252,59 @@ export function computeUsageFromFile(filePath: string): {
  *  the first call at or after `sinceMs`, never a call before it: a recycle or
  *  a compaction rewrites the file, so the call before may be missing and the
  *  whole existing context would read as added. A cold cache that writes the
- *  context again adds nothing; a compaction that shrinks it adds nothing. */
-export function usageSinceFromFile(
+ *  context again adds nothing; a compaction that shrinks it adds nothing.
+ *
+ *  Reads from the end and stops at the first call before `sinceMs`. */
+export async function usageSinceFromFile(
   filePath: string,
   sinceMs: number
-): { inputTokens: number; outputTokens: number; cacheRead: number; cacheWrite: number; calls: number; added: number } {
+): Promise<{
+  inputTokens: number
+  outputTokens: number
+  cacheRead: number
+  cacheWrite: number
+  calls: number
+  added: number
+}> {
   const out = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0, calls: 0, added: 0 }
-  let content: string
+  // Newest first.
+  const calls = new Map<string, any>()
+  let unnamed = 0
   try {
-    content = fs.readFileSync(filePath, 'utf-8')
-  } catch {
-    return out
-  }
-  const seen = new Set<string>()
-  let context = 0
-  for (const line of content.split('\n')) {
-    if (!line.trim()) continue
-    try {
-      const entry = JSON.parse(line)
-      const usage = entry?.message?.usage
-      if (!usage) continue
-      const id = entry.message.id ?? entry.requestId ?? entry.uuid
-      if (id) {
-        if (seen.has(id)) continue
-        seen.add(id)
+    for await (const line of readLinesFromEnd(filePath)) {
+      if (!line.includes('"usage"')) continue
+      try {
+        const entry = JSON.parse(line)
+        const usage = entry?.message?.usage
+        const t = Date.parse(entry?.timestamp ?? '')
+        if (!usage || !Number.isFinite(t)) continue
+        const id = entry.message.id ?? entry.requestId ?? entry.uuid ?? `unnamed ${unnamed++}`
+        if (t < sinceMs) break
+        // Moves an id to its earliest line, whose usage and place count.
+        calls.delete(id)
+        calls.set(id, usage)
+      } catch {
+        /* malformed line */
       }
-      const input = usage.input_tokens ?? 0
-      const output = usage.output_tokens ?? 0
-      const cacheRead = usage.cache_read_input_tokens ?? 0
-      const cacheWrite = usage.cache_creation_input_tokens ?? 0
-      const t = Date.parse(entry.timestamp ?? '')
-      if (!Number.isFinite(t) || t < sinceMs) continue
-      // The run's first call: its prompt was there before the run, only its output is new.
-      const previous = out.calls === 0 ? input + cacheRead + cacheWrite : context
-      context = input + cacheRead + cacheWrite + output
-      out.inputTokens += input
-      out.outputTokens += output
-      out.cacheRead += cacheRead
-      out.cacheWrite += cacheWrite
-      out.added += Math.max(0, context - previous)
-      out.calls++
-    } catch {
-      /* malformed line */
     }
+  } catch {
+    return out /* file missing */
+  }
+  let context = 0
+  for (const usage of [...calls.values()].reverse()) {
+    const input = usage.input_tokens ?? 0
+    const output = usage.output_tokens ?? 0
+    const cacheRead = usage.cache_read_input_tokens ?? 0
+    const cacheWrite = usage.cache_creation_input_tokens ?? 0
+    // The run's first call: its prompt was there before the run, only its output is new.
+    const previous = out.calls === 0 ? input + cacheRead + cacheWrite : context
+    context = input + cacheRead + cacheWrite + output
+    out.inputTokens += input
+    out.outputTokens += output
+    out.cacheRead += cacheRead
+    out.cacheWrite += cacheWrite
+    out.added += Math.max(0, context - previous)
+    out.calls++
   }
   return out
 }
@@ -334,32 +312,25 @@ export function usageSinceFromFile(
 /** Return the LAST turn's usage from a session file — the actual snapshot of
  *  how many tokens currently fill the context window.  Each turn's
  *  `input_tokens` already covers the full conversation, so only the final
- *  entry matters for "current fill". */
-export function latestUsageFromFile(filePath: string): {
+ *  entry matters for "current fill". Reads from the end and stops there. */
+export async function latestUsageFromFile(filePath: string): Promise<{
   inputTokens: number
   outputTokens: number
   cacheRead: number
   cacheWrite: number
-  costUsd: number
-} {
-  const out = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }
+}> {
   try {
-    const content = fs.readFileSync(filePath, 'utf-8')
-    for (const line of content.split('\n')) {
-      if (!line.trim()) continue
+    for await (const line of readLinesFromEnd(filePath)) {
+      if (!line.includes('"usage"')) continue
       try {
-        const entry = JSON.parse(line)
-        const usage = entry?.message?.usage
+        const usage = JSON.parse(line)?.message?.usage
         if (usage) {
-          // Overwrite (not accumulate) — we want only the last entry.
-          out.inputTokens = usage.input_tokens ?? 0
-          out.outputTokens = usage.output_tokens ?? 0
-          out.cacheRead = usage.cache_read_input_tokens ?? 0
-          out.cacheWrite = usage.cache_creation_input_tokens ?? 0
-        }
-        const cost = entry?.total_cost_usd ?? entry?.message?.total_cost_usd
-        if (typeof cost === 'number') {
-          out.costUsd = cost
+          return {
+            inputTokens: usage.input_tokens ?? 0,
+            outputTokens: usage.output_tokens ?? 0,
+            cacheRead: usage.cache_read_input_tokens ?? 0,
+            cacheWrite: usage.cache_creation_input_tokens ?? 0
+          }
         }
       } catch {
         /* malformed line */
@@ -368,7 +339,7 @@ export function latestUsageFromFile(filePath: string): {
   } catch {
     /* file missing */
   }
-  return out
+  return { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 }
 }
 
 // Expose for tests/utilities; not used by parser internally.

@@ -99,6 +99,44 @@ export class PathTraversalError extends Error {
   }
 }
 
+/** `p` is `base` or lies below it. Both absolute and normalized. */
+export function isWithin(base: string, p: string): boolean {
+  if (p === base) return true
+  return p.startsWith(base.endsWith(path.sep) ? base : base + path.sep)
+}
+
+/**
+ * The real path of `p` with symlinks resolved: the deepest part that exists
+ * goes through realpath, the missing rest is appended unchanged.
+ */
+export async function realpathNearest(p: string): Promise<string> {
+  const abs = path.resolve(p)
+  try {
+    return await fs.realpath(abs)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err
+    const parent = path.dirname(abs)
+    if (parent === abs) return abs
+    return path.join(await realpathNearest(parent), path.basename(abs))
+  }
+}
+
+/**
+ * `filePath` resolved against `root`, refused when it leaves the root: by
+ * `../`, by an absolute path, or through a symlink that points out of it.
+ * Returns the path as asked (not the symlink target), so an operation on a
+ * link inside the root acts on the link.
+ */
+export async function resolveInside(root: string, filePath: string): Promise<string> {
+  const lexical = validatePath(root, filePath)
+  const realRoot = await realpathNearest(root)
+  if (!isWithin(realRoot, await realpathNearest(lexical))) {
+    throw new PathTraversalError(`Path "${filePath}" leaves the project through a symlink`)
+  }
+  return lexical
+}
+
 export interface FileService {
   readFile(repoRoot: string, filePath: string): Promise<FileContent>
   writeFile(repoRoot: string, filePath: string, content: string): Promise<void>
@@ -108,7 +146,7 @@ export interface FileService {
 export function createFileService(bus: EventBus): FileService {
   return {
     async readFile(repoRoot: string, filePath: string): Promise<FileContent> {
-      const resolved = validatePath(repoRoot, filePath)
+      const resolved = await resolveInside(repoRoot, filePath)
       const stat = await fs.stat(resolved)
       const binary = isBinary(filePath)
       const buffer = await fs.readFile(resolved)
@@ -126,7 +164,7 @@ export function createFileService(bus: EventBus): FileService {
     },
 
     async writeFile(repoRoot: string, filePath: string, content: string): Promise<void> {
-      const resolved = validatePath(repoRoot, filePath)
+      const resolved = await resolveInside(repoRoot, filePath)
       let isNew = false
       try {
         await fs.access(resolved)
@@ -146,7 +184,7 @@ export function createFileService(bus: EventBus): FileService {
     },
 
     async deleteFile(repoRoot: string, filePath: string): Promise<void> {
-      const resolved = validatePath(repoRoot, filePath)
+      const resolved = await resolveInside(repoRoot, filePath)
       await fs.unlink(resolved)
       bus.emit({
         type: 'file.deleted',

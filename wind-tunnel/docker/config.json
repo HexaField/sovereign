@@ -11,22 +11,6 @@
     "files": [],
     "separator": ""
   },
-  "contextManagement": {
-    "recycle": {
-      "enabled": true,
-      "thresholdPercent": 1,
-      "minIntervalMs": 0,
-      "prescription": "standard",
-      "skipDuringSubagents": true,
-      "regrowPercent": 0,
-      "minReclaimPercent": 0
-    },
-    "cleanup": {
-      "enabled": true,
-      "maxSessionSizeMB": 0.004,
-      "schedule": "0 4 * * *"
-    }
-  },
   "agentBackend": {
     "enabled": ["claude-code", "local-llm"],
     "default": "claude-code",
@@ -59,7 +43,25 @@
   "forge": {
     "enabled": true,
     "identities": { "github": "hex-agent" },
-    "repos": { "forge-wt": ["acme-labs/widget", "acme-labs/gadget"] },
+    "repos": {
+      "forge-wt": ["acme-labs/widget", "acme-labs/gadget"],
+      "s56-all": ["s56-labs/core", "s56-labs/app", "s56-labs/kit", "s56-labs/docs"],
+      "s56-front": ["s56-labs/core", "s56-labs/app"],
+      "s56-tools": ["s56-labs/app", "s56-labs/kit"],
+      "s56-site": ["s56-labs/kit", "s56-labs/docs"],
+      "s56-core": ["s56-labs/core"],
+      "forge-review": ["acme-labs/pantry"]
+    },
+    "milestones": {
+      "forge-review": [
+        { "id": "closed-beta", "name": "Closed beta", "note": "invited testers" },
+        { "id": "open-beta", "name": "Open beta" },
+        { "id": "launch", "name": "Launch" }
+      ]
+    },
+    "mentalModels": {
+      "forge-review": [{ "repo": "acme-labs/pantry", "path": "mental-models", "ref": "main" }]
+    },
     "githubApiUrl": "http://mock-github:8910",
     "githubToken": "wind-tunnel",
     "pollOpenMs": 600000,

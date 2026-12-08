@@ -80,10 +80,96 @@ export interface ChangeStructure {
   violations: Violation[]
   /** What the change does to the concept tree; absent when neither side has one */
   concepts?: ChangeConcepts
+  /** The units of code the change touches, as `graphcoder change-map list` gives them; by path, then line */
+  units: ChangeUnit[]
+  /** The change as a graph of symbols: what a reviewer sees in the graph diff */
+  graph: ChangeGraph
 }
 
 /** The function Sovereign hands the work graph: the structure of a change in one checkout */
 export type StructureOf = (repoPath: string, base: string, head: string) => Promise<ChangeStructure>
+
+// ── Change units and the graph diff ──────────────────────────────────────────
+
+/**
+ * One unit of code a change touches: a changed symbol, or the changed lines of a file outside every changed symbol
+ * (and a changed file with no changed symbol). A change map's block names units by id.
+ */
+export interface ChangeUnit {
+  /** `<path>#<chain>[@kind[~n]]` for a symbol, `<path>` for a file; never holds whitespace */
+  id: string
+  kind: 'symbol' | 'file'
+  /** The head path; the base path of a removed symbol or a deleted file */
+  path: string
+  status: 'added' | 'changed' | 'moved' | 'removed' | 'file'
+  test: boolean
+  /** The codegraph node kind of a symbol unit */
+  symbolKind?: string
+  name?: string
+  /** 1-based, on the side `path` is of */
+  line?: number
+  endLine?: number
+  signature?: string
+}
+
+/**
+ * A symbol the graph diff draws: a changed symbol; an unchanged symbol at the other end of an added or removed edge
+ * (`unchanged`); or the class, struct, interface, trait, enum, namespace or module that holds a drawn symbol
+ * (`container`)
+ */
+export interface DiffSymbol {
+  /** Semantic id: the same on both sides of the change */
+  id: string
+  name: string
+  kind: string
+  /** Repo-relative, on the head side; the base side for a removed symbol */
+  filePath: string
+  /** 1-based, on the side of `filePath` */
+  line: number
+  endLine: number
+  status: 'added' | 'changed' | 'moved' | 'removed' | 'unchanged' | 'container'
+  test: boolean
+  /** The drawn container that holds it */
+  parent?: string
+  signature?: string
+  /** The base side's signature, only when it differs */
+  previousSignature?: string
+  /** The change unit the symbol is (`ChangeUnit.id`); absent for an unchanged symbol or a container */
+  unit?: string
+}
+
+/** A code edge the graph diff draws: added or removed by the change, or kept between two changed symbols */
+export interface DiffEdge {
+  source: string
+  target: string
+  /** calls, instantiates, extends, implements, overrides, references, type_of or returns */
+  kind: string
+  status: 'added' | 'removed' | 'kept'
+}
+
+export interface ChangeGraph {
+  symbols: DiffSymbol[]
+  edges: DiffEdge[]
+}
+
+/** One step of a change map: a mental model shift (`sN`) or a bullet of a group (`G.B`) */
+export interface ChangeMapStep {
+  key: string
+  /** The step's text, as markdown */
+  text: string
+  /** The `ChangeUnit.id`s the step covers: from the block when the body has one, else matched from the text */
+  units: string[]
+}
+
+/** A PR description's change map, resolved against the change's units */
+export interface ChangeMapReview {
+  shifts: ChangeMapStep[]
+  groups: Array<{ title: string; steps: ChangeMapStep[] }>
+  /** The body has a change-map block: each step's units come from it, and `problems` lists what the check found */
+  bound: boolean
+  /** Empty when the block covers every unit exactly once; the text-matched steps of an unbound body have none */
+  problems: string[]
+}
 
 // ── Concepts ─────────────────────────────────────────────────────────────────
 // A concept tree is a folder of Markdown pages committed with the code

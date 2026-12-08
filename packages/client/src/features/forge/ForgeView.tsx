@@ -1,8 +1,10 @@
 // Forge — the Hex menu's work graph. One membrane at a time; its
 // saved graphs stack as panels (or one shows solo). Each panel loads its own
-// window; overlays and live updates are shared per membrane.
+// window; overlays and live updates are shared per membrane. "All membranes"
+// applies to the Decisions mode; the graph and Kanban ask for one membrane.
 
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -20,7 +22,8 @@ import MobileBar, { MenuItem } from './MobileBar.js'
 import MobileSheet from './MobileSheet.js'
 import { createNarrow, panelsToShow, type DecisionControls, type PanelControls } from './mobile.js'
 import DecisionsView from './DecisionsView.js'
-import { openCount } from './decisions-model.js'
+import { loadDecisionsAcross, openCount } from './decisions-model.js'
+import MembraneSelect from './MembraneSelect.js'
 import RethinkReport from './RethinkReport.js'
 import {
   phaseAfterRuns,
@@ -32,6 +35,7 @@ import {
 } from './rethink-model.js'
 import type { ThreadChoice } from './NodeCard.js'
 import { createForgeApi } from './api.js'
+import { apiFetch } from '../../lib/api.js'
 import {
   addView,
   moveView,
@@ -39,11 +43,12 @@ import {
   removeView,
   seedView,
   shownViews,
+  parseArrangement,
   updateView,
   type Arrangement
 } from './graphs.js'
-import { pickMembrane, type MembraneMeta } from './membrane.js'
-import { parseForgeMode, type ForgeMode } from './kanban-model.js'
+import { coalesce, pickScope, scopeKey, scopeMembranes, type MembraneMeta, type MembraneScope } from './membrane.js'
+import { parseForgeMode, type ForgeMode, type PanelMode } from './kanban-model.js'
 import { useDismiss } from './dismiss.js'
 import { wsStore } from '../../ws/index.js'
 import { setActiveView } from '../nav/store.js'
@@ -75,7 +80,13 @@ const btnStyle = { 'border-color': 'var(--c-border)', color: 'var(--c-text)', ba
 const ForgeView: Component = () => {
   const api = createForgeApi()
   const [membranes, setMembranes] = createSignal<MembraneMeta[]>([])
+  const [membranesLoaded, setMembranesLoaded] = createSignal(false)
   const [chosen, setChosen] = createSignal<string | null>(readLs(LS_MEMBRANE))
+  /** A membrane id or ALL_MEMBRANES, from either switcher, a hint button or a decision's source link. */
+  const choose = (value: string): void => {
+    setChosen(value)
+    writeLs(LS_MEMBRANE, value)
+  }
   const [views, setViews] = createSignal<ForgeViewDef[]>([])
   const [arrangement, setArrangement] = createSignal<Arrangement>({ mode: 'all' })
   const [overlays, setOverlays] = createSignal<Map<string, AgentOverlay>>(new Map())
@@ -98,36 +109,72 @@ const ForgeView: Component = () => {
     setMode(next)
     writeLs(LS_MODE, next)
   }
-  // Decisions: loaded for the membrane whatever the mode, so the button shows the open count.
+  /** What a graph panel draws in the current mode (Decisions has no panel). */
+  const panelMode = (): PanelMode => {
+    const m = mode()
+    return m === 'decisions' ? 'graph' : m
+  }
+  // Decisions: loaded for the scope whatever the mode, so the button shows the open count.
   const [decisions, setDecisions] = createSignal<Decision[]>([])
   const [decisionsLoading, setDecisionsLoading] = createSignal(false)
   const [decisionsError, setDecisionsError] = createSignal<string | null>(null)
   const openDecisions = createMemo(() => openCount(decisions()))
+  /** Nodes an open decision of the membrane names: their state word reads "Decision open". */
+  const decisionNodes = createMemo(
+    () =>
+      new Set(
+        decisions()
+          .filter((d) => d.status === 'open' && d.source?.kind === 'node')
+          .map((d) => d.source!.ref)
+      )
+  )
   // A decision's source link to a node: back to the graph, the node selected in the first panel.
   const [focusRequest, setFocusRequest] = createSignal<{ id: string; seq: number } | null>(null)
-  const selectNode = (id: string): void => {
+  const selectNode = (id: string, inMembrane: string): void => {
+    if (membrane() !== inMembrane) choose(inMembrane)
     pickMode('graph')
     setFocusRequest({ id, seq: (focusRequest()?.seq ?? 0) + 1 })
   }
 
   const threadMembrane = createMemo(() => storeThreads().find((t) => t.id === threadKey())?.membraneId ?? null)
-  const membrane = createMemo(() =>
-    pickMembrane(membranes(), {
-      chosen: chosen(),
-      threadMembrane: threadMembrane(),
-      workspaceId: activeWorkspace()?.orgId
-    })
+  const scope = createMemo<MembraneScope>(
+    () =>
+      pickScope(membranes(), {
+        chosen: chosen(),
+        threadMembrane: threadMembrane(),
+        workspaceId: activeWorkspace()?.orgId
+      }),
+    { kind: 'none' },
+    { equals: (a, b) => scopeKey(a) === scopeKey(b) }
   )
+  /** The one membrane the graph, Kanban, views, overlays and rethink work on; null with All (or none). */
+  const membrane = createMemo(() => {
+    const s = scope()
+    return s.kind === 'one' ? s.membrane : null
+  })
+  const membraneName = (id: string): string | undefined => membranes().find((m) => m.id === id)?.name
+
+  // Another tab (or window) switching membranes: follow it, so this tab never shows one
+  // membrane while localStorage, and so the next load, says another.
+  onMount(() => {
+    const onStorage = (e: StorageEvent): void => {
+      if (e.key === LS_MEMBRANE) setChosen(e.newValue)
+    }
+    window.addEventListener('storage', onStorage)
+    onCleanup(() => window.removeEventListener('storage', onStorage))
+  })
 
   onMount(async () => {
     try {
-      const res = await fetch('/api/membranes')
+      const res = await apiFetch('/api/membranes')
       if (res.ok) setMembranes(((await res.json()) as { membranes?: MembraneMeta[] }).membranes ?? [])
     } catch {
       /* offline: the switcher stays empty */
+    } finally {
+      setMembranesLoaded(true)
     }
     try {
-      const res = await fetch('/api/threads')
+      const res = await apiFetch('/api/threads')
       if (res.ok) {
         const data = await res.json()
         setAllThreads(Array.isArray(data) ? data : (data.threads ?? []))
@@ -152,8 +199,7 @@ const ForgeView: Component = () => {
       setOverlays(new Map())
       setViews([])
       if (!m) return
-      const saved = readLs(LS_ARRANGEMENT + m)
-      setArrangement(saved ? (JSON.parse(saved) as Arrangement) : { mode: 'all' })
+      setArrangement(parseArrangement(readLs(LS_ARRANGEMENT + m)))
       void loadOverlay(m)
       try {
         const list = await api.views(m)
@@ -164,25 +210,32 @@ const ForgeView: Component = () => {
     })
   )
 
-  const loadDecisions = async (): Promise<void> => {
-    const m = membrane()
-    if (!m) return
-    setDecisionsLoading(true)
-    try {
-      const list = await api.decisions(m)
-      if (membrane() !== m) return
-      setDecisions(list)
-      setDecisionsError(null)
-    } catch (e) {
-      if (membrane() === m) setDecisionsError(e instanceof Error ? e.message : String(e))
-    } finally {
+  // One load at a time, one more for the calls made during it (forge.updated comes in bursts).
+  // An answer for a scope the user has since left never lands: the run for the new scope follows.
+  const loadDecisions = coalesce(async (): Promise<void> => {
+    const key = scopeKey(scope())
+    const ids = scopeMembranes(scope())
+    if (!ids.length) {
       setDecisionsLoading(false)
+      return
     }
-  }
-  // On a membrane change and on every forge.updated (decisions emit it too).
+    setDecisionsLoading(true)
+    const res = await loadDecisionsAcross(ids, (m) => api.decisions(m), membraneName)
+    if (scopeKey(scope()) !== key) return
+    batch(() => {
+      // Nothing loaded: keep this scope's last list (a scope change has already cleared it).
+      if (res.decisions.length || !res.error) setDecisions(res.decisions)
+      setDecisionsError(res.error)
+      setDecisionsLoading(false)
+    })
+  })
+  // On a scope change (the old scope's list goes at once) and on every forge.updated.
   createEffect(
-    on([membrane, refresh], ([m]) => {
-      if (!m) return setDecisions([])
+    on([() => scopeKey(scope()), refresh], ([key], prev) => {
+      if (!prev || prev[0] !== key) {
+        setDecisions([])
+        setDecisionsError(null)
+      }
       void loadDecisions()
     })
   )
@@ -194,7 +247,7 @@ const ForgeView: Component = () => {
       (msg?.payload && typeof msg.payload === 'object' ? msg.payload : msg) as Record<string, unknown>
     const offs = [
       wsStore.on('forge.updated', (msg: Record<string, unknown>) => {
-        if (of(msg).membrane === membrane()) setRefresh((n) => n + 1)
+        if (scopeMembranes(scope()).includes(of(msg).membrane as string)) setRefresh((n) => n + 1)
       }),
       wsStore.on('forge.rethink', (msg: Record<string, unknown>) => {
         if (of(msg).membrane === membrane()) void loadRuns(membrane()!)
@@ -413,12 +466,14 @@ const ForgeView: Component = () => {
             </div>
           )}
         </Show>
-        <MenuItem
-          label={`Graphs (${views().length})`}
-          hint={shown()[0]?.title}
-          onClick={run(() => setGraphsSheet(true))}
-          testid="forge-graphs"
-        />
+        <Show when={membrane()}>
+          <MenuItem
+            label={`Graphs (${views().length})`}
+            hint={shown()[0]?.title}
+            onClick={run(() => setGraphsSheet(true))}
+            testid="forge-graphs"
+          />
+        </Show>
         <Show when={mode() !== 'decisions' ? panelControls() : null}>
           {(c) => (
             <>
@@ -476,11 +531,8 @@ const ForgeView: Component = () => {
           onMode={pickMode}
           openDecisions={openDecisions()}
           membranes={membranes()}
-          membrane={membrane()}
-          onMembrane={(id) => {
-            setChosen(id)
-            writeLs(LS_MEMBRANE, id)
-          }}
+          scope={scope()}
+          onMembrane={choose}
           filterCount={mobileFilterCount()}
           onFilters={openMobileFilters}
           menu={mobileMenu}
@@ -515,20 +567,15 @@ const ForgeView: Component = () => {
           class="flex flex-wrap items-center gap-2 border-b px-3 py-1.5"
           style={{ 'border-color': 'var(--c-border)' }}
         >
-          <select
+          <MembraneSelect
             class="rounded border px-2 py-0.5 text-xs"
             style={btnStyle}
-            value={membrane() ?? ''}
-            onChange={(e) => {
-              setChosen(e.currentTarget.value)
-              writeLs(LS_MEMBRANE, e.currentTarget.value)
-            }}
-            data-testid="forge-membrane"
-          >
-            <For each={membranes()}>{(m) => <option value={m.id}>{m.name}</option>}</For>
-          </select>
+            membranes={membranes()}
+            scope={scope()}
+            onChoose={choose}
+          />
 
-          <div class="relative" ref={graphsEl}>
+          <div class="relative" ref={graphsEl} classList={{ hidden: !membrane() }}>
             <button
               class={btn}
               style={btnStyle}
@@ -556,6 +603,7 @@ const ForgeView: Component = () => {
                   label: (): string => 'Kanban',
                   title: 'Show the immediate items as a Kanban'
                 },
+                { mode: 'outline' as const, label: (): string => 'Outline', title: 'Show the work as a text tree' },
                 {
                   mode: 'decisions' as const,
                   label: (): string => `Decisions (${openDecisions()} open)`,
@@ -565,7 +613,7 @@ const ForgeView: Component = () => {
             >
               {(m, i) => (
                 <button
-                  class={`border px-2 py-0.5 text-xs transition-colors hover:bg-[var(--c-hover-bg)] ${i() === 0 ? 'rounded-l' : ''} ${i() === 2 ? 'rounded-r' : ''} ${i() > 0 ? '-ml-px' : ''}`}
+                  class={`border px-2 py-0.5 text-xs transition-colors hover:bg-[var(--c-hover-bg)] ${i() === 0 ? 'rounded-l' : ''} ${i() === 3 ? 'rounded-r' : ''} ${i() > 0 ? '-ml-px' : ''}`}
                   style={{
                     ...btnStyle,
                     ...(mode() === m.mode
@@ -583,7 +631,6 @@ const ForgeView: Component = () => {
               )}
             </For>
           </div>
-
           <span class="flex-1" />
           <Show when={notice()}>
             <span class="text-xs" style={{ color: 'var(--c-text-muted)' }} data-testid="forge-notice">
@@ -594,6 +641,7 @@ const ForgeView: Component = () => {
             class={btn}
             style={btnStyle}
             disabled={!membrane()}
+            title={membrane() ? undefined : 'Pick one membrane to sync'}
             onClick={() => act('Sync', () => api.sync(membrane()!))}
             data-testid="forge-sync"
           >
@@ -620,7 +668,8 @@ const ForgeView: Component = () => {
           <button
             class={btn}
             style={btnStyle}
-            disabled={!membrane() || rethinkPhase().phase === 'starting' || rethinkPhase().phase === 'running'}
+            disabled={!membrane() || rethinkBusy()}
+            title={membrane() ? undefined : 'Pick one membrane to rethink'}
             onClick={() => void rethinkNow()}
             data-testid="forge-rethink"
           >
@@ -647,61 +696,89 @@ const ForgeView: Component = () => {
       </Show>
 
       <Show
-        when={membrane()}
+        when={scope().kind !== 'none'}
         fallback={
           <div class="flex flex-1 items-center justify-center text-sm" style={{ color: 'var(--c-text-muted)' }}>
-            No membrane to show.
+            {membranesLoaded() ? 'No membrane to show.' : 'Loading membranes…'}
           </div>
         }
       >
-        {(m) => (
+        <Show
+          when={mode() !== 'decisions'}
+          fallback={
+            <DecisionsView
+              all={scope().kind === 'all'}
+              membranes={membranes()}
+              api={api}
+              decisions={decisions()}
+              loading={decisionsLoading()}
+              error={decisionsError()}
+              reload={loadDecisions}
+              threads={threadsForPicker}
+              onOpenThread={openThread}
+              onSelectNode={selectNode}
+              narrow={narrow()}
+              onMobileControls={(c) => setDecisionControls(() => c)}
+            />
+          }
+        >
           <Show
-            when={mode() !== 'decisions'}
+            when={membrane()}
             fallback={
-              <DecisionsView
-                membrane={m()}
-                api={api}
-                decisions={decisions()}
-                loading={decisionsLoading()}
-                error={decisionsError()}
-                reload={loadDecisions}
-                threads={threadsForPicker}
-                onOpenThread={openThread}
-                onSelectNode={selectNode}
-                narrow={narrow()}
-                onMobileControls={(c) => setDecisionControls(() => c)}
-              />
+              <div
+                class="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center text-sm"
+                style={{ color: 'var(--c-text-muted)' }}
+                data-testid="forge-pick-membrane"
+              >
+                <span>The {mode()} view shows one membrane at a time. Pick one:</span>
+                <div class="flex flex-wrap justify-center gap-2">
+                  <For each={membranes()}>
+                    {(m) => (
+                      <button
+                        class={`${btn} max-sm:min-h-10 max-sm:px-3 max-sm:text-sm`}
+                        style={btnStyle}
+                        onClick={() => choose(m.id)}
+                      >
+                        {m.name}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </div>
             }
           >
-            <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              <For each={panelsToShow(shownIds(), narrow())}>
-                {(id, i) => (
-                  <Show when={viewById(id)}>
-                    {(v) => (
-                      <ForgePanel
-                        membrane={m()}
-                        view={v()}
-                        api={api}
-                        overlays={overlays}
-                        refresh={refresh}
-                        threads={threadsForPicker}
-                        onViewChange={(patch) => commitViews(updateView(views(), id, patch))}
-                        onOpenThread={openThread}
-                        fill={narrow() || shownIds().length === 1}
-                        narrow={narrow()}
-                        onMobileControls={(c) => {
-                          if (i() === 0) setPanelControls(() => c)
-                        }}
-                        mode={mode() === 'kanban' ? 'kanban' : 'graph'}
-                        focusRequest={() => (i() === 0 ? focusRequest() : null)}
-                      />
-                    )}
-                  </Show>
-                )}
-              </For>
-            </div>
+            {(m) => (
+              <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
+                <For each={panelsToShow(shownIds(), narrow())}>
+                  {(id, i) => (
+                    <Show when={viewById(id)}>
+                      {(v) => (
+                        <ForgePanel
+                          membrane={m()}
+                          view={v()}
+                          api={api}
+                          overlays={overlays}
+                          refresh={refresh}
+                          threads={threadsForPicker}
+                          onViewChange={(patch) => commitViews(updateView(views(), id, patch))}
+                          onOpenThread={openThread}
+                          fill={narrow() || shownIds().length === 1}
+                          narrow={narrow()}
+                          onMobileControls={(c) => {
+                            if (i() === 0) setPanelControls(() => c)
+                          }}
+                          mode={panelMode()}
+                          openDecisionNodes={decisionNodes()}
+                          focusRequest={() => (i() === 0 ? focusRequest() : null)}
+                        />
+                      )}
+                    </Show>
+                  )}
+                </For>
+              </div>
+            )}
           </Show>
-        )}
+        </Show>
       </Show>
     </div>
   )

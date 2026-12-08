@@ -16,6 +16,7 @@
 // the client fetches the current list via REST + subscribes to WS updates.
 
 import { createSignal } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { PendingAskUserQuestion } from '@sovereign/core'
 import type { WsStore } from '../../ws/ws-store.js'
 
@@ -46,7 +47,7 @@ export async function submitAnswers(
   const optimisticallyRemove = pendingQuestions().filter((p) => p.toolCallId !== toolCallId)
   setPendingQuestions(optimisticallyRemove)
   try {
-    const res = await fetch(
+    const res = await apiFetch(
       `/api/threads/${encodeURIComponent(threadKey)}/questions/${encodeURIComponent(toolCallId)}/answer`,
       {
         method: 'POST',
@@ -74,7 +75,7 @@ export async function submitAnswers(
  */
 export function initQuestionsStore(threadKey: string, ws: WsStore): () => void {
   // Prime the list from the server — the WS stream only carries deltas.
-  fetch(`/api/threads/${encodeURIComponent(threadKey)}/questions/pending`)
+  apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/questions/pending`)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data?.pending && Array.isArray(data.pending)) setPendingQuestions(data.pending)

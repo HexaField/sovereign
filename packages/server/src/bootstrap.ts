@@ -14,18 +14,15 @@ import type express from 'express'
 import type http from 'node:http'
 import type https from 'node:https'
 import type { WebSocketServer } from 'ws'
-import { trustedAuthorsOf, type EventBus } from '@sovereign/core'
+import { harnessNameForBackendKind, prWatchWantsCi, trustedAuthorsOf, type EventBus } from '@sovereign/core'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 
-import { createSummaryService, createSummaryRoutes } from '@sovereign/summary'
 import { createScheduler } from '@sovereign/scheduler'
-import { registerSchedulerChannel } from '@sovereign/scheduler'
 import { createSchedulerRoutes } from '@sovereign/scheduler'
 import { createCronMonitor } from '@sovereign/scheduler'
 import { registerNotificationsChannel } from '@sovereign/notifications'
 import { createOrgManager } from '@sovereign/orgs'
 import { createOrgRoutes } from '@sovereign/orgs'
-import { registerOrgsChannel } from '@sovereign/orgs'
 import { getRemotes as getProjectRemotes } from '@sovereign/orgs'
 import { createMembraneManager } from '@sovereign/membranes'
 import { createMembraneRoutes } from '@sovereign/membranes'
@@ -36,32 +33,28 @@ import { createMultiRootFileWatcher } from '@sovereign/files'
 import { createGitCli } from '@sovereign/git'
 import { createGitService } from '@sovereign/git'
 import { createGitRoutes } from '@sovereign/git'
-import { createThreadGitRoutes, createRepoTracker } from '@sovereign/git'
-import { registerGitChannel } from '@sovereign/git'
+import { createThreadGitRoutes, createRepoTracker, GitProjectNotFoundError } from '@sovereign/git'
+import { createScmService, createScmRoutes, registerScmChannel, type ScmPr } from '@sovereign/git'
 import { createTerminalManager } from '@sovereign/terminal'
 import { createTerminalRoutes } from '@sovereign/terminal'
 import { registerTerminalChannel } from '@sovereign/terminal'
 import { createWorktreeManager } from '@sovereign/worktrees'
 import { createCodeIndex, createCodeIndexRouter } from '@sovereign/code-index'
 import { mountGraphcoder } from './graphcoder.js'
+import { createRethinkThreads } from './forge-rethink-threads.js'
 import { createWorktreeRouter } from '@sovereign/worktrees'
-import { registerWorktreesChannel } from '@sovereign/worktrees'
 import { createConfigRouter } from '@sovereign/config'
 import type { ConfigStore, SovereignConfig } from '@sovereign/config'
-import { createChangeSetManager } from '@sovereign/diff'
-import { createDiffRouter } from '@sovereign/diff'
 import { createIssueTracker } from '@sovereign/issues'
 import { createIssueRouter } from '@sovereign/issues'
-import { createReviewSystem } from '@sovereign/review'
-import { createReviewRouter } from '@sovereign/review'
 import { createRadicleManager } from '@sovereign/radicle'
 import { createRadicleRouter } from '@sovereign/radicle'
 import { createPlanningService } from '@sovereign/planning'
 import { createPlanningRouter } from '@sovereign/planning'
-import { registerPlanningWs } from '@sovereign/planning'
 import { createDraftStore } from '@sovereign/drafts'
 import { createDraftRouter } from '@sovereign/drafts'
-import { wireAgentBackend } from '@sovereign/agent-backend'
+import { serverOrigin, wireAgentBackend } from '@sovereign/agent-backend'
+import { harnessCwdError } from '@sovereign/agent-backend'
 import { createPersonalityCompiler } from '@sovereign/agent-backend'
 import { resumeActiveSessions } from '@sovereign/agent-backend'
 import { createVoiceLlmClients } from './voice-llm.js'
@@ -72,19 +65,16 @@ import { createChatModule } from '@sovereign/chat'
 import { createChatRoutes } from '@sovereign/chat'
 import { registerChatWs } from '@sovereign/chat'
 import { createThreadRoutes } from '@sovereign/threads'
+import { createCallInput } from './call-input.js'
 import { registerThreadsWs } from '@sovereign/threads'
 import { createForwardHandler } from '@sovereign/threads'
-import { createVoiceModule, createVoiceResponse, DEFAULT_SUMMARY_SYSTEM } from '@sovereign/voice'
+import { createVoiceModule, createVoiceResponse, createSpeakRoute, spokenSummaryMessages } from '@sovereign/voice'
 import { createVoiceRoutes } from '@sovereign/voice'
 import { registerVoiceStreamChannel } from '@sovereign/voice'
 import { createConversationSummary, createConversationSummaryRoutes } from '@sovereign/voice'
 import { createRecordingsService } from '@sovereign/recordings'
 import { registerRecordingRoutes } from '@sovereign/recordings'
-import { registerRecordingsChannel } from '@sovereign/recordings'
 import { createTranscriptionQueue } from '@sovereign/recordings'
-import { createTranscriptSearch } from '@sovereign/recordings'
-import { createRuleBasedPostProcessor } from '@sovereign/voice'
-import { createAcknowledgmentGenerator } from '@sovereign/voice'
 import { createVoiceTranscriptionProvider } from '@sovereign/voice'
 import { createSystemModule } from '@sovereign/system'
 import { createSystemRoutes, registerEventsChannel } from '@sovereign/system'
@@ -94,7 +84,9 @@ import { registerLogsChannel } from '@sovereign/system'
 import { createEventStream } from '@sovereign/system'
 import { wireBusLogging } from '@sovereign/system'
 import { registerDefaultModules } from '@sovereign/system'
+import { createLocalModels, createLocalModelsRoutes, registerLocalModelsWs } from '@sovereign/local-models'
 import { createNotifications } from '@sovereign/notifications'
+import { createEmbeddingsIndexer } from './embeddings-indexer.js'
 import { createNotificationRoutes } from '@sovereign/notifications'
 import {
   createPresenceTracker,
@@ -105,6 +97,7 @@ import {
 } from '@sovereign/thread-presence'
 import { createBrowserService, BrowserUnavailableError } from '@sovereign/browser'
 import { createExportRoutes } from './routes/export-pdf.js'
+import { createThreadItemRoutes, registerTasksChannel } from './routes/thread-items.js'
 import { createPrWatchService, ciOnly } from './pr-watch/service.js'
 import { createHazardService } from './hazards/service.js'
 import { createForgeRegistry } from '@sovereign/forges'
@@ -122,21 +115,15 @@ import {
 } from '@sovereign/work-graph'
 import { createTimelineRouter, createTimelineService, registerTimelineChannel } from '@sovereign/timeline'
 import { createAd4mService } from '@sovereign/ad4m'
-import {
-  createPresenceModule,
-  createAd4mPoster,
-  bootstrapKnowledgeGraph,
-  createSimpleConversation
-} from '@sovereign/presence'
+import { createPresenceModule, createAd4mPoster, createSimpleConversation } from '@sovereign/presence'
 import {
   createTaskService,
   createForgePersistence,
-  createTaskDigest,
   createForgeTaskPort,
   createTaskImporter,
-  createTaskRoutes
+  createTaskRoutes,
+  createItemOwnership
 } from '@sovereign/tasks'
-import { createForestRoutes } from './forest/routes.js'
 import { createDashboardRoutes } from './dashboard/routes.js'
 import { createMeetingsService } from '@sovereign/meetings'
 import { createSpeakerService } from '@sovereign/meetings'
@@ -144,7 +131,6 @@ import { createSummarizationPipeline } from '@sovereign/meetings'
 import { makeFetchSummarizer } from '@sovereign/meetings'
 import { createImportHandler } from '@sovereign/meetings'
 import { registerMeetingRoutes } from '@sovereign/meetings'
-import { registerMeetingsChannel } from '@sovereign/meetings'
 import { wireStatusAggregator } from './status/wiring.js'
 import { createWsHandler } from '@sovereign/primitives'
 
@@ -166,50 +152,6 @@ export interface BootstrapResult {
 
 const authMiddleware = (_req: any, _res: any, next: any) => next()
 
-// ── Layer 3 orphan-sweep helpers ─────────────────────────────────────────
-// Pure helpers for the context-cleanup cron below. Kept outside
-// `bootstrapServer` because they take no closure state — easier to reason
-// about and to unit test in isolation.
-
-/**
- * Reconstruct the shared `.claude/projects` root from a known session file
- * path. Session files nest at varying depth — top-level sessions sit one
- * level under the root, subagents nest three levels deep — so we anchor on
- * the literal `projects` path segment that every backend inserts (see
- * `sessionJsonlPath` in `@sovereign/agent-backend`) rather than assume a
- * fixed number of parent hops. Returns null when no candidate path contains
- * that segment (e.g. no tracked sessions yet).
- */
-function deriveProjectsDir(knownSessionFilePaths: string[]): string | null {
-  for (const filePath of knownSessionFilePaths) {
-    const segments = filePath.split(path.sep)
-    const idx = segments.lastIndexOf('projects')
-    if (idx !== -1) return segments.slice(0, idx + 1).join(path.sep)
-  }
-  return null
-}
-
-/**
- * Recursively lists every `.jsonl` file under `dir`. Best-effort — a missing
- * or unreadable directory yields an empty list rather than throwing, so one
- * bad path never aborts the wider cleanup sweep.
- */
-function listJsonlFilesRecursive(dir: string): string[] {
-  let entries: fs.Dirent[]
-  try {
-    entries = fs.readdirSync(dir, { recursive: true, withFileTypes: true })
-  } catch {
-    return []
-  }
-  const out: string[] = []
-  for (const entry of entries) {
-    if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-      out.push(path.join(entry.parentPath, entry.name))
-    }
-  }
-  return out
-}
-
 export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const { app, server, wss, bus, configDir, dataDir, configStore } = input
   const wsHandler = createWsHandler(bus)
@@ -218,7 +160,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // Scheduler + notifications
   const scheduler = createScheduler(bus, dataDir)
   scheduler.init()
-  registerSchedulerChannel(wsHandler, bus)
   registerNotificationsChannel(wsHandler, bus)
 
   // Orgs + bootstrap global workspace + per-project services
@@ -234,7 +175,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     /* non-fatal */
   }
   app.use('/api', createOrgRoutes(orgManager, authMiddleware))
-  registerOrgsChannel(wsHandler, bus)
 
   // Membranes — social/privacy layer over orgs. Backed by
   // `<dataDir>/membranes.json` (created lazily on first write). Decouples
@@ -284,15 +224,15 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use(createCodeIndexRouter(codeIndex, authMiddleware))
   codeIndex.start().catch((err: any) => console.error('[code-index] failed to start:', err?.message ?? err))
 
+  // Git runs only in a registered project. An unknown id used to fall back to
+  // <dataDir>/projects/<org>/<project>, a path built from the URL.
   const resolveProject = (orgId: string, projectId: string, _w?: string) => {
     const p = orgManager.getProject(orgId, projectId)
-    return p
-      ? { repoPath: p.repoPath, defaultBranch: p.defaultBranch ?? 'main' }
-      : { repoPath: path.join(dataDir, 'projects', orgId, projectId), defaultBranch: 'main' }
+    if (!p) throw new GitProjectNotFoundError(`Project not found: ${orgId}/${projectId}`)
+    return { repoPath: p.repoPath, defaultBranch: p.defaultBranch ?? 'main' }
   }
   const gitService = createGitService(bus, createGitCli(), resolveProject)
   app.use('/api/git', createGitRoutes(gitService, authMiddleware))
-  registerGitChannel(wsHandler, bus)
 
   const terminalManager = createTerminalManager(bus, { validateCwd: () => true, gracePeriodMs: 10_000 })
   app.use('/api/terminal', createTerminalRoutes(terminalManager))
@@ -305,7 +245,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     }
   })
   app.use(createWorktreeRouter(worktreeManager, authMiddleware))
-  registerWorktreesChannel(wsHandler, bus)
 
   // Graphcoder: code structure over the code index. Behind `graphcoder.enabled`,
   // read at boot; off, nothing of it is mounted. On, the Forge gets the
@@ -319,20 +258,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
 
   // Config router
   app.use('/api/config', createConfigRouter(configStore))
-  const changeSetManager = createChangeSetManager(bus, dataDir)
-  app.use(createDiffRouter(changeSetManager))
   const getRemotes = (orgId: string, projectId: string) => getProjectRemotes(orgManager, orgId, projectId)
   const issueTracker = createIssueTracker(bus, dataDir, getRemotes)
   app.use(createIssueRouter(issueTracker))
-  const reviewSystem = createReviewSystem(bus, dataDir, {
-    removeWorktree: (worktreeId) => worktreeManager.remove('_global', '_default', worktreeId),
-    getChangeSet: (id) => changeSetManager.getChangeSet(id),
-    updateChangeSet: (id, patch) => changeSetManager.updateChangeSet(id, patch),
-    getProvider: () => {
-      throw new Error('No review provider configured')
-    }
-  })
-  app.use(createReviewRouter(reviewSystem))
   const radicleManager = createRadicleManager(bus, dataDir)
   app.use('/api/radicle', createRadicleRouter(radicleManager))
 
@@ -340,13 +268,11 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const draftStore = createDraftStore(dataDir)
   const planningService = createPlanningService(bus, dataDir, {
     issueTracker,
-    getConfig: () => ({}),
     listOrgIds: () => orgManager.listOrgs().map((o: any) => o.id),
     draftStore
   })
   app.use(createPlanningRouter(planningService))
-  registerPlanningWs(wsHandler, bus)
-  app.use(createDraftRouter(bus, draftStore, { issueTracker, getRemotes }))
+  app.use(createDraftRouter(draftStore, { issueTracker, getRemotes }))
 
   // Personality compiler — assembles `~/.claude/CLAUDE.md` as an exact
   // concatenation of the source files listed in `config.personality`. Owns
@@ -428,27 +354,11 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     })
   )
 
-  // ── Streaming STT (real-time transcription via WS) ──────────────────
-  if (cfg.voice.transcribeUrl) {
-    registerVoiceStreamChannel({
-      ws: wsHandler,
-      transcribeUrl: () => configStore.get<SovereignConfig['voice']>('voice')?.transcribeUrl || cfg.voice.transcribeUrl,
-      // Push-to-talk on a voice node streams here and lands in the presence thread.
-      presence: {
-        threadId: () => voiceGatewayId?.(),
-        send: (text, opts) => (voiceForward ? voiceForward(text, opts) : Promise.resolve({ delivered: false }))
-      }
-    })
-  }
-
   const recordingsService = createRecordingsService(dataDir)
   app.use(registerRecordingRoutes(recordingsService))
   const meetingsService = createMeetingsService(bus, dataDir)
   const speakerService = createSpeakerService(dataDir)
-  void createRuleBasedPostProcessor()
-  void createAcknowledgmentGenerator()
   const transcriptionQueue = createTranscriptionQueue(createVoiceTranscriptionProvider(voiceModule))
-  void createTranscriptSearch(recordingsService)
   const summarizationPipeline = createSummarizationPipeline({
     bus,
     meetings: meetingsService,
@@ -466,8 +376,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       transcriptionQueue
     })
   )
-  registerMeetingsChannel(wsHandler, bus)
-  registerRecordingsChannel(wsHandler, bus)
 
   // System / events / notifications / browser
   const logsChannel = registerLogsChannel(wsHandler, bus, dataDir)
@@ -503,13 +411,15 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   }
   app.use(createExportRoutes(browserService))
 
+  let teardownCallInput: () => void = () => {}
   // AD4M integration (optional — only if host configured)
   const ad4mService = cfg.ad4m.host
     ? createAd4mService(
         {
           host: cfg.ad4m.host,
           tokenFile: path.join(dataDir, 'ad4m-token.json'),
-          agentName: cfg.identity.agentName
+          agentName: cfg.identity.agentName,
+          wake: () => (configStore.get() as SovereignConfig).ad4m.wake
         },
         bus,
         notificationsModule
@@ -518,61 +428,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
 
   if (ad4mService) {
     ad4mService.mountRoutes(app)
-  }
-
-  // Knowledge graph bootstrap — register the AD4M perspective + SHACL
-  // models at startup, replacing the manual LLM-driven bootstrap that
-  // PRESENCE.md previously instructed. Perspective name derives from
-  // identity.agentName; schemas come from the membrane-local file.
-  let teardownKnowledgeGraph: (() => void) | undefined
-  if (ad4mService) {
-    const schemasFile = path.join(configDir, 'membranes', 'personal', 'knowledge-graph-schemas.json')
-    if (fs.existsSync(schemasFile)) {
-      teardownKnowledgeGraph = bootstrapKnowledgeGraph({
-        ad4m: ad4mService.client(),
-        agentName: cfg.identity.agentName,
-        schemasFile,
-        dataDir: path.join(dataDir, 'presence'),
-        memoryFile: path.join(configDir, 'PRESENCE_MEMORY.md')
-      })
-    }
-  }
-
-  // Forest — knowledge graph 3D visualisation index
-  {
-    const ad4mClient = ad4mService?.client() ?? null
-    app.use(
-      createForestRoutes({
-        dataDir,
-        ad4m: ad4mClient
-          ? {
-              listPerspectives: async () => {
-                const c = ad4mClient.getClient()
-                if (!c) return []
-                const perspectives = await c.perspective.all()
-                return perspectives.map((p: any) => ({ uuid: p.uuid, name: p.name }))
-              },
-              queryLinks: async (
-                perspectiveUuid: string,
-                opts?: { source?: string; predicate?: string; target?: string }
-              ) => {
-                const c = ad4mClient.getClient()
-                if (!c) return []
-                // queryLinks returns LinkExpression[] — data lives in .data
-                const raw = await (c.perspective as any).queryLinks(perspectiveUuid, opts ?? {})
-                if (!Array.isArray(raw)) return []
-                return raw.map((le: any) => ({
-                  source: le.data?.source ?? le.source ?? '',
-                  predicate: le.data?.predicate ?? le.predicate ?? '',
-                  target: le.data?.target ?? le.target ?? '',
-                  timestamp: le.timestamp ?? '',
-                  author: le.author ?? ''
-                }))
-              }
-            }
-          : null
-      })
-    )
   }
 
   // Boot-time resume summary, populated after the resume sweep finishes.
@@ -585,7 +440,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   } | null = null
 
   // Presence module — owns the two presence threads (internal +
-  // gateway), the response tools, watch list, and digest service. Wired
+  // gateway), the response tools, and the watch list. Wired
   // before the agent backend so its tools can be registered into the MCP
   // server. The chat handles are swapped in after createChatModule below
   // (deferred, holder pattern). See plans/presence-thread-spec.md.
@@ -649,9 +504,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   }
   // Presence files live alongside the personality sources in configDir
   // (not hardcoded to HOME — tests must never touch production paths).
-  const presencePersonalityFile = path.join(configDir, 'PRESENCE.md')
+  const presenceInternalFile = path.join(configDir, 'PRESENCE_INTERNAL.md')
+  const presenceGatewayFile = path.join(configDir, 'PRESENCE_GATEWAY.md')
   const presenceMemoryFile = path.join(configDir, 'PRESENCE_MEMORY.md')
-  const presenceKnowledgeFile = path.join(configDir, 'PRESENCE_KNOWLEDGE.md')
 
   // ── Task service ────────────────────────────────────────────────────
   // Tasks (and Forge views + related edges) live in the `sovereign-forge`
@@ -664,18 +519,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const taskService = createTaskService({ store: taskStore, bus })
   /** A thread's membrane: the default membrane of tasks it creates. */
   const membraneOfThread = (threadId: string) => threadManager.get(threadId)?.membraneId
-
-  // Wave 4: Stop the PresenceDigest's chat.turn.completed listener.
-  // TaskDigest replaces it as the sole operational-context source.
-  presenceModule.digest.dispose()
-
-  // TaskDigest — replaces PresenceDigest for the presence system.
-  // Listens on task.* bus events, formats structured entries.
-  const taskDigest = createTaskDigest({
-    bus,
-    resolveLabel: (threadId: string) => threadManager.get(threadId)?.label,
-    persistFile: path.join(dataDir, 'presence', 'task-digest.json')
-  })
 
   // PR watcher: methods are bound once the chat layer exists (it delivers the
   // notifications); the MCP tools appear from then on.
@@ -709,12 +552,16 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     activeSessions,
     createSovereignMcpInstance,
     createSubagentMcpInstance,
+    createForgeMcpInstance,
     askUserQuestionStore,
-    metrics
+    metrics,
+    agentRoutes
   } = wireAgentBackend({
     bus,
     dataDir,
     configDir,
+    // The listening port, so an instance on another port reaches its own MCP endpoints.
+    sovereignOrigin: () => serverOrigin(server, () => configStore.get<number>('server.port')),
     configStore,
     scheduler,
     orgManager,
@@ -730,9 +577,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     prWatch: prWatchMcpDeps,
     forge: forgeMcpDeps,
     decisions: decisionMcpDeps,
-    presencePersonalityFile,
-    presenceMemoryFile,
-    presenceKnowledgeFile
+    presenceInternalFile,
+    presenceGatewayFile,
+    presenceMemoryFile
   })
   app.use(createSchedulerRoutes(scheduler, cronService))
 
@@ -800,40 +647,52 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     console.log('[sovereign] MCP HTTP endpoint ready at /api/mcp')
   }
 
-  // Sovereign MCP — subagent-scoped endpoint. Exposes only the 5 tools
-  // subagents actually need (browser + embeddings). Keeps the schema payload
-  // small so local-LLM subagents spend less prefill time on irrelevant tools.
-  {
+  // Scoped Sovereign MCP endpoints:
+  // - /api/mcp/subagent: only the 5 tools subagents actually need (browser +
+  //   embeddings). Keeps the schema payload small so local-LLM subagents spend
+  //   less prefill time on irrelevant tools.
+  // - /api/mcp/forge?session=<thread>: the forge_* tools alone, for a Forge
+  //   rethink thread on a harness (Devin). Any other thread gets no tools.
+  for (const scope of [
+    { path: '/api/mcp/subagent', tag: 'mcp/subagent', what: '5 tools', make: () => createSubagentMcpInstance() },
+    {
+      path: '/api/mcp/forge',
+      tag: 'mcp/forge',
+      what: 'forge tools of a rethink thread',
+      make: (caller?: string) => (caller ? createForgeMcpInstance(caller) : undefined)
+    }
+  ]) {
     const sessions = new Map<string, StreamableHTTPServerTransport>()
     const isInit = (body: any) => typeof body === 'object' && body !== null && body.method === 'initialize'
 
-    async function handleSubagentMcp(req: any, res: any) {
+    async function handleScopedMcp(req: any, res: any) {
       const sessionId = req.headers['mcp-session-id'] as string | undefined
       if (sessionId && sessions.has(sessionId)) {
         return sessions.get(sessionId)!.handleRequest(req, res, req.body)
       }
       if (sessionId && !sessions.has(sessionId)) {
-        console.warn(`[mcp/subagent] Unknown session ${sessionId} — returning 404 so client reinitializes`)
+        console.warn(`[${scope.tag}] Unknown session ${sessionId} — returning 404 so client reinitializes`)
         return res.status(404).json({
           jsonrpc: '2.0',
           error: { code: -32001, message: 'Session not found — please reinitialize' },
           id: null
         })
       }
-      if (!sessionId && isInit(req.body)) {
+      const caller = new URL(req.url, 'http://localhost').searchParams.get('session') ?? undefined
+      const server = !sessionId && isInit(req.body) ? scope.make(caller) : undefined
+      if (server) {
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() })
-        const server = createSubagentMcpInstance()
         await server.connect(transport)
         transport.onclose = () => {
           if (transport.sessionId) {
-            console.log(`[mcp/subagent] Session ${transport.sessionId} closed`)
+            console.log(`[${scope.tag}] Session ${transport.sessionId} closed`)
             sessions.delete(transport.sessionId)
           }
         }
         await transport.handleRequest(req, res, req.body)
         if (transport.sessionId) {
           sessions.set(transport.sessionId, transport)
-          console.log(`[mcp/subagent] Session ${transport.sessionId} initialized (${sessions.size} active)`)
+          console.log(`[${scope.tag}] Session ${transport.sessionId} initialized (${sessions.size} active)`)
         }
         return
       }
@@ -844,9 +703,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       })
     }
 
-    app.post('/api/mcp/subagent', handleSubagentMcp)
-    app.get('/api/mcp/subagent', handleSubagentMcp)
-    app.delete('/api/mcp/subagent', (req: any, res: any) => {
+    app.post(scope.path, handleScopedMcp)
+    app.get(scope.path, handleScopedMcp)
+    app.delete(scope.path, (req: any, res: any) => {
       const sessionId = req.headers['mcp-session-id'] as string | undefined
       if (sessionId) {
         sessions.get(sessionId)?.close()
@@ -854,7 +713,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       }
       res.status(200).end()
     })
-    console.log('[sovereign] MCP HTTP endpoint ready at /api/mcp/subagent (5 tools)')
+    console.log(`[sovereign] MCP HTTP endpoint ready at ${scope.path} (${scope.what})`)
   }
 
   // Chat + threads (after routing/cron exist)
@@ -863,12 +722,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     wsHandler,
     activeSessions: {
       setInFlight: (sessionKey, info) => activeSessions.setInFlight(sessionKey, info)
-    },
-    presence: {
-      // TaskDigest replaces PresenceDigest as the sole
-      // operational-context injection. Task events provide richer,
-      // structured context than the old thread-watching digest.
-      takeDigest: () => taskDigest.take()
     }
   })
 
@@ -945,7 +798,54 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
         membraneOfThread(threadKey) ?? null
       )
   })
-  prWatchMcpDeps.watch = (opts) => prWatch.watch(opts)
+  // One owner thread per GitHub item (@sovereign/tasks ownership.ts): a thread
+  // that watches a PR owns its task, and every watch on the item delivers to
+  // the task's thread, whoever sets it.
+  const itemOwnership = createItemOwnership({
+    tasks: taskService,
+    watches: prWatch,
+    bus,
+    // The importer's path, trusted-author check first; no threadId, so no prompt.
+    // A ref is a PR; typed input is a URL or owner/repo#n, PR or issue (the importer asks GitHub).
+    ensureTask: async (item, owner) => {
+      const target =
+        typeof item !== 'string'
+          ? { url: `https://github.com/${item.repo}/pull/${item.number}` }
+          : /^https?:\/\//.test(item.trim())
+            ? { url: item.trim() }
+            : { ref: item.trim() }
+      return (
+        await taskImporter.import({ ...target, membrane: membraneOfThread(owner) ?? null, sourceThreadId: owner })
+      ).task
+    },
+    isThread: (id) => Boolean(threadManager.get(id)),
+    parentOf: async (key) => {
+      for (const inst of routingBackend.all()) {
+        const sessions = await inst.backend.listSessions({ kind: 'subagent' }).catch(() => [])
+        const s = sessions.find((x) => x.key === key || x.backendSessionId === key)
+        if (s?.parentKey) return s.parentKey
+      }
+      return undefined
+    },
+    // The PR watch's own delivery path: queued, never interrupting a turn.
+    notify: async (threadId, text) => {
+      if (!threadManager.get(threadId)) return
+      await chatModule.handleSend(threadId, text, undefined, { synthRole: 'system' })
+    },
+    label: (id) => threadManager.get(id)?.label
+  })
+  const stopItemOwnership = itemOwnership.start()
+  // Thread settings' "GitHub items": list, take, move, release; 'tasks' WS refreshes it.
+  app.use(createThreadItemRoutes({ ownership: itemOwnership }))
+  const stopTasksChannel = registerTasksChannel(wsHandler, bus)
+  prWatchMcpDeps.watch = async (opts) => {
+    const result = await prWatch.watch(opts)
+    if (opts.target.kind !== 'pr') return result
+    const owner = await itemOwnership.claim({ repo: opts.repo, number: opts.target.number }, opts.threadKey)
+    if (!owner) return result
+    const watch = prWatch.list().find((w) => w.id === result.watch.id) ?? result.watch
+    return { ...result, watch, owner }
+  }
   prWatchMcpDeps.list = (threadKey) => prWatch.list(threadKey)
   prWatchMcpDeps.unwatch = (id) => prWatch.unwatch(id)
   prWatch.start()
@@ -968,8 +868,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   })
 
   // Forge (packages/work-graph). Its tasks are the task graph above, through
-  // the TaskPort (TaskService for task writes, so task.* events reach the
-  // TaskDigest; the meta store for views and suggested edges). Always
+  // the TaskPort (TaskService for task writes, so task.* events are emitted;
+  // the meta store for views and suggested edges). Always
   // running: forge.enabled (hot) gates the membrane syncs and the overlay,
   // while PR and issue tasks no membrane sync reads are polled one by one
   // either way. It starts once both stores have loaded.
@@ -996,6 +896,17 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       membraneId: membrane,
       workspaceIds: membraneManager.getMembrane(membrane)?.workspaceIds ?? []
     }).id
+  // Rethink threads run on forge.rethink.harness (ACP, Devin by default), a new session per run.
+  const rethinkThreads = createRethinkThreads({
+    harness: () => forgeConfig()?.rethink?.harness ?? 'devin',
+    profiles: () => configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses') ?? {},
+    threads: threadManager,
+    workspaceIds: (membrane) => membraneManager.getMembrane(membrane)?.workspaceIds ?? [],
+    orgPath: (orgId) => orgManager.getOrg(orgId)?.path,
+    routing: routingBackend,
+    boundKind: (id) => sessionsRegistry.getByThread(id)?.backendKind,
+    chat: chatModule
+  })
   let forgeServiceRef: ForgeService | undefined
   const forgeRethink = createRethinkRunner({
     dataDir,
@@ -1008,7 +919,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
         threadManager.list({ membraneId: membrane }).find((t) => t.label === label && !t.archived)?.id,
       exists: (id) => Boolean(liveThread(id)),
       membraneOf: (id) => liveThread(id)?.membraneId,
-      create: async (membrane, label) => createMembraneThread(membrane, label),
+      create: (membrane, label) => rethinkThreads.create(membrane, label),
+      fresh: (id) => rethinkThreads.fresh(id),
+      abort: (id) => rethinkThreads.abort(id),
       label: (id) => liveThread(id)?.label,
       busy: (id) => (liveThread(id)?.agentStatus ?? 'idle') !== 'idle',
       // Like a cron fire: queued, never interrupting, shown as a system card.
@@ -1024,23 +937,14 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       }
     },
     drafts: {
-      create: (d) => {
-        const draft = draftStore.create(d)
-        bus.emit({
-          type: 'planning.draft.created',
-          timestamp: new Date().toISOString(),
-          source: 'forge',
-          payload: draft
-        })
-        return draft
-      }
+      create: (d) => draftStore.create(d)
     },
     projectOf: (membrane, repo) => projectOfRepo(forgeScope, membrane, repo),
-    usage: (threadId, sinceMs) => {
+    usage: async (threadId, sinceMs) => {
       const key = chatModule.getSessionKeyForThread(threadId) ?? threadId
       const file = routingBackend.forSession(key).getSessionFilePath?.(key)
       if (!file) return undefined
-      const u = usageSinceFromFile(file, sinceMs)
+      const u = await usageSinceFromFile(file, sinceMs)
       return {
         tokens: u.added,
         input: u.inputTokens,
@@ -1086,7 +990,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
           const sessions = await inst.backend.listSessions({ kind: 'subagent' }).catch(() => [])
           for (const s of sessions) {
             const st = s.agentStatus ?? 'done'
-            if (!s.parentKey || !['running', 'working', 'thinking'].includes(st)) continue
+            if (!s.parentKey || !['running', 'working', 'thinking', 'waiting'].includes(st)) continue
             out.push({
               key: s.key,
               label: s.label ?? s.key.slice(0, 8),
@@ -1107,8 +1011,10 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
           target: w.target,
           createdAt: w.createdAt,
           events: w.events,
+          // Unset on a watch stored before the fine kinds: the Forge reads it with the old meaning.
+          eventsVersion: w.eventsVersion,
           // CI-only watches wait on CI until they end; longer ones until CI reports for the head.
-          ciWaiting: w.events.includes('ci') && (ciOnly(w) || !w.ciDone)
+          ciWaiting: prWatchWantsCi(w.events) && (ciOnly(w) || !w.ciDone)
         }))
     },
     ...(graphcoderStructureOf ? { structureOf: graphcoderStructureOf } : {})
@@ -1195,7 +1101,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     const sessionKey = chatModule.getSessionKeyForThread(threadId)
     if (!sessionKey) return []
     try {
-      const { turns } = await backend.getHistory(sessionKey)
+      const { turns } = await backend.getHistory(sessionKey, { limit })
       return turns.slice(-limit).map((t: any) => ({ role: t.role ?? 'user', content: t.content ?? '' }))
     } catch {
       return []
@@ -1211,6 +1117,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // simple-conversation module so text-originated assistant turns receive
   // real LLM summaries instead of truncated raw text.
   let summarizeForSimpleConversation: ((text: string) => Promise<string>) | undefined
+  let stopVoiceReplies: (() => void) | undefined
+  let stopSimpleConversation: (() => void) | undefined
   const { voiceLlm, summaryLlm } = createVoiceLlmClients(configStore, dataDir)
   {
     const voiceResponse = createVoiceResponse({
@@ -1233,26 +1141,23 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
         ),
       llm: voiceLlm,
       getRecentTurns,
-      sendToDeviceName: (deviceName: string, msg: Record<string, unknown>, speakers?: string[]) => {
+      sendToDeviceName: (deviceName, msg, hints) => {
         // Text reaches every connection under the name; audio plays on one.
         if (!msg.audio) {
           wsHandler.sendToDeviceName(deviceName, msg as any)
           return undefined
         }
-        const spoke = wsHandler.sendSpeechToDeviceName(deviceName, msg as any, speakers)
-        // Push fallback — nothing under the name is connected (phone
-        // backgrounded/locked): push the spoken text instead, once per
-        // reply rather than once per sentence.
-        const chunk = msg.chunk as { index: number } | undefined
-        if (!spoke && msg.text && (!chunk || chunk.index === 0)) {
-          void notificationsModule.pushManager.sendAll({ type: 'voice.reply', text: msg.text, threadId: msg.threadId })
-          console.log(
-            `[voice-push-fallback] device "${deviceName}" offline — push notification sent: "${String(msg.text).slice(0, 60)}"`
-          )
-        }
-        return spoke
+        return wsHandler.sendSpeechToDeviceName(deviceName, msg as any, hints)
+      },
+      isDeviceConnected: (deviceName: string) => wsHandler.isDeviceNameConnected(deviceName),
+      // Nothing under the device name is connected (phone backgrounded or
+      // locked): push the spoken text instead.
+      pushFallback: (threadId: string, text: string) => {
+        void notificationsModule.pushManager.sendAll({ type: 'voice.reply', text, threadId })
+        console.log(`[voice-push-fallback] device offline — push notification sent: "${text.slice(0, 60)}"`)
       },
       getDeviceName: (deviceId: string) => wsHandler.getDeviceName(deviceId),
+      getLastActiveDeviceName: () => wsHandler.getLastActiveDeviceName(),
       config: () => {
         const v = configStore.get<SovereignConfig['voice']>('voice')
         return {
@@ -1265,65 +1170,41 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       }
     })
 
-    // ── On-demand TTS speak endpoint ──────────────────────────────────
-    // Summarises text via the same LLM prompt used for voice response,
-    // synthesises via F5-TTS, and returns base64 audio for client-side
-    // playback (e.g. "Play aloud" context menu on assistant messages).
-    app.post('/api/voice/speak', async (req, res) => {
-      const { text } = (req as any).body ?? {}
-      if (!text || typeof text !== 'string') {
-        res.status(400).json({ error: 'text required' })
-        return
-      }
-
+    // The spoken version of a text, written with the voice reply prompt.
+    const summarizeForSpeech = async (text: string): Promise<string> => {
       const v = configStore.get<SovereignConfig['voice']>('voice')
-      if (!v?.ttsUrl) {
-        res.status(503).json({ error: 'No TTS service configured' })
-        return
-      }
+      const completion = await voiceLlm.complete(spokenSummaryMessages(text, v?.prompts?.summarySystem))
+      return completion.choices?.[0]?.message?.content?.trim() || ''
+    }
 
-      try {
-        // Summarise for spoken delivery (same prompt as voice response summary)
-        const summaryPrompt = v?.prompts?.summarySystem || DEFAULT_SUMMARY_SYSTEM
-        type Role = 'system' | 'user' | 'assistant' | 'tool'
-        const messages: Array<{ role: Role; content: string }> = [
-          { role: 'system', content: summaryPrompt },
-          {
-            role: 'user',
-            content: `Summarize this assistant response for spoken delivery:\n\n${text.slice(0, 4000)}`
-          }
-        ]
-        const completion = await voiceLlm.complete(messages)
-        const spokenText = completion.choices?.[0]?.message?.content?.trim() || text.slice(0, 500)
-
-        // Synthesise audio
-        const { audio, durationMs } = await voiceModule.synthesize(spokenText)
-        const audioBase64 = audio.toString('base64')
-
-        res.json({ audio: audioBase64, spokenText, durationMs })
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        console.error('[voice-speak] synthesis failed:', msg)
-        res.status(500).json({ error: msg })
+    // ── Streaming STT and the speech playback protocol (WS) ───────────
+    // Registered with or without STT: players report playback here.
+    registerVoiceStreamChannel({
+      ws: wsHandler,
+      transcribeUrl: () => configStore.get<SovereignConfig['voice']>('voice')?.transcribeUrl || cfg.voice.transcribeUrl,
+      speech: voiceResponse,
+      // Push-to-talk on a voice node streams here and lands in the presence thread.
+      presence: {
+        threadId: () => voiceGatewayId?.(),
+        send: (text, opts) => (voiceForward ? voiceForward(text, opts) : Promise.resolve({ delivered: false }))
       }
     })
 
+    // "Play aloud" on an assistant message.
+    app.use(
+      createSpeakRoute({
+        speech: voiceResponse,
+        getDeviceName: (deviceId) => wsHandler.getDeviceName(deviceId),
+        isDeviceConnected: (deviceName) => wsHandler.isDeviceNameConnected(deviceName),
+        ttsUrl: () => configStore.get<SovereignConfig['voice']>('voice')?.ttsUrl ?? '',
+        summarize: summarizeForSpeech,
+        synthesize: (text) => voiceModule.synthesize(text)
+      })
+    )
+
     // Expose the summarize function for the simple-conversation module
     // so text-originated turns get real LLM summaries, not truncation.
-    summarizeForSimpleConversation = async (text: string) => {
-      const v = configStore.get<SovereignConfig['voice']>('voice')
-      const summaryPrompt = v?.prompts?.summarySystem || DEFAULT_SUMMARY_SYSTEM
-      type Role = 'system' | 'user' | 'assistant' | 'tool'
-      const messages: Array<{ role: Role; content: string }> = [
-        { role: 'system', content: summaryPrompt },
-        {
-          role: 'user',
-          content: `Summarize this assistant response for spoken delivery:\n\n${text.slice(0, 4000)}`
-        }
-      ]
-      const completion = await voiceLlm.complete(messages)
-      return completion.choices?.[0]?.message?.content?.trim() || ''
-    }
+    summarizeForSimpleConversation = summarizeForSpeech
 
     // TTS override state query — clients fetch on thread switch / reconnect
     app.get('/api/voice/tts-override', (req, res) => {
@@ -1345,8 +1226,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       })
     })
 
-    // Expose for shutdown
-    ;(app as any).__voiceResponse = voiceResponse
+    stopVoiceReplies = voiceResponse.shutdown
   }
 
   // ── Voice error → presence-internal self-heal ─────────────────────
@@ -1382,12 +1262,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // ── Conversation summary (rolling summary bubble, presence gateway
   // thread only) ──────────────────────────────────────────────────────
   // Uses `summaryLlm` from createVoiceLlmClients (voice-llm.ts), which
-  // follows the voice LLM endpoint like voice response above.
-  //
-  // Registers its GET /api/threads/:threadId/summary route at the same
-  // path @sovereign/summary uses further below. That service ships
-  // disabled by default and has no client consumer today, so this route
-  // (mounted first) safely takes precedence whenever both run.
+  // follows the voice LLM endpoint like voice response above. Owns the
+  // GET /api/threads/:threadId/summary route.
   {
     const conversationSummary = createConversationSummary({
       bus,
@@ -1466,6 +1342,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     })
 
     ;(app as any).__simpleConversation = simpleConversation
+    stopSimpleConversation = simpleConversation.shutdown
   }
 
   registerChatWs(wsHandler, chatModule, bus)
@@ -1484,11 +1361,14 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // Thread-centric git routes — resolve threadId → workspace projects → repo paths.
   // Resolution: threadId → thread.workspaceIds[0] → org → projects[].repoPath.
   // Each project's repoPath points to an actual git repository root.
+  // Diffs a user opens run in git's interactive lane; context builds and repo
+  // tracking in the background lane, behind them.
   const gitCliInstance = createGitCli()
+  const backgroundGit = createGitCli({ lane: 'background' })
 
   // Track which repos each thread's agent has touched via tool call paths.
   // Persists to disk so tracked repos survive server restarts.
-  const repoTracker = createRepoTracker(gitCliInstance, {
+  const repoTracker = createRepoTracker(backgroundGit, {
     persistPath: path.join(dataDir, 'agent-backend', 'repo-tracker.json')
   })
   bus.on('chat.work', (event) => {
@@ -1502,135 +1382,122 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       repoTracker.trackWorkItem(threadId, payload.work.name, payload.work.input)
     }
   })
+  // A thread's repo list: repos it touched in the last 7 days plus its pinned
+  // repo, on disk only, no temp checkouts unless pinned. The tracker keeps the
+  // full history. A repo recorded before touch times were kept counts as touched
+  // at the thread's last activity.
+  const THREAD_REPO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
   app.use(
-    createThreadGitRoutes(gitCliInstance, async (threadId) => {
-      return repoTracker.getRepos(threadId)
-    })
+    createThreadGitRoutes(
+      gitCliInstance,
+      async (threadId) => {
+        const thread = threadManager.get(threadId)
+        return repoTracker.viewRepos(threadId, {
+          sinceMs: Date.now() - THREAD_REPO_WINDOW_MS,
+          pinned: thread?.pinnedRepoPath ? [thread.pinnedRepoPath] : [],
+          untimedAt: thread?.lastActivity
+        })
+      },
+      { contextGit: backgroundGit }
+    )
   )
+
+  // The repo model (/api/scm + the `scm` WS channel): a thread's repos (the
+  // view above) or an org's checkouts and worktrees, their status, changes and
+  // diffs. The PR of a branch comes from the work graph's cache, never GitHub.
+  const threadRepoView = (threadId: string): string[] | undefined => {
+    const thread = threadManager.get(threadId)
+    if (!thread) return undefined
+    return repoTracker.viewRepos(threadId, {
+      sinceMs: Date.now() - THREAD_REPO_WINDOW_MS,
+      pinned: thread.pinnedRepoPath ? [thread.pinnedRepoPath] : [],
+      untimedAt: thread.lastActivity
+    })
+  }
+  const scmService = createScmService({
+    threadRepos: threadRepoView,
+    orgProjects: (orgId) =>
+      orgManager.getOrg(orgId) ? orgManager.listProjects(orgId).map((p) => p.repoPath) : undefined,
+    roots: () => [...orgManager.listOrgs().map((o) => o.path), cfg.workspace.root].filter(Boolean),
+    prFor: (checkoutPath, branch): ScmPr | null => {
+      const c = forgeService.changeForBranch(checkoutPath, branch)
+      const number = c ? Number(c.ref.id) : NaN
+      if (!c || !Number.isInteger(number)) return null // a Radicle patch id is a hash, not a number
+      const checks = c.checks?.state
+      return {
+        number,
+        url: c.url,
+        state: c.state,
+        ci: checks === 'passing' || checks === 'failing' || checks === 'pending' ? checks : 'unknown'
+      }
+    }
+  })
+  app.use('/api/scm', createScmRoutes(scmService))
+  const scmChannel = registerScmChannel({ ws: wsHandler, scm: scmService, bus, coveredRoots: watchRoots })
+  // A call thread's waker input: lines of the call record in AD4M become thread messages.
+  const callsConfig = () => ({ ...cfg.calls, ...configStore.get<SovereignConfig['calls']>('calls') })
+  const callInput = createCallInput({
+    ad4m: ad4mService,
+    calls: callsConfig,
+    send: (threadId, text, contextOnly) => chatModule.handleSend(threadId, text, undefined, { contextOnly }),
+    report: (threadId, error) => {
+      console.warn(`[calls] ${threadId}: ${error}`)
+      const data = { threadId, error, retryAfterMs: 0 }
+      wsHandler.broadcastToChannel('chat', { type: 'chat.error', ...data })
+      chatModule.chatEvents.emit('chat.error', data)
+    }
+  })
+  teardownCallInput = () => callInput.stopAll()
   app.use(
     createThreadRoutes(threadManager, createForwardHandler(bus, threadManager), {
+      callInput,
+      callDefaults: callsConfig,
       chatModule,
       backend: routingBackend,
       cronService,
       askUserQuestionStore,
       getContextManagementConfig: () =>
-        configStore.get<SovereignConfig['contextManagement']>('contextManagement') ?? cfg.contextManagement
+        configStore.get<SovereignConfig['contextManagement']>('contextManagement') ?? cfg.contextManagement,
+      agentRoutes,
+      harnesses: {
+        profiles: () => configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses') ?? {},
+        endpoints: () => configStore.get<SovereignConfig['agentBackend']['endpoints']>('agentBackend.endpoints') ?? {},
+        defaultName: () => configStore.get<string>('agentBackend.defaultHarness') ?? 'claude',
+        subagentDefault: () => {
+          const name = configStore.get<string>('agentBackend.subagentDefaults.harness')
+          if (name) return name
+          const legacy = configStore.get<string>('agentBackend.subagentDefaults.backend')
+          if (!legacy) return undefined
+          const profiles = configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses') ?? {}
+          return harnessNameForBackendKind(legacy, profiles)
+        },
+        // The same guard the runner and the ACP thread backend enforce on a
+        // process's cwd: the PATCH/POST refusal is a friendly 400, the backend
+        // check on sendMessage stays authoritative.
+        checkHarnessCwd: (name, cwd) => {
+          const profile =
+            configStore.get<SovereignConfig['agentBackend']['harnesses']>('agentBackend.harnesses')?.[name]
+          if (!profile) return `Unknown harness profile "${name}"`
+          return harnessCwdError({
+            cwd,
+            home: process.env.HOME ?? '',
+            name,
+            profile,
+            endpoints: configStore.get<SovereignConfig['agentBackend']['endpoints']>('agentBackend.endpoints') ?? {},
+            deniedRoots: [dataDir, ...(configDir ? [configDir] : [])]
+          })
+        }
+      }
     })
   )
 
-  // ── Layer 3: scheduled cleanup cron ──────────────────────────────────
-  // Register a system job that sweeps oversized session JSONLs on the
-  // configured schedule (default: daily at 04:00 UTC). Enabled by default
-  // even without explicit config — matches Layers 1/2 default-on behaviour.
-  const CLEANUP_JOB_KIND = 'system-context-cleanup'
-  const cleanupCfg = cfg.contextManagement?.cleanup
-  const cleanupSchedule = cleanupCfg?.schedule ?? '0 4 * * *'
-  if (cleanupCfg?.enabled !== false && scheduler) {
-    // Remove stale instances from prior boots (hot-reload safe).
+  // The scheduled context-cleanup sweep is retired. Earlier boots registered
+  // its job in the scheduler's store; take it out so it never fires unhandled.
+  if (scheduler) {
     for (const j of scheduler.list()) {
-      if ((j.payload?.kind as string) === CLEANUP_JOB_KIND) scheduler.remove(j.id)
-    }
-    scheduler.add({
-      name: 'context-cleanup-sweep',
-      schedule: { kind: 'cron', expr: cleanupSchedule, tz: 'UTC' },
-      payload: { kind: CLEANUP_JOB_KIND },
-      enabled: true,
-      tags: ['system']
-    })
-    bus.on('scheduler.job.due', async (event) => {
-      const payload = event.payload as { job?: { id: string; payload?: Record<string, unknown> }; runId?: string }
-      const job = payload.job
-      if (!job || (job.payload?.kind as string) !== CLEANUP_JOB_KIND) return
-      const cmCfg = configStore.get<SovereignConfig['contextManagement']>('contextManagement')
-      const thresholdBytes = (cmCfg?.cleanup?.maxSessionSizeMB ?? 50) * 1024 * 1024
-      const be = routingBackend.default()
-      if (!be?.recycleSession || !be?.listSessions) return
-      const sessions = await be.listSessions()
-      let pruned = 0
-      const trackedFiles = new Set<string>()
-      for (const session of sessions) {
-        const filePath = be.getSessionFilePath?.(session.key)
-        if (!filePath) continue
-        trackedFiles.add(filePath)
-        try {
-          const stat = fs.statSync(filePath)
-          if (stat.size < thresholdBytes) continue
-          const result = await be.recycleSession(session.key, { force: true })
-          if (result && result.reclaimedBytes > 0) pruned++
-        } catch {
-          /* skip — session may have ended mid-sweep */
-        }
-      }
-
-      // ── Orphan sweep ────────────────────────────────────────────────
-      // `listSessions()` above only returns sessions Sovereign currently
-      // tracks in memory against a live thread. A crashed or stale session
-      // leaves its JSONL transcript on disk with nothing tracking it, so it
-      // never reaches the loop above. Scan the raw session directory and
-      // flag oversized files that don't belong to any tracked session.
-      //
-      // We only LOG here — pruning needs a live session context
-      // (`recycleSession` interrupts a running query and resumes it).
-      // Editing an untracked transcript blind risks corrupting a session
-      // that later resumes. `cozempic doctor` or a manual pass handles the
-      // actual reclaim.
-      let orphanCount = 0
-      // Derive from tracked session file paths only — no HOME fallback.
-      // Non-production contexts must never scan production ~/.claude/projects.
-      const projectsDir = deriveProjectsDir([...trackedFiles])
-      if (projectsDir && fs.existsSync(projectsDir)) {
-        for (const jsonlPath of listJsonlFilesRecursive(projectsDir)) {
-          if (trackedFiles.has(jsonlPath)) continue
-          try {
-            const stat = fs.statSync(jsonlPath)
-            if (stat.size < thresholdBytes) continue
-          } catch {
-            continue // file may have been removed mid-sweep
-          }
-          orphanCount++
-          console.warn(`[context-cleanup] orphaned session file over threshold (untracked, not pruned): ${jsonlPath}`)
-        }
-      }
-
-      bus.emit({
-        type: 'scheduler.job.completed',
-        timestamp: new Date().toISOString(),
-        source: 'context-cleanup',
-        payload: {
-          runId: payload.runId,
-          jobId: job.id,
-          jobName: 'context-cleanup-sweep',
-          summary: `pruned ${pruned} session(s)`,
-          orphanedOversized: orphanCount
-        }
-      })
-    })
-  }
-  // ── Summary service ──────────────────────────────────────────────────
-  // Maintains rolling per-thread summaries via a local model. Fire-and-
-  // forget — never blocks the main event loop. Disabled by default; the
-  // user enables via config.summary.enabled + a reachable inference URL.
-  const summaryCfg = cfg.summary
-  if (summaryCfg?.enabled) {
-    try {
-      const summaryService = createSummaryService({
-        bus,
-        dataDir,
-        config: {
-          enabled: true,
-          baseUrl: summaryCfg.baseUrl,
-          model: summaryCfg.model,
-          debounceMs: summaryCfg.debounceMs ?? 5000,
-          maxSummaryWords: summaryCfg.maxSummaryWords ?? 200
-        }
-      })
-      summaryService.start()
-      app.use(createSummaryRoutes(summaryService))
-    } catch (err) {
-      console.warn('[bootstrap] summary service failed to start:', (err as Error)?.message)
+      if ((j.payload?.kind as string) === 'system-context-cleanup') scheduler.remove(j.id)
     }
   }
-
   // Forward AskUserQuestion lifecycle events from the bus to the chat WS
   // channel so every connected client learns of new pending questions +
   // submissions in real time. The chat.work / chat.turn round-trip handles
@@ -1721,44 +1588,62 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   })
 
   let personalityWatcherActive = !!personalityCompiler
-  app.use(
-    createSystemRoutes({
-      system: systemModule,
-      logsChannel,
-      dataDir,
-      healthHistory,
-      routingBackend,
-      activeSessions,
-      eventStream,
-      bus,
-      getIdentity: () => ({
-        agentName: configStore.get<string>('identity.agentName'),
-        agentIcon: configStore.get<string>('identity.agentIcon')
-      }),
-      getPersonalityInfo: () => {
-        const outputPath = path.join(agentDir, 'CLAUDE.md')
-        try {
-          const stat = fs.statSync(outputPath)
-          return { compiledAt: stat.mtimeMs, size: stat.size, watcherActive: personalityWatcherActive, outputPath }
-        } catch {
-          return { compiledAt: null, size: 0, watcherActive: personalityWatcherActive, outputPath }
-        }
-      },
-      getThreadMeta: (key: string) => {
-        const t = threadManager.get(key)
-        if (!t) return null
-        return { label: t.label, membraneId: t.membraneId }
-      },
-      pushManager: {
-        allSubscriptions: () => notificationsModule.pushManager.allSubscriptions(),
-        getVapidPublicKey: () => notificationsModule.pushManager.getVapidPublicKey()
-      },
-      agentDir,
-      metrics,
-      deviceMonitor,
-      networkMonitor
-    })
-  )
+  const systemRoutes = createSystemRoutes({
+    system: systemModule,
+    logsChannel,
+    dataDir,
+    healthHistory,
+    routingBackend,
+    activeSessions,
+    eventStream,
+    bus,
+    getIdentity: () => ({
+      agentName: configStore.get<string>('identity.agentName'),
+      agentIcon: configStore.get<string>('identity.agentIcon')
+    }),
+    getPersonalityInfo: () => {
+      const outputPath = path.join(agentDir, 'CLAUDE.md')
+      try {
+        const stat = fs.statSync(outputPath)
+        return { compiledAt: stat.mtimeMs, size: stat.size, watcherActive: personalityWatcherActive, outputPath }
+      } catch {
+        return { compiledAt: null, size: 0, watcherActive: personalityWatcherActive, outputPath }
+      }
+    },
+    getThreadMeta: (key: string) => {
+      const t = threadManager.get(key)
+      if (!t) return null
+      return { label: t.label, membraneId: t.membraneId }
+    },
+    pushManager: {
+      allSubscriptions: () => notificationsModule.pushManager.allSubscriptions(),
+      getVapidPublicKey: () => notificationsModule.pushManager.getVapidPublicKey()
+    },
+    agentDir,
+    metrics,
+    deviceMonitor,
+    networkMonitor,
+    contextMetrics: { projectsDir: path.join(agentDir, 'projects') }
+  })
+  app.use(systemRoutes)
+  // Local model servers: state, start, stop and load (System → Local models).
+  const localModels = createLocalModels({
+    config: () => configStore.get('localModels'),
+    emit: (type, payload) => bus.emit({ type, source: 'local-models', timestamp: new Date().toISOString(), payload }),
+    log: (message) => console.log(`[local-models] ${message}`)
+  })
+  app.use(createLocalModelsRoutes(localModels))
+  // Notes → local vector store (embeddings_search): first run a minute after boot, then on an interval.
+  const stopEmbeddingsIndexer = createEmbeddingsIndexer({
+    configDir,
+    dbPath: path.join(dataDir, 'embeddings.db'),
+    getConfig: () => (configStore.get() as SovereignConfig).embeddings.index,
+    log: {
+      info: (m) => console.log(m),
+      warn: (m) => console.warn(m)
+    }
+  }).start()
+  registerLocalModelsWs(wsHandler, bus)
   registerEventsChannel(wsHandler, eventStream)
   wireBusLogging(bus, logsChannel)
   registerDefaultModules(systemModule)
@@ -1823,16 +1708,25 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
 
   return {
     shutdown() {
-      // Forge first: it writes tasks. Then the task + Forge meta snapshots
+      // Speech first: it aborts its LLM and TTS calls and withdraws the
+      // replies the presence view still waits for. Then the view writes the
+      // turns it held for them.
+      stopVoiceReplies?.()
+      stopSimpleConversation?.()
+      // Forge next: it writes tasks. Then the task + Forge meta snapshots
       // (the outbox is already on disk).
       timeline.stop()
       forgeService.stop()
       forgePersistence.dispose()
       prWatch.dispose()
+      stopItemOwnership()
+      stopTasksChannel()
       stopRethinkSchedule()
       forgeRethink.stop()
       hazards.stop()
+      teardownCallInput()
       ad4mService?.close()
+      scmChannel.stop()
       fileWatcher.stop()
       codeIndex.stop()
       scheduler.destroy()
@@ -1854,8 +1748,10 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       personalityCompiler?.stop()
       browserService.dispose().catch(() => {})
       statusAggregator.destroy()
+      systemRoutes.dispose().catch(() => {})
+      localModels.dispose()
+      stopEmbeddingsIndexer()
       systemModule.dispose()
-      teardownKnowledgeGraph?.()
       eventStream.dispose()
       presenceOrchestrator.destroy()
       presenceWs.destroy()

@@ -1,7 +1,7 @@
 // Claude Code adapter — internal types. All public surface is re-exported
 // through `./index.ts`.
 
-import type { AgentStatus, BackendConnectionStatus, ReasoningEffort } from '@sovereign/core'
+import type { AgentStatus, Attachment, BackendConnectionStatus, ReasoningEffort } from '@sovereign/core'
 
 /** Configuration accepted by `createClaudeCodeBackend`. */
 export interface ClaudeCodeConfig {
@@ -32,6 +32,12 @@ export interface ClaudeCodeConfig {
    * "X / 200k" usage bar. Unknown models fall back to 200_000.
    */
   modelContextWindows?: Record<string, number>
+  /** Tools a thread's session may not use (a tool name, or `mcp__<server>`).
+   *  Unset: the `@sovereign/config` default. Subagents have their own tool list. */
+  threadDisallowedTools?: string[]
+  /** Skills a thread's session lists besides `<configDir>/skills`; 'all' lists
+   *  every skill. Unset: the `@sovereign/config` default. */
+  threadExtraSkills?: string[] | 'all'
   /**
    * MCP servers to register with every session. Keys are server names. When
    * omitted, only the built-in `sovereign` server (registered by the adapter)
@@ -68,7 +74,7 @@ export interface ClaudeCodeConfig {
      */
     apiKey?: string
   }
-  /** Context management settings — filter, recycle, cleanup. Comes from
+  /** Context management settings (the Layer 1 filter). Comes from
    *  `configStore.get('contextManagement')`. */
   contextManagement?: {
     filter?: {
@@ -77,20 +83,6 @@ export interface ClaudeCodeConfig {
       trimMaxLines?: number
       dedupMinBytes?: number
       stripSignatures?: boolean
-    }
-    recycle?: {
-      enabled?: boolean
-      thresholdPercent?: number
-      minIntervalMs?: number
-      prescription?: string
-      skipDuringSubagents?: boolean
-      regrowPercent?: number
-      coldThresholdPercent?: number
-    }
-    cleanup?: {
-      enabled?: boolean
-      maxSessionSizeMB?: number
-      schedule?: string
     }
   }
 }
@@ -149,23 +141,16 @@ export interface ClaudeSessionState {
   label?: string
   /** Optional parent session key for subagent records. */
   parentSessionKey?: string
+  /** Resolved harness profile the subagent runs under ('claude' for the built-in). */
+  harness?: string
   /** Set on subagents started by `agents_spawn`: the run the parent awaits. */
   run?: SubagentRun
   /** Per-session context filter instance (Layer 1). Created once per session. */
   contextFilter?: import('./context-filter.js').ContextFilter
-  /** Wall-clock ms of the last successful recycle (Layer 2 rate-limiting). */
-  lastRecycleAt?: number
-  /** Context passed the recycle threshold; recycle before the next message. */
-  recycleDue?: boolean
-  /** Tokens the last recycle left: the next auto-recycle waits for growth past it (recycle-gate.ts). */
-  recycleFloor?: number
   /** Background tasks (shells, monitors, agents) still running at the last Stop. */
   backgroundTaskCount?: number
   /** Last time subagent activity was reported on this (parent) session. */
   lastSubagentBeatAt?: number
-  /** Count of Layer 2 recycles completed this process lifetime. In-memory
-   *  only — intentionally not persisted, resets to 0 across a restart. */
-  recycleCount?: number
   /** Count of SDK compactions (auto or manual) this session. Incremented
    *  by the PostCompact hook. Persisted to sessionStateStore and restored
    *  on rehydrate. */
@@ -173,13 +158,11 @@ export interface ClaudeSessionState {
   /** Abort controller for the in-flight `query()` (if any). */
   abortController?: AbortController
   /** Input-queue write side for streaming input mode. */
-  pushUserMessage?: (text: string, attachments?: import('@sovereign/core').Attachment[]) => void
+  pushUserMessage?: (text: string, attachments?: Attachment[], opts?: { shouldQuery: false }) => void
   /** Cleanup function that stops the input queue. */
   endInput?: () => void
   /** Promise that resolves when the in-flight query iteration completes. */
   iteratorDone?: Promise<void>
-  /** Tracked subagent ids currently in flight (parent only). */
-  liveSubagents: Set<string>
   /** Streaming bookkeeping per-session. */
   streamLastLength: number
   thinkingAccum: string
@@ -193,7 +176,7 @@ export interface ClaudeSessionState {
   lastUsage?: ClaudeUsage
   /** Path of the session JSONL on disk (set when known). */
   sessionFile?: string
-  /** Handle to the live SDK Query — used to call `setModel`/`interrupt`/`getContextUsage` mid-session. */
+  /** Handle to the live SDK Query — used to call `setModel`/`interrupt` mid-session. */
   liveQuery?: {
     setModel(model?: string): Promise<void>
     // SDK 0.3.220 widened the return type from `Promise<void>` to
@@ -214,19 +197,6 @@ export interface ClaudeSessionState {
     mcpServerStatus?(): Promise<Array<{ name: string; status: string; serverInfo?: unknown }>>
     /** Reconnect a single MCP server by name. */
     reconnectMcpServer?(serverName: string): Promise<void>
-    /** Rich per-category context breakdown. Used by Layer 2 (recycle) to
-     *  monitor token accumulation and decide when to trigger a prune cycle. */
-    getContextUsage?(): Promise<{
-      totalTokens: number
-      maxTokens: number
-      autoCompactThreshold?: number
-      messageBreakdown?: {
-        toolResultTokens: number
-        toolCallTokens: number
-        assistantMessageTokens: number
-        userMessageTokens: number
-      }
-    }>
   }
 }
 

@@ -14,6 +14,157 @@ describe('Config Schema', () => {
       expect(result.errors).toHaveLength(0)
     })
 
+    it("accepts ad4m.wake: defaults are today's text, a custom template and count validate, junk does not", () => {
+      expect(defaults.ad4m.wake.contextMessages).toBe(5)
+      expect(defaults.ad4m.wake.template).toContain('[AD4M] You were mentioned')
+      const ad4m = (wake: unknown) => ({ ad4m: { ...defaults.ad4m, wake } })
+      expect(invalidConfigPaths(ad4m({ ...defaults.ad4m.wake, template: '{body}', contextMessages: 0 }))).toEqual([])
+      expect(validate(ad4m({ ...defaults.ad4m.wake, contextMessages: -1 })).valid).toBe(false)
+      expect(validate(ad4m({ ...defaults.ad4m.wake, extra: 1 })).valid).toBe(false)
+      expect(validate(ad4m({ ...defaults.ad4m.wake, labels: { verified: 3 } })).valid).toBe(false)
+    })
+
+    it('accepts forge.milestones and forge.mentalModels per membrane, default empty, and rejects junk', () => {
+      expect(defaults.forge.milestones).toEqual({})
+      expect(defaults.forge.mentalModels).toEqual({})
+      const forge = (extra: Record<string, unknown>) => ({ forge: { ...defaults.forge, ...extra } })
+      const ok = {
+        milestones: {
+          acme: [
+            { id: 'beta', name: 'Beta', note: 'for testers' },
+            { id: 'launch', name: 'Launch' }
+          ]
+        },
+        mentalModels: { acme: [{ repo: 'acme-labs/widget', path: 'mental-models', ref: 'main' }] }
+      }
+      expect(invalidConfigPaths(forge(ok))).toEqual([])
+      expect(validate(forge({ milestones: { acme: [{ id: 'beta' }] } })).valid).toBe(false)
+      expect(validate(forge({ milestones: { acme: [{ id: '', name: 'x' }] } })).valid).toBe(false)
+      expect(validate(forge({ mentalModels: { acme: [{ repo: 'a/b', path: 'm' }] } })).valid).toBe(false)
+      expect(validate(forge({ mentalModels: { acme: 'a/b' } })).valid).toBe(false)
+    })
+
+    it('accepts server.allowedOrigins as a list of origins, default empty', () => {
+      expect(defaults.server.allowedOrigins).toEqual([])
+      const server = { ...defaults.server, allowedOrigins: ['https://app.example.org', 'http://192.0.2.10:3000/'] }
+      expect(invalidConfigPaths({ server })).toEqual([])
+      expect(validate({ server: { ...defaults.server, allowedOrigins: ['*'] } }).valid).toBe(false)
+      expect(validate({ server: { ...defaults.server, allowedOrigins: 'https://app.example.org' } }).valid).toBe(false)
+    })
+
+    it('accepts the thread tool block list and extra skills, defaults included, and rejects junk', () => {
+      const cc = defaults.agentBackend.claudeCode
+      expect(cc.threadDisallowedTools).toEqual([
+        'Agent',
+        'Task',
+        'CronCreate',
+        'CronDelete',
+        'CronList',
+        'PushNotification',
+        'RemoteTrigger',
+        'Workflow',
+        'EnterWorktree',
+        'ExitWorktree',
+        'NotebookEdit',
+        'DesignSync',
+        'ScheduleWakeup',
+        'ReportFindings',
+        'ListAgents'
+      ])
+      expect(cc.threadExtraSkills).toEqual(['cozempic'])
+      const bad = (claudeCode: Record<string, unknown>) =>
+        invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, claudeCode: { ...cc, ...claudeCode } } })
+      expect(bad({ threadDisallowedTools: [], threadExtraSkills: [] })).toEqual([])
+      expect(bad({ threadExtraSkills: 'all' })).toEqual([])
+      expect(bad({ threadDisallowedTools: 'Agent' })).toContain('/agentBackend/claudeCode/threadDisallowedTools')
+      expect(bad({ threadExtraSkills: 'none' })).toContain('/agentBackend/claudeCode/threadExtraSkills')
+      expect(bad({ threadExtraSkills: [1] })).not.toEqual([])
+    })
+
+    it('accepts calls settings: waker or stt input, address names, a follow-up window; junk is rejected', () => {
+      expect(defaults.calls).toEqual({
+        defaultInput: 'stt',
+        addressNames: ['Hex'],
+        followUpMs: 0,
+        harness: 'local',
+        model: 'qwen3-8b'
+      })
+      // The default harness of a call is a profile the defaults define.
+      expect(Object.keys(defaults.agentBackend.harnesses)).toContain(defaults.calls.harness)
+      const check = (calls: unknown) => validate({ ...structuredClone(defaults), calls }).valid
+      expect(check(defaults.calls)).toBe(true)
+      expect(check({ defaultInput: 'waker', addressNames: ['Hex', 'Hexa'], followUpMs: 8000 })).toBe(true)
+      expect(check({ defaultInput: 'mic' })).toBe(false)
+      expect(check({ followUpMs: -1 })).toBe(false)
+      expect(check({ addressNames: 'Hex' })).toBe(false)
+      expect(check({ harness: 'claude', model: 'claude-haiku-4-5' })).toBe(true)
+      expect(check({ harness: 3 })).toBe(false)
+      expect(check({ model: 3 })).toBe(false)
+      expect(check({ other: 1 })).toBe(false)
+    })
+
+    it('accepts localLlm tool profiles: the call profile is the default, junk is rejected', () => {
+      const ll = defaults.agentBackend.localLlm
+      expect(ll.toolProfiles).toEqual({
+        call: { tools: ['say', 'ask_presence', 'call_tile'], toolChoice: 'schema', replyTool: 'say' }
+      })
+      expect(ll.profilePrompts.call).toContain('ask_presence')
+      expect(ll.profilePrompts.call).toContain('call_tile')
+      // A text-reply harness has no `say`: its prompt must not ask for it.
+      expect(ll.profilePrompts['call:text']).toContain('call_tile')
+      expect(ll.profilePrompts['call:text']).not.toMatch(/\bsay:|tool call/)
+      const bad = (patch: Record<string, unknown>) =>
+        invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm: { ...ll, ...patch } } })
+      expect(bad({ toolProfiles: { call: [], other: ['Read'] } })).toEqual([])
+      expect(bad({ toolProfiles: { call: 'read_presence' } })).not.toEqual([])
+      expect(bad({ toolProfiles: ['call'] })).not.toEqual([])
+      expect(bad({ toolProfiles: { call: { tools: ['say'], toolChoice: 'required', replyTool: 'say' } } })).toEqual([])
+      expect(bad({ toolProfiles: { call: { tools: ['say'], toolChoice: 'sometimes' } } })).not.toEqual([])
+      expect(bad({ toolProfiles: { call: { toolChoice: 'required' } } })).not.toEqual([])
+      expect(bad({ profilePrompts: { call: 3 } })).not.toEqual([])
+    })
+
+    // A key a release stops reading must stay valid in a config that sets it:
+    // the build refuses to deploy a schema the live config fails.
+    it('accepts the retired localLlm.toolCallFormat a config may still set', () => {
+      const localLlm = { ...defaults.agentBackend.localLlm, toolCallFormat: 'auto' }
+      expect(invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm } })).toEqual([])
+    })
+
+    it('accepts the retired contextManagement.recycle and .cleanup a config may still set', () => {
+      // The live config's shape when the session recycle and the cleanup sweep were removed.
+      const live = { contextManagement: { recycle: { enabled: false }, cleanup: { enabled: false } } }
+      expect(invalidConfigPaths(live)).toEqual([])
+      expect(
+        validate({ ...defaults, contextManagement: { ...defaults.contextManagement, ...live.contextManagement } }).valid
+      ).toBe(true)
+      // Every retired key, as a config written from the old defaults holds them.
+      const recycle = {
+        enabled: true,
+        thresholdPercent: 55,
+        minIntervalMs: 300_000,
+        prescription: 'standard',
+        skipDuringSubagents: true,
+        regrowPercent: 10,
+        minReclaimPercent: 5,
+        coldThresholdPercent: 20
+      }
+      const cleanup = { enabled: true, maxSessionSizeMB: 50, schedule: '0 4 * * *' }
+      expect(invalidConfigPaths({ contextManagement: { recycle, cleanup } })).toEqual([])
+      // The defaults no longer hold them, and the filter is all that is left.
+      expect(Object.keys(defaults.contextManagement)).toEqual(['filter'])
+      expect(invalidConfigPaths({ contextManagement: { recycle: { unknown: 1 } } })).toContain(
+        '/contextManagement/recycle/unknown'
+      )
+    })
+
+    it('accepts the retired forge.rethink.threads a config may still set, and the rethink harness', () => {
+      const rethink = { ...defaults.forge.rethink, threads: { acme: 'acme main' } }
+      expect(defaults.forge.rethink.harness).toBe('devin')
+      expect(invalidConfigPaths({ forge: { ...defaults.forge, rethink } })).toEqual([])
+      expect(validate({ forge: { ...defaults.forge, rethink: { ...rethink, harness: '' } } }).valid).toBe(false)
+    })
+
     it('accepts a full forge section and rejects bad forge values', () => {
       const forge = {
         ...defaults.forge,
@@ -42,16 +193,29 @@ describe('Config Schema', () => {
     })
 
     it('accepts harness profiles and model endpoints, and rejects bad ones', () => {
-      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual(['claude', 'devin'])
+      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual(['claude', 'local', 'devin', 'opencode', 'pi'])
+      // OpenCode and Pi start on DeepSeek's endpoint: a run needs only the key.
+      for (const name of ['opencode', 'pi'] as const) {
+        expect(defaults.agentBackend.harnesses[name]).toEqual({
+          adapter: name,
+          endpoint: 'deepseek',
+          allowedRoots: ['~/workspaces']
+        })
+      }
+      expect(defaults.agentBackend.harnesses.local).toEqual({ adapter: 'local-llm' })
+      expect(defaults.agentBackend.defaultHarness).toBe('claude')
       expect(defaults.agentBackend.harnesses.devin).toEqual({
         adapter: 'devin',
         model: 'swe-2-high',
         sandbox: 'harness',
-        allowedRoots: ['~/workspaces/coasys'],
+        allowedRoots: ['~/workspaces'],
         configFile: '~/.config/devin/executor.json',
-        mcp: true
+        mcp: true,
+        maxConcurrent: 4
       })
-      expect(defaults.agentBackend.endpoints).toEqual({})
+      expect(defaults.agentBackend.endpoints).toEqual({
+        deepseek: { api: 'openai', baseUrl: 'https://api.deepseek.com', apiKeySecret: 'deepseek-api-key', local: false }
+      })
       const ab = defaults.agentBackend
       const endpoints = {
         studio: { api: 'openai', baseUrl: 'http://studio.example:8080/v1', local: true },
@@ -99,11 +263,77 @@ describe('Config Schema', () => {
       )
     })
 
+    it('accepts the route catalogue (agentBackend.providers), seeded by default, and rejects bad entries', () => {
+      const ab = defaults.agentBackend
+      expect(Object.keys(ab.providers)).toEqual([
+        'anthropic',
+        'cognition',
+        'openai',
+        'google',
+        'deepseek',
+        'openrouter'
+      ])
+      expect(invalidConfigPaths({ agentBackend: ab })).toEqual([])
+      const custom = {
+        label: 'Studio',
+        protocol: 'openai',
+        credential: { kind: 'local' },
+        endpoint: 'studio',
+        local: true,
+        price: { inPerM: 0, outPerM: 0 },
+        models: [{ id: 'qwen', label: 'Qwen', versions: [{ id: 'qwen3', label: '3', price: { note: 'free' } }] }]
+      }
+      expect(invalidConfigPaths({ agentBackend: { ...ab, providers: { ...ab.providers, studio: custom } } })).toEqual(
+        []
+      )
+      const bad = (provider: unknown) => invalidConfigPaths({ agentBackend: { ...ab, providers: { x: provider } } })
+      // A protocol that does not exist, a credential of no known kind, a key given in place of its secret name.
+      expect(bad({ ...custom, protocol: 'grpc' })).toContain('/agentBackend/providers/x/protocol')
+      expect(bad({ ...custom, credential: { kind: 'oauth' } }).length).toBeGreaterThan(0)
+      expect(bad({ ...custom, credential: { kind: 'apiKey', key: 'sk-1' } }).length).toBeGreaterThan(0)
+      expect(bad({ ...custom, credential: { kind: 'apiKey', secret: 'k' } })).toEqual([])
+      expect(bad({ ...custom, models: [{ id: 'm' }] }).length).toBeGreaterThan(0)
+      expect(bad({ ...custom, price: { inPerM: -1 } }).length).toBeGreaterThan(0)
+      expect(bad({ label: 'x', models: [] }).length).toBeGreaterThan(0)
+    })
+
     it('accepts the graphcoder flag, off by default, and rejects bad values', () => {
       expect(defaults.graphcoder).toEqual({ enabled: false })
       expect(validate({ graphcoder: { enabled: true } }).valid).toBe(true)
       expect(validate({ graphcoder: { enabled: 'yes' } }).valid).toBe(false)
       expect(invalidConfigPaths({ graphcoder: { enabled: true, repos: [] } })).toContain('/graphcoder/repos')
+    })
+
+    it('defaults the notes indexer to the five note sources and rejects malformed ones', () => {
+      const idx = defaults.embeddings.index
+      expect(idx.enabled).toBe(true)
+      expect(idx.intervalMinutes).toBe(30)
+      expect(idx.sources.map((s) => s.collection)).toEqual(['daily-notes', 'plans', 'research', 'membranes', 'memory'])
+      expect(
+        validate({ embeddings: { index: { enabled: false, intervalMinutes: 5, sources: idx.sources } } }).valid
+      ).toBe(true)
+      expect(validate({ embeddings: { index: { intervalMinutes: 0 } } }).valid).toBe(false)
+      expect(validate({ embeddings: { index: { sources: [{ collection: 'x', root: '.' }] } } }).valid).toBe(false)
+    })
+
+    it('accepts a live-shaped config with the fields running code reads', () => {
+      const ab = defaults.agentBackend
+      const live = {
+        agentBackend: {
+          ...ab,
+          claudeCode: { ...ab.claudeCode, litellm: { url: 'http://litellm:4000', apiKey: 'k' } },
+          localLlm: {
+            ...ab.localLlm,
+            compactThreshold: 20000,
+            modelsRegistry: '/home/user/.local/share/llama.cpp/models.json'
+          },
+          subagentDefaults: { harness: 'devin', model: 'swe-2-high', timeoutMinutes: 60 }
+        },
+        deviceOverrides: { laptop: { label: 'Laptop', sshHost: 'laptop', watchServices: ['tts'] } }
+      }
+      const result = validate(live)
+      expect(result.errors).toEqual([])
+      expect(result.valid).toBe(true)
     })
 
     it('accepts config with only some keys (defaults fill rest)', () => {

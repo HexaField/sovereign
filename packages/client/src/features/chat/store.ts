@@ -1,37 +1,40 @@
-import { createSignal, createEffect } from 'solid-js'
+import { createSignal, createEffect, untrack } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { Accessor } from 'solid-js'
-import type { ParsedTurn, WorkItem, AgentStatus, QueuedMessage } from '@sovereign/core'
+import type { ParsedTurn, WorkItem, AgentStatus, QueuedMessage, MessageOrigin } from '@sovereign/core'
 import type { WsStore } from '../../ws/ws-store.js'
 import { renderMarkdown, stripThinkingBlocks } from '../../lib/markdown.js'
 import { setBackendStatus, type ConnectionStatus } from '../connection/store.js'
 import { mergeFetchedHistory } from './merge-history.js'
+import { acknowledged, serverCopies, type OutgoingMessage } from './outgoing.js'
 // Subpath import: pulling `absorbFoldableTurn` from the top-level
 // `@sovereign/core` entry drags in bus/logger.js, which imports `node:fs` and
 // breaks the browser bundle. The fold helper lives in its own file with zero
 // node deps — import it directly.
 import { absorbFoldableTurn } from '@sovereign/core/fold-system-events'
 import { initQuestionsStore } from './questions-store.js'
+import { afterPaint, createThreadOpenTiming } from './load-timing.js'
 import {
   showFaviconBadge,
   clearFaviconBadge,
   showFaviconSpinner,
   clearFaviconSpinner
 } from '../../lib/favicon-badge.js'
+import { getDeviceId } from '../../lib/device-id.js'
+import { deviceName } from '../settings/device-name.js'
 
 export const [turns, setTurns] = createSignal<ParsedTurn[]>([])
 export const [agentStatus, setAgentStatus] = createSignal<AgentStatus>('idle')
 export const [compacting, setCompacting] = createSignal(false)
-export const [agentWorkingStartTime, setAgentWorkingStartTime] = createSignal<number | null>(null)
-export const [agentDurationText, setAgentDurationText] = createSignal('')
 export const [isRetryCountdownActive, setRetryActive] = createSignal(false)
 export const [retryCountdownSeconds, setRetrySeconds] = createSignal(0)
 export const [inputValue, _setInputValue] = createSignal('')
 export const [hasMoreHistory, setHasMoreHistory] = createSignal(false)
 export const [loadingMore, setLoadingMore] = createSignal(false)
 /** Cursor for the next page of history — timestamp of the oldest loaded turn. */
-export const [oldestCursor, setOldestCursor] = createSignal<number | undefined>(undefined)
+const [oldestCursor, setOldestCursor] = createSignal<number | undefined>(undefined)
 /** Track whether we've exhausted live history and should fetch from archives. */
-export const [liveHistoryExhausted, setLiveHistoryExhausted] = createSignal(false)
+const [liveHistoryExhausted, setLiveHistoryExhausted] = createSignal(false)
 
 // Live streaming state — completely separate from turns[] (history)
 export const [streamingText, setStreamingText] = createSignal('')
@@ -45,6 +48,20 @@ export const [liveThinkingText, setLiveThinkingText] = createSignal('')
 // in ChatView. There is no client-side pending queue — the app assumes
 // always-online; if the server is unreachable the page wouldn't load at all.
 export const [serverQueue, setServerQueue] = createSignal<QueuedMessage[]>([])
+
+/** This client's sent messages that the server may not show yet: the open thread's, until the server holds a
+ *  copy (`outgoing.ts`). They render as pending bubbles from the moment Enter is pressed. */
+export const [outgoing, setOutgoing] = createSignal<OutgoingMessage[]>([])
+
+/** Whether the open thread's history has loaded. 'loading' from a thread switch until its first history answer
+ *  for that thread; 'failed' when every attempt failed. The chat view shows "Start a conversation" only once the
+ *  history has loaded empty. */
+export type HistoryState = 'idle' | 'loading' | 'loaded' | 'failed'
+export const [historyState, setHistoryState] = createSignal<HistoryState>('idle')
+
+/** Bumped on every connect and disconnect: a history answer that arrives after it changed belongs to a thread,
+ *  or a connection, that is no longer open, and is dropped. */
+let historyGeneration = 0
 
 // Timestamps (ParsedTurn.timestamp) of assistant turns whose reply got
 // spoken back through TTS. Populated from `voice.tts.audio` (kind:
@@ -74,7 +91,7 @@ let draftSaveTimer: ReturnType<typeof setTimeout> | null = null
 function debounceSaveDraftToServer(threadKey: string, text: string): void {
   if (draftSaveTimer) clearTimeout(draftSaveTimer)
   draftSaveTimer = setTimeout(() => {
-    fetch('/api/chat/draft', {
+    apiFetch('/api/chat/draft', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ threadId: threadKey, text })
@@ -110,11 +127,12 @@ function loadDraft(threadKey: string): void {
     _setInputValue('')
   }
   // Then fetch from server and override if different
-  fetch(`/api/chat/draft?thread=${encodeURIComponent(threadKey)}`)
+  apiFetch(`/api/chat/draft?thread=${encodeURIComponent(threadKey)}`)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data && typeof data.text === 'string') {
-        _setInputValue(data.text)
+        // An answer that arrives after a thread switch must not fill the next thread's input.
+        if ((currentThreadKey?.() ?? threadKey) === threadKey) _setInputValue(data.text)
         try {
           localStorage.setItem(draftKey(threadKey), data.text)
         } catch {
@@ -125,33 +143,6 @@ function loadDraft(threadKey: string): void {
     .catch(() => {
       /* ignore, keep localStorage value */
     })
-}
-
-let durationTimer: ReturnType<typeof setInterval> | null = null
-
-function startDurationTimer(): void {
-  stopDurationTimer()
-  setAgentWorkingStartTime(Date.now())
-  updateDurationText()
-  durationTimer = setInterval(updateDurationText, 1000)
-}
-
-function stopDurationTimer(): void {
-  if (durationTimer) {
-    clearInterval(durationTimer)
-    durationTimer = null
-  }
-  setAgentWorkingStartTime(null)
-  setAgentDurationText('')
-}
-
-function updateDurationText(): void {
-  const start = agentWorkingStartTime()
-  if (!start) return
-  const elapsed = Math.floor((Date.now() - start) / 1000)
-  const mins = Math.floor(elapsed / 60)
-  const secs = elapsed % 60
-  setAgentDurationText(`${mins}:${secs.toString().padStart(2, '0')}`)
 }
 
 let retryTimer: ReturnType<typeof setInterval> | null = null
@@ -213,7 +204,7 @@ let slotsUnavailable = false
 function startSlotsPolling(): void {
   if (slotsPolltimer || slotsUnavailable) return
   slotsPolltimer = setInterval(() => {
-    fetch('/api/llm/slots')
+    apiFetch('/api/llm/slots')
       .then((r) => {
         if (r.status === 503) {
           slotsUnavailable = true
@@ -340,7 +331,6 @@ function resetState(): void {
   setAgentStatus('idle')
   setCompacting(false)
   clearRetryCountdown()
-  stopDurationTimer()
   suppressLifecycleUntil = 0
   setHasMoreHistory(false)
   setLoadingMore(false)
@@ -348,6 +338,8 @@ function resetState(): void {
   setLiveHistoryExhausted(false)
   recentUserMessages.clear()
   setServerQueue([])
+  setOutgoing([])
+  setHistoryState('idle')
   setTtsDeliveredTurns(new Set<number>())
   lastSSESeq = 0
   lastSentText = ''
@@ -362,21 +354,44 @@ function resetState(): void {
 let lastSentText = ''
 let lastSentTime = 0
 
+/** The origin of a message this client sends. The server speaks a reply under
+ *  "Speak every reply" only when the run's message carries a device ID, so one
+ *  sent before the socket has its ID falls back to this browser's own. */
+export function clientOrigin(modality: 'text' | 'voice'): MessageOrigin {
+  const connection = (globalThis as { __sovereignDeviceId?: string }).__sovereignDeviceId
+  const name = deviceName()
+  return { modality, deviceId: connection ?? getDeviceId(), ...(name ? { deviceName: name } : {}) }
+}
+
+/** Drop the outgoing messages the server now shows. */
+function pruneOutgoing(): void {
+  const list = outgoing()
+  if (list.length === 0) return
+  const key = currentThreadKey?.() ?? ''
+  const kept = list.filter((o) => o.threadKey === key && !acknowledged(o, turns(), serverQueue()))
+  if (kept.length !== list.length) setOutgoing(kept)
+}
+
+let outgoingSeq = 0
+/** After the server took a message, how long its queue item or turn may still be on the way. */
+const SETTLE_MS = 5000
+
 /**
  * Send a chat message. POST to /api/chat/send → server enqueues into the
- * Sovereign queue → SSE broadcasts queue snapshots → the queue bubble
- * in [ChatView](./ChatView.tsx) renders the message until the agent
- * processes it and the server emits a chat.turn for the user message.
+ * Sovereign queue → SSE broadcasts queue snapshots → the backend accepts it
+ * and the server emits a chat.turn for the user message.
  *
- * No optimistic turn lives in `turns()` — the queue snapshot IS the
- * visual source of truth for in-flight messages.
+ * No optimistic turn lives in `turns()`. The message shows at once as an
+ * `outgoing` entry, a pending bubble, until the server queue or the turns hold
+ * it (`outgoing.ts`); a failed POST drops it and shows the send error.
  */
 export async function sendMessage(
   text: string,
   attachments?: File[],
   opts?: {
     threadId?: string
-    origin?: import('@sovereign/core').MessageOrigin
+    /** Default: typed in this client. */
+    origin?: MessageOrigin
     /** Bypass the queue gate — send directly to the backend. */
     immediate?: boolean
   }
@@ -391,32 +406,54 @@ export async function sendMessage(
   lastSentText = text
   lastSentTime = now
 
-  let body: Record<string, unknown> = { threadId: threadKey, message: text }
-  if (opts?.origin) body.origin = opts.origin
-  if (opts?.immediate) body.immediate = true
-  if (attachments?.length) {
-    // Upload files to server, then send path references.
-    const formData = new FormData()
-    for (const f of attachments) formData.append('files', f)
-    const uploadRes = await fetch('/api/uploads', { method: 'POST', body: formData })
-    if (!uploadRes.ok) throw new Error(`File upload failed: ${uploadRes.status}`)
-    const { files: uploaded } = (await uploadRes.json()) as {
-      files: { name: string; path: string; size: number; mediaType: string }[]
-    }
-    body = { ...body, attachments: uploaded.map((u) => ({ name: u.name, path: u.path, mediaType: u.mediaType })) }
+  // Show the message now. Only for the open thread: a send to another thread
+  // (voice routing, `opts.threadId`) renders there when it is opened.
+  const local: OutgoingMessage | null =
+    text.trim() && threadKey === (currentThreadKey?.() ?? '')
+      ? {
+          id: `out-${++outgoingSeq}`,
+          threadKey,
+          text,
+          sentAt: now,
+          baseline: serverCopies(text, turns(), serverQueue())
+        }
+      : null
+  if (local) setOutgoing((prev) => [...prev, local])
+  const dropLocal = () => {
+    if (local && outgoing().includes(local)) setOutgoing((prev) => prev.filter((o) => o !== local))
   }
 
+  let body: Record<string, unknown> = {
+    threadId: threadKey,
+    message: text,
+    origin: opts?.origin ?? clientOrigin('text')
+  }
+  if (opts?.immediate) body.immediate = true
+
   try {
-    const res = await fetch('/api/chat/send', {
+    if (attachments?.length) {
+      // Upload files to server, then send path references.
+      const formData = new FormData()
+      for (const f of attachments) formData.append('files', f)
+      const uploadRes = await apiFetch('/api/uploads', { method: 'POST', body: formData })
+      if (!uploadRes.ok) throw new Error(`File upload failed: ${uploadRes.status}`)
+      const { files: uploaded } = (await uploadRes.json()) as {
+        files: { name: string; path: string; size: number; mediaType: string }[]
+      }
+      body = { ...body, attachments: uploaded.map((u) => ({ name: u.name, path: u.path, mediaType: u.mediaType })) }
+    }
+    const res = await apiFetch('/api/chat/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    // Nothing else to do — the SSE `queue` event will arrive with the
-    // newly-queued message and the UI updates declaratively from there.
+    // The SSE `queue` and `turn` events take over from the outgoing entry. A
+    // send the server ignored as a duplicate gets neither, so the entry goes.
+    if (local) setTimeout(dropLocal, SETTLE_MS)
     setSendError(null)
   } catch (err) {
+    dropLocal()
     const msg = err instanceof Error ? err.message : 'Send failed'
     console.error('[chat] send failed:', err)
     setSendError(msg)
@@ -427,14 +464,14 @@ export async function sendMessage(
 
 /** Cancel a server-queued message (queued OR failed). */
 export function cancelQueuedMessage(id: string): void {
-  fetch(`/api/chat/queue/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {
+  apiFetch(`/api/chat/queue/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {
     /* server will re-broadcast queue on retry; ignore transient errors */
   })
 }
 
 /** Re-queue a failed message for another send attempt. */
 export function retryQueuedMessage(id: string): void {
-  fetch(`/api/chat/queue/${encodeURIComponent(id)}/retry`, { method: 'POST' }).catch(() => {
+  apiFetch(`/api/chat/queue/${encodeURIComponent(id)}/retry`, { method: 'POST' }).catch(() => {
     /* ignore */
   })
 }
@@ -443,7 +480,7 @@ export function retryQueuedMessage(id: string): void {
  *  For Claude Code this injects mid-turn; for local-llm it queues as
  *  the next turn in the backend's internal pending queue. */
 export function forceSendQueuedMessage(id: string): void {
-  fetch(`/api/chat/queue/${encodeURIComponent(id)}/force-send`, { method: 'POST' }).catch(() => {
+  apiFetch(`/api/chat/queue/${encodeURIComponent(id)}/force-send`, { method: 'POST' }).catch(() => {
     /* ignore */
   })
 }
@@ -468,9 +505,14 @@ export function loadOlderPage(): void {
     ? `/api/threads/${encodeURIComponent(threadKey)}/history/archived?${params}`
     : `/api/threads/${encodeURIComponent(threadKey)}/history?${params}`
 
-  fetch(endpoint)
+  // A page that arrives after a thread switch belongs to the thread left.
+  const generation = historyGeneration
+  const stale = () => generation !== historyGeneration
+
+  apiFetch(endpoint)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
+      if (stale()) return
       if (!data) {
         setHasMoreHistory(false)
         return
@@ -501,12 +543,14 @@ export function loadOlderPage(): void {
         const archiveParams = new URLSearchParams()
         if (data.oldestTimestamp) archiveParams.set('before', String(data.oldestTimestamp))
         archiveParams.set('limit', '1')
-        fetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?${archiveParams}`)
+        apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?${archiveParams}`)
           .then((r) => (r.ok ? r.json() : null))
           .then((archiveData) => {
-            setHasMoreHistory(archiveData?.turns?.length > 0 || archiveData?.hasMore)
+            if (!stale()) setHasMoreHistory(archiveData?.turns?.length > 0 || archiveData?.hasMore)
           })
-          .catch(() => setHasMoreHistory(false))
+          .catch(() => {
+            if (!stale()) setHasMoreHistory(false)
+          })
       } else {
         // Archives also exhausted
         setHasMoreHistory(false)
@@ -515,7 +559,9 @@ export function loadOlderPage(): void {
     .catch(() => {
       /* ignore */
     })
-    .finally(() => setLoadingMore(false))
+    .finally(() => {
+      if (!stale()) setLoadingMore(false)
+    })
 }
 
 export function abortChat(): void {
@@ -536,30 +582,64 @@ function connectSSE(threadKey: string): void {
     eventSource.close()
     eventSource = null
   }
+  const generation = ++historyGeneration
+  // A page of older messages in flight is now stale, and will not clear this.
+  setLoadingMore(false)
   if (!threadKey) return
+  /** This connection's answers apply only while it is the open one. */
+  const current = () => generation === historyGeneration
+  // Until the history answers, an empty list means "not loaded yet", not "no messages".
+  if (turns().length === 0) setHistoryState('loading')
+
+  const startTiming = (reason: 'open' | 'reconnect') =>
+    createThreadOpenTiming(reason, (report) => {
+      apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/load-timing`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(report)
+      }).catch(() => {})
+    })
+  let timing = startTiming('open')
 
   // Fetch history via HTTP GET immediately (fast, parallel with SSE)
   let historyLoaded = false
+  let historyHasTurns = false
   let historyETag: string | null = null // §R.7 ETag for cache validation
   const fetchHistory = (attempt = 0) => {
     const headers: Record<string, string> = {}
     if (historyETag) headers['If-None-Match'] = historyETag
-    fetch(`/api/threads/${encodeURIComponent(threadKey)}/history`, { headers })
+    const opening = timing
+    opening.historyStarted()
+    apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/history`, { headers })
       .then((r) => {
         if (r.status === 304) return null // §R.7 Not modified — cache is valid
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
         const etag = r.headers.get('ETag')
         if (etag) historyETag = etag
-        return r.json()
+        return r.text()
       })
-      .then((data) => {
-        if (!data) return // 304 response
+      .then((body) => {
+        if (!current()) return
+        if (body === null) {
+          // 304: the turns on screen are current, so they hold what a reconnect replayed.
+          if (historyHasTurns && !historyLoaded) {
+            historyLoaded = true
+            setLiveWork([])
+          }
+          setHistoryState('loaded')
+          return opening.historySettled()
+        }
+        opening.historyReceived(body.length)
+        const data = JSON.parse(body)
+        opening.historyParsed()
+        setHistoryState('loaded')
         if (data.turns?.length) {
           // Merge instead of replacing: a just-sent user message that the
           // backend hasn't flushed to JSONL yet only lives in `turns()`. A
           // gap-triggered fetchHistory would otherwise wipe it. See
           // `merge-history.ts` for the rule.
           setTurns((prev) => mergeFetchedHistory(prev, stripOriginPrefixes(data.turns)))
+          pruneOutgoing()
           setHasMoreHistory(data.hasMore ?? false)
           setLiveHistoryExhausted(false)
           // Set cursor from the oldest turn in the initial load
@@ -570,14 +650,15 @@ function connectSSE(threadKey: string): void {
           }
           if (!historyLoaded) {
             historyLoaded = true
+            historyHasTurns = true
             clearLiveState()
             // If live history has no more pages, probe archives to determine
             // whether hasMoreHistory should remain true
             if (!data.hasMore) {
-              fetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?limit=1`)
+              apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/history/archived?limit=1`)
                 .then((r) => (r.ok ? r.json() : null))
                 .then((archiveData) => {
-                  if (archiveData?.turns?.length > 0) {
+                  if (current() && archiveData?.turns?.length > 0) {
                     setHasMoreHistory(true)
                     setLiveHistoryExhausted(true)
                   }
@@ -586,10 +667,18 @@ function connectSSE(threadKey: string): void {
             }
           }
         }
+        afterPaint(() => opening.historyRendered(turns().length))
       })
-      .catch(() => {
+      .catch((err) => {
+        if (!current()) return
+        console.warn(`[chat] history fetch failed (attempt ${attempt + 1}):`, err)
+        opening.historyFailed()
         // Retry up to 3 times with backoff (handles ERR_CONTENT_LENGTH_MISMATCH)
-        if (attempt < 3) setTimeout(() => fetchHistory(attempt + 1), 1000 * (attempt + 1))
+        if (attempt < 3) setTimeout(() => current() && fetchHistory(attempt + 1), 1000 * (attempt + 1))
+        else {
+          opening.historySettled()
+          if (historyState() === 'loading') setHistoryState('failed')
+        }
       })
   }
   fetchHistory()
@@ -599,7 +688,9 @@ function connectSSE(threadKey: string): void {
   eventSource = new EventSource(url)
   lastSSESeq = 0
 
-  // §R.3 SSE sequence gap detection
+  // §R.3 SSE sequence gap detection. The server numbers every event of a
+  // connection, so every listener below counts its event: one it skips reads as
+  // a gap, and the reconcile can drop a message the transcript does not hold yet.
   function checkSeq(e: Event): boolean {
     const me = e as MessageEvent
     if (me.lastEventId) {
@@ -624,6 +715,30 @@ function connectSSE(threadKey: string): void {
     return true
   }
 
+  // The server ends its live replay with this marker.
+  eventSource.addEventListener('replay-end', (e) => {
+    if (!checkSeq(e)) return
+    const data = JSON.parse((e as MessageEvent).data)
+    const replayed = timing
+    afterPaint(() => replayed.replayRendered(data.items))
+  })
+
+  // EventSource reconnects on its own. The history may have failed to load
+  // while the connection was down, and turns may have completed, so read it
+  // again. The server replays the whole live state on every connection, so
+  // drop the old copy first.
+  let disconnected = false
+  eventSource.addEventListener('open', () => {
+    if (!disconnected) return
+    disconnected = false
+    // An open that never finished keeps its clock and its failure count.
+    if (timing.reported()) timing = startTiming('reconnect')
+    clearLiveState()
+    historyLoaded = false
+    if (historyState() === 'failed') setHistoryState('loading')
+    fetchHistory()
+  })
+
   // ── history: full history reload via SSE (server-pushed) ──
   eventSource.addEventListener('history', (e) => {
     const data = JSON.parse((e as MessageEvent).data)
@@ -640,14 +755,12 @@ function connectSSE(threadKey: string): void {
     if (Date.now() < suppressLifecycleUntil && data.status !== 'idle') return
     setAgentStatus(data.status)
     if (data.status === 'working' || data.status === 'thinking') {
-      if (!agentWorkingStartTime()) startDurationTimer()
       startSlotsPolling()
       // Spin the favicon while the agent runs (visible in any tab).
       if (typeof document !== 'undefined') {
         void showFaviconSpinner()
       }
     } else {
-      stopDurationTimer()
       stopSlotsPolling()
       if (data.status === 'idle') {
         // Stop the spinner — the turn handler fires next and will show the
@@ -754,6 +867,7 @@ function connectSSE(threadKey: string): void {
       }
       return [...prev, merged]
     })
+    if (isUser) pruneOutgoing()
     if (!isUser) {
       clearLiveState()
       // Badge the favicon when an assistant turn completes while the tab
@@ -767,6 +881,7 @@ function connectSSE(threadKey: string): void {
 
   // ── compacting ──
   eventSource.addEventListener('compacting', (e) => {
+    checkSeq(e)
     const data = JSON.parse((e as MessageEvent).data)
     setCompacting(data.active)
   })
@@ -779,8 +894,12 @@ function connectSSE(threadKey: string): void {
   // (survives reload via server-side SSE replay); `retryAfterMs` shows the
   // rate-limit countdown.
   eventSource.addEventListener('error', (e) => {
+    checkSeq(e) // a connection loss carries no number
     const me = e as MessageEvent
-    if (!me.data) return
+    if (!me.data) {
+      disconnected = true
+      return
+    }
     try {
       const data = JSON.parse(me.data)
       if (data.retryAfterMs) {
@@ -796,6 +915,7 @@ function connectSSE(threadKey: string): void {
 
   // ── backend-status ──
   eventSource.addEventListener('backend-status', (e) => {
+    checkSeq(e)
     const data = JSON.parse((e as MessageEvent).data)
     setBackendStatus(data.status as ConnectionStatus)
   })
@@ -804,10 +924,12 @@ function connectSSE(threadKey: string): void {
   // Sent on SSE connect and again on every queue mutation. Drives the
   // visible "pending" / "sending" / "failed" bubbles in the UI.
   eventSource.addEventListener('queue', (e) => {
+    checkSeq(e)
     const data = JSON.parse((e as MessageEvent).data)
     if (data.threadKey && data.threadKey !== threadKey) return
     const items: QueuedMessage[] = Array.isArray(data.items) ? data.items : []
     setServerQueue(items)
+    pruneOutgoing()
   })
 
   // user-message SSE event removed — user turns are added optimistically in sendMessage()
@@ -815,13 +937,46 @@ function connectSSE(threadKey: string): void {
 }
 
 function disconnectSSE(): void {
+  historyGeneration++
   if (eventSource) {
     eventSource.close()
     eventSource = null
   }
 }
 
+/** Load the open thread's history again: the chat view's retry after every attempt failed. */
+export function reloadHistory(): void {
+  const key = currentThreadKey?.() ?? ''
+  if (!key) return
+  setHistoryState('loading')
+  connectSSE(key)
+}
+
 let chatInitialized = false
+/** The thread the chat store shows; `syncChatThread` follows the thread key to it. */
+let prevThreadKey = ''
+let questionsTeardown: (() => void) | null = null
+
+/**
+ * Follow a change of the open thread: drop the last thread's state, then load the new one's. The store's effect
+ * calls it whenever the thread key changes; exported because effects never run under vitest.
+ */
+export function syncChatThread(): void {
+  const key = currentThreadKey?.() ?? ''
+  if (key === prevThreadKey) return
+  prevThreadKey = key
+  resetState()
+  loadDraft(key)
+  questionsTeardown?.()
+  questionsTeardown = null
+  if (key) {
+    connectSSE(key)
+    if (ws) questionsTeardown = initQuestionsStore(key, ws)
+  } else {
+    disconnectSSE()
+  }
+}
+
 export function initChatStore(_threadKey: Accessor<string>, wsStore?: WsStore): (() => void) | void {
   ws = wsStore ?? null
   currentThreadKey = _threadKey
@@ -832,36 +987,23 @@ export function initChatStore(_threadKey: Accessor<string>, wsStore?: WsStore): 
   // Subscribe to WS for sending messages + features that still use WS
   ws.subscribe(['chat'])
 
-  // Per-thread teardown for the questions store — refreshed on every thread
-  // switch so we drop stale WS handlers + pending questions from the previous
-  // thread before subscribing to the new one.
-  let questionsTeardown: (() => void) | null = null
-
+  // Per-thread teardown for the questions store (`questionsTeardown`) is
+  // refreshed on every thread switch so we drop stale WS handlers + pending
+  // questions from the previous thread before subscribing to the new one.
+  questionsTeardown = null
+  prevThreadKey = _threadKey()
   if (_threadKey()) {
     connectSSE(_threadKey())
     loadDraft(_threadKey())
     if (ws) questionsTeardown = initQuestionsStore(_threadKey(), ws)
   }
 
-  let prevThreadKey = _threadKey()
   const unsubs: Array<() => void> = []
 
   createEffect(() => {
-    const key = _threadKey()
-    if (key !== prevThreadKey) {
-      prevThreadKey = key
-      resetState()
-      loadDraft(key)
-      questionsTeardown?.()
-      questionsTeardown = null
-      if (key) {
-        connectSSE(key)
-        ws?.send({ type: 'chat.session.switch', threadKey: key } as any)
-        if (ws) questionsTeardown = initQuestionsStore(key, ws)
-      } else {
-        disconnectSSE()
-      }
-    }
+    _threadKey()
+    // Only the key: the switch reads turns and history state it must not re-run on.
+    untrack(syncChatThread)
   })
 
   clearLiveState()

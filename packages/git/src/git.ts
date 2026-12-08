@@ -1,18 +1,45 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import fs from 'node:fs'
+import path from 'node:path'
+import { runGit, GIT_NETWORK_TIMEOUT_MS, type GitLane } from '@sovereign/primitives'
 import type { GitStatus, FileChange, CommitInfo } from './types.js'
 
-const execFileAsync = promisify(execFile)
+export type { GitLane }
 
-async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, { cwd, maxBuffer: 10 * 1024 * 1024 })
-  return stdout
+// Field and record separators for `git log` formats: a subject or a ref name never holds them.
+const FS = '\x1f'
+const RS = '\x1e'
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if (c < 0x20 || c === 0x7f) return true
+  }
+  return false
 }
 
-function parseStatusLines(lines: string[]): { staged: FileChange[]; modified: FileChange[]; untracked: string[] } {
+/**
+ * Refuses a caller-supplied revision git could read as an option. A value that
+ * starts with `-` (`--output=<file>` writes any file the server can write) or
+ * holds a control character is never a ref. Every call that takes one also
+ * passes it after `--end-of-options` (git 2.24+).
+ */
+export function assertRev(value: string, what = 'revision'): string {
+  if (typeof value !== 'string' || !value || value.startsWith('-') || hasControlChar(value)) {
+    throw new Error(`invalid ${what}: ${JSON.stringify(value)}`)
+  }
+  return value
+}
+
+function parseStatusLines(lines: string[]): {
+  staged: FileChange[]
+  modified: FileChange[]
+  untracked: string[]
+  conflicted: string[]
+} {
   const staged: FileChange[] = []
   const modified: FileChange[] = []
   const untracked: string[] = []
+  const conflicted: string[] = []
 
   for (const line of lines) {
     if (!line) continue
@@ -21,6 +48,12 @@ function parseStatusLines(lines: string[]): { staged: FileChange[]; modified: Fi
 
     if (line.startsWith('? ')) {
       untracked.push(line.slice(2))
+      continue
+    }
+
+    // Unmerged: u XY sub m1 m2 m3 mW h1 h2 h3 path
+    if (line.startsWith('u ')) {
+      conflicted.push(line.split(' ').slice(10).join(' '))
       continue
     }
 
@@ -61,7 +94,7 @@ function parseStatusLines(lines: string[]): { staged: FileChange[]; modified: Fi
     }
   }
 
-  return { staged, modified, untracked }
+  return { staged, modified, untracked, conflicted }
 }
 
 function statusChar(c: string): 'added' | 'modified' | 'deleted' | 'renamed' {
@@ -88,13 +121,15 @@ export interface GitCli {
   checkout(cwd: string, branch: string, create?: boolean): Promise<void>
   /** Commits reachable from HEAD, newest first. `since`: a ref; only commits after it. `paths`: only commits touching them. */
   log(cwd: string, limit?: number, opts?: { since?: string; paths?: string[] }): Promise<CommitInfo[]>
-  diff(cwd: string, path: string): Promise<string>
+  /** One file's diff: unstaged changes by default; `staged`: index vs HEAD; `untracked`: the whole file as new. */
+  diff(cwd: string, path: string, opts?: { staged?: boolean; untracked?: boolean }): Promise<string>
   /** Repo root for a path. Returns null when not inside a git repo. */
   repoRoot(cwd: string): Promise<string | null>
   /** Detect the default branch (main/master/dev). Checks remote HEAD first, falls back to common names. */
   defaultBranch(cwd: string): Promise<string>
-  /** Merge-base (fork point) between HEAD and the given base branch. */
-  mergeBase(cwd: string, baseBranch: string): Promise<string | null>
+  /** Merge-base (fork point) between HEAD and the given base branch. With several refs: the newest fork point
+   *  HEAD shares with any of them (`git merge-base HEAD a b`); null when a ref is missing. */
+  mergeBase(cwd: string, baseBranch: string | string[]): Promise<string | null>
   /** Branch diff stat — files `head` (default HEAD) changes since its merge base with baseBranch, with
    *  addition/deletion counts. When baseBranch omitted, diffs working tree + staged against HEAD. */
   branchDiffStat(cwd: string, baseBranch?: string, head?: string): Promise<FileChange[]>
@@ -113,7 +148,15 @@ export interface GitCli {
   uncommittedDiff(cwd: string, filePath?: string): Promise<string>
 }
 
-export function createGitCli(): GitCli {
+/**
+ * `lane`: `interactive` (default) for calls a user waits on; `background` for
+ * builds and scans, which queue behind interactive calls (see runGit).
+ */
+export function createGitCli(opts: { lane?: GitLane } = {}): GitCli {
+  const lane = opts.lane ?? 'interactive'
+  const git = (cwd: string, args: string[], extra: { timeoutMs?: number; okExitCodes?: number[] } = {}) =>
+    runGit(cwd, args, { lane, ...extra })
+
   return {
     async status(cwd: string): Promise<GitStatus> {
       const output = await git(cwd, ['status', '--porcelain=v2', '--branch'])
@@ -136,13 +179,13 @@ export function createGitCli(): GitCli {
         }
       }
 
-      const { staged, modified, untracked } = parseStatusLines(lines)
+      const { staged, modified, untracked, conflicted } = parseStatusLines(lines)
 
-      return { branch, ahead, behind, staged, modified, untracked }
+      return { branch, ahead, behind, staged, modified, untracked, conflicted }
     },
 
     async stage(cwd: string, paths: string[]): Promise<void> {
-      await git(cwd, ['add', ...paths])
+      await git(cwd, ['add', '--', ...paths])
     },
 
     async unstage(cwd: string, paths: string[]): Promise<void> {
@@ -157,11 +200,11 @@ export function createGitCli(): GitCli {
     },
 
     async push(cwd: string): Promise<void> {
-      await execFileAsync('git', ['push'], { cwd })
+      await git(cwd, ['push'], { timeoutMs: GIT_NETWORK_TIMEOUT_MS })
     },
 
     async pull(cwd: string): Promise<void> {
-      await execFileAsync('git', ['pull'], { cwd })
+      await git(cwd, ['pull'], { timeoutMs: GIT_NETWORK_TIMEOUT_MS })
     },
 
     async branches(cwd: string): Promise<string[]> {
@@ -170,13 +213,15 @@ export function createGitCli(): GitCli {
     },
 
     async checkout(cwd: string, branch: string, create?: boolean): Promise<void> {
-      const args = create ? ['checkout', '-b', branch] : ['checkout', branch]
+      assertRev(branch, 'branch')
+      // The trailing `--` makes git read the name as a branch, never as a path to restore.
+      const args = create ? ['checkout', '-b', branch] : ['checkout', '--end-of-options', branch, '--']
       await git(cwd, args)
     },
 
     async log(cwd: string, limit = 20, opts: { since?: string; paths?: string[] } = {}): Promise<CommitInfo[]> {
       const args = ['log', `--max-count=${limit}`, '--format=%H%n%h%n%s%n%an%n%aI%n---']
-      if (opts.since) args.push(`${opts.since}..HEAD`)
+      if (opts.since) args.push('--end-of-options', `${assertRev(opts.since)}..HEAD`)
       if (opts.paths?.length) args.push('--', ...opts.paths)
       const output = await git(cwd, args)
       const commits: CommitInfo[] = []
@@ -196,9 +241,16 @@ export function createGitCli(): GitCli {
       return commits
     },
 
-    async diff(cwd: string, filePath: string): Promise<string> {
-      const output = await git(cwd, ['diff', '--', filePath])
-      return output
+    async diff(cwd: string, filePath: string, opts: { staged?: boolean; untracked?: boolean } = {}): Promise<string> {
+      if (opts.untracked) {
+        // --no-index reads any path, so the file must resolve (symlinks too) inside the repo.
+        const root = fs.realpathSync(cwd)
+        const abs = path.resolve(cwd, filePath)
+        const real = fs.existsSync(abs) ? fs.realpathSync(abs) : abs
+        if (!real.startsWith(root + path.sep)) throw new Error(`path is outside the repo: ${filePath}`)
+        return git(cwd, ['diff', '--no-index', '--', '/dev/null', path.relative(root, real)], { okExitCodes: [1] })
+      }
+      return git(cwd, opts.staged ? ['diff', '--cached', '--', filePath] : ['diff', '--', filePath])
     },
 
     async repoRoot(cwd: string): Promise<string | null> {
@@ -231,9 +283,10 @@ export function createGitCli(): GitCli {
       return 'main'
     },
 
-    async mergeBase(cwd: string, baseBranch: string): Promise<string | null> {
+    async mergeBase(cwd: string, baseBranch: string | string[]): Promise<string | null> {
       try {
-        const output = await git(cwd, ['merge-base', 'HEAD', baseBranch])
+        const refs = (Array.isArray(baseBranch) ? baseBranch : [baseBranch]).map((r) => assertRev(r))
+        const output = await git(cwd, ['merge-base', '--end-of-options', 'HEAD', ...refs])
         return output.trim() || null
       } catch {
         return null
@@ -242,7 +295,7 @@ export function createGitCli(): GitCli {
 
     async branchDiffStat(cwd: string, baseBranch?: string, head = 'HEAD'): Promise<FileChange[]> {
       // Two git calls: --numstat for line counts, --name-status for status codes
-      const range = baseBranch ? [`${baseBranch}...${head}`] : []
+      const range = baseBranch ? ['--end-of-options', `${assertRev(baseBranch)}...${assertRev(head)}`] : []
       const [numstatOut, nameStatusOut] = await Promise.all([
         git(cwd, ['diff', '--numstat', '-M', ...range]),
         git(cwd, ['diff', '--name-status', '-M', ...range])
@@ -299,7 +352,7 @@ export function createGitCli(): GitCli {
 
     async branchDiff(cwd: string, baseBranch?: string, filePath?: string): Promise<string> {
       const args = ['diff', '-M']
-      if (baseBranch) args.push(`${baseBranch}...HEAD`)
+      if (baseBranch) args.push('--end-of-options', `${assertRev(baseBranch)}...HEAD`)
       if (filePath) args.push('--', filePath)
       return git(cwd, args)
     },
@@ -315,7 +368,7 @@ export function createGitCli(): GitCli {
 
     async aheadCount(cwd: string, baseBranch: string): Promise<number> {
       try {
-        const output = await git(cwd, ['rev-list', '--count', `${baseBranch}..HEAD`])
+        const output = await git(cwd, ['rev-list', '--count', '--end-of-options', `${assertRev(baseBranch)}..HEAD`])
         return parseInt(output.trim(), 10) || 0
       } catch {
         return 0
@@ -323,32 +376,38 @@ export function createGitCli(): GitCli {
     },
 
     async commitDiff(cwd: string, commitHash: string, filePath?: string): Promise<string> {
-      const args = ['diff', '-M', `${commitHash}~1`, commitHash]
+      assertRev(commitHash, 'commit')
+      const args = ['diff', '-M', '--end-of-options', `${commitHash}~1`, commitHash]
       if (filePath) args.push('--', filePath)
       try {
         return await git(cwd, args)
       } catch {
         // First commit has no parent — diff against empty tree
-        const args2 = ['diff', '-M', '--root', commitHash]
+        const args2 = ['diff', '-M', '--root', '--end-of-options', commitHash]
         if (filePath) args2.push('--', filePath)
         return git(cwd, args2)
       }
     },
 
     async branchCommits(cwd: string, mergeBase: string, limit?: number): Promise<CommitInfo[]> {
-      const args = ['log', '--format=%H%n%h%n%s%n%an%n%ai%n%D', `${mergeBase}..HEAD`]
+      // One record per commit, fields split by FS: an empty `%D` (no ref names, the usual case
+      // for the oldest commit) used to vanish under trim() and drop that commit.
+      const args = ['log', `--format=%H${FS}%h${FS}%s${FS}%an${FS}%ai${FS}%D${RS}`]
       if (limit) args.push(`-n`, `${limit}`)
+      args.push('--end-of-options', `${assertRev(mergeBase)}..HEAD`)
       const output = await git(cwd, args)
-      const lines = output.trim().split('\n')
       const commits: CommitInfo[] = []
-      for (let i = 0; i + 5 < lines.length; i += 6) {
-        const refs = lines[i + 5].trim()
+      for (const record of output.split(RS)) {
+        const fields = record.replace(/^\n/, '').split(FS)
+        if (fields.length < 6) continue
+        const [hash, shortHash, message, author, date, refsField] = fields
+        const refs = refsField.trim()
         commits.push({
-          hash: lines[i],
-          shortHash: lines[i + 1],
-          message: lines[i + 2],
-          author: lines[i + 3],
-          date: lines[i + 4],
+          hash,
+          shortHash,
+          message,
+          author,
+          date,
           ...(refs ? { refs: refs.split(',').map((r) => r.trim()) } : {})
         })
       }

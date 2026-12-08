@@ -129,7 +129,7 @@ describe('kanbanCards', () => {
       [edge(top, bottom, 'base'), edge(top, mate, 'paired'), edge(done, solo, 'paired')]
     )
     const byNumber = new Map([...cols.values()].flat().map((c) => [c.node.number, c]))
-    expect(byNumber.get(62)!.pairs).toEqual([{ id: done.id, label: 'acme/gears#8', state: 'merged' }])
+    expect(byNumber.get(62)!.pairs).toEqual([{ id: done.id, label: 'acme/gears#8', state: 'Done' }])
     expect(byNumber.get(60)!.pairs).toEqual([])
     expect(byNumber.get(60)!.stack.map((r) => r.pairs.map((p) => p.label))).toEqual([[], ['acme/gears#7']])
     // The partner's own card names the PR back.
@@ -200,7 +200,7 @@ describe('kanbanCards', () => {
     ]
     const shownFor = (f: ForgeFilters): Set<string> => {
       const filtered = applyFilters(nodes, f, { overlays: new Map(), now: NOW })
-      return panelShown(panelVisibility(filtered, epicFocus(f, [s], nodes, []), f.dim))
+      return panelShown(panelVisibility(filtered, epicFocus(f, [s], nodes, [])))
     }
     const numbers = (f: ForgeFilters): number[] =>
       [...board(nodes, [], { shown: shownFor(f), streams: [s] }).values()]
@@ -212,21 +212,21 @@ describe('kanbanCards', () => {
     expect(numbers({ authors: ['alex'] })).toEqual([1, 3])
     expect(numbers({ workstreams: [s.id] })).toEqual([1, 2])
     expect(numbers({ workstreams: [s.id], epicRelated: true })).toEqual([1, 2, 4])
-    // Dim mode fades what the filters drop on the canvas; the Kanban leaves it out.
-    expect(numbers({ workstreams: [s.id], authors: ['alex'], dim: true })).toEqual([1])
+    // A filter and a focus together: the Kanban lists only what passes both.
+    expect(numbers({ workstreams: [s.id], authors: ['alex'] })).toEqual([1])
   })
 })
 
 describe('panelVisibility', () => {
-  const filtered = { visible: new Set(['a', 'b', 'c']), dimmed: new Set<string>() }
-  it('passes the filter result through without a focus', () => {
-    expect(panelVisibility(filtered, null, false)).toEqual(filtered)
+  const filtered = { visible: new Set(['a', 'b', 'c']) }
+  it('passes the filter result through, nothing dimmed, without a focus', () => {
+    expect(panelVisibility(filtered, null)).toEqual({ visible: filtered.visible, dimmed: new Set() })
   })
-  it('narrows to the focus, or dims the rest in dim mode', () => {
-    expect([...panelVisibility(filtered, new Set(['a']), false).visible]).toEqual(['a'])
-    const dimmed = panelVisibility(filtered, new Set(['a']), true)
-    expect([...dimmed.visible]).toEqual(['a', 'b', 'c'])
-    expect([...panelShown(dimmed)]).toEqual(['a'])
+  it('dims what lies outside the focus; the Kanban shows only the focus', () => {
+    const v = panelVisibility(filtered, new Set(['a']))
+    expect([...v.visible]).toEqual(['a', 'b', 'c'])
+    expect([...v.dimmed]).toEqual(['b', 'c'])
+    expect([...panelShown(v)]).toEqual(['a'])
   })
 })
 
