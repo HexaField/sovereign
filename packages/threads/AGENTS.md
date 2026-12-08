@@ -40,8 +40,9 @@ The thread list (REST `GET /api/threads`, WS `thread.updated`) is the user's ove
 
 **The gate (`calls.*` config).** In waker mode a line holds one of `calls.addressNames` (default `['Hex']`) as a whole word, case-insensitively (`hexagon` does not match) to start a turn; every other line is sent `contextOnly`. `calls.followUpMs` (default 0 = off): with a value above 0, lines within that many ms after an addressed line also start turns; only an addressed line renews the window, never a follow-up or Hex's own reply. Lines go in as `Name: words`. The rule is the pure `gateLine` in `packages/ad4m/src/call-gate.ts`, exported for the stt participant to reuse. Config keys: `calls.defaultInput`, `calls.addressNames`, `calls.followUpMs` (types, defaults and schema in `packages/config/src`).
 
-# Pins, archive and labels
+# Pins, order, archive and labels
 
 - **Pin:** `PATCH /api/threads/:key` with `{ pinned: boolean }` (any other type is a 400) sets or removes `ThreadInfo.pinnedAt`, the time of the pin. The `thread.updated` patch carries `pinnedAt`, null when removed. It is not activity: `lastActivity` stays. The order of the lists is the client's (`packages/client/AGENTS.md`, "Thread lists").
+- **Order:** `POST /api/threads/reorder` with `{ ids, pinned? }` places the given threads in that order (1 to 1000 unique ids; an unknown id is a 404 and changes nothing). `ids` is what one list shows, so threads outside it keep their `sortOrder` (`sort-order.ts` reuses the numbers the listed threads hold). `pinned` pins or unpins the listed threads in the same call. Only changed threads send `thread.updated`; `sortOrder` or `pinnedAt` null means removed. A pin or unpin by `PATCH` removes `sortOrder`. A reorder is not activity.
 - **Archive:** `DELETE /api/threads/:key` marks the record `archived` and keeps all history. It works on every thread, the presence threads included. An archived thread loses its `presence` role, and the presence module then makes a replacement (`packages/presence/AGENTS.md`).
 - **Labels:** `getByLabel` returns a live thread before an archived one with the same label, because a replaced presence thread keeps its name.

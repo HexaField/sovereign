@@ -250,3 +250,17 @@ describe('ThreadList archive', () => {
     expect(order().sort()).toEqual(['gw2', 'work'])
   })
 })
+
+describe('ThreadList drag grip', () => {
+  const menu = () => document.querySelector('[data-testid="thread-actions-menu"]')
+  const hold = (el: Element) => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+
+  it('opens no menu for a finger that rests on the grip; a rest on the row still does', async () => {
+    rows = [row('a')]
+    await mount()
+    hold(rowOf('a').querySelector('[data-drag-grip]')!)
+    expect(menu()).toBeNull()
+    hold(rowOf('a'))
+    expect(menu()).not.toBeNull()
+  })
+})

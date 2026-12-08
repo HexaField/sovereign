@@ -154,6 +154,9 @@ export interface AskUserQuestionRouteStore {
   }>
 }
 
+/** The most threads one reorder may name. */
+const MAX_REORDER = 1000
+
 /** What the thread routes ask of a call thread's input (the server builds it over AD4M). */
 export interface CallInputHooks {
   check(
@@ -566,6 +569,30 @@ export function createThreadRoutes(
     }
     opts?.callInput?.start(thread)
     res.status(201).json({ thread: decorateThread(thread) })
+  })
+
+  // Manual order (drag to reorder). Body: { ids: string[], pinned?: boolean }:
+  // one list group (pinned or not) in its new order; `pinned` moves every
+  // listed thread into that group (a drag across the pinned line). Every
+  // changed thread goes out on `thread.updated` as { sortOrder, pinnedAt? }.
+  router.post('/api/threads/reorder', (req, res) => {
+    const { ids, pinned } = req.body ?? {}
+    if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      ids.length > MAX_REORDER ||
+      !ids.every((id) => typeof id === 'string' && id.length > 0)
+    ) {
+      return res.status(400).json({ error: `ids must be 1–${MAX_REORDER} thread ids` })
+    }
+    if (new Set(ids).size !== ids.length) return res.status(400).json({ error: 'ids must not repeat' })
+    if (pinned !== undefined && typeof pinned !== 'boolean') {
+      return res.status(400).json({ error: 'pinned must be a boolean' })
+    }
+    const unknown = (ids as string[]).find((id) => !threadManager.get(id))
+    if (unknown) return res.status(404).json({ error: `Thread not found: ${unknown}` })
+    const changed = threadManager.reorder(ids, pinned === undefined ? {} : { pinned })
+    res.json({ threads: (ids as string[]).map((id) => threadManager.get(id)), changed: changed.length })
   })
 
   router.delete('/api/threads/:key', (req, res) => {

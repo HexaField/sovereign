@@ -75,7 +75,9 @@ One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop
 ## Thread lists (`features/threads/thread-order.ts`)
 
 - Every list a user picks a thread from (header dropdown, Overview, Cmd+K switcher, GitHub item move list) shows `listedThreads()` or filters with `isListed`: no archived thread and no internal presence thread. System → Agents shows the internal thread too.
-- The same file orders the lists: pinned threads first (latest pin first), then latest activity. A new list uses it and does not sort by itself.
+- The same file orders the lists: pinned threads first, then the others. In each group the threads the user never dragged come first (pins: newest pin first; others: latest activity), then the dragged ones by `sortOrder`. So a new chat shows on top and a dragged thread does not move with activity. A new list uses `compareThreads` and does not sort by itself.
+- **Drag to reorder** (header dropdown, Overview): `thread-drag.ts` plans a drop (pure; its `assignSortOrders` mirrors `packages/threads/src/sort-order.ts`, change both), `thread-drag-controller.ts` handles the pointer, `ThreadDrag.tsx` draws the grip and drop line. The list shows the drop at once (`applyReorder`) and restores it when `POST /api/threads/reorder` fails (`restoreOrder`). A mouse drags the grip or the row; a finger drags only the grip, so a row still scrolls and long-presses. A drag places only the rows the list shows (one workspace's threads, or the search result).
+- A `.tsx` component that a jsdom test renders must be in `SOLID_RENDER_TEST_FILES` (`vitest.solid.ts`), imported components too, or the test fails with `React is not defined`.
 - The header dropdown moves left when it passes the window edge (`features/workspace/keep-on-screen.ts`).
 
 ## File quick-open (Cmd+P / Ctrl+P)

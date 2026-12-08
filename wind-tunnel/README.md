@@ -216,6 +216,8 @@ It checks that the header badge (a compact count pill) reads 3, that the panel l
 
 `./wind-tunnel/run.sh --ui --ui-script chat-send-history-shots` checks the chat pane on a thread switch (loading, empty, failed with Try again; late history and drafts of a thread left) and a sent message's bubble: idle, failed send and upload, busy with a queued message and a waiting cron notice, a repeated send, the first message of the presence thread, the simple view with "Send now", and the phone. Shots: `<prefix>-chat-{loading,load-failed,pending-idle,send-failed,pending-busy,queue-open,after-dispatch,simple-send-now,mobile-pending}.png`. It has no `--baseline` mode.
 
+`./wind-tunnel/run.sh --ui --ui-script thread-drag-shots` drags threads in the header dropdown and the Overview list, with a mouse at desktop width and with touch at phone width, and checks that the new order is stored, shows on a second page and survives a reload. With `--baseline` it makes the same gestures and asserts nothing. Shots: `<prefix>-thread-drag-{desktop,mobile}-{picker,overview}-{1-grip,2-dragging,3-pin-line,4-result}.png`.
+
 ## Isolation (HARD RULE)
 
 The wind tunnel runs **only inside Docker containers**. No `--native` mode exists. The runner refuses any `--sovereign-url` pointing at port 5801 (production). Scenarios must never interact with the live production Sovereign instance.
