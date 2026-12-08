@@ -29,7 +29,8 @@
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
-const BADGE_COLOR = '#ef4444' // red-500
+/** The unread dot's colour, here and in the thread overview. */
+export const BADGE_COLOR = '#ef4444' // red-500
 const SPINNER_COLOR = '#f59e0b' // amber-400
 const BADGE_RADIUS_RATIO = 0.16 // relative to ICON_SIZE
 const ICON_SIZE = 64 // canvas resolution for badge PNG

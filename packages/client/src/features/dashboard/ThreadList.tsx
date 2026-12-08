@@ -1,5 +1,6 @@
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
+import { BADGE_COLOR } from '../../lib/favicon-badge.js'
 import { wsStore } from '../../ws/index.js'
 import { threadKey, setThreadKey } from '../threads/store.js'
 import { closeDashboardModal } from '../nav/store.js'
@@ -15,6 +16,8 @@ interface ThreadEntry {
   runningSubagents?: number
   lastActivity: number
   archived: boolean
+  /** Agent replies that finished while no device had the thread focused. */
+  unreadCount?: number
   /** Set on the two presence threads, which cannot be deleted. */
   presence?: string
 }
@@ -310,6 +313,18 @@ export default function ThreadList() {
                               initial={thread.label ?? ''}
                               onSave={(label) => actions.saveRename(thread.id, label)}
                               onDone={actions.stopRename}
+                            />
+                          </Show>
+
+                          {/* After the title, so the dot moves neither the title nor the age */}
+                          <Show when={(thread.unreadCount ?? 0) > 0}>
+                            <span
+                              data-thread-unread
+                              role="img"
+                              aria-label="Unread messages"
+                              title="Unread messages"
+                              class="inline-block h-2 w-2 shrink-0 rounded-full"
+                              style={{ background: BADGE_COLOR }}
                             />
                           </Show>
 

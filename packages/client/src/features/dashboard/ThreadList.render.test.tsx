@@ -44,6 +44,7 @@ interface Row {
   runningSubagents: number
   lastActivity: number
   archived: boolean
+  unreadCount?: number
 }
 
 const row = (id: string, over: Partial<Row> = {}): Row => ({
@@ -96,6 +97,7 @@ const rowOf = (id: string) => document.querySelector(`[data-thread-row="${id}"]`
 const workingOf = (id: string) => rowOf(id).querySelector('[data-thread-working]')?.textContent
 const subagentsOf = (id: string) => rowOf(id).querySelector('[data-thread-subagents]')?.textContent
 const previewOf = (id: string) => rowOf(id).querySelector('[data-thread-preview]')?.textContent
+const unreadOf = (id: string) => rowOf(id).querySelector('[data-thread-unread]')
 const order = () => [...document.querySelectorAll('[data-thread-row]')].map((el) => el.getAttribute('data-thread-row'))
 
 describe('ThreadList live state', () => {
@@ -130,6 +132,29 @@ describe('ThreadList live state', () => {
     server.threadUpdated('a', { lastActivity: Date.now() })
     expect(order()).toEqual(['a', 'b'])
     expect(rowOf('a').textContent).toContain('now')
+  })
+})
+
+describe('ThreadList unread dot', () => {
+  it('marks only the threads the server counts unread replies for, in the favicon dot colour', async () => {
+    rows = [row('a', { unreadCount: 2 }), row('b', { unreadCount: 0 }), row('c')]
+    await mount()
+    expect([unreadOf('b'), unreadOf('c')]).toEqual([null, null])
+    const dot = unreadOf('a') as HTMLElement
+    expect(dot.getAttribute('role')).toBe('img')
+    expect(dot.getAttribute('aria-label')).toBe('Unread messages')
+    expect(dot.title).toBe('Unread messages')
+    expect(dot.style.background).toBe('rgb(239, 68, 68)')
+  })
+
+  it('appears and goes as thread.updated changes the count', async () => {
+    rows = [row('a')]
+    await mount()
+    expect(unreadOf('a')).toBeNull()
+    server.threadUpdated('a', { unreadCount: 1 })
+    expect(unreadOf('a')).not.toBeNull()
+    server.threadUpdated('a', { unreadCount: 0 })
+    expect(unreadOf('a')).toBeNull()
   })
 })
 
