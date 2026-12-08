@@ -4,8 +4,9 @@ import { wsStore } from '../../ws/index.js'
 import { threadKey, setThreadKey } from '../threads/store.js'
 import { closeDashboardModal } from '../nav/store.js'
 import { createThreadActions } from '../threads/thread-actions.js'
-import { ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
+import { PinMark, ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
 import { SubagentsBadge, WorkingBadge, isWorking } from '../threads/ThreadStatus.js'
+import { listedThreads } from '../threads/thread-order.js'
 
 /** The status dot's colour for a thread with unread agent replies. */
 export const UNREAD_COLOR = '#3b82f6' // blue-500
@@ -20,8 +21,10 @@ interface ThreadEntry {
   archived: boolean
   /** Agent replies that finished while no device had the thread focused. */
   unreadCount?: number
-  /** Set on the two presence threads, which cannot be deleted. */
+  /** The presence role (`gateway` or `internal`), when the thread holds one. */
   presence?: string
+  /** Set while pinned to the top; `null` after an unpin broadcast. */
+  pinnedAt?: number | null
 }
 
 interface MembraneMeta {
@@ -61,6 +64,11 @@ export function removeThread(list: ThreadEntry[], id: string): ThreadEntry[] {
   return list.filter((t) => t.id !== id)
 }
 
+/** Apply a successful pin or unpin to the list. */
+export function pinInList(list: ThreadEntry[], id: string, pinnedAt: number | undefined): ThreadEntry[] {
+  return list.map((t) => (t.id === id ? { ...t, pinnedAt } : t))
+}
+
 /** Apply a successful rename to the list. */
 export function renameInList(list: ThreadEntry[], id: string, label: string): ThreadEntry[] {
   return list.map((t) => (t.id === id ? { ...t, label } : t))
@@ -68,7 +76,7 @@ export function renameInList(list: ThreadEntry[], id: string, label: string): Th
 
 // Re-render ages this often so "now" turns into "1m" without new data.
 const CLOCK_MS = 30_000
-// How many of the most recently active threads get a preview on load.
+// How many threads from the top of the list get a preview on load.
 const PREVIEW_COUNT = 30
 // Wait this long after an update before reading a thread's preview again: a burst
 // of updates costs one read, and the transcript holds the new message by then.
@@ -81,11 +89,17 @@ export default function ThreadList() {
   const [search, setSearch] = createSignal('')
   const [loading, setLoading] = createSignal(true)
   const [now, setNow] = createSignal(Date.now())
-  // Rename / Delete per thread (⋯ or right-click). The store's deleteThread also
-  // moves the open thread elsewhere when it is the one deleted.
+  // Pin / Rename / Archive per thread (⋯ or right-click). The store's deleteThread
+  // also moves the open thread elsewhere when it is the one archived.
   const actions = createThreadActions({
-    onDeleted: (id) => setThreads((prev) => removeThread(prev, id)),
-    onRenamed: (id, label) => setThreads((prev) => renameInList(prev, id, label))
+    // Read again after an archive: archiving a presence thread creates its replacement,
+    // and `thread.created` is ignored while the confirmation is open.
+    onDeleted: (id) => {
+      setThreads((prev) => removeThread(prev, id))
+      void loadThreads()
+    },
+    onRenamed: (id, label) => setThreads((prev) => renameInList(prev, id, label)),
+    onPinned: (id, pinnedAt) => setThreads((prev) => pinInList(prev, id, pinnedAt))
   })
 
   const membraneMap = createMemo(() => {
@@ -96,7 +110,7 @@ export default function ThreadList() {
 
   const filtered = createMemo(() => {
     const q = search().toLowerCase().trim()
-    let list = threads().filter((t) => !t.archived)
+    let list = listedThreads(threads())
     if (q) {
       list = list.filter((t) => {
         const mb = t.membraneId ? membraneMap().get(t.membraneId) : null
@@ -107,7 +121,7 @@ export default function ThreadList() {
         )
       })
     }
-    return list.sort((a, b) => b.lastActivity - a.lastActivity)
+    return list
   })
 
   async function loadThreads() {
@@ -172,9 +186,7 @@ export default function ThreadList() {
   /** Read the list and its previews: on mount, and when updates may have been missed. */
   async function reload() {
     await loadThreads()
-    const ids = threads()
-      .filter((t) => !t.archived)
-      .sort((a, b) => b.lastActivity - a.lastActivity)
+    const ids = listedThreads(threads())
       .slice(0, PREVIEW_COUNT)
       .map((t) => t.id)
     await Promise.all(ids.map(loadPreview))
@@ -313,7 +325,12 @@ export default function ThreadList() {
                           <Show
                             when={actions.isRenaming(thread.id)}
                             fallback={
-                              <span class="truncate text-xs font-medium">{thread.label || thread.id.slice(0, 8)}</span>
+                              <>
+                                <span class="truncate text-xs font-medium">
+                                  {thread.label || thread.id.slice(0, 8)}
+                                </span>
+                                <PinMark thread={thread} />
+                              </>
                             }
                           >
                             <ThreadRenameInput

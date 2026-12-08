@@ -5,8 +5,10 @@ import { activeWorkspace, splitState, toggleSplit, setActiveWorkspace } from './
 import { TOGGLE_LABEL } from './split.js'
 import { threadKey, switchThread, threads, createThread, moveThread, renameThread } from '../threads/store.js'
 import { createThreadActions } from '../threads/thread-actions.js'
-import { ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
+import { PinMark, ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
 import { WorkingBadge, isWorking } from '../threads/ThreadStatus.js'
+import { listedThreads } from '../threads/thread-order.js'
+import { keepOnScreen } from './keep-on-screen.js'
 import { ChatSettingsButton } from '../chat/ChatSettings.js'
 import { startNotificationPolling } from '../notifications/store.js'
 import { ExpandIcon, CollapseIcon } from '../../ui/icons.js'
@@ -673,6 +675,8 @@ export function WorkspaceHeaderContent() {
         <Show when={threadPickerOpen()}>
           <div class="fixed inset-0 z-[199]" onClick={() => setThreadPickerOpen(false)} />
           <div
+            // After the insert, so the dropdown has a size to measure.
+            ref={(el) => queueMicrotask(() => keepOnScreen(el))}
             class="absolute top-full left-0 z-[200] mt-1 flex min-w-[240px] flex-col overflow-hidden rounded-lg shadow-lg"
             style={{
               background: 'var(--c-bg-raised)',
@@ -683,11 +687,7 @@ export function WorkspaceHeaderContent() {
             }}
           >
             <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-testid="thread-picker-list">
-              <For
-                each={threads()
-                  .filter((t) => t.id)
-                  .sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))}
-              >
+              <For each={listedThreads(threads().filter((t) => t.id))}>
                 {(t) => (
                   <>
                     <div
@@ -723,6 +723,7 @@ export function WorkspaceHeaderContent() {
                               <span class="text-xs">●</span>
                             </Show>
                             <span class="truncate">{t.label ?? t.id}</span>
+                            <PinMark thread={t} />
                             <span class="ml-auto flex shrink-0 items-center gap-2 text-[10px]">
                               <Show when={isWorking(t.agentStatus)}>
                                 <WorkingBadge />

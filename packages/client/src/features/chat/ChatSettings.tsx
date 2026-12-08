@@ -3,6 +3,7 @@ import { createSignal, createEffect, onMount, onCleanup, Show, For } from 'solid
 import { apiFetch } from '../../lib/api.js'
 import { Portal } from 'solid-js/web'
 import { threadKey, threads } from '../threads/store.js'
+import { isListed } from '../threads/thread-order.js'
 import { GitHubItemsSection } from './GitHubItemsSection.js'
 import { agentStatus, abortChat } from './store.js'
 import { ThreadCrons } from '../crons/ThreadCrons.js'
@@ -597,10 +598,7 @@ export function ChatSettingsButton() {
                 )}
               </Show>
 
-              <GitHubItemsSection
-                threadId={threadKey()}
-                threads={threads().filter((t) => t.presence !== 'internal' && !t.archived)}
-              />
+              <GitHubItemsSection threadId={threadKey()} threads={threads().filter(isListed)} />
 
               {/* Crons: managed in place, always for this thread */}
               <Show when={threadKey()} keyed>

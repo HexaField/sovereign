@@ -72,6 +72,12 @@ One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop
 - **Missed events:** a restart or dropped socket loses patches, so the list and the threads store read again on `ws.reconnected` (the list also on tab return, unless a row menu or rename is open).
 - Ages re-render on a `CLOCK_MS` tick. `ThreadList.render.test.tsx` covers the live behaviour in jsdom.
 
+## Thread lists (`features/threads/thread-order.ts`)
+
+- Every list a user picks a thread from (header dropdown, Overview, Cmd+K switcher, GitHub item move list) shows `listedThreads()` or filters with `isListed`: no archived thread and no internal presence thread. System → Agents shows the internal thread too.
+- The same file orders the lists: pinned threads first (latest pin first), then latest activity. A new list uses it and does not sort by itself.
+- The header dropdown moves left when it passes the window edge (`features/workspace/keep-on-screen.ts`).
+
 ## File quick-open (Cmd+P / Ctrl+P)
 
 - **Key:** `isQuickOpenKey` in `hooks/useKeyboardShortcuts.ts` — Cmd+P on macOS (Ctrl+P stays "previous line" in text fields), Ctrl+P (or Cmd/Super+P) elsewhere, never inside the terminal (`.xterm`, Ctrl+P is the shell's previous command). Cmd+K and Cmd/Ctrl+P close each other's palette.

@@ -9,6 +9,8 @@ Two long-lived threads form the presence system (`packages/presence/`). They pai
 
 The internal thread does NOT handle direct work. It observes the periphery — things that happen outside Sovereign (external integrations) and task activity across other threads (task digest). It surfaces noteworthy items to the gateway via `presence_reply_text`.
 
+**Archive.** The user may archive either thread. On `thread.deleted` the module (`src/module.ts`) makes a new thread with the same role at once, with default settings. The old thread keeps its history, its role is gone, and its simple conversation file stays. A caller must resolve the role each time it needs the thread and never keep the id.
+
 ## Prompt layers
 
 `makePresenceAwareAppendResolver` in `packages/agent-backend/src/wiring.ts` controls injection. The internal thread receives PRESENCE_INTERNAL.md + memory; the gateway thread receives PRESENCE_GATEWAY.md; all other threads receive nothing from the presence layer. All three files live in the config directory and are read at each session start; a missing file is skipped. Each thread's file holds only what is true of that thread's role, so the two never contradict each other.

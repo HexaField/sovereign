@@ -569,8 +569,9 @@ export function createThreadRoutes(
   })
 
   router.delete('/api/threads/:key', (req, res) => {
+    // Any thread may be archived, presence threads included: archiving clears
+    // the role and the presence module puts a fresh thread in its place.
     const thread = threadManager.get(req.params.key)
-    if (thread?.presence) return res.status(409).json({ error: 'A presence thread cannot be deleted' })
     // Ending an ephemeral thread (a call) always stops its agent: the call is over, even a queued turn.
     const busy =
       !!thread &&
@@ -631,6 +632,7 @@ export function createThreadRoutes(
       subagentModel: bodySubagentModel,
       model: bodyModel,
       pinnedRepoPath: bodyPinnedRepoPath,
+      pinned,
       openFiles: bodyOpenFiles,
       harness: bodyHarness
     } = req.body
@@ -675,6 +677,9 @@ export function createThreadRoutes(
     }
     if (label !== undefined && (typeof label !== 'string' || !label.trim())) {
       return res.status(400).json({ error: 'label must be a non-empty string' })
+    }
+    if (pinned !== undefined && typeof pinned !== 'boolean') {
+      return res.status(400).json({ error: 'pinned must be a boolean' })
     }
     // The open files of the file view: `{ paths, active }`, or null to clear.
     let openFilesPatch: { openFiles?: OpenFiles | null } = {}
@@ -727,6 +732,7 @@ export function createThreadRoutes(
         ...(bodySubagentModel !== undefined ? { subagentModel: bodySubagentModel ?? null } : {}),
         ...(bodyModel !== undefined ? { model: bodyModel ?? null } : {}),
         ...(bodyPinnedRepoPath !== undefined ? { pinnedRepoPath: bodyPinnedRepoPath ?? null } : {}),
+        ...(pinned !== undefined ? { pinned } : {}),
         // A harness or model set on its own replaces a saved route: the route reads from them again.
         ...(bodyHarness !== undefined || bodyModel !== undefined ? { route: null } : {}),
         ...(bodySubagentHarness !== undefined || bodySubagentBackend !== undefined || bodySubagentModel !== undefined

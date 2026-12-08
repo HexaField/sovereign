@@ -22,6 +22,9 @@ const server = vi.hoisted(() => {
   }
   vi.stubGlobal('WebSocket', ServerSocket)
   return {
+    send(type: string, payload: Record<string, unknown>) {
+      sockets[0].onmessage!({ data: JSON.stringify({ type, payload }) })
+    },
     threadUpdated(threadId: string, patch: Record<string, unknown>) {
       sockets[0].onmessage!({
         data: JSON.stringify({ type: 'thread.updated', payload: { threadId, patch } })
@@ -44,6 +47,7 @@ interface Row {
   runningSubagents: number
   lastActivity: number
   archived: boolean
+  presence?: string
   unreadCount?: number
 }
 
@@ -60,6 +64,7 @@ const row = (id: string, over: Partial<Row> = {}): Row => ({
 let rows: Row[] = []
 let messages: Record<string, string> = {}
 let previewReads: string[] = []
+let onArchive: ((id: string) => void) | undefined
 let dispose: (() => void) | undefined
 
 beforeEach(() => {
@@ -67,8 +72,10 @@ beforeEach(() => {
   rows = []
   messages = {}
   previewReads = []
-  vi.stubGlobal('fetch', async (input: string) => {
+  onArchive = undefined
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'http://localhost').pathname
+    if (init?.method === 'DELETE') onArchive?.(path.split('/').pop()!)
     const preview = path.match(/^\/api\/threads\/([^/]+)\/preview$/)
     if (preview) previewReads.push(preview[1])
     const body = preview
@@ -216,5 +223,30 @@ describe('ThreadList previews', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect([workingOf('a'), subagentsOf('a')]).toEqual([undefined, undefined])
     expect(previewOf('a')).toBe('after the restart')
+  })
+})
+
+describe('ThreadList archive', () => {
+  const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="thread-actions-menu"] button')]
+  const press = async (label: string) => {
+    buttons()
+      .find((b) => b.textContent === label)!
+      .click()
+    await vi.advanceTimersByTimeAsync(0)
+  }
+
+  it('shows the new main thread after the main thread is archived', async () => {
+    rows = [row('gw', { presence: 'gateway' }), row('work')]
+    await mount()
+    // The server announces both changes while the confirmation is still open.
+    onArchive = (id) => {
+      rows = [row('work'), row('gw2', { presence: 'gateway' })]
+      server.send('thread.created', { thread: { ...rows[1] } })
+      server.send('thread.deleted', { threadId: id })
+    }
+    rowOf('gw').querySelector<HTMLButtonElement>('[data-thread-actions-button]')!.click()
+    await press('Archive')
+    await press('Archive')
+    expect(order().sort()).toEqual(['gw2', 'work'])
   })
 })

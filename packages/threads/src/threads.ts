@@ -122,11 +122,14 @@ function projectToV2(raw: any, orgToMembrane: Map<string, string>): ThreadInfo {
     route: storedRoute(raw.route),
     subagentRoute: storedRoute(raw.subagentRoute),
     pinnedRepoPath: typeof raw.pinnedRepoPath === 'string' ? raw.pinnedRepoPath : undefined,
+    pinnedAt: typeof raw.pinnedAt === 'number' && raw.pinnedAt > 0 ? raw.pinnedAt : undefined,
     openFiles: storedOpenFiles(raw.openFiles),
     // Migrate legacy `presence: true` (boolean) → `presence: 'internal'`.
-    // String roles pass through untouched; anything else is dropped.
-    presence:
-      raw.presence === true
+    // String roles pass through untouched; anything else is dropped. An
+    // archived thread holds no role (older builds archived without clearing it).
+    presence: raw.archived
+      ? undefined
+      : raw.presence === true
         ? 'internal'
         : raw.presence === 'internal' || raw.presence === 'gateway'
           ? raw.presence
@@ -305,8 +308,10 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     return threads.get(id)
   }
 
+  /** The thread with this label: a live one first, else an archived one (labels repeat). */
   function getByLabel(label: string): ThreadInfo | undefined {
-    return [...threads.values()].find((t) => t.label === label)
+    const named = [...threads.values()].filter((t) => t.label === label)
+    return named.find((t) => !t.archived) ?? named[0]
   }
 
   function resolve(idOrLabel: string): ThreadInfo | undefined {
@@ -350,12 +355,18 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
       route?: AgentRoute | null
       subagentRoute?: AgentRoute | null
       pinnedRepoPath?: string | null
+      pinned?: boolean
       openFiles?: ThreadInfo['openFiles'] | null
       agentStatus?: 'idle'
     }
   ): ThreadInfo | undefined {
     const thread = threads.get(id)
     if (!thread) return undefined
+    const { pinned, ...rest } = patch
+    if (pinned !== undefined) {
+      if (!pinned) delete thread.pinnedAt
+      else if (!thread.pinnedAt) thread.pinnedAt = Date.now()
+    }
     if (patch.label !== undefined) thread.label = patch.label
     if (patch.membraneId !== undefined) thread.membraneId = patch.membraneId
     if (patch.workspaceIds !== undefined) thread.workspaceIds = patch.workspaceIds
@@ -415,13 +426,15 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
         thread.presence = role
       }
     }
-    // A settings change (or opening a file) is not activity: `lastActivity` stays.
+    // A settings change (a pin, or opening a file) is not activity: `lastActivity` stays.
     persistThreadsImmediate()
     bus.emit({
       type: 'thread.updated',
       timestamp: new Date().toISOString(),
       source: 'threads',
-      payload: { threadId: id, patch }
+      // Clients merge the patch into their thread, so a pin change goes out as
+      // the stored field: `pinnedAt` (null once unpinned).
+      payload: { threadId: id, patch: pinned === undefined ? rest : { ...rest, pinnedAt: thread.pinnedAt ?? null } }
     })
     return thread
   }
@@ -430,6 +443,9 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
     const thread = threads.get(id)
     if (!thread) return false
     thread.archived = true
+    // An archived thread plays no presence role: the presence module resolves
+    // (or creates) a live thread for the role instead. History is kept.
+    delete thread.presence
     persistThreadsImmediate()
     bus.emit({
       type: 'thread.deleted',

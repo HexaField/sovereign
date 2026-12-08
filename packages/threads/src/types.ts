@@ -97,6 +97,8 @@ export interface ThreadManager {
       subagentModel?: string | null
       /** Set the thread's preferred model; `null` to clear. */
       model?: string | null
+      /** Pin the thread to the top of the thread lists (`pinnedAt` = now), or unpin it. */
+      pinned?: boolean
       /** Set the working folder of a CLI-harness thread (`ThreadInfo.cwd`). */
       cwd?: string
       /** Set the thread's agent route; `null` to clear. */

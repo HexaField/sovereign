@@ -67,6 +67,18 @@ describe('ThreadManager', () => {
     expect(tm.resolve('main')?.id).toBe(t.id)
   })
 
+  // Archiving the main presence thread creates a new one with the same label.
+  it('resolves a label to the live thread, not an archived one with the same name', () => {
+    const tm = createThreadManager(bus, dataDir)
+    const old = tm.create({ label: 'presence' })
+    tm.delete(old.id)
+    expect(tm.resolve('presence')?.id).toBe(old.id) // the only one: still readable by name
+    const next = tm.create({ label: 'presence' })
+    expect(tm.resolve('presence')?.id).toBe(next.id)
+    expect(tm.getByLabel('presence')?.id).toBe(next.id)
+    expect(tm.resolve(old.id)?.id).toBe(old.id)
+  })
+
   // Mirrors the first-boot seed in bootstrap.ts. The runtime makes NO standing
   // assumptions about which threads exist — it seeds exactly ONE default thread,
   // and only when the registry is empty. (The old code looped over hard-coded
@@ -704,6 +716,64 @@ describe('ThreadManager', () => {
       const tm = createThreadManager(bus, dataDir)
       expect(tm.get('legacy-id-1')?.presence).toBe('internal')
       expect(tm.getPresenceThread('internal')?.id).toBe('legacy-id-1')
+    })
+
+    it('delete() archives a presence thread, keeps its events, and frees the role', () => {
+      const tm = createThreadManager(bus, dataDir)
+      const gateway = tm.create({ label: 'presence', presence: 'gateway' })
+      tm.addEvent(gateway.id, {
+        threadId: gateway.id,
+        event: { type: 'note' },
+        entityBinding: { orgId: 'o', projectId: 'p', entityType: 'issue', entityRef: '1' },
+        timestamp: 1
+      })
+      expect(tm.delete(gateway.id)).toBe(true)
+      expect(tm.get(gateway.id)).toMatchObject({ archived: true })
+      expect(tm.get(gateway.id)?.presence).toBeUndefined()
+      expect(tm.getEvents(gateway.id)).toHaveLength(1)
+      expect(tm.getPresenceThread('gateway')).toBeNull()
+      const next = tm.create({ label: 'presence', presence: 'gateway' })
+      expect(tm.getPresenceThread('gateway')?.id).toBe(next.id)
+    })
+
+    it('a restart keeps one live thread per role: archived threads load without a role', () => {
+      const base = { membraneId: 'personal', workspaceIds: [], entities: [], unreadCount: 0, agentStatus: 'idle' }
+      fs.writeFileSync(
+        path.join(dataDir, 'threads.json'),
+        JSON.stringify({
+          threads: [
+            // Written by an older build, which archived without clearing the role.
+            {
+              ...base,
+              id: 'old-gw',
+              label: 'presence',
+              presence: 'gateway',
+              archived: true,
+              lastActivity: 2,
+              createdAt: 1
+            },
+            {
+              ...base,
+              id: 'new-gw',
+              label: 'presence',
+              presence: 'gateway',
+              archived: false,
+              lastActivity: 1,
+              createdAt: 2
+            }
+          ]
+        })
+      )
+      const tm = createThreadManager(bus, dataDir)
+      expect(tm.get('old-gw')?.presence).toBeUndefined()
+      expect(tm.getPresenceThread('gateway')?.id).toBe('new-gw')
+      expect(
+        tm
+          .list()
+          .filter((t) => t.presence === 'gateway')
+          .map((t) => t.id)
+      ).toEqual(['new-gw'])
+      expect(() => tm.create({ label: 'presence', presence: 'gateway' })).toThrow(/already exists/)
     })
   })
 
