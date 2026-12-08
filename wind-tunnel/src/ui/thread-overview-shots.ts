@@ -1,9 +1,12 @@
-// UI lane: the dashboard thread list at desktop and phone width.
+// UI lane: the dashboard thread list at desktop and phone width, light and dark.
 //
-// Seeds five threads through the wind tunnel's own API: two idle ones, one that
+// Seeds six threads through the wind tunnel's own API: three idle ones, one that
 // gets a new turn while the page is open, one with two running subagents and one
 // whose agent is working (the mock LLM holds those replies open). The oldest
 // thread is then renamed: a settings change, which must not move it up the list.
+// No client has a thread focused while the replies land, so the server counts
+// them unread; the script then focuses all but two threads ("Quarterly report"
+// and one with a long title) as a reader would, which clears theirs.
 //
 //   ./wind-tunnel/run.sh --ui --ui-script thread-overview-shots [--baseline]
 //
@@ -13,6 +16,7 @@
 // SAFETY: like the runner, it refuses the production port.
 
 import { chromium, type Page } from 'playwright-core'
+import WebSocket from 'ws'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -116,7 +120,36 @@ async function spawnSubagent(threadId: string, key: string, label: string, count
   await sleep(3000)
 }
 
+/** Focus each thread in turn from a second device, then disconnect: they are read. */
+async function markRead(threadIds: string[]): Promise<void> {
+  const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws`)
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve())
+    ws.once('error', reject)
+  })
+  try {
+    ws.send(JSON.stringify({ type: 'subscribe', channels: ['presence'] }))
+    for (const threadId of threadIds) {
+      ws.send(JSON.stringify({ type: 'thread.focus', threadId }))
+      await until(async () => (await unreadIds()).includes(threadId) === false, `thread ${threadId} to be read`)
+    }
+  } finally {
+    ws.close()
+  }
+  await sleep(500)
+}
+
+/** The threads the server counts unread replies for. */
+async function unreadIds(): Promise<string[]> {
+  const { threads } = await api<{ threads: Array<{ id: string; unreadCount?: number }> }>('GET', '/api/threads')
+  return threads.filter((t) => (t.unreadCount ?? 0) > 0).map((t) => t.id)
+}
+
+const sameIds = (a: Array<string | null>, b: string[]): boolean => [...a].sort().join() === [...b].sort().join()
+
 interface Scene {
+  report: string
+  long: string
   release: string
   research: string
   nightly: string
@@ -126,6 +159,8 @@ interface Scene {
 async function seed(): Promise<Scene> {
   const travel = await createThread('Travel notes')
   await exchange(travel, 'overview-travel', 'Booked the morning train and saved the ticket.')
+  const long = await createThread('Supplier contracts: renewal terms, notice periods and the open questions')
+  await exchange(long, 'overview-long', 'Three contracts renew this quarter.')
   const report = await createThread('Quarterly report')
   await exchange(report, 'overview-report', 'Section two is drafted and ready for review.')
   const release = await createThread('Release planning')
@@ -143,7 +178,11 @@ async function seed(): Promise<Scene> {
   await sleep(3000)
 
   await api('PATCH', `/api/threads/${travel}`, { label: 'Travel plans' })
-  return { release, research, nightly, travel }
+  await markRead([travel, release, research])
+  // Presence threads and the like are not part of the scene, but must not add dots.
+  const unread = await unreadIds()
+  check(sameIds(unread, [report, long]), `server: only the two unopened threads are unread (${unread.length})`)
+  return { report, long, release, research, nightly, travel }
 }
 
 const STYLE = `
@@ -159,6 +198,35 @@ async function shoot(page: Page, name: string): Promise<void> {
   const file = path.join(outDir, `${prefix}-thread-overview-${name}.png`)
   await page.screenshot({ path: file })
   console.log(`  📸 ${file}`)
+}
+
+/** The rows whose status dot shows unread replies. */
+const dottedRows = (page: Page): Promise<Array<string | null>> =>
+  page
+    .locator('[data-thread-row]:has([data-thread-unread])')
+    .evaluateAll((rows) => rows.map((r) => r.getAttribute('data-thread-row')))
+
+/** The unread mark is the row's status dot: first in the row, whole, blue and the row's only dot. */
+async function assertDotPlacement(page: Page, id: string, name: string): Promise<void> {
+  const box = await page.locator(`[data-thread-row="${id}"]`).evaluate((row) => {
+    const dot = row.querySelector('[data-thread-unread]')!
+    const d = dot.getBoundingClientRect()
+    return {
+      width: d.width,
+      height: d.height,
+      first: row.firstElementChild === dot,
+      dots: row.querySelectorAll('.rounded-full').length,
+      colour: getComputedStyle(dot).backgroundColor
+    }
+  })
+  check(box.width === 8 && box.height === 8, `${name}: the dot is a whole 8px circle`)
+  check(box.first && box.dots === 1, `${name}: the unread mark is the status dot on the left, the row's only dot`)
+  check(box.colour === 'rgb(59, 130, 246)', `${name}: the dot is blue`)
+}
+
+async function assertUnread(page: Page, ids: string[], name: string): Promise<void> {
+  check(sameIds(await dottedRows(page), ids), `${name}: exactly the ${ids.length} unread thread(s) show a dot`)
+  for (const id of ids) await assertDotPlacement(page, id, name)
 }
 
 async function assertRows(page: Page, scene: Scene, width: string): Promise<void> {
@@ -191,16 +259,18 @@ async function run(): Promise<void> {
   })
   try {
     const pages: Array<[string, Page]> = []
-    for (const [width, viewport] of [
-      ['desktop', { width: 1440, height: 900 }],
-      ['mobile', { width: 390, height: 844 }]
+    for (const [width, viewport, scheme] of [
+      ['desktop', { width: 1440, height: 900 }, 'light'],
+      ['mobile', { width: 390, height: 844 }, 'light'],
+      ['desktop-dark', { width: 1440, height: 900 }, 'dark'],
+      ['mobile-dark', { width: 390, height: 844 }, 'dark']
     ] as const) {
       const ctx = await browser.newContext({
         viewport,
         deviceScaleFactor: 1,
         locale: 'en-US',
         timezoneId: 'UTC',
-        colorScheme: 'light',
+        colorScheme: scheme,
         reducedMotion: 'reduce'
       })
       const page = await ctx.newPage()
@@ -211,7 +281,10 @@ async function run(): Promise<void> {
       await page.getByText('Release notes are drafted.').first().waitFor({ timeout: 10_000 })
       await page.waitForTimeout(2000)
       await shoot(page, width)
-      if (!baseline) await assertRows(page, scene, width)
+      if (!baseline) {
+        await assertRows(page, scene, width)
+        await assertUnread(page, [scene.report, scene.long], width)
+      }
       pages.push([width, page])
     }
 
@@ -224,7 +297,20 @@ async function run(): Promise<void> {
       if (baseline) continue
       const preview = page.locator(`[data-thread-row="${scene.release}"] [data-thread-preview]`)
       check((await preview.textContent())?.includes(reply) === true, `${width}: the open row shows the new reply`)
+      await assertUnread(page, [scene.report, scene.long, scene.release], `${width}, new turn`)
     }
+    if (baseline) return
+
+    // Reading a thread on one device removes its dot on the others.
+    const [reader, ...others] = pages.map(([, page]) => page)
+    await reader!.locator(`[data-thread-row="${scene.report}"]`).click()
+    await until(async () => !(await unreadIds()).includes(scene.report), 'the opened thread to be read')
+    await sleep(1000)
+    for (const [i, page] of others.entries()) {
+      const name = pages[i + 1]![0]
+      await assertUnread(page, [scene.long, scene.release], `${name}, after reading`)
+    }
+    await shoot(others[0]!, `${pages[1]![0]}-read`)
   } finally {
     await browser.close()
   }
