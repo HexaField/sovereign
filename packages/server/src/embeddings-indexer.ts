@@ -3,8 +3,8 @@
 // often) is config `embeddings.index`, read at every run.
 //
 // The first run follows start() by a delay, so boot is never held; runs never
-// overlap; a run that fails (the embed server on :9092 is down) logs a warning
-// and the next interval tries again.
+// overlap; each file that fails (the embed server on :9092 is down, say) logs a
+// warning and the next interval tries it again.
 
 import path from 'node:path'
 import { syncSources, VectorStore, type SyncResult, type SyncSource } from '@sovereign/embeddings'
@@ -53,6 +53,12 @@ export function createEmbeddingsIndexer(opts: EmbeddingsIndexerOpts) {
         opts.log.info(
           `[embeddings] indexed ${result.indexed} files, removed ${result.removed}, unchanged ${result.skipped}`
         )
+      }
+      for (const f of result.failed) {
+        opts.log.warn(`[embeddings] failed to index ${f.file} (${f.collection}): ${f.error}`)
+      }
+      if (result.failed.length) {
+        opts.log.warn(`[embeddings] index run had ${result.failed.length} failed files, retrying next interval`)
       }
       return result
     } catch (err) {

@@ -21,6 +21,9 @@ export interface EmbedResult {
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:9092'
 
+/** The server refused an input as longer than it can process; the same input will be refused again. */
+export class InputTooLargeError extends Error {}
+
 export async function embedText(
   text: string,
   prefix: 'search_document' | 'search_query',
@@ -51,7 +54,9 @@ export async function embedBatch(
       })
       if (!resp.ok) {
         const body = await resp.text().catch(() => '')
-        throw new Error(`Embedding server returned ${resp.status}: ${body}`)
+        const message = `Embedding server returned ${resp.status}: ${body}`
+        if (resp.status === 500 && body.includes('too large')) throw new InputTooLargeError(message)
+        throw new Error(message)
       }
       const data = (await resp.json()) as {
         data: Array<{ embedding: number[]; index: number }>
@@ -63,6 +68,7 @@ export async function embedBatch(
         dimensions: d.embedding.length
       }))
     } catch (err) {
+      if (err instanceof InputTooLargeError) throw err
       lastError = err instanceof Error ? err : new Error(String(err))
       if (attempt < retries) {
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
