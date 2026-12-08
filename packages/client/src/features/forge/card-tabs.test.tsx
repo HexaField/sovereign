@@ -290,6 +290,51 @@ describe('graph diff', () => {
     expect(pane()).toBeNull()
   })
 
+  it('shows the diff side by side when Split is picked: old lines left, new lines right, paired', async () => {
+    await open()
+    click(q('[data-symbol="save"]'))
+    await until(() => pane()?.querySelector('[data-hit]'))
+    const mode = (name: string) => [...pane()!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!
+    expect(pane()!.querySelector('[data-side]')).toBeNull()
+    click(mode('Split'))
+    const hit = () => pane()!.querySelector('[data-hit]')!
+    const rows = (side: string) => [...hit().querySelectorAll(`[data-side="${side}"] > div`)].map((r) => r.textContent)
+    // The deletion sits beside the addition that replaced it, each with its own line number.
+    expect(rows('old')).toEqual(['10  save(key) {', '11    this.put(key)', '12  }'])
+    expect(rows('new')).toEqual(['11  save(key) {', '12    return this.put(key)', '13  }'])
+    // A line only one side has leaves the other side blank.
+    const lefts = pane()!.querySelectorAll('[data-side="old"]')
+    const load = lefts[lefts.length - 1]!
+    expect([...load.children].map((r) => r.textContent)).toEqual(['18', '', '', '', '19}'])
+    // The Diff tab's setting is the same one, and it is remembered.
+    expect(localStorage.getItem('sovereign:diff-view-mode')).toBe('split')
+    click(mode('Unified'))
+    expect(pane()!.querySelector('[data-side]')).toBeNull()
+  })
+
+  it('reopens a diff pane that was snapped shut when something is picked', async () => {
+    localStorage.setItem('sovereign:forge:review-panels', JSON.stringify({ diff: 'ide', stepsClosed: true }))
+    await open()
+    expect(id('graph-diff-tab-steps')).not.toBeNull()
+    expect(id('graph-diff-tab-diff')).toBeNull()
+    click(q('[data-file="src/store.ts"]'))
+    await until(() => pane())
+    expect(id('graph-diff-tab-diff')).toBeNull()
+    expect(id('graph-diff-divider-diff')).not.toBeNull()
+    click(id('graph-diff-tab-steps'))
+    expect(id('graph-diff-tab-steps')).toBeNull()
+    expect(id('graph-diff-divider-steps')).not.toBeNull()
+  })
+
+  it('has no dividers on a phone', async () => {
+    mount(change, {}, true)
+    tab('graph')
+    await until(() => step('g0') && drawn().length)
+    click(q('[data-file="src/store.ts"]'))
+    await until(() => pane())
+    expect(root.querySelector('[role="separator"]')).toBeNull()
+  })
+
   it('links to the PR’s files when a diff is too large', async () => {
     await open({ files: { 'src/store.ts': null } })
     click(q('[data-file="src/store.ts"]'))

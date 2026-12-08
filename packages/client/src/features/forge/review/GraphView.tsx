@@ -61,7 +61,8 @@ export const GraphView: Component<GraphViewProps> = (props) => {
 
   const fit = (): void => {
     const { width, height } = props.layout
-    if (!width || !height) return
+    // A shut graph panel has no size: it is fitted when it comes back.
+    if (!width || !height || !svg.clientWidth) return
     const w = svg.clientWidth
     const h = svg.clientHeight
     const k = Math.max(0.05, Math.min(1.2, (w - 40) / width, (h - 40) / height))
@@ -70,6 +71,7 @@ export const GraphView: Component<GraphViewProps> = (props) => {
   createEffect(on(() => props.layout, fit))
   /** The picked symbol or file stays where the eye is: same zoom, moved to the middle of the graph's new width */
   const keepPicked = (): void => {
+    if (!svg.clientWidth) return
     const p = props.picked
     const id = p?.kind === 'symbol' ? p.id : p?.kind === 'file' ? `file:${p.path}` : undefined
     const b = id && props.layout.boxes.find((x) => x.id === id)

@@ -16,8 +16,19 @@
 //   <prefix>-forge-review-graph-step.png  change-map step 1.1 selected
 //   <prefix>-forge-review-graph-symbol.png a symbol clicked, its diff in the right pane
 //   <prefix>-forge-review-mobile.png      Review tab at 390x844
+//   <prefix>-forge-review-mobile-graph.png      Graph diff tab at 390x844
+//   <prefix>-forge-review-mobile-graph-step.png the same with step 1.1's diff
+//   <prefix>-forge-review-resized.png     both dividers dragged
+//   <prefix>-forge-review-split.png       the diff side by side
+//   <prefix>-forge-review-snapped.png     the step list and the diff pane snapped shut
+//   <prefix>-forge-review-graph-shut.png  the graph snapped shut, the diff over the whole width
 //
-// --baseline (a checkout without the review tabs): the seed, then only the first shot.
+// The panels: drags each divider by mouse and asserts the widths, that they and
+// the diff mode survive a reload, and that each of the three panels snaps shut
+// and comes back from its edge tab.
+//
+// --baseline (a checkout without the resizable panels): the shots that build can
+// show, without the panel checks.
 //
 // The commit shas are the host's own build of the fixture (the same script, the
 // same fixed identity and dates), so no docker exec is needed to learn them.
@@ -51,7 +62,13 @@ const UI = {
   /** A step row of the graph's list: '' is "All changes", g<i>.<j> the j-th bullet of group i (0-based) */
   step: (id: string) => `[data-testid="graph-diff-steps"] [data-step="${id}"]`,
   diffPane: '[data-testid="diff-pane"]',
-  diffFile: '[data-testid="diff-pane-file"]'
+  diffFile: '[data-testid="diff-pane-file"]',
+  steps: '[data-testid="graph-diff-steps"]',
+  canvas: '.gx-canvas',
+  paneBox: '.gx-pane-box',
+  wrap: '.gx-wrap',
+  divider: (name: 'steps' | 'diff') => `[data-testid="graph-diff-divider-${name}"]`,
+  edgeTab: (name: 'steps' | 'graph' | 'diff') => `[data-testid="graph-diff-tab-${name}"]`
 }
 const STEP_ALL = ''
 const STEP_1_1 = 'g0.0' // change-map bullet 1.1 of the body, the ledger class
@@ -301,8 +318,8 @@ async function run(): Promise<void> {
   const shas = await fixtureShas()
   console.log(`  fixture: base ${shas.base.slice(0, 9)}, head ${shas.head.slice(0, 9)}`)
   await seed(shas)
-  if (!baseline) await checkApi(shas)
-  const symbolId = baseline ? undefined : await symbolIdOf(SYMBOL)
+  await checkApi(shas)
+  const symbolId = await symbolIdOf(SYMBOL)
 
   const browser = await chromium.launch({
     // SWT_CHROMIUM: a Chromium binary other than the one playwright-core is pinned to.
@@ -316,7 +333,6 @@ async function run(): Promise<void> {
       ['desktop', { width: 1440, height: 900 }],
       ['mobile', { width: 390, height: 844 }]
     ] as const) {
-      if (baseline && kind === 'mobile') continue
       const ctx = await browser.newContext({
         viewport,
         deviceScaleFactor: 1,
@@ -333,15 +349,16 @@ async function run(): Promise<void> {
       try {
         if (!(await openCard(page))) continue
         if (kind === 'desktop') {
-          // The base branch has no tabs: its card is the whole shot
-          if (!baseline)
-            check(await page.locator(UI.overviewRoot).first().isVisible(), 'the card opens on its Overview tab')
+          check(await page.locator(UI.overviewRoot).first().isVisible(), 'the card opens on its Overview tab')
           await shoot(page, 'overview')
-          if (baseline) continue
           if (await openTab(page, UI.tab.review, UI.reviewRoot)) await shoot(page, 'review')
-          if (await openTab(page, UI.tab.graph, UI.graphRoot)) await graphShots(page, symbolId)
+          if (await openTab(page, UI.tab.graph, UI.graphRoot)) {
+            await graphShots(page, symbolId)
+            if (!baseline) await panelChecks(page, symbolId)
+          }
         } else if (await openTab(page, UI.tab.review, UI.reviewRoot)) {
           await shoot(page, 'mobile')
+          if (await openTab(page, UI.tab.graph, UI.graphRoot)) await mobileGraph(page)
         }
       } finally {
         await ctx.close()
@@ -366,7 +383,7 @@ async function symbolIdOf(name: string): Promise<string> {
 }
 
 /** All changes, a change-map step, then a symbol with its diff in the right pane. */
-async function graphShots(page: Page, symbolId: string | undefined): Promise<void> {
+async function graphShots(page: Page, symbolId: string): Promise<void> {
   await visible(page.locator(UI.graphSvg), 'the graph is laid out')
   await page.locator(UI.step(STEP_ALL)).first().click()
   const boxes = await page.locator(`${UI.graphSvg} g[data-symbol]`).count()
@@ -399,6 +416,131 @@ async function graphShots(page: Page, symbolId: string | undefined): Promise<voi
     await sleep(100)
     await shoot(page, 'graph-symbol')
   }
+}
+
+// ── The resizable panels ───────────────────────────────────────────────
+
+const boxOf = async (page: Page, selector: string) => {
+  const b = await page.locator(selector).first().boundingBox()
+  if (!b) throw new Error(`no box for ${selector}`)
+  return b
+}
+const widthOf = async (page: Page, selector: string): Promise<number> => (await boxOf(page, selector)).width
+const shows = (page: Page, selector: string): Promise<boolean> => page.locator(selector).first().isVisible()
+const near = (actual: number, expected: number, what: string): void =>
+  check(Math.abs(actual - expected) <= 3, `${what} (${Math.round(actual)}, expected ${Math.round(expected)})`)
+
+/** Press on `from` (a divider or an edge tab) and release with the pointer at `x`. */
+async function dragTo(page: Page, from: string, x: number): Promise<void> {
+  const b = await boxOf(page, from)
+  const y = b.y + b.height / 2
+  await page.mouse.move(b.x + b.width / 2, y)
+  await page.mouse.down()
+  await page.mouse.move(x, y, { steps: 12 })
+  await page.mouse.up()
+  await settle(page)
+}
+
+async function pickSymbol(page: Page, symbolId: string): Promise<void> {
+  await visible(page.locator(UI.graphSvg), 'the graph is laid out')
+  await page.locator(`${UI.graphSvg} g[data-symbol="${symbolId}"]`).first().click()
+  await visible(page.locator(`${UI.diffFile} .whitespace-pre`), 'the diff pane shows the lines')
+  await settle(page)
+}
+
+/** The two halves of each hunk sit beside each other, and their rows line up. */
+async function checkSideBySide(page: Page): Promise<void> {
+  const half = (side: string) => page.locator(`${UI.diffFile} [data-side="${side}"]`)
+  const [left, right] = [await half('old').first().boundingBox(), await half('new').first().boundingBox()]
+  check(
+    !!left && !!right && right.x >= left.x + left.width - 1 && Math.abs(left.y - right.y) < 1,
+    `split: the old lines are left of the new lines (x ${Math.round(left?.x ?? 0)} and ${Math.round(right?.x ?? 0)})`
+  )
+  const hunks = await half('old').count()
+  for (let i = 0; i < hunks; i++) {
+    const tops = (side: string) =>
+      half(side)
+        .nth(i)
+        .locator(':scope > div')
+        .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)))
+    const [old, now] = [await tops('old'), await tops('new')]
+    check(old.join() === now.join(), `split: the rows of hunk ${i + 1} line up (${old.length} and ${now.length})`)
+  }
+}
+
+async function panelChecks(page: Page, symbolId: string): Promise<void> {
+  const root = await boxOf(page, UI.graphRoot)
+  near(await widthOf(page, UI.steps), 340, 'the step list starts at its default width')
+  check(await shows(page, UI.divider('steps')), 'there is a divider right of the step list')
+  check(await shows(page, UI.divider('diff')), 'there is a divider left of the diff pane')
+
+  await dragTo(page, UI.divider('steps'), root.x + 262)
+  near(await widthOf(page, UI.steps), 260, 'dragging the first divider resizes the step list')
+
+  const wrap = await boxOf(page, UI.wrap)
+  const wanted = Math.round(wrap.width / 2)
+  await dragTo(page, UI.divider('diff'), wrap.x + wrap.width - wanted - 2)
+  near(await widthOf(page, UI.paneBox), wanted, 'dragging the second divider resizes the diff pane')
+  near(await widthOf(page, UI.canvas), wrap.width - wanted - 4, 'the graph takes the rest')
+  await shoot(page, 'resized')
+
+  await page.locator(UI.diffPane).getByRole('button', { name: 'Split' }).click()
+  await settle(page)
+  await checkSideBySide(page)
+  await shoot(page, 'split')
+
+  await page.reload({ waitUntil: 'load' })
+  await page.addStyleTag({ content: STYLE })
+  const card = page.locator(`${UI.kanbanCard}[data-node="${NODE}"]`)
+  await card.first().waitFor({ timeout: 20_000 })
+  if (!(await shows(page, UI.card))) await card.first().click()
+  await visible(page.locator(UI.graphRoot), 'after a reload the card is on its Graph diff tab')
+  await pickSymbol(page, symbolId)
+  near(await widthOf(page, UI.steps), 260, 'after a reload the step list keeps its width')
+  near(await widthOf(page, UI.paneBox), wanted, 'after a reload the diff pane keeps its width')
+  check(await shows(page, `${UI.diffFile} [data-side="old"]`), 'after a reload the diff is still side by side')
+
+  await dragTo(page, UI.divider('steps'), root.x + 40)
+  check(!(await shows(page, UI.steps)), 'dragged under its minimum, the step list snaps shut')
+  check(await shows(page, UI.edgeTab('steps')), 'it leaves a tab at the left edge')
+  const open = await boxOf(page, UI.wrap)
+  await dragTo(page, UI.divider('diff'), open.x + open.width - 60)
+  check(!(await shows(page, UI.paneBox)), 'dragged under its minimum, the diff pane snaps shut')
+  check(await shows(page, UI.edgeTab('diff')), 'it leaves a tab at the right edge')
+  near(await widthOf(page, UI.canvas), root.width, 'the graph has the whole width')
+  await shoot(page, 'snapped')
+
+  await page.locator(UI.edgeTab('steps')).click()
+  await settle(page)
+  near(await widthOf(page, UI.steps), 260, 'the left tab brings the step list back at its width')
+  await page.locator(UI.edgeTab('diff')).click()
+  await settle(page)
+  near(await widthOf(page, UI.paneBox), wanted, 'the right tab brings the diff pane back at its width')
+
+  const both = await boxOf(page, UI.wrap)
+  await dragTo(page, UI.divider('diff'), both.x + 60)
+  check(!(await shows(page, UI.canvas)), 'dragged over the graph, the graph snaps shut')
+  near(await widthOf(page, UI.paneBox), both.width, 'the diff pane has the graph’s room')
+  await shoot(page, 'graph-shut')
+  await dragTo(page, UI.edgeTab('graph'), both.x + both.width - wanted - 2)
+  check(await shows(page, UI.canvas), 'dragging its tab brings the graph back')
+  near(await widthOf(page, UI.paneBox), wanted, 'the drag from the tab sizes the diff pane')
+  const symbol = await boxOf(page, `${UI.graphSvg} g[data-symbol="${symbolId}"]`)
+  check(symbol.width > 20, `the returned graph is drawn at a readable size (${Math.round(symbol.width)} px box)`)
+
+  await page.locator(`${UI.diffPane} [aria-label="Close diff"]`).click()
+  check(!(await shows(page, UI.divider('diff'))), 'a closed diff pane takes its divider with it')
+}
+
+/** The phone layout: no dividers, and a diff over the whole width. */
+async function mobileGraph(page: Page): Promise<void> {
+  await visible(page.locator(UI.graphSvg), 'phone: the graph is laid out')
+  await shoot(page, 'mobile-graph')
+  await page.locator(UI.step(STEP_1_1)).first().click()
+  await visible(page.locator(`${UI.diffFile} .whitespace-pre`), 'phone: the step’s diff shows')
+  check((await page.locator('[role="separator"][data-testid^="graph-diff-"]').count()) === 0, 'phone: no dividers')
+  near(await widthOf(page, UI.paneBox), await widthOf(page, UI.graphRoot), 'phone: the diff has the whole width')
+  await shoot(page, 'mobile-graph-step')
 }
 
 finish(run)

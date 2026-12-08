@@ -100,10 +100,10 @@ export function SplitHunks(props: { hunks: DiffHunk[]; filePath: string }) {
           <div>
             <HunkHeader hunk={hunk} />
             <div class="flex">
-              <div class="min-w-0 flex-1 border-r border-[var(--c-border)]">
+              <div class="min-w-0 flex-1 border-r border-[var(--c-border)]" data-side="old">
                 <For each={pairs()}>{(p) => <SplitHalfRow line={p.left} side="old" filePath={props.filePath} />}</For>
               </div>
-              <div class="min-w-0 flex-1">
+              <div class="min-w-0 flex-1" data-side="new">
                 <For each={pairs()}>{(p) => <SplitHalfRow line={p.right} side="new" filePath={props.filePath} />}</For>
               </div>
             </div>

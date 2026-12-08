@@ -38,6 +38,7 @@ export const SOLID_RENDER_TEST_FILES = [
   here('./src/features/forge/review/') + '**/*.tsx',
   here('./src/features/graphcoder/') + '**/*.tsx',
   here('./src/features/diff/DiffLines.tsx'),
+  here('./src/features/diff/ViewModeToggle.tsx'),
   here('./src/features/dashboard/ThreadList.tsx'),
   here('./src/features/dashboard/ThreadList.render.test.tsx'),
   here('./src/features/threads/ThreadActions.tsx'),
