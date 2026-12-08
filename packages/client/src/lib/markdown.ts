@@ -1,5 +1,7 @@
 // Markdown rendering with link, image customization, and workspace-aware file chips
 
+import DOMPurify from 'dompurify'
+import { apiFetch } from './api.js'
 import { marked } from 'marked'
 import { createSignal } from 'solid-js'
 import { activeWorkspace } from '../features/workspace/store.js'
@@ -84,14 +86,27 @@ async function loadWorkspaceFiles(): Promise<void> {
     workspaceFilePaths = new Map()
     absoluteToRelative = new Map()
 
+    // Workspace files (membranes, memory, etc.) first, in one request, and chip them at once: the
+    // project trees below come one request per project (80 in a large org), many seconds on a phone.
+    try {
+      const wsRes = await apiFetch('/api/files/workspace')
+      if (wsRes.ok) {
+        const wsData = await wsRes.json()
+        indexWorkspaceEntries(wsData.entries || [])
+        setWsFilesVersion((v) => v + 1)
+      }
+    } catch {
+      /* ignore */
+    }
+
     // Load files from each project in the workspace
-    const projectsRes = await fetch(`/api/orgs/${encodeURIComponent(ws.orgId)}/projects`)
+    const projectsRes = await apiFetch(`/api/orgs/${encodeURIComponent(ws.orgId)}/projects`)
     if (!projectsRes.ok) return
     const projects: Array<{ id: string; name: string; repoPath: string }> = await projectsRes.json()
 
     for (const project of projects) {
       try {
-        const res = await fetch(`/api/files/tree?project=${encodeURIComponent(project.id)}&path=.&depth=4`)
+        const res = await apiFetch(`/api/files/tree?project=${encodeURIComponent(project.id)}&path=.&depth=4`)
         if (!res.ok) continue
         const tree = await res.json()
 
@@ -124,17 +139,6 @@ async function loadWorkspaceFiles(): Promise<void> {
       } catch {
         /* skip failed projects */
       }
-    }
-
-    // Also load workspace files (membranes, memory, etc.)
-    try {
-      const wsRes = await fetch('/api/files/workspace')
-      if (wsRes.ok) {
-        const wsData = await wsRes.json()
-        indexWorkspaceEntries(wsData.entries || [])
-      }
-    } catch {
-      /* ignore */
     }
 
     setWsFilesVersion((v) => v + 1)
@@ -201,11 +205,15 @@ function queuePathCheck(path: string): void {
   checkTimer ??= setTimeout(flushPathChecks, 50)
 }
 
+/** Wait before asking again after a failed check (server restarting or unreachable). */
+const RECHECK_MS = 5000
+
 async function flushPathChecks(): Promise<void> {
   checkTimer = null
   const paths = [...pendingPaths].slice(0, 200)
+  let answered = false
   try {
-    const res = await fetch('/api/files/exists', {
+    const res = await apiFetch('/api/files/exists', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paths })
@@ -213,12 +221,14 @@ async function flushPathChecks(): Promise<void> {
     if (!res.ok) return
     const found = new Set<string>(((await res.json()) as { files?: string[] }).files ?? [])
     for (const p of paths) checkedPaths.set(p, found.has(p))
+    answered = true
     if (found.size) setWsFilesVersion((v) => v + 1)
   } catch {
-    /* server unreachable: leave unasked, a later render asks again */
+    /* server unreachable: the paths stay pending and are asked again below */
   } finally {
-    for (const p of paths) pendingPaths.delete(p)
-    if (pendingPaths.size) checkTimer ??= setTimeout(flushPathChecks, 50)
+    // A cached render does not ask again, so unanswered paths stay pending until the server answers.
+    if (answered) for (const p of paths) pendingPaths.delete(p)
+    if (pendingPaths.size) checkTimer ??= setTimeout(flushPathChecks, answered ? 50 : RECHECK_MS)
   }
 }
 
@@ -455,4 +465,20 @@ export function escapeHtml(text: string): string {
   const div = document.createElement('div')
   div.textContent = text
   return div.innerHTML
+}
+
+/** Remove script, event handlers, javascript: URLs and every other active
+ *  content from rendered HTML. DOMPurify, not regexes: remote issue bodies
+ *  and files are untrusted, and pattern stripping misses nested or unclosed
+ *  tags, iframes, objects and SVG handlers. */
+export function sanitizeHtml(html: string): string {
+  if (!html) return ''
+  return DOMPurify.sanitize(html, { ADD_ATTR: ['target'] })
+}
+
+/** Process raw markdown text into sanitized HTML — the only safe way to
+ *  render markdown (files, remote issue bodies, chat) into innerHTML. */
+export function processMarkdown(text: string): string {
+  if (!text) return ''
+  return sanitizeHtml(renderMarkdown(text))
 }

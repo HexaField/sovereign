@@ -1,23 +1,31 @@
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { wsStore } from '../../ws/index.js'
 import { threadKey, setThreadKey, reorderThreads, folders, moveThreadToFolder } from '../threads/store.js'
 import { closeDashboardModal } from '../nav/store.js'
 import { createThreadActions } from '../threads/thread-actions.js'
 import { PinMark, ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
-import { isListed, sortThreads } from '../threads/thread-order.js'
+import { SubagentsBadge, WorkingBadge, isWorking } from '../threads/ThreadStatus.js'
+import { listedThreads } from '../threads/thread-order.js'
 import { layoutThreads } from '../threads/thread-folders.js'
 import { createFolderDragHub, FolderBlock, NewFolderButton } from '../threads/ThreadFolders.js'
 import { applyReorder, restoreOrder, snapshotOrder, type ReorderPlan } from '../threads/thread-drag.js'
 import { createThreadDrag, type ThreadDrag } from '../threads/thread-drag-controller.js'
 import { DragGrip, DropLine } from '../threads/ThreadDrag.js'
 
+/** The status dot's colour for a thread with unread agent replies. */
+export const UNREAD_COLOR = '#3b82f6' // blue-500
+
 export interface ThreadEntry {
   id: string
   label: string
   membraneId?: string
   agentStatus: string
+  runningSubagents?: number
   lastActivity: number
   archived: boolean
+  /** Agent replies that finished while no device had the thread focused. */
+  unreadCount?: number
   /** The presence role (`gateway` or `internal`), when the thread holds one. */
   presence?: string
   /** Set while pinned to the top; `null` after an unpin broadcast. */
@@ -49,20 +57,15 @@ export function shortRelativeTime(ts: number, now: number): string {
   return `${Math.floor(diff / 86400_000)}d`
 }
 
-/**
- * Apply a `thread.updated` payload ({ threadId, patch } or { thread }) to the list.
- * `lastActivity` only moves forward: the list's value may come from the backend's
- * on-disk activity overlay, which can be newer than the registry's.
- */
+/** The thread a `thread.updated` payload ({ threadId, patch } or { thread }) is about. */
+const updatedThreadId = (payload: any): string | undefined => payload?.thread?.id ?? payload?.threadId ?? payload?.id
+
+/** Apply a `thread.updated` payload to the list. The server's values replace the list's. */
 export function applyThreadUpdate(list: ThreadEntry[], payload: any): ThreadEntry[] {
-  const id = payload?.thread?.id ?? payload?.threadId ?? payload?.id
+  const id = updatedThreadId(payload)
   if (!id) return list
   const patch = payload?.patch ?? payload?.thread ?? {}
-  return list.map((t) =>
-    t.id === id
-      ? { ...t, ...patch, lastActivity: Math.max(t.lastActivity ?? 0, patch.lastActivity ?? 0) || t.lastActivity }
-      : t
-  )
+  return list.map((t) => (t.id === id ? { ...t, ...patch } : t))
 }
 
 /** Drop a deleted thread from the list. */
@@ -124,6 +127,34 @@ export function renameInList(list: ThreadEntry[], id: string, label: string): Th
 
 // Re-render ages this often so "now" turns into "1m" without new data.
 const CLOCK_MS = 30_000
+// How many threads from the top of the list get a preview on load.
+const PREVIEW_COUNT = 30
+// Wait this long after an update before reading a thread's preview again: a burst
+// of updates costs one read, and the transcript holds the new message by then.
+const PREVIEW_DELAY_MS = 1_000
+
+/**
+ * Working (green), else unread agent replies (blue), else idle (grey). A thread
+ * row shows all three; a closed folder (`quiet`) shows nothing when idle.
+ */
+function StatusDot(props: { working: boolean; unread: boolean; quiet?: boolean; class?: string }) {
+  const unread = () => !props.working && props.unread
+  return (
+    <Show when={!props.quiet || props.working || props.unread}>
+      <span
+        data-thread-unread={unread() ? '' : undefined}
+        role={unread() ? 'img' : undefined}
+        aria-label={unread() ? 'Unread messages' : undefined}
+        title={unread() ? 'Unread messages' : props.quiet && props.working ? 'Working' : undefined}
+        class={`inline-block h-2 w-2 shrink-0 rounded-full ${props.class ?? ''}`}
+        style={{
+          background: props.working ? 'var(--c-success)' : unread() ? UNREAD_COLOR : 'var(--c-text-muted)',
+          opacity: props.working || props.unread ? 1 : 0.3
+        }}
+      />
+    </Show>
+  )
+}
 
 export default function ThreadList() {
   const [threads, setThreads] = createSignal<ThreadEntry[]>([])
@@ -132,10 +163,15 @@ export default function ThreadList() {
   const [search, setSearch] = createSignal('')
   const [loading, setLoading] = createSignal(true)
   const [now, setNow] = createSignal(Date.now())
-  // Rename / Delete per thread (⋯ or right-click). The store's deleteThread also
-  // moves the open thread elsewhere when it is the one deleted.
+  // Pin / Rename / Archive per thread (⋯ or right-click). The store's deleteThread
+  // also moves the open thread elsewhere when it is the one archived.
   const actions = createThreadActions({
-    onDeleted: (id) => setThreads((prev) => removeThread(prev, id)),
+    // Read again after an archive: archiving a presence thread creates its replacement,
+    // and `thread.created` is ignored while the confirmation is open.
+    onDeleted: (id) => {
+      setThreads((prev) => removeThread(prev, id))
+      void loadThreads()
+    },
     onRenamed: (id, label) => setThreads((prev) => renameInList(prev, id, label)),
     onPinned: (id, pinnedAt) => setThreads((prev) => pinInList(prev, id, pinnedAt)),
     // This list keeps its own copy: file the thread here, and save through moveInList.
@@ -191,13 +227,13 @@ export default function ThreadList() {
           folder: (f: { name: string }) => f.name.toLowerCase().includes(q)
         }
       : undefined
-    return layoutThreads(threads().filter(isListed), folders(), filter)
+    return layoutThreads(listedThreads(threads()), folders(), filter)
   })
   const isEmpty = () => layout().main.length === 0 && layout().folders.length === 0
 
   async function loadThreads() {
     try {
-      const [threadsRes, membranesRes] = await Promise.all([fetch('/api/threads'), fetch('/api/membranes')])
+      const [threadsRes, membranesRes] = await Promise.all([apiFetch('/api/threads'), apiFetch('/api/membranes')])
       if (threadsRes.ok) {
         const data = await threadsRes.json()
         setThreads(Array.isArray(data) ? data : (data.threads ?? []))
@@ -213,38 +249,69 @@ export default function ThreadList() {
     }
   }
 
-  async function loadPreviews(threadIds: string[]) {
-    const batch = threadIds.slice(0, 30)
-    const results = await Promise.allSettled(
-      batch.map(async (id) => {
-        const res = await fetch(`/api/threads/${encodeURIComponent(id)}/preview`, { signal: AbortSignal.timeout(3000) })
-        if (!res.ok) return null
-        const data = await res.json()
-        return { id, preview: data as PreviewData }
+  // The newest request per thread: an older read that answers late is dropped.
+  const previewReads = new Map<string, number>()
+  const previewTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+  async function loadPreview(id: string) {
+    const read = (previewReads.get(id) ?? 0) + 1
+    previewReads.set(id, read)
+    try {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(id)}/preview`, {
+        signal: AbortSignal.timeout(3000)
       })
-    )
-    const next: Record<string, PreviewData> = { ...previews() }
-    for (const r of results) {
-      if (r.status === 'fulfilled' && r.value) {
-        next[r.value.id] = r.value.preview
-      }
+      if (!res.ok) return
+      const data = (await res.json()) as PreviewData
+      if (previewReads.get(id) === read) setPreviews((prev) => ({ ...prev, [id]: data }))
+    } catch {
+      /* keep the preview already shown */
     }
-    setPreviews(next)
+  }
+
+  function refreshPreviewSoon(id: string) {
+    if (previewTimers.has(id)) return
+    previewTimers.set(
+      id,
+      setTimeout(() => {
+        previewTimers.delete(id)
+        void loadPreview(id)
+      }, PREVIEW_DELAY_MS)
+    )
+  }
+
+  // New activity, or an agent that started or stopped, means a newer last message may exist.
+  function onThreadUpdated(payload: any) {
+    const id = updatedThreadId(payload)
+    const find = () => threads().find((t) => t.id === id)
+    const before = find()
+    setThreads((prev) => applyThreadUpdate(prev, payload))
+    const after = find()
+    if (!id || !before || !after) return
+    if (before.lastActivity !== after.lastActivity || before.agentStatus !== after.agentStatus) refreshPreviewSoon(id)
+  }
+
+  /** Read the list and its previews: on mount, and when updates may have been missed. */
+  async function reload() {
+    await loadThreads()
+    const ids = listedThreads(threads())
+      .slice(0, PREVIEW_COUNT)
+      .map((t) => t.id)
+    await Promise.all(ids.map(loadPreview))
   }
 
   onMount(() => {
-    loadThreads().then(() => {
-      const ids = sortThreads(threads().filter(isListed))
-        .slice(0, 30)
-        .map((t) => t.id)
-      if (ids.length) loadPreviews(ids)
-    })
+    void reload()
 
-    // The server sends `thread.updated` when a turn finishes (lastActivity) and on
-    // renames/status changes; creations and deletions change membership, so reload.
+    // The server sends `thread.updated` for new activity, live state (working,
+    // running subagents) and renames; creations and deletions change membership.
     wsStore.subscribe(['threads'])
+    // Updates missed while the tab slept (phone locked) or the socket was down (server restart).
+    const catchUp = () => {
+      if (!actions.busy()) void reload()
+    }
     const offs = [
-      wsStore.on('thread.updated', (msg: any) => setThreads((prev) => applyThreadUpdate(prev, msg?.payload ?? msg))),
+      wsStore.on('thread.updated', (msg: any) => onThreadUpdated(msg?.payload ?? msg)),
+      wsStore.on('ws.reconnected', catchUp),
       // A full reload remounts every row, so hold it while a menu or rename field is open.
       wsStore.on('thread.created', () => {
         if (!actions.busy()) void loadThreads()
@@ -257,17 +324,17 @@ export default function ThreadList() {
       })
     ]
     const clock = setInterval(() => setNow(Date.now()), CLOCK_MS)
-    // Events missed while the tab slept (phone locked, socket reconnecting): catch up on return.
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
       setNow(Date.now())
-      if (!actions.busy()) void loadThreads()
+      catchUp()
     }
     document.addEventListener('visibilitychange', onVisible)
     onCleanup(() => {
       for (const off of offs) off()
       wsStore.unsubscribe(['threads'])
       clearInterval(clock)
+      for (const timer of previewTimers.values()) clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisible)
     })
   })
@@ -319,6 +386,15 @@ export default function ThreadList() {
                   onMove={onMove}
                   forceOpen={() => !!query()}
                   rowClass="rounded-md"
+                  status={(members) => (
+                    <span class="ml-auto flex shrink-0 items-center pl-2">
+                      <StatusDot
+                        working={members.some((t) => isWorking(t.agentStatus))}
+                        unread={members.some((t) => (t.unreadCount ?? 0) > 0)}
+                        quiet
+                      />
+                    </span>
+                  )}
                   row={(t, i, isLast, d, list) => row(t, i, isLast, d, list)}
                 />
               )}
@@ -339,7 +415,8 @@ export default function ThreadList() {
   function row(thread: ThreadEntry, i: () => number, isLast: () => boolean, drag: ThreadDrag, list: string) {
     const mb = () => (thread.membraneId ? membraneMap().get(thread.membraneId) : null)
     const preview = () => previews()[thread.id]
-    const isActive = () => thread.agentStatus === 'working' || thread.agentStatus === 'thinking'
+    const working = isWorking(thread.agentStatus)
+    const unread = (thread.unreadCount ?? 0) > 0
     const isCurrent = () => threadKey() === thread.id
 
     return (
@@ -379,14 +456,7 @@ export default function ThreadList() {
             <DropLine show={drag.lineAt(i() + 1)} pinned={drag.target()?.pinned} at="bottom" />
           </Show>
           <DragGrip drag={drag} threadId={thread.id} class="-my-2 w-4" />
-          {/* Activity indicator */}
-          <span
-            class="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full"
-            style={{
-              background: isActive() ? '#4aff8a' : 'var(--c-text-muted)',
-              opacity: isActive() ? 1 : 0.3
-            }}
-          />
+          <StatusDot working={working} unread={unread} class="mt-1.5" />
 
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5">
@@ -419,12 +489,22 @@ export default function ThreadList() {
               </Show>
 
               <span class="ml-auto shrink-0 text-[10px] opacity-40">
-                {shortRelativeTime(thread.lastActivity, now())}
+                {thread.lastActivity ? shortRelativeTime(thread.lastActivity, now()) : ''}
               </span>
             </div>
 
-            <Show when={preview()?.lastMessage}>
-              <p class="mt-0.5 truncate text-[11px] opacity-50">{preview()!.lastMessage}</p>
+            <Show when={working || thread.runningSubagents || preview()?.lastMessage}>
+              <div class="mt-0.5 flex items-center gap-2">
+                <Show when={working}>
+                  <WorkingBadge />
+                </Show>
+                <SubagentsBadge count={thread.runningSubagents} />
+                <Show when={preview()?.lastMessage}>
+                  <p data-thread-preview class="min-w-0 truncate text-[11px] opacity-50">
+                    {preview()!.lastMessage}
+                  </p>
+                </Show>
+              </div>
             </Show>
           </div>
 

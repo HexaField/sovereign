@@ -1,0 +1,157 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Hex tile</title>
+    <style>
+      /* Encoder-friendly: one flat dark background, no full-frame gradients or noise, motion only in small
+   local regions, text on whole pixels. The signals arrive as custom properties on <html>:
+   --loud (0..1) and data-state (listening | thinking | speaking). */
+      html,
+      body {
+        margin: 0;
+        width: 640px;
+        height: 360px;
+        overflow: hidden;
+        background: #101418;
+      }
+      body {
+        position: relative;
+        font-family: sans-serif;
+        color: #fff;
+      }
+      #status {
+        position: absolute;
+        left: 0;
+        top: 28px;
+        width: 640px;
+        height: 24px;
+        text-align: center;
+        font: bold 20px/24px sans-serif;
+        color: #58c4dd;
+      }
+      #face {
+        position: absolute;
+        left: 210px;
+        top: 122px;
+        width: 220px;
+        height: 220px;
+        transform: scale(calc(1 + var(--loud, 0) * 0.16));
+        transition: transform 120ms cubic-bezier(0.2, 0.7, 0.3, 1);
+      }
+      #face svg {
+        width: 220px;
+        height: 220px;
+        animation: breathe 4s ease-in-out infinite alternate;
+      }
+      #face .hex {
+        fill: none;
+        stroke-linejoin: round;
+        transform-box: fill-box;
+        transform-origin: center;
+        transition:
+          stroke 300ms ease-out,
+          stroke-width 300ms ease-out;
+      }
+      #face .outer {
+        stroke: #58c4dd;
+        stroke-width: 6;
+        animation: spin 30s linear infinite;
+      }
+      #face .inner {
+        stroke: #2e7d93;
+        stroke-width: 3;
+        animation: spin 30s linear infinite reverse;
+      }
+      html[data-state='speaking'] #face .outer {
+        stroke: #8fe3f7;
+        stroke-width: 7;
+      }
+      html[data-state='thinking'] #face .outer {
+        stroke: #e0c35a;
+      }
+      html[data-state='thinking'] #face .inner {
+        stroke: #8a7a35;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @keyframes breathe {
+        from {
+          transform: scale(0.94);
+        }
+        to {
+          transform: scale(1.06);
+        }
+      }
+      #bar {
+        position: absolute;
+        left: 0;
+        bottom: 0;
+        height: 8px;
+        width: calc(var(--loud, 0) * 640px);
+        background: #58c4dd;
+        transition: width 120ms cubic-bezier(0.2, 0.7, 0.3, 1);
+      }
+      #captions {
+        position: absolute;
+        left: 0;
+        bottom: 8px;
+        width: 640px;
+        height: 58px;
+        padding: 5px 0;
+        box-sizing: border-box;
+        background: #101418;
+      }
+      #captions:empty {
+        display: none;
+      }
+      #captions .cap {
+        height: 24px;
+        padding: 0 12px;
+        font: 18px/24px sans-serif;
+        color: #8a96a3;
+        text-align: center;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #captions .cap:last-child {
+        color: #fff;
+      }
+      .card {
+        position: absolute;
+        left: 16px;
+        top: 70px;
+        width: 200px;
+        padding: 10px 12px;
+        box-sizing: border-box;
+        background: #1d2630;
+        border-left: 4px solid #58c4dd;
+        font: 16px/22px sans-serif;
+        color: #fff;
+        transform: translateX(-240px);
+        transition: transform 600ms cubic-bezier(0.22, 0.9, 0.3, 1);
+      }
+      .card.on {
+        transform: none;
+      }
+    </style>
+    <script src="/idiomorph.js"></script>
+    <script src="/tile.js"></script>
+  </head>
+  <body>
+    <div id="status" data-bind="status"></div>
+    <div id="face">
+      <svg viewBox="-110 -110 220 220">
+        <polygon class="hex outer" points="88,0 44,76.2 -44,76.2 -88,0 -44,-76.2 44,-76.2" />
+        <polygon class="hex inner" points="54.6,0 27.3,47.3 -27.3,47.3 -54.6,0 -27.3,-47.3 27.3,-47.3" />
+      </svg>
+    </div>
+    <div id="card" class="card"></div>
+    <div id="captions" data-bind="captions"></div>
+    <div id="bar"></div>
+  </body>
+</html>

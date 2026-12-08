@@ -1,7 +1,12 @@
 // Cron Results Banner — shows recent cron run outcomes for the current thread
-import { createSignal, createEffect, onMount, Show, For } from 'solid-js'
+import { createSignal, createEffect, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { WsStore } from '../../ws/ws-store.js'
 import { threadKey } from '../threads/store.js'
+import {
+  formatRelativeTime as sharedFormatRelativeTime,
+  formatDuration as sharedFormatDuration
+} from '../../lib/format.js'
 
 export interface CronRunResult {
   jobId: string
@@ -15,10 +20,6 @@ export interface CronRunResult {
 }
 
 const [cronRuns, setCronRuns] = createSignal<CronRunResult[]>([])
-const [channelStatus, setChannelStatus] = createSignal<{
-  hasRealChannels: boolean
-  warning: string | null
-} | null>(null)
 
 // Max number of runs to show
 const MAX_RUNS = 5
@@ -60,7 +61,7 @@ async function fetchRunsForThread(tk: string): Promise<void> {
   try {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5000)
-    const res = await fetch(`/api/crons/runs?threadKey=${encodeURIComponent(tk)}&limit=10`, {
+    const res = await apiFetch(`/api/crons/runs?threadKey=${encodeURIComponent(tk)}&limit=10`, {
       signal: controller.signal
     })
     clearTimeout(timeout)
@@ -87,83 +88,17 @@ async function fetchRunsForThread(tk: string): Promise<void> {
   }
 }
 
-/** Fetch channel status (are real channels configured?) */
-async function fetchChannelStatus(): Promise<void> {
-  try {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 5000)
-    const res = await fetch('/api/crons/channel-status', { signal: controller.signal })
-    clearTimeout(timeout)
-    if (!res.ok) return
-    const data = await res.json()
-    setChannelStatus(data)
-  } catch {
-    // Non-fatal
-  }
-}
-
 function formatTime(ts: number): string {
   if (!ts) return ''
-  const d = new Date(ts)
-  const now = Date.now()
-  const diffMs = now - ts
-
-  if (diffMs < 60_000) return 'just now'
-  if (diffMs < 3600_000) return `${Math.round(diffMs / 60_000)}m ago`
-  if (diffMs < 86400_000) return `${Math.round(diffMs / 3600_000)}h ago`
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return sharedFormatRelativeTime(ts, { style: 'rounded' })
 }
 
 function formatDuration(ms?: number): string {
-  if (!ms) return ''
-  if (ms < 1000) return `${ms}ms`
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
-  return `${Math.round(ms / 60_000)}m`
+  return sharedFormatDuration(ms ?? 0, 'roundedMin')
 }
 
 function truncate(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + '…' : s
-}
-
-/** Banner showing delivery channel warning */
-export function ChannelWarningBanner() {
-  onMount(() => {
-    fetchChannelStatus()
-  })
-
-  return (
-    <Show when={channelStatus() && !channelStatus()!.hasRealChannels && channelStatus()!.warning}>
-      <div
-        style={{
-          padding: '8px 12px',
-          margin: '0 0 8px 0',
-          'border-radius': '8px',
-          background: 'rgba(249, 115, 22, 0.1)',
-          border: '1px solid rgba(249, 115, 22, 0.3)',
-          display: 'flex',
-          'align-items': 'flex-start',
-          gap: '8px'
-        }}
-      >
-        <span style={{ 'font-size': '14px', 'flex-shrink': '0', 'margin-top': '1px' }}>⚠️</span>
-        <div>
-          <div
-            style={{
-              'font-size': '12px',
-              'font-weight': '600',
-              color: 'var(--c-warning, #f97316)',
-              'margin-bottom': '2px'
-            }}
-          >
-            No Delivery Channels
-          </div>
-          <div style={{ 'font-size': '11px', color: 'var(--c-text-muted)', 'line-height': '1.4' }}>
-            {channelStatus()!.warning}
-          </div>
-        </div>
-      </div>
-    </Show>
-  )
 }
 
 /** Inline banner showing recent cron run results for the current thread */

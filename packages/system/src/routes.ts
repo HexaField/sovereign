@@ -9,6 +9,7 @@ import type { LogsChannel } from './ws.js'
 import { readPersistedLogs } from './ws.js'
 import type { HealthHistory } from './health-history.js'
 import type { RoutingBackend, ActiveSessions } from '@sovereign/agent-backend'
+import { createContextMetricsWorker, type ContextMetricsWorker } from '@sovereign/context-metrics'
 import type { ContextBudget, EventBus } from '@sovereign/core'
 import type { EventStream } from './event-stream.js'
 import type { DeviceMonitor, DiscoveredDevice } from './device-monitor.js'
@@ -54,6 +55,16 @@ export interface SystemRoutesOptions {
   deviceFiles?: DeviceFiles
   /** Network map — when present, `/api/system/network` serves the live topology. */
   networkMonitor?: NetworkMonitor
+  /** Context metrics — when present, `/api/system/context*` serves the
+   *  Context-tab report. The report runs on a worker thread (the collect
+   *  must never block the event loop); the worker holds the transcript
+   *  cache so refreshes re-read only files that grew. */
+  contextMetrics?: {
+    /** Transcript root; defaults to `<agentDir>/projects`. */
+    projectsDir?: string
+    /** Inject a worker (tests); default builds one over dataDir + projectsDir. */
+    worker?: ContextMetricsWorker
+  }
 }
 
 function mockContextBudget(): ContextBudget {
@@ -75,8 +86,13 @@ function mockContextBudget(): ContextBudget {
   }
 }
 
-export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): Router {
-  const router = Router()
+/** The system router, plus teardown for what it spawns (currently the
+ *  context-metrics report worker). */
+export type SystemRouter = Router & { dispose(): Promise<void> }
+
+export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): SystemRouter {
+  const router = Router() as SystemRouter
+  router.dispose = () => Promise.resolve()
 
   const system = 'system' in opts ? (opts as SystemRoutesOptions).system : (opts as SystemModule)
   const logsChannel = 'logsChannel' in opts ? (opts as SystemRoutesOptions).logsChannel : null
@@ -255,11 +271,8 @@ export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): Ro
       if (!info) continue
       devices.push({
         deviceId: info.deviceId,
-        publicKey: info.publicKey,
         name: 'This Device',
         connectionStatus: info.connectionStatus,
-        gatewayUrl: info.gatewayUrl,
-        reconnectAttempt: info.reconnectAttempt,
         backendKind: info.backendKind,
         isCurrent: true
       })
@@ -582,6 +595,33 @@ export function createSystemRoutes(opts: SystemRoutesOptions | SystemModule): Ro
       }
       if (bus) bus.emit(entry.event)
       res.json({ success: true, retriedId: id })
+    })
+  }
+
+  // ── Context metrics ──────────────────────────────────────────────────
+  // `GET /api/system/context?days=1|7` — the Context tab's report: where the
+  // model's context goes, whether the optimisations work, and which thread
+  // needs attention. Tokens only — no price figure. The collect + report run
+  // on a worker thread: a synchronous pass takes seconds and must never
+  // block the event loop.
+  const ctxCfg = 'contextMetrics' in opts ? (opts as SystemRoutesOptions).contextMetrics : null
+  const ctxWorker =
+    ctxCfg?.worker ??
+    (dataDir
+      ? createContextMetricsWorker({
+          dataDir,
+          projectsDir: ctxCfg?.projectsDir ?? path.join(agentDir || '', 'projects')
+        })
+      : null)
+  if (ctxWorker) {
+    router.dispose = () => ctxWorker.close()
+    router.get('/api/system/context', async (req, res) => {
+      const days = req.query.days === '1' ? 1 : 7
+      try {
+        res.json(await ctxWorker.report(days))
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message ?? 'context report failed' })
+      }
     })
   }
 

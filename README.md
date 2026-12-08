@@ -40,7 +40,7 @@ Voice as a first-class workspace modality. Speech-to-text input, text-to-speech 
 
 ### Presence
 
-A paired ambient-agent surface, formed of two long-lived threads. The **internal** thread is the agent's stream-of-consciousness — voice transcriptions, AD4M mentions, and watched-thread digests land here as origin-tagged inbound. Assistant turns are never auto-pushed; the agent reaches out only via explicit MCP tools: `presence_reply_voice` (TTS to the originating device), `presence_reply_ad4m` (reply into the originating channel), `presence_reply_text` (post into the user-facing gateway). The **gateway** thread is the user's primary text-chat surface with the agent, with `presence_internal_send` / `presence_internal_history` to forward to and read from the internal stream. The internal session loads `PRESENCE.md` + `PRESENCE_MEMORY.md` for personality and persistent memory across compactions. A passive watch list summarises selected threads into a one-line digest prepended to the next internal inbound — zero cost when idle. Full design in [plans/presence-thread-spec.md](plans/presence-thread-spec.md).
+A paired ambient-agent surface, formed of two long-lived threads. The **internal** thread is the agent's stream-of-consciousness — voice transcriptions, AD4M mentions, and watched-thread digests land here as origin-tagged inbound. Assistant turns are never auto-pushed; the agent reaches out only via explicit MCP tools: `presence_reply_voice` (TTS to the originating device), `presence_reply_ad4m` (reply into the originating channel), `presence_reply_text` (post into the user-facing gateway). The **gateway** thread is the user's primary text-chat surface with the agent, with `presence_internal_send` / `presence_internal_history` to forward to and read from the internal stream. The internal session loads `PRESENCE_INTERNAL.md` + `PRESENCE_MEMORY.md` for personality and persistent memory across compactions; the gateway session loads `PRESENCE_GATEWAY.md`. A passive watch list summarises selected threads into a one-line digest prepended to the next internal inbound — zero cost when idle. Full design in [plans/presence-thread-spec.md](plans/presence-thread-spec.md).
 
 ### Recordings & Meetings
 
@@ -54,15 +54,13 @@ Real-time architecture view showing every module, its subscriptions, and event f
 
 A native agent core built on the Claude Agent SDK — no external bridge. Durable session store, multi-agent orchestration, an in-process cron scheduler, and a Sovereign MCP server that exposes workspace tools (sessions, agents, planning, meetings, orgs, notifications) to the agent. Entity events trigger autonomous agent work; notification events surface for user response. Sessions resume automatically after a restart, and a personality compiler assembles the agent's system prompt from per-concern Markdown source files.
 
+### Local Models
+
+Start, stop and swap llama.cpp model servers from System → Local models, with memory checks before every load. Servers and limits are set under `localModels` in the config (`registry`, `servers`, `rules`, `loadTimeoutSec`); see `packages/local-models/AGENTS.md`.
+
 ### Context Management
 
-Three-layer context management keeps sessions lean without losing conversation history, powered by [Cozempic](https://github.com/Ruya-AI/cozempic)'s composable pruning strategies. Full design in [plans/context-management.md](plans/context-management.md).
-
-- **Layer 1 — Prevent.** A `PostToolUse` hook intercepts every tool result before it enters the model's context window. Large outputs get trimmed, duplicate content blocks get stubbed, and signature blocks get stripped — all in real time, via the SDK's `updatedToolOutput` field. Targets a 20–40% reduction in per-turn context growth.
-- **Layer 2 — Reclaim.** When accumulated tokens cross a configurable threshold (default 55% of the context window), Sovereign interrupts the SDK Query, shells out to `cozempic treat` for batch pruning of the JSONL transcript, then resumes with the smaller file. Surgical removal of stale tool results replaces the SDK's blunt auto-compaction summariser and runs well before it would trigger.
-- **Layer 3 — Clean.** Automated between-session cleanup via the scheduler: a cron task prunes oversized session transcripts on disk, and (once the alpha API stabilises) a `SessionStore` adapter filters stale entries on resume.
-
-Cozempic provides the pruning engine — 18 battle-tested strategies across three severity tiers (gentle, standard, aggressive) with safety validation, parent-chain relinking, and fallback ladders. Sovereign provides the lifecycle integration — monitoring, threshold triggers, interrupt/resume orchestration, and real-time interception that Cozempic's CLI-oriented guard daemon cannot deliver for SDK-managed sessions.
+A `PostToolUse` hook filters every tool result before it enters the model's context window: large outputs get trimmed, a repeat of a block already in context gets a short stub, and signature blocks get stripped, all in real time through the SDK's `updatedToolOutput` field. After an SDK compaction the filter forgets what it saw, so a re-read comes back whole. The SDK's own compaction does the rest; Sovereign never rewrites a session transcript. Local-LLM threads run their own pruning strategies (`packages/agent-backend/src/context-strategies/`) before each turn. The System → Context tab reports cache use, compactions and what the filter saved.
 
 ## Integrations
 
@@ -75,10 +73,6 @@ Sovereign is standalone but reaches for a few external services when they're ava
 ### WE
 
 [WE](https://github.com/coasys/we) is a decentralised application framework and design system built on AD4M — schema-driven UI, a component library, and launchers for web, Electron, and Tauri. Sovereign runs the web launcher as a separate service on the same host as the AD4M executor so a single tailnet address serves both. Add it to `services.external` in `config.json` to get a health row and a one-click "open in new tab" button in the dropdown.
-
-### Cozempic
-
-[Cozempic](https://github.com/Ruya-AI/cozempic) provides the pruning engine behind Sovereign's [context management](#context-management) — 18 composable strategies that strip stale file reads, thinking blocks, duplicate CLAUDE.md injections, and oversized tool outputs while preserving the working conversation. Sovereign calls `cozempic treat` as a subprocess during session recycle (Layer 2) rather than relying on the guard daemon, which targets CLI process lifecycles incompatible with SDK-managed sessions. The features that do operate through hooks — digest (behavioural rule extraction), checkpoint/post-compact (state recovery), and doctor (diagnostics) — remain active. Sovereign surfaces Cozempic health per thread (`/api/threads/:key/cozempic-health`) with a Restore action when a guard has stalled.
 
 ### Semble
 
@@ -143,7 +137,7 @@ Sovereign began as an OpenClaw front-end and is now fully standalone. If you're 
 sovereign migrate
 ```
 
-It only ever **copies** (never moves or deletes) from `~/.openclaw/`, backs up `~/.claude/CLAUDE.md` and the launchd plist, rewrites embedded absolute paths, migrates the Claude Code transcripts, and restarts with a health check — so rollback is just pointing the service back at the old data dir. See [plans/openclaw-to-sovereign-migration.md](plans/openclaw-to-sovereign-migration.md) for the full procedure and manual recovery steps.
+It only ever **copies** (never moves or deletes) from `~/.openclaw/`, backs up `~/.claude/CLAUDE.md` and the launchd plist, rewrites embedded absolute paths, migrates the Claude Code transcripts, and restarts with a health check — so rollback is just pointing the service back at the old data dir. See [plans/openclaw-to-sovereign-migration.md](plans/archive/openclaw-to-sovereign-migration.md) for the full procedure and manual recovery steps.
 
 ## Tech Stack
 

@@ -1,4 +1,5 @@
 import { renderMarkdown, escapeHtml } from './markdown.js'
+import { apiFetch } from './api.js'
 import { fileRenderKind, fileViewUrl, HTML_SANDBOX } from './file-view.js'
 import { renderMermaidIn } from './mermaid.js'
 
@@ -96,7 +97,7 @@ export function registerFileChipHandlers(): void {
       return
     }
 
-    fetch(`/api/files/workspace/read?path=${encodeURIComponent(filePath)}`)
+    apiFetch(`/api/files/workspace/read?path=${encodeURIComponent(filePath)}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
       .then((data: { content: string; extension: string }) => {
         const body = panel.querySelector('.file-chip-expanded-body')!

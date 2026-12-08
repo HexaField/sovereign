@@ -1,5 +1,6 @@
 // Transcript view — §8.9.2
 import { For } from 'solid-js'
+import { formatDuration } from '../../lib/format.js'
 import type { TranscriptSegment } from './store.js'
 
 export interface TranscriptViewProps {
@@ -16,10 +17,7 @@ export function getSpeakerColor(speaker: string, speakers: string[]): string {
 }
 
 export function formatTimestamp(ms: number): string {
-  const totalSec = Math.floor(ms / 1000)
-  const min = Math.floor(totalSec / 60)
-  const sec = totalSec % 60
-  return `${min}:${sec.toString().padStart(2, '0')}`
+  return formatDuration(ms, 'clock')
 }
 
 export function uniqueSpeakers(segments: TranscriptSegment[]): string[] {

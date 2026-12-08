@@ -3,7 +3,9 @@
 // Tailscale card (device-selection.ts).
 
 import { createSignal, createEffect, onCleanup, Show, For, on } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { selectedDeviceIp } from './device-selection.js'
+import { formatBytes as sharedFormatBytes } from '../../lib/format.js'
 
 interface DeviceMetrics {
   hostname: string
@@ -19,10 +21,7 @@ interface DeviceMetrics {
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(0)} KB`
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
-  if (bytes < 1024 ** 4) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
-  return `${(bytes / 1024 ** 4).toFixed(1)} TB`
+  return sharedFormatBytes(bytes, { minUnit: 'KB', maxUnit: 'TB' })
 }
 
 function tempColor(c: number): string {
@@ -58,7 +57,7 @@ export default function DeviceCard() {
 
   async function load() {
     try {
-      const res = await fetch('/api/system/devices/metrics')
+      const res = await apiFetch('/api/system/devices/metrics')
       if (res.ok) setDevices(((await res.json()) as { devices?: DeviceMetrics[] }).devices ?? [])
     } catch {
       /* keep the last value */

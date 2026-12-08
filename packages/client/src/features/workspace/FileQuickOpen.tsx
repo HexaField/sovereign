@@ -3,7 +3,9 @@
 // the file panel, the same way a file chip's "open in workspace" does.
 
 import { createSignal, createEffect, For, Show, on, onCleanup } from 'solid-js'
-import { activeWorkspace, openFileTabs } from './store.js'
+import { apiFetch } from '../../lib/api.js'
+import { activeWorkspace } from './store.js'
+import { openFiles } from './open-files.js'
 
 export const [quickOpenOpen, setQuickOpenOpen] = createSignal(false)
 
@@ -56,7 +58,7 @@ let lastRoots: FileRoot[] | null = null
 /** Fetched on every open, so an org added since the last one shows up; the last good list covers a failed fetch. */
 export async function loadRoots(): Promise<FileRoot[]> {
   try {
-    const res = await fetch('/api/files/roots')
+    const res = await apiFetch('/api/files/roots')
     if (!res.ok) throw new Error(`roots: ${res.status}`)
     lastRoots = ((await res.json()) as { roots: FileRoot[] }).roots
   } catch (e) {
@@ -110,15 +112,15 @@ export function FileQuickOpen() {
   let listRef: HTMLDivElement | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  /** Recently opened files, newest first, shown before the user types. */
+  /** The thread's open files, last opened first, shown before the user types. */
   const recents = (): QuickOpenResult[] => {
     const r = root()
-    return [...openFileTabs()]
+    return [...openFiles().paths]
       .reverse()
       .slice(0, 10)
-      .map((t) => ({
-        path: t.path,
-        rel: r && t.path.startsWith(r.path + '/') ? t.path.slice(r.path.length + 1) : t.path,
+      .map((path) => ({
+        path,
+        rel: r && path.startsWith(r.path + '/') ? path.slice(r.path.length + 1) : path,
         positions: []
       }))
   }

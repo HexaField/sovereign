@@ -76,6 +76,17 @@ export function createForgeRouter(service: ForgeService, requireAuth: Auth): Rou
     )
   )
 
+  // ?membrane=&node= — the description of a change or issue: { body }
+  router.get(
+    '/api/forge/body',
+    requireAuth,
+    handle((req) => {
+      const node = str(req.query.node)
+      if (!node) throw bad('node is required')
+      return service.body(requireMembrane(req), node)
+    })
+  )
+
   router.get(
     '/api/forge/search',
     requireAuth,
@@ -232,6 +243,37 @@ export function createForgeRouter(service: ForgeService, requireAuth: Auth): Rou
         throw bad(`category must be one of ${WORK_CATEGORIES.join(', ')}, or null`)
       return service.setCategory(requireMembrane(req), String(req.params.id), category, 'user')
     })
+  )
+
+  // The user's place of a node or stream (a URL-encoded id): concept, label, milestone. Absent stays, null clears.
+  router.put(
+    '/api/forge/nodes/:id/place',
+    requireAuth,
+    json,
+    handle((req) => {
+      const { concept, label, milestone, reason } = req.body ?? {}
+      return service.setPlace(
+        requireMembrane(req),
+        String(req.params.id),
+        { concept, label, milestone },
+        'user',
+        typeof reason === 'string' ? reason : undefined
+      )
+    })
+  )
+
+  // The user's canvas positions: upsert, or clear the given ids (all with none).
+  router.put(
+    '/api/forge/positions',
+    requireAuth,
+    json,
+    handle((req) => service.setPositions(requireMembrane(req), req.body?.positions))
+  )
+  router.delete(
+    '/api/forge/positions',
+    requireAuth,
+    json,
+    handle((req) => service.clearPositions(requireMembrane(req), req.body?.ids))
   )
 
   // Place a stream in the goal tree: under `parentId` (its one parent), or at the top (null) as a goal.

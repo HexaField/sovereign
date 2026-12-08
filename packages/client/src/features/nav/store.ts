@@ -2,34 +2,22 @@ import { createSignal } from 'solid-js'
 import { threadKey, switchThread } from '../threads/store.js'
 import { getPresenceGatewayThreadId } from '../threads/presence-helper.js'
 
-// --- Legacy ViewMode (kept for backward compat) ---
-export type ViewMode =
-  | 'chat'
-  | 'voice'
-  | 'dashboard'
-  | 'recording'
-  | 'events'
-  | 'logs'
-  | 'architecture'
-  | 'files'
-  | 'plans'
-
 // --- NavView — two top-level modes. ---
 //
 // `workspace` — multi-agent / multi-thread workspace with sidebar, file
 // browser, and per-membrane thread picker.
 //
-// `agent` — agent-wide views: overview dashboard, knowledge forest, forge
+// `agent` — agent-wide views: overview dashboard, forge
 // (the work graph) and system status. The presence thread opens in the
 // workspace like any other thread; settings live in the header's Service
 // Health popover.
 export type NavView = 'workspace' | 'agent'
 
 // --- Agent-context tabs (visible when activeView === 'agent') ---
-export type AgentTab = 'overview' | 'forest' | 'forge' | 'system'
+export type AgentTab = 'overview' | 'forge' | 'system'
 
 const VALID_NAV_VIEWS: NavView[] = ['workspace', 'agent']
-const VALID_AGENT_TABS: AgentTab[] = ['overview', 'forest', 'forge', 'system']
+const VALID_AGENT_TABS: AgentTab[] = ['overview', 'forge', 'system']
 /** Tab ids from older builds, still found in bookmarks and URLs. */
 const LEGACY_AGENT_TABS: Record<string, AgentTab> = { tasks: 'forge' }
 const DEFAULT_AGENT_TAB: AgentTab = 'overview'
@@ -70,29 +58,8 @@ function readAgentTabFromUrl(): AgentTab {
   return DEFAULT_AGENT_TAB
 }
 
-function readViewModeFromUrl(): ViewMode {
-  if (typeof location === 'undefined') return 'chat'
-  const params = new URLSearchParams(location.search)
-  const v = params.get('view')
-  const valid: ViewMode[] = [
-    'chat',
-    'voice',
-    'dashboard',
-    'recording',
-    'events',
-    'logs',
-    'architecture',
-    'files',
-    'plans'
-  ]
-  if (valid.includes(v as ViewMode)) return v as ViewMode
-  return 'chat'
-}
-
-export const [viewMode, _setViewMode] = createSignal<ViewMode>(readViewModeFromUrl())
 export const [activeView, _setActiveView] = createSignal<NavView>(readNavViewFromUrl())
 export const [activeAgentTab, _setActiveAgentTab] = createSignal<AgentTab>(readAgentTabFromUrl())
-export const [drawerOpen, _setDrawerOpen] = createSignal(false)
 
 /** Write current view + agent tab + workspace to URL (replaceState). */
 export function syncViewToUrl(view: NavView, workspaceId?: string): void {
@@ -142,28 +109,23 @@ export function closeDashboardModal(): void {
   setActiveView('workspace')
 }
 
-export function setViewMode(mode: ViewMode): void {
-  _setViewMode(mode)
-  if (typeof history !== 'undefined' && typeof location !== 'undefined') {
-    const url = new URL(location.href)
-    url.searchParams.set('view', mode)
-    history.replaceState(null, '', url.toString())
-  }
-}
-
-export function setDrawerOpen(open: boolean): void {
-  _setDrawerOpen(open)
-}
-
 // System view active tab (shared so Header can render it in agent/system tab)
-export type SystemTabId = 'status' | 'devices' | 'network' | 'agents' | 'activity' | 'config' | 'jobs'
+export type SystemTabId =
+  | 'status'
+  | 'devices'
+  | 'network'
+  | 'agents'
+  | 'models'
+  | 'context'
+  | 'activity'
+  | 'config'
+  | 'jobs'
 export const [activeSystemTab, setActiveSystemTab] = createSignal<SystemTabId>('status')
 
 let popstateHandler: (() => void) | null = null
 
 export function initNavStore(): () => void {
   const legacyHex = isLegacyHexUrl()
-  _setViewMode(readViewModeFromUrl())
   _setActiveView(readNavViewFromUrl())
   _setActiveAgentTab(readAgentTabFromUrl())
   if (legacyHex) {
@@ -174,7 +136,6 @@ export function initNavStore(): () => void {
     })
   }
   popstateHandler = () => {
-    _setViewMode(readViewModeFromUrl())
     _setActiveView(readNavViewFromUrl())
     _setActiveAgentTab(readAgentTabFromUrl())
   }

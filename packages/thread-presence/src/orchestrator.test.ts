@@ -172,6 +172,19 @@ describe('handleTurnCompleted', () => {
     expect(payload.body).toBe('hello block')
   })
 
+  it('sends no push for a background run: it only bumps unread', async () => {
+    const deps = makeDeps()
+    deps.threads.set('t1', { id: 't1', label: 'Test', unreadCount: 0 })
+    const result = await handleTurnCompleted(deps, {
+      threadId: 't1',
+      turn: { role: 'assistant', content: 'cron finished' },
+      userCaused: false
+    })
+    expect(result).toEqual({ pushed: false, bumped: true, reason: 'background-run' })
+    expect(deps.threads.get('t1')?.unreadCount).toBe(1)
+    expect(deps.pushCalls).toEqual([])
+  })
+
   it('returns unknown-thread when the id is not in the manager', async () => {
     const deps = makeDeps()
     const result = await handleTurnCompleted(deps, {
@@ -222,6 +235,24 @@ describe('wirePresenceOrchestrator', () => {
     // Allow microtask to drain (handler is async)
     await Promise.resolve()
     expect(deps.pushCalls.length).toBe(1)
+  })
+
+  it('pushes a reply to the user and a delivered message, not a background turn, off the bus', async () => {
+    const deps = makeDeps()
+    deps.threads.set('t1', { id: 't1', label: 'Test', unreadCount: 0 })
+    wirePresenceOrchestrator(deps)
+    const complete = (content: string, userCaused?: boolean) =>
+      deps.bus.emit({
+        type: 'chat.turn.completed',
+        timestamp: '2024-01-01',
+        source: 'chat',
+        payload: { threadId: 't1', turn: { role: 'assistant', content }, userCaused }
+      })
+    complete('background', false)
+    complete('reply', true)
+    complete('delivered')
+    await Promise.resolve()
+    expect(deps.pushCalls.map((p) => (p as { body: string }).body)).toEqual(['reply', 'delivered'])
   })
 
   it('subscribes to thread.focused', async () => {

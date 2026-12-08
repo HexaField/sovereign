@@ -1,4 +1,5 @@
 import { Component, createResource, createSignal, createMemo, Show, For, onCleanup } from 'solid-js'
+import { apiFetch } from '../../../lib/api.js'
 import { closePlanningView, openIssueDetail } from '../store.js'
 import { draftsStore } from '../../drafts/index.js'
 
@@ -142,11 +143,11 @@ async function fetchGraphData(orgId: string): Promise<{
   projects: Array<{ id: string; name: string }>
 }> {
   const [graphRes, issuesRes, blockedRes, readyRes, projectsRes] = await Promise.all([
-    fetch(buildGraphUrl(orgId)),
-    fetch(`/api/orgs/${encodeURIComponent(orgId)}/issues`),
-    fetch(`/api/orgs/${encodeURIComponent(orgId)}/planning/blocked`),
-    fetch(`/api/orgs/${encodeURIComponent(orgId)}/planning/ready`),
-    fetch(`/api/orgs/${encodeURIComponent(orgId)}/projects`)
+    apiFetch(buildGraphUrl(orgId)),
+    apiFetch(`/api/orgs/${encodeURIComponent(orgId)}/issues`),
+    apiFetch(`/api/orgs/${encodeURIComponent(orgId)}/planning/blocked`),
+    apiFetch(`/api/orgs/${encodeURIComponent(orgId)}/planning/ready`),
+    apiFetch(`/api/orgs/${encodeURIComponent(orgId)}/projects`)
   ])
 
   const graph = graphRes.ok ? await graphRes.json() : { nodes: [], edges: [] }
@@ -254,7 +255,7 @@ const PlanningDAGView: Component<PlanningDAGViewProps> = (props) => {
   async function addDependency(from: EntityRef, to: EntityRef, type: 'depends_on' | 'blocks') {
     setDepLoading(true)
     try {
-      await fetch(`/api/orgs/${encodeURIComponent(props.orgId)}/planning/dependencies`, {
+      await apiFetch(`/api/orgs/${encodeURIComponent(props.orgId)}/planning/dependencies`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ from, to, type })
@@ -270,7 +271,7 @@ const PlanningDAGView: Component<PlanningDAGViewProps> = (props) => {
   async function removeDependency(from: EntityRef, to: EntityRef) {
     setDepLoading(true)
     try {
-      await fetch(`/api/orgs/${encodeURIComponent(props.orgId)}/planning/dependencies`, {
+      await apiFetch(`/api/orgs/${encodeURIComponent(props.orgId)}/planning/dependencies`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ from, to })

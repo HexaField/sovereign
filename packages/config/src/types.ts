@@ -1,5 +1,8 @@
 // Config Management — Types
 
+import type { RouteCatalogue } from '@sovereign/core/agent-route'
+import type { Ad4mWakeConfig, ForgeMilestone } from '@sovereign/core'
+
 /** A model endpoint a harness profile can talk to. */
 export interface ModelEndpoint {
   /** Wire protocol the endpoint speaks. */
@@ -9,13 +12,26 @@ export interface ModelEndpoint {
   /** Name of the key in Sovereign's secret store (data/secrets.json); never the key itself. */
   apiKeySecret?: string
   /** True when a request never leaves the user's machines. Only a local
-   *  endpoint may run in a private directory (~/.sovereign, ~/workspaces/hexafield). */
+   *  endpoint may run in a private directory (~/.sovereign). */
   local: boolean
+}
+
+/** A local-llm tool profile. A plain name list is `{ tools }` with automatic tool choice. */
+export interface ToolProfileConfig {
+  /** The exact tool names a thread on the profile gets. */
+  tools: string[]
+  /** `required` sends `tool_choice: "required"`: every completion must call a tool. `schema` forces one
+   *  call through a JSON `response_format` whose first field names the tool (the prompt must describe
+   *  the tools). Default `auto`. */
+  toolChoice?: 'auto' | 'required' | 'schema'
+  /** A tool whose `text` argument is the turn's spoken reply: it becomes the assistant message and ends the turn. */
+  replyTool?: string
 }
 
 /** A named, ready-to-run harness for `agents_spawn`. */
 export interface HarnessProfile {
-  adapter: 'claude' | 'devin' | 'codex' | 'opencode' | 'pi'
+  /** 'claude' runs a Claude Code subagent; 'local-llm' the local backend's; the rest run through the harness runner. */
+  adapter: 'claude' | 'local-llm' | 'devin' | 'codex' | 'opencode' | 'pi'
   /** The CLI; default the adapter's binary name on PATH, then in ~/.local/bin. */
   bin?: string
   /** Model id the harness passes on. Claude: optional, after the thread's and the global subagent model. */
@@ -34,6 +50,55 @@ export interface HarnessProfile {
   extraEnv?: Record<string, string>
   /** Wall-clock limit; default `subagentDefaults.timeoutMinutes`, else 4 h. */
   timeoutMinutes?: number
+  /**
+   * Working runs at once for this profile, across every parent (FIFO queue past
+   * the cap: a spawn over it is recorded `queued` and starts when a slot frees).
+   * Unset: no cap. Providers whose limit counts use over a window (Devin) want one.
+   */
+  maxConcurrent?: number
+  /** A profile agents_spawn uses instead when this one is at maxConcurrent. Unset: the spawn queues. */
+  overflow?: string
+}
+
+/** One llama.cpp server run as a systemd user unit (packages/local-models). */
+export interface LocalModelServer {
+  id: string
+  label: string
+  /** The port it listens on, on this machine. */
+  port: number
+  /** The systemd user unit, e.g. `llama-server.service`. */
+  unit: string
+  /** Shown, and startable, but never stopped or given another model. Default false. */
+  protected?: boolean
+  /** The unit's MemoryMax, written as a drop-in (MemorySwapMax is always 0). Default `32G`. */
+  memoryMax?: string
+  /** Units that must not run beside this one (`Conflicts=`). */
+  conflicts?: string[]
+}
+
+/** The memory checks before a model server starts (packages/local-models/src/rules.ts). */
+export interface LocalModelRules {
+  /** A model's expected size is its file times this, plus its KV cache. */
+  sizeFactor: number
+  /** RAM that must stay available after the model's expected size. */
+  keepRamFreeGiB: number
+  /** The file plus this much GPU memory (GTT)... */
+  gttHeadroomGiB: number
+  /** ...must fit into the free GTT less this much. */
+  gttReserveGiB: number
+  /** A model file over this is big: only one server with a big model runs at a time. */
+  bigModelGiB: number
+  /** A model file over this runs with no other model server beside it. */
+  soloModelGiB: number
+}
+
+export interface LocalModelsConfig {
+  /** llama.cpp model registry (`models.json`). `~/` is the home folder. */
+  registry: string
+  servers: LocalModelServer[]
+  rules: LocalModelRules
+  /** How long a server may take to answer after a start or a load. */
+  loadTimeoutSec: number
 }
 
 export interface SovereignConfig {
@@ -43,6 +108,12 @@ export interface SovereignConfig {
     tls: {
       enabled: boolean
     }
+    /**
+     * Browser origins (`https://name:port`) allowed to call the API and open
+     * the WebSocket besides the server's own. Default []: same host only. The
+     * request guard (server/src/request-guard.ts) reads it on every request.
+     */
+    allowedOrigins: string[]
   }
   workspace: {
     /** Default cwd for new Claude Code sessions and file-chip workspace listings. */
@@ -61,12 +132,25 @@ export interface SovereignConfig {
       defaultModel: string
       /**
        * Overrides of model alias → max context window tokens. Drives the
-       * usage display and the recycle threshold. Unlisted models use their
+       * usage display. Unlisted models use their
        * native window (1M from Opus/Sonnet 4.6 on, 200K for Haiku and older).
        * Keys match what the SDK accepts (opus, sonnet, haiku, opusplan, or
        * fully-qualified ids).
        */
       modelContextWindows: Record<string, number>
+      /** Tools a thread's session may not use: a tool name, or `mcp__<server>`
+       *  for all tools of one MCP server (subagents have their own fixed tool
+       *  list). Read when a session starts. */
+      threadDisallowedTools: string[]
+      /** A thread's session lists the skill folders of `<config dir>/skills`
+       *  plus these skill names. 'all' turns the filter off: it lists every
+       *  skill the CLI finds. Read when a session starts. */
+      threadExtraSkills: string[] | 'all'
+      /** LiteLLM proxy routing claude-code sessions to non-Anthropic backends. */
+      litellm?: {
+        url: string
+        apiKey?: string
+      }
     }
     /** Local LLM backend — connects to any OpenAI-compatible API. */
     localLlm: {
@@ -76,6 +160,10 @@ export interface SovereignConfig {
       model: string
       /** Maximum context window in tokens. */
       contextWindow: number
+      /** Compact when the context grows past this many tokens. Unset: derived from contextWindow. */
+      compactThreshold?: number
+      /** @deprecated Read by nothing; accepted so a config that still sets it stays valid. */
+      toolCallFormat?: string
       /** Sampling temperature. */
       temperature: number
       /** Maximum output tokens per completion. */
@@ -96,8 +184,16 @@ export interface SovereignConfig {
         /** Hard cap on reasoning tokens per completion. 0 = no cap. */
         maxTokens: number
       }
-      /** Tool-call format detection: auto | openai | hermes. */
-      toolCallFormat: string
+      /** Path to a llama.cpp models.json registry supplementing endpoint model lists. */
+      modelsRegistry?: string
+      /**
+       * Tool profiles: profile name → the exact tool names a thread on that profile gets.
+       * A thread whose `toolProfile` names one is limited to those tools, enforced in the
+       * schemas sent to the model and in the executor. A name with no entry gets no tools.
+       */
+      toolProfiles: Record<string, string[] | ToolProfileConfig>
+      /** System prompt of a thread on a tool profile, by profile name. Replaces the general prompt. */
+      profilePrompts: Record<string, string>
       /** Sandbox restrictions for the Bash tool. */
       sandbox: {
         /** Directories where Bash commands may execute. */
@@ -136,25 +232,43 @@ export interface SovereignConfig {
     }
     /** Harness profiles `agents_spawn` can run a task in, by name (its `harness`). */
     harnesses: Record<string, HarnessProfile>
+    /** Profile a new thread binds to when the request names none. Default 'claude'. */
+    defaultHarness?: string
     /** Model endpoints harness profiles point at, by name. */
     endpoints: Record<string, ModelEndpoint>
-  }
-  /** Running summary service — maintains per-thread rolling summaries via a local model. */
-  summary: {
-    enabled: boolean
-    /** Base URL for the inference server (same format as localLlm.baseUrl). */
-    baseUrl: string
-    /** Model identifier for summary generation. */
-    model: string
-    /** Debounce interval in ms before triggering a summary update. */
-    debounceMs: number
-    /** Maximum words in a summary. */
-    maxSummaryWords: number
+    /**
+     * The agent-route catalogue: provider id → protocol, credential, price and
+     * models → versions. A new provider needs only an entry here. The server adds
+     * one provider per `localLlm.endpoints` entry and per unlisted endpoint.
+     */
+    providers: RouteCatalogue
+    /** Global defaults for spawned subagents; per-call and per-profile values win. */
+    subagentDefaults?: {
+      harness?: string
+      backend?: string
+      model?: string
+      timeoutMinutes?: number
+    }
   }
   ad4m: {
     /** Empty string means AD4M integration is disabled. */
     host: string
     mcpUrl: string
+    /** The text of a mention wake and its preceding messages; read at every wake. */
+    wake: Ad4mWakeConfig
+  }
+  /** Call threads (`toolProfile: 'call'`): how lines reach them and when Hex answers. */
+  calls: {
+    /** Input mode of a call thread created without `listen.mode`: `stt` (a participant posts every line) or `waker` (Sovereign reads the call record in AD4M). Default `stt`. */
+    defaultInput: 'stt' | 'waker'
+    /** Names that address the agent: a line holding one as a whole word (any case) starts a turn. Default `['Hex']`. */
+    addressNames: string[]
+    /** Milliseconds after an addressed line in which every line starts a turn. 0 = off. Hex's own replies do not renew it. */
+    followUpMs: number
+    /** Harness profile (`agentBackend.harnesses`) of a call thread created without `harness`. Default `local`. */
+    harness: string
+    /** Model of a call thread on `calls.harness` created without `model`. Default `qwen3-8b`. */
+    model: string
   }
   voice: {
     transcribeUrl: string
@@ -250,45 +364,41 @@ export interface SovereignConfig {
     threadLabel: string
   }
   /**
-   * Context management — three-layer system that keeps agent sessions lean.
-   * See plans/context-management.md for the full design.
+   * Context management — the Layer 1 tool-output filter. The session
+   * recycle (Layer 2) and the scheduled cleanup sweep (Layer 3) are retired.
+   * See plans/archive/context-management.md for the original design.
    */
   contextManagement: {
     /** Layer 1: real-time PostToolUse hook trims/deduplicates tool results. */
     filter: {
       enabled: boolean
-      /** Tool results above this byte count get trimmed (head + tail). */
+      /** Tool results above this byte count get trimmed. File reads and dumps keep their head up to it; other output keeps head + tail. */
       trimThresholdBytes: number
-      /** Maximum lines kept after trimming. */
+      /** Maximum lines kept when head + tail trimming. */
       trimMaxLines: number
+      /** Search results (Grep, grep, rg) keep their head up to this byte count. */
+      searchTrimBytes: number
       /** Content blocks at or above this size participate in dedup. */
       dedupMinBytes: number
       /** Strip model signature blocks from tool outputs. */
       stripSignatures: boolean
     }
-    /** Layer 2: session recycle — interrupt, prune JSONL, resume. */
-    recycle: {
-      enabled: boolean
-      /** Recycle when context exceeds this % of maxTokens. */
-      thresholdPercent: number
-      /** Minimum ms between recycles. */
-      minIntervalMs: number
-      /** Cozempic prescription tier (gentle | standard | aggressive). */
-      prescription: string
-      /** Skip recycle when subagents run in the session. */
-      skipDuringSubagents: boolean
-      /** After a recycle, wait for the context to grow this % of the window before the next one. */
-      regrowPercent: number
-      /** The threshold after an idle gap past the prompt-cache TTL, when the next call rewrites the whole prompt anyway. */
-      coldThresholdPercent: number
+    /** @deprecated The session recycle is retired; read by nothing. Accepted so a config that still sets it stays valid. */
+    recycle?: {
+      enabled?: boolean
+      thresholdPercent?: number
+      minIntervalMs?: number
+      prescription?: string
+      skipDuringSubagents?: boolean
+      regrowPercent?: number
+      minReclaimPercent?: number
+      coldThresholdPercent?: number
     }
-    /** Layer 3: between-session JSONL cleanup via cron. */
-    cleanup: {
-      enabled: boolean
-      /** Sessions above this size (MB) get pruned. */
-      maxSessionSizeMB: number
-      /** Cron expression for the cleanup schedule. */
-      schedule: string
+    /** @deprecated The scheduled cleanup sweep is retired; read by nothing. Accepted so a config that still sets it stays valid. */
+    cleanup?: {
+      enabled?: boolean
+      maxSessionSizeMB?: number
+      schedule?: string
     }
   }
   /**
@@ -335,6 +445,24 @@ export interface SovereignConfig {
     trustedAuthors: Record<string, string[]>
     /** Words besides "@<identity>" that make a comment needs-agent. */
     mentions: string[]
+    /**
+     * Loop 1 triage verdict per event type, over the built-in table: `info`,
+     * `needs-agent`, `owned` (needs-agent only when the item has an owner
+     * thread, else info) or `model` (leave it to the classifier). Read per event.
+     */
+    triage: Record<string, 'info' | 'needs-agent' | 'owned' | 'model'>
+    /** The same per membrane id; beats `triage` for that membrane. */
+    membraneTriage: Record<string, Record<string, 'info' | 'needs-agent' | 'owned' | 'model'>>
+    /**
+     * The membrane's milestones in time order: the canvas draws one region per milestone, left to right.
+     * None for a membrane: one region "Open work". Read per request.
+     */
+    milestones: Record<string, ForgeMilestone[]>
+    /**
+     * The mental-model folders per membrane id: `path` inside the repo's local checkout, read at `ref`
+     * (`git show`, no checkout switch). Read per request.
+     */
+    mentalModels: Record<string, Array<{ repo: string; path: string; ref: string }>>
     /** Open-items refresh interval. */
     pollOpenMs: number
     /** Everything-updated refresh interval (also re-reads branches). */
@@ -363,8 +491,43 @@ export interface SovereignConfig {
       times: string[]
       maxJobs: number
       tokenBudget: number
-      /** Label of the thread that runs a membrane's rethink, per membrane id. Unset: `forge-rethink`. */
+      /**
+       * The harness profile (agentBackend.harnesses, one that runs threads) a membrane's
+       * forge-rethink thread runs on. Default `devin`.
+       */
+      harness?: string
+      /**
+       * @deprecated Read by nothing; accepted so a config that still sets it stays valid. Rethink runs only
+       * in the membrane's own `forge-rethink` thread, never in a chat thread.
+       */
       threads?: Record<string, string>
+      /**
+       * Markdown file replacing the rethink prompt's Jobs section, per membrane
+       * id; `"*"` serves every membrane without its own. Read on every run;
+       * `{issueSearch}` stands for the issue search command. Unset or
+       * unreadable: the default shipped in packages/work-graph/prompts.
+       */
+      jobsFile?: Record<string, string>
+    }
+  }
+  /** Local model servers the UI turns on and off and loads (packages/local-models). */
+  localModels: LocalModelsConfig
+  /** Local semantic index over the user's notes (packages/embeddings). */
+  embeddings: {
+    index: {
+      /** Run the background indexer inside the server. */
+      enabled: boolean
+      /** Minutes between runs; the first run follows boot by a minute. */
+      intervalMinutes: number
+      /** Files to index. A file is indexed once; the first source that matches it owns it. */
+      sources: Array<{
+        /** Collection the matched files go into. */
+        collection: string
+        /** Directory the globs are relative to; a relative path is relative to the config dir. */
+        root: string
+        /** Glob patterns relative to `root`. */
+        globs: string[]
+      }>
     }
   }
   /**
@@ -374,6 +537,16 @@ export interface SovereignConfig {
   graphcoder: {
     enabled: boolean
   }
+  /** Per-device overrides keyed by device id — labels, SSH aliases, watched services. */
+  deviceOverrides: Record<
+    string,
+    {
+      label?: string
+      sshHost?: string
+      osHint?: string
+      watchServices?: string[]
+    }
+  >
 }
 
 export interface ConfigChange {

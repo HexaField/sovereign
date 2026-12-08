@@ -2,6 +2,8 @@
 // Name, schedule, last run time+status, next run. Actions: trigger now, enable/disable, view history.
 
 import { createSignal, onMount, onCleanup, Show, For, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
+import { formatDuration as sharedFormatDuration } from '../../lib/format.js'
 
 export interface Job {
   id: string
@@ -32,24 +34,22 @@ export function getJobStatusClass(status: string): string {
 }
 
 export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
-  return `${(ms / 60000).toFixed(1)}m`
+  return sharedFormatDuration(ms, 'decimal')
 }
 
 export async function fetchJobs(): Promise<Job[]> {
-  const res = await fetch('/api/jobs')
+  const res = await apiFetch('/api/jobs')
   if (!res.ok) throw new Error(`Failed to fetch jobs: ${res.status}`)
   return res.json()
 }
 
 export async function triggerJob(jobId: string): Promise<void> {
-  const res = await fetch(`/api/jobs/${jobId}/trigger`, { method: 'POST' })
+  const res = await apiFetch(`/api/jobs/${jobId}/trigger`, { method: 'POST' })
   if (!res.ok) throw new Error(`Failed to trigger job: ${res.status}`)
 }
 
 export async function toggleJob(jobId: string, enabled: boolean): Promise<void> {
-  const res = await fetch(`/api/jobs/${jobId}`, {
+  const res = await apiFetch(`/api/jobs/${jobId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled })
@@ -58,13 +58,13 @@ export async function toggleJob(jobId: string, enabled: boolean): Promise<void> 
 }
 
 export async function fetchJobHistory(jobId: string): Promise<JobHistoryEntry[]> {
-  const res = await fetch(`/api/jobs/${jobId}/history`)
+  const res = await apiFetch(`/api/jobs/${jobId}/history`)
   if (!res.ok) throw new Error(`Failed to fetch job history: ${res.status}`)
   return res.json()
 }
 
 export async function deleteJob(jobId: string): Promise<void> {
-  const res = await fetch(`/api/jobs/${jobId}`, { method: 'DELETE' })
+  const res = await apiFetch(`/api/jobs/${jobId}`, { method: 'DELETE' })
   if (!res.ok) throw new Error(`Failed to delete job: ${res.status}`)
 }
 

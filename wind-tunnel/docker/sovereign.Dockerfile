@@ -23,8 +23,18 @@ RUN NODE_ENV=development pnpm install --no-frozen-lockfile && \
     npx node-gyp rebuild 2>/dev/null || true
 
 # Build all server-side packages.
-# Client build skipped — headless tests don't serve the UI.
+# The client build is skipped unless WITH_CLIENT=1 (the UI lane, run.sh --ui):
+# headless scenarios don't serve the UI. The vite config reads dev TLS certs
+# that the build context leaves out (.dockerignore), so the UI build makes
+# throwaway ones; they only matter to the dev server.
+ARG WITH_CLIENT=0
 RUN pnpm -r --filter '!@sovereign/client' build
+RUN if [ "$WITH_CLIENT" = "1" ]; then \
+      mkdir -p .certs && \
+      openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+        -keyout .certs/localhost.key -out .certs/localhost.cert && \
+      pnpm --filter @sovereign/client build && rm -rf .certs; \
+    fi
 
 # The codegraph CLI ships inside the @colbymchenry/codegraph dependency (with its
 # own Node). No telemetry from the image.
@@ -46,6 +56,20 @@ RUN mkdir -p /app/.wt-fixtures/graphcoder && \
     git checkout -q main && \
     /app/packages/graphcoder-server/node_modules/.bin/codegraph init .
 
+# Forge review fixture (src/ui/forge-review-shots.ts): one pull request as two
+# commits with fixed shas (wind-tunnel/fixtures/forge-review/build-repo.sh).
+# The checkout alone sits in org/, the folder the script makes an org of. Its
+# origin URL names a GitHub repo, which Forge discovery reads; insteadOf sends
+# git's fetches to the bare copy beside the org, so none leaves the container.
+RUN fixture=/app/.wt-fixtures/forge-review && url=https://github.com/acme-labs/pantry.git && \
+    bash wind-tunnel/fixtures/forge-review/build-repo.sh $fixture/org/pantry && \
+    git clone -q --bare $fixture/org/pantry $fixture/origin/pantry.git && \
+    cd $fixture/org/pantry && \
+    git remote add origin $url && \
+    git config url.$fixture/origin/pantry.git.insteadOf $url && \
+    git fetch -q origin && \
+    /app/packages/graphcoder-server/node_modules/.bin/codegraph init .
+
 # ── Runtime stage ────────────────────────────────────────────────────
 FROM node:22-bookworm-slim
 
@@ -55,9 +79,8 @@ RUN corepack enable && corepack prepare pnpm@latest --activate && \
     apt-get update && apt-get install -y --no-install-recommends curl git python3 make g++ && \
     rm -rf /var/lib/apt/lists/*
 
-# Stub out optional native deps that the server imports but the wind
-# tunnel does not exercise.
-ENV CHROME_PATH=/bin/true
+# Turn off optional native deps that the wind tunnel does not exercise. The
+# image has no Chromium: browser tools and PDF export answer with an error.
 ENV SEMBLE_MCP=off
 # The bundled codegraph CLI on PATH: the code index (and through it Graphcoder)
 # runs it; without it the code index stays off. Sessions keep the tool set they

@@ -6,7 +6,7 @@ test.describe('Threads', () => {
     await page.goto('/')
     await page.waitForLoadState('networkidle')
     // Navigate to workspace view
-    await page.keyboard.press('Meta+2')
+
     await expect(page.locator('main')).toBeVisible()
   })
 

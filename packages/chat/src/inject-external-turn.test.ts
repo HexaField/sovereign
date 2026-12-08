@@ -40,21 +40,10 @@ function makeBackend(): AgentBackend {
     abort: vi.fn(async () => {}),
     getHistory: vi.fn(async () => ({ turns: [], hasMore: false })),
     getFullHistory: vi.fn(async () => []),
-    switchSession: vi.fn(async () => {}),
     createSession: vi.fn(async () => 'session-1'),
     status: vi.fn(() => ({ connected: true, kind: 'claude-code' as const })),
     on: vi.fn((event: string, handler: (...args: any[]) => void) => emitter.on(event, handler)),
     off: vi.fn((event: string, handler: (...args: any[]) => void) => emitter.off(event, handler)),
-    capabilities: vi.fn(() => ({
-      subagents: 'native' as const,
-      cron: 'sovereign-managed' as const,
-      steering: true,
-      followUp: true,
-      compaction: 'automatic-only' as const,
-      toolStreaming: true,
-      deviceIdentity: true,
-      multiProvider: false
-    })),
     listSessions: vi.fn(async () => []),
     listSubagents: vi.fn(async () => []),
     getSessionMeta: vi.fn(async () => null),
@@ -97,6 +86,7 @@ function makeWsHandler(): WsHandler & { broadcasts: Array<{ channel: string; dat
     getChannels: vi.fn(() => []),
     getDeviceName: vi.fn(() => undefined),
     isDeviceNameConnected: vi.fn(() => false),
+    getLastActiveDeviceName: vi.fn(() => undefined),
     sendSpeechToDeviceName: vi.fn(() => undefined)
   }
 }
@@ -146,6 +136,14 @@ describe('injectExternalTurn', () => {
     expect(busEvent).toBeDefined()
     expect((busEvent!.payload as any).threadId).toBe('thread-1')
     expect((busEvent!.payload as any).turn.content).toBe('bus test')
+  })
+
+  it('names no run cause: an agent delivered the turn on purpose', () => {
+    const chat = createChatModule(bus, backend, threadManager, { wsHandler })
+    chat.injectExternalTurn('thread-1', 'cause test')
+
+    const busEvent = bus.emitted.find((e) => e.type === 'chat.turn.completed')
+    expect(busEvent!.payload).not.toHaveProperty('userCaused')
   })
 
   it('touches the thread via threadManager', () => {

@@ -10,10 +10,13 @@
 //
 // Source 3 fills the gap left when the SDK responds directly on the gateway
 // thread without going through the presence reply tools or voice pipeline.
-// A 5-second grace window lets the voice-response summary (source 2) take
-// priority for voice-originated messages — the spoken summary reads better
-// than the raw markdown response. If no summary arrives, the stripped raw
-// text appears instead.
+// For a spoken turn the voice-response summary (source 2) reads better than
+// the raw markdown response, so it replaces the raw turn. The voice pipeline
+// announces it (`presence.reply.pending`, naming the turn): the summary may
+// wait behind other speech, so the turn is held until `presence.reply` brings
+// it or `presence.reply.dropped` says it will not come. A turn with nothing
+// announced waits a 5-second grace window for a reply (the presence reply
+// tools). Without a summary, the stripped raw text appears instead.
 //
 // The result strips away internal reasoning, tool calls, and subagent work
 // — just what was said between them. Persisted to disk so entries survive
@@ -290,7 +293,16 @@ export function createSimpleConversation(deps: SimpleConversationDeps) {
   // arrives, the summary wins and the raw turn gets discarded. If the timer
   // fires first, the stripped raw text gets pushed instead.
 
-  const deferredTurns = new Map<string, { timer: ReturnType<typeof setTimeout>; text: string; timestamp: string }>()
+  /** An assistant turn with no entry yet: its stripped text and its time. */
+  interface RawTurn {
+    text: string
+    timestamp: string
+  }
+  const deferredTurns = new Map<string, RawTurn & { timer: ReturnType<typeof setTimeout> }>()
+  /** Announced summaries by reply id, each with the turn held for it. */
+  const awaiting = new Map<string, { threadId: string; turnAt: string; turn?: RawTurn }>()
+  /** Turns being summarised here: each call writes one's truncated form. */
+  const summarising = new Set<() => void>()
   /** Guard against the timer/reply race: when the deferred timer fires
    *  first, it adds the threadId here so a late presence.reply for the same
    *  turn skips its own push (preventing a duplicate entry). The next turn
@@ -305,13 +317,58 @@ export function createSimpleConversation(deps: SimpleConversationDeps) {
     }
   }
 
+  /** Give a turn its entry without a spoken summary. Threads in the simple
+   *  view get a written summary; others the first paragraph. */
+  function pushRaw(threadId: string, turn: RawTurn): void {
+    const entry = (text: string): void =>
+      push(threadId, { role: 'hex', text, modality: 'text', timestamp: turn.timestamp })
+    const truncated = (): void => entry(truncateForSimpleView(turn.text))
+    if (!summarize || !summarised(threadId)) return truncated()
+    summarising.add(truncated)
+    // Shutdown may have written the truncated form already.
+    const finish = (write: () => void): void => {
+      if (summarising.delete(truncated)) write()
+    }
+    void summarize(turn.text).then(
+      (summary) => finish(summary ? () => entry(summary) : truncated),
+      () => finish(truncated)
+    )
+  }
+
+  const offPending = bus.on('presence.reply.pending', (event) => {
+    const { threadId, replyId, turnAt } = event.payload as { threadId?: string; replyId?: string; turnAt?: string }
+    if (!threadId || !replyId || !turnAt) return
+    // This store may have deferred the turn already.
+    const deferred = deferredTurns.get(threadId)
+    const turn = deferred?.timestamp === turnAt ? { text: deferred.text, timestamp: turnAt } : undefined
+    if (turn) cancelDeferred(threadId)
+    awaiting.set(replyId, { threadId, turnAt, turn })
+  })
+
+  const offDropped = bus.on('presence.reply.dropped', (event) => {
+    const { replyId } = event.payload as { replyId?: string }
+    const entry = replyId ? awaiting.get(replyId) : undefined
+    if (!replyId || !entry) return
+    awaiting.delete(replyId)
+    if (entry.turn) pushRaw(entry.threadId, entry.turn)
+  })
+
   // ── Hex's outbound replies (reply_voice / reply_text, voice summaries) ──
 
   const offReply = bus.on('presence.reply', (event) => {
-    const payload = event.payload as { modality?: string; text?: string; threadId?: string }
+    const payload = event.payload as { modality?: string; text?: string; threadId?: string; replyId?: string }
     if (!payload?.text) return
     const threadId = payload.threadId ?? gatewayId()
     if (!threadId) return
+    const entry: SimpleConversationEntry = {
+      role: 'hex',
+      text: payload.text,
+      modality: payload.modality ?? 'text',
+      timestamp: event.timestamp
+    }
+
+    // An announced summary replaces its own turn and touches no other.
+    if (payload.replyId && awaiting.delete(payload.replyId)) return push(threadId, entry)
 
     // Voice summary arrived — cancel any deferred raw turn so we use
     // the summary instead of the verbose markdown response.
@@ -320,12 +377,7 @@ export function createSimpleConversation(deps: SimpleConversationDeps) {
     // text entry, skip this push to avoid duplicates.
     if (timerFiredFor.delete(threadId)) return
 
-    push(threadId, {
-      role: 'hex',
-      text: payload.text,
-      modality: payload.modality ?? 'text',
-      timestamp: event.timestamp
-    })
+    push(threadId, entry)
   })
 
   // ── Assistant turns ───────────────────────────────────────────────────────
@@ -356,37 +408,25 @@ export function createSimpleConversation(deps: SimpleConversationDeps) {
     // happen in practice — turns arrive sequentially).
     cancelDeferred(payload.threadId)
 
-    // Defer: give the voice-response summary pipeline time to emit a
-    // `presence.reply`. If it does, `offReply` above cancels this timer.
     const threadId = payload.threadId
+    const turn: RawTurn = { text: stripped, timestamp: event.timestamp }
+    const announced = [...awaiting.values()].find((a) => a.threadId === threadId && a.turnAt === turn.timestamp)
+    if (announced) {
+      announced.turn = turn
+      return
+    }
+
+    // Defer: a reply tool may still answer this turn. If it does, `offReply`
+    // above cancels this timer.
     const timer = setTimeout(() => {
       deferredTurns.delete(threadId)
       // Signal that the timer fired — the presence.reply handler checks
-      // this to avoid pushing a duplicate voice entry.
+      // this to avoid pushing a duplicate entry.
       timerFiredFor.add(threadId)
-
-      const truncated = (): void =>
-        push(threadId, {
-          role: 'hex',
-          text: truncateForSimpleView(stripped),
-          modality: 'text',
-          timestamp: event.timestamp
-        })
-
-      // Threads in the simple view get a real summary; others truncate.
-      if (summarize && summarised(threadId)) {
-        void summarize(stripped)
-          .then((summary) => {
-            if (!summary) return truncated()
-            push(threadId, { role: 'hex', text: summary, modality: 'text', timestamp: event.timestamp })
-          })
-          .catch(truncated)
-      } else {
-        truncated()
-      }
+      pushRaw(threadId, turn)
     }, VOICE_GRACE_MS)
 
-    deferredTurns.set(payload.threadId, { timer, text: stripped, timestamp: event.timestamp })
+    deferredTurns.set(threadId, { timer, ...turn })
   })
 
   // ── Deleted threads ───────────────────────────────────────────────────────
@@ -397,6 +437,7 @@ export function createSimpleConversation(deps: SimpleConversationDeps) {
     if (!threadId || threadId === gatewayId()) return
     deleted.add(threadId)
     cancelDeferred(threadId)
+    for (const [replyId, entry] of awaiting) if (entry.threadId === threadId) awaiting.delete(replyId)
     threads.delete(threadId)
     dirty.delete(threadId)
     // The thread's file is deliberately left on disk — delete is a soft
@@ -474,10 +515,22 @@ export function createSimpleConversation(deps: SimpleConversationDeps) {
       offReply()
       offTurn()
       offDeleted()
+      offPending()
+      offDropped()
       // Cancel deferred turn timers
       for (const [, pending] of deferredTurns) clearTimeout(pending.timer)
       deferredTurns.clear()
       timerFiredFor.clear()
+      // No summary can arrive any more: write what is still owed an entry.
+      for (const truncated of summarising) truncated()
+      summarising.clear()
+      for (const { threadId, turn } of awaiting.values()) {
+        if (turn) {
+          const text = truncateForSimpleView(turn.text)
+          push(threadId, { role: 'hex', text, modality: 'text', timestamp: turn.timestamp })
+        }
+      }
+      awaiting.clear()
       // Flush pending writes before clearing
       if (writeTimer) {
         clearTimeout(writeTimer)

@@ -97,3 +97,20 @@ describe('sovereign tools: WebFetch body truncation', () => {
     expect(result.error).toContain('WebFetch failed')
   })
 })
+
+describe('sovereign tools: notifications', () => {
+  it('sends with the session that called, so the notification can link its thread', async () => {
+    const deps = { ...makeDeps(), currentSessionKey: () => 'local-session' }
+    const execute = createSovereignToolExecutor(deps)
+    const result = await execute('sovereign_notifications_send', { title: 'Build done', body: 'All green.' })
+
+    expect(result.error).toBeUndefined()
+    expect(deps.notifications.send).toHaveBeenCalledWith({
+      title: 'Build done',
+      body: 'All green.',
+      severity: undefined,
+      entityId: undefined,
+      sessionKey: 'local-session'
+    })
+  })
+})

@@ -13,12 +13,6 @@ vi.mock('../threads/presence-helper.js', () => ({
 
 import { switchThread, threadKey } from '../threads/store.js'
 import {
-  viewMode,
-  drawerOpen,
-  setViewMode,
-  setDrawerOpen,
-  _setViewMode,
-  _setDrawerOpen,
   initNavStore,
   _triggerPopstate,
   activeView,
@@ -48,8 +42,6 @@ describe('§3.5 Nav Store', () => {
   let cleanup: () => void
 
   beforeEach(() => {
-    _setViewMode('chat')
-    _setDrawerOpen(false)
     _setActiveView('workspace')
     _setActiveAgentTab('overview')
     if (typeof globalThis.location === 'undefined') {
@@ -66,74 +58,6 @@ describe('§3.5 Nav Store', () => {
 
   afterEach(() => {
     cleanup()
-  })
-
-  describe('viewMode', () => {
-    it('MUST expose viewMode accessor', () => {
-      expect(viewMode()).toBeDefined()
-    })
-
-    it('MUST default to chat when no URL query parameter', () => {
-      expect(viewMode()).toBe('chat')
-    })
-
-    it('MUST read initial viewMode from ?view= query parameter', () => {
-      cleanup()
-      globalThis.location.search = '?view=voice'
-      ;(globalThis.location as any).href = 'http://localhost?view=voice'
-      cleanup = initNavStore()
-      _setViewMode('voice')
-      expect(viewMode()).toBe('voice')
-    })
-
-    it('MUST update URL query parameter when setViewMode is called', () => {
-      const replaceState = vi.fn()
-      globalThis.history.replaceState = replaceState
-      ;(globalThis as any).URL = URL
-      setViewMode('dashboard')
-      expect(replaceState).toHaveBeenCalled()
-    })
-
-    it('MUST use history.replaceState to avoid page reload', () => {
-      const replaceState = vi.fn()
-      globalThis.history.replaceState = replaceState
-      setViewMode('voice')
-      expect(replaceState).toHaveBeenCalledWith(null, '', expect.stringContaining('view=voice'))
-    })
-
-    it('MUST listen for popstate events and update viewMode', () => {
-      Object.defineProperty(globalThis, 'location', {
-        value: { search: '?view=recording', href: 'http://localhost?view=recording', hash: '' },
-        writable: true,
-        configurable: true
-      })
-      _triggerPopstate()
-      expect(viewMode()).toBe('recording')
-    })
-
-    it('MUST support all ViewMode values: chat, voice, dashboard, recording', () => {
-      for (const mode of ['chat', 'voice', 'dashboard', 'recording'] as const) {
-        _setViewMode(mode)
-        expect(viewMode()).toBe(mode)
-      }
-    })
-  })
-
-  describe('drawerOpen', () => {
-    it('MUST expose drawerOpen accessor', () => {
-      expect(drawerOpen()).toBeDefined()
-    })
-
-    it('MUST default to false', () => {
-      expect(drawerOpen()).toBe(false)
-    })
-
-    it('MUST toggle via setDrawerOpen', () => {
-      setDrawerOpen(true)
-      expect(drawerOpen()).toBe(true)
-      setDrawerOpen(false)
-      expect(drawerOpen()).toBe(false)
-    })
   })
 
   describe('two-mode architecture', () => {
@@ -161,7 +85,7 @@ describe('§3.5 Nav Store', () => {
     })
 
     it('setActiveAgentTab switches tabs', () => {
-      const tabs: AgentTab[] = ['overview', 'forest', 'forge', 'system']
+      const tabs: AgentTab[] = ['overview', 'forge', 'system']
       for (const tab of tabs) {
         setActiveAgentTab(tab)
         expect(activeAgentTab()).toBe(tab)

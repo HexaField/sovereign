@@ -67,6 +67,18 @@ describe('ThreadManager', () => {
     expect(tm.resolve('main')?.id).toBe(t.id)
   })
 
+  // Archiving the main presence thread creates a new one with the same label.
+  it('resolves a label to the live thread, not an archived one with the same name', () => {
+    const tm = createThreadManager(bus, dataDir)
+    const old = tm.create({ label: 'presence' })
+    tm.delete(old.id)
+    expect(tm.resolve('presence')?.id).toBe(old.id) // the only one: still readable by name
+    const next = tm.create({ label: 'presence' })
+    expect(tm.resolve('presence')?.id).toBe(next.id)
+    expect(tm.getByLabel('presence')?.id).toBe(next.id)
+    expect(tm.resolve(old.id)?.id).toBe(old.id)
+  })
+
   // Mirrors the first-boot seed in bootstrap.ts. The runtime makes NO standing
   // assumptions about which threads exist — it seeds exactly ONE default thread,
   // and only when the registry is empty. (The old code looped over hard-coded
@@ -256,15 +268,9 @@ describe('ThreadManager', () => {
 
     it('creates thread on issue.created', () => {
       const tm = createThreadManager(bus, dataDir)
-      bus._emit('issue.created', { orgId: 'o', projectId: 'p', issueId: '99' })
+      // Matches the real payload: issues.ts emits the whole Issue.
+      bus._emit('issue.created', { orgId: 'o', projectId: 'p', id: '99' })
       const entity = { orgId: 'o', projectId: 'p', entityType: 'issue' as const, entityRef: '99' }
-      expect(tm.getThreadsForEntity(entity)).toHaveLength(1)
-    })
-
-    it('creates thread on review.created', () => {
-      const tm = createThreadManager(bus, dataDir)
-      bus._emit('review.created', { orgId: 'o', projectId: 'p', prId: '7' })
-      const entity = { orgId: 'o', projectId: 'p', entityType: 'pr' as const, entityRef: '7' }
       expect(tm.getThreadsForEntity(entity)).toHaveLength(1)
     })
 

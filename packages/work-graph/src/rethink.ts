@@ -1,12 +1,16 @@
-// Loop 2 — rethink. One turn per run in the membrane's rethink thread
-// (`forge-rethink`, or the label `forge.rethink.threads[membrane]` names): a
-// script-built prompt from the digest, the forge_* tools, per-run limits, and
-// a run report per run under <dataDir>/forge/<membrane>/rethink/.
-// The same thread takes "refine epics" requests (refine): the epic tools
-// (forge_stream_*) change work streams and count against no limit.
+// Loop 2 — rethink. One turn per run in the membrane's own `forge-rethink`
+// thread, never a chat thread: a script-built prompt from the digest, the
+// forge_* tools, per-run limits, and a run report per run under
+// <dataDir>/forge/<membrane>/rethink/. The same thread takes "refine epics"
+// requests (refine): the epic tools (forge_stream_*) change work streams and
+// count against no limit. Every run and every refine starts a fresh backend
+// session first (`threads.fresh`), so no turn re-reads the ones before it;
+// the thread's history stays.
 //
 // A run opens when the prompt is sent and closes when the thread's turn ends
-// (the first idle after it was busy), or after `runTimeoutMs`. A forge_* call
+// (the first idle after it was busy), or after `runTimeoutMs`, counted from
+// the send (time queued behind the harness cap counts); a timed-out run
+// aborts the thread's turn, queued or working. A forge_* call
 // in the rethink thread outside a run (the user chatting with it) opens a
 // `chat` run, so every action lands in a report and counts against limits.
 //
@@ -19,8 +23,9 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { leafState, trustedAuthorsOf, WORK_CATEGORIES } from '@sovereign/core'
+import { conceptKey, leafState, trustedAuthorsOf, WORK_CATEGORIES } from '@sovereign/core'
 import type {
+  ConceptRef,
   EpicStatus,
   EventBus,
   ForgeToolName,
@@ -89,6 +94,16 @@ export type RethinkAction =
   | { kind: 'depend'; at: string; from: string; to: string; reason: string; removed: boolean }
   /** forge_categorize: rethink's category for a node the rules left open. */
   | { kind: 'categorize'; at: string; nodeId: string; category: WorkCategory; reason: string }
+  /** forge_place: rethink's concept, label and milestone for a node (or a milestone for a stream). */
+  | {
+      kind: 'place'
+      at: string
+      nodeId: string
+      concept?: ConceptRef
+      label?: string
+      milestone?: string
+      reason: string
+    }
   /** A change to the epics (work streams) through a forge_stream_* tool other than forge_stream_add. */
   | { kind: 'epic'; at: string; tool: ForgeToolName; text: string }
   | { kind: 'refused'; at: string; tool: ForgeToolName; reason: string }
@@ -142,6 +157,37 @@ function eventLine(e: TriagedEvent): string {
   return `${e.at} ${e.type}${d ? ` — ${d}` : ''} [${tier}]`
 }
 
+/** The Jobs table shipped with the package (`prompts/` sits beside `src/` and `dist/`). */
+const DEFAULT_JOBS_FILE = new URL('../prompts/rethink-jobs.md', import.meta.url)
+const readDefaultJobs = () => fs.readFileSync(DEFAULT_JOBS_FILE, 'utf8')
+
+/**
+ * The Jobs section for a run: the file `forge.rethink.jobsFile` names for the
+ * membrane (else `"*"`), read now; the default when none is set or the file
+ * cannot be read (logged once per file and reason).
+ */
+export function loadJobsTemplate(
+  files: Record<string, string> | undefined,
+  membrane: string,
+  log: (msg: string) => void,
+  warned: Set<string>
+): string {
+  const file = files?.[membrane] ?? files?.['*']
+  if (!file) return readDefaultJobs()
+  try {
+    const text = fs.readFileSync(path.resolve(file), 'utf8')
+    if (text.trim()) return text
+    throw new Error('empty')
+  } catch (err) {
+    const why = `${file}: ${(err as Error).message}`
+    if (!warned.has(why)) {
+      warned.add(why)
+      log(`jobs file unusable (${why}); using the default`)
+    }
+    return readDefaultJobs()
+  }
+}
+
 /** The message a rethink run sends to the membrane's forge-rethink thread. */
 export function buildRethinkPrompt(input: {
   membrane: string
@@ -156,43 +202,28 @@ export function buildRethinkPrompt(input: {
   uncategorised?: WorkNode[]
   /** The membrane's trusted authors; undefined when it has no allow list. */
   trusted?: string[]
+  /** The Jobs section (Markdown, `{issueSearch}` placeholder). Unset: the default template. */
+  jobs?: string
 }): string {
   const { membrane, runId, digest, limits, owners, streams, planned, trusted, uncategorised = [] } = input
-  // A search by text alone can surface an untrusted author's issue: search per trusted author.
-  const issueSearch = trusted
-    ? '`gh issue list --repo <repo> --author <login> --search <terms>`, once per trusted author'
-    : '`gh issue list --repo <repo> --search <terms>`'
+  // The graph holds only trusted authors' items, so a search there surfaces no one else's.
+  const issueSearch = '`forge_search` with kind `issue` and the PR’s terms'
   const nodeCount = digest.groups.reduce((a, g) => a + g.nodes.length, 0)
   const m = JSON.stringify(membrane)
   const out: string[] = []
   out.push(`[Forge rethink · ${membrane} · run ${runId}]`, '')
   out.push(
-    `You are Loop 2 of the Forge work graph for membrane ${m}. Loop 1 (scripts) keeps every card current; below is what it could not settle${digest.since ? ` since ${digest.since}` : ''}: ${digest.count} event${digest.count === 1 ? '' : 's'} on ${nodeCount} item${nodeCount === 1 ? '' : 's'}. Do only what a script cannot. Read more if you need to (\`gh pr view\`, \`gh pr checks\`, \`gh issue view\`), act only through the forge_* tools, then end your turn with a short summary of what you did.`,
+    `You are Loop 2 of the Forge work graph for membrane ${m}. Loop 1 (scripts) keeps every card current; below is what it could not settle${digest.since ? ` since ${digest.since}` : ''}: ${digest.count} event${digest.count === 1 ? '' : 's'} on ${nodeCount} item${nodeCount === 1 ? '' : 's'}. Do only what a script cannot. Read more if you need to (\`forge_search\` for any item’s card, or the files in the membrane’s checkouts), act only through the forge_* tools, then end your turn with a short summary of what you did.`,
     ''
   )
 
-  out.push('## Jobs', '')
-  out.push('| Job | When | How |', '|---|---|---|')
-  out.push(
-    '| Semantic relationships | Two items are about the same thing and no edge says so; an item belongs in a stream | `forge_relate` with a reason and a confidence (0–1); `forge_stream_add` (sets the item’s one owning stream). Shown dashed until the user keeps or deletes it |',
-    '| Rebase / update | An owned change is behind its base or in conflict | `forge_dispatch` to the owner thread: merge the base in, verify, push (merge, never force-push) |',
-    '| Iterate | Review comments or red CI on an owned change | `forge_dispatch` to the owner thread with the specific comments or failing checks |',
-    '| Bug reports | One failure pattern across changes, or a bug found in review | `forge_bug_draft` with the evidence nodes: a draft the user approves. Never open an issue yourself |',
-    '| Flag for the user | Review requested from them, merge decisions, approved and waiting, stale items they own, blocked agents, drafts to approve | ONE `forge_attention` call holding every item (recorded on the cards and in the run report; no message is sent) |',
-    '| Planned → begun | A PR started work that a planned task or an open issue describes | Planned task: `forge_supersede`. Issue the PR does not close: `forge_relate` (reason: the PR does the issue’s work); once that PR merged, an attention item to close the issue. Check each new or changed PR in the digest against the planned tasks below and against open issues (' +
-      issueSearch +
-      ') |',
-    '| Dependencies | An item must wait for another (a stacked PR outside its base chain, a plan’s “Needs”, one stream before the next) and no depends-on edge says so, or one no longer holds | `forge_depend` (`remove: true` for one that no longer holds) |',
-    '| Categorise | An item shown as “Category: uncategorised” (in the digest or under Uncategorised items) | `forge_categorize` with one of: feature = new or improved user-facing capability; bug = a fix for a defect; design = plans, specs, architecture, docs, RFCs, proposals; future = tech debt and enabling work (refactors, infrastructure, internal libraries, plumbing, migrations, dependency upgrades, CI and test infrastructure, perf groundwork, cleanups) — “future” never means “later” |',
-    '| Tidy | Tasks whose items ended, empty streams | `forge_note` on the card, or an attention item when the user must act |',
-    ''
-  )
+  out.push((input.jobs ?? readDefaultJobs()).split('{issueSearch}').join(issueSearch).trimEnd(), '')
 
   out.push('## Limits', '')
   out.push(
     `- At most ${limits.maxJobs} \`forge_dispatch\` call${limits.maxJobs === 1 ? '' : 's'} this run; more are refused.`,
     `- Token budget: ${limits.tokenBudget.toLocaleString('en-US')} tokens added to the context in this run. Once it is spent, dispatches are refused: stop and summarise.`,
-    '- No new threads, except for an item in a work stream with no owner thread (`forge_dispatch` without `threadId` starts one). Anything else without an owner goes into `forge_attention`.',
+    '- No new threads, except for the user’s own item in a work stream with no owner thread (`forge_dispatch` without `threadId` starts one). Anything else without an owner, and every item by someone else, goes into `forge_attention`.',
     '- One `forge_attention` call per run.',
     '- During this run, do not edit code, push, comment on the forge or open issues.',
     '- Plans, tasks and anything else from local files stay private: never quote them in a bug draft, and never ask a thread to publish them, add a remote or create a repo.',
@@ -203,6 +234,7 @@ export function buildRethinkPrompt(input: {
 
   out.push(`## Tools (pass \`membrane: ${m}\` to each)`, '')
   out.push(
+    '- `forge_search { membrane, query?, kind?, open? }` — read the graph: up to 30 cards whose title or id holds `query` (kind `change`, `issue`, `branch`, `plan` or `task`; `open: true` for open items only). Changes nothing.',
     '- `forge_relate { membrane, from, to, reason, confidence }` — a suggested `related` edge between two node ids.',
     '- `forge_stream_add { membrane, nodeId, streamId }` — make the stream the item’s owner. A PR or issue has one owning stream, so this moves it out of any other.',
     '- `forge_dispatch { membrane, nodeId, threadId?, prompt }` — send specific work to the item’s owner thread (or the given thread).',
@@ -212,6 +244,7 @@ export function buildRethinkPrompt(input: {
     '- `forge_supersede { membrane, nodeId, by, reason }` — a PR (`by`) does a planned task’s work: the task is cancelled (“Opened as <PR>”) and the PR joins its stream when it has none. Only for planned tasks, never for issues.',
     '- `forge_depend { membrane, from, to, reason, remove? }` — `from` must wait for `to` (node or stream ids). It counts at once and blocks `from` while `to` is open; `remove: true` deletes it.',
     '- `forge_categorize { membrane, nodeId, category, reason }` — `feature`, `bug`, `design` or `future` (tech debt and enabling work, not “later”) for an uncategorised item. Refused when the user or the rules (labels, title prefix) already decide it.',
+    '- `forge_place { membrane, nodeId, concept?, label?, milestone?, reason }` — where an item sits on the canvas: `concept` is `{ repo, page }` of a mental-model page (or `{ none: true }` when none fits), `label` a short name (1–80 characters), `milestone` a milestone id (a stream takes only a milestone). Gives only what you set; a field the user set is refused.',
     ''
   )
 
@@ -383,6 +416,17 @@ export function renderRunReport(run: RethinkRun): string {
       )
     ],
     ['Categories', of('categorize').map((a) => `- ${a.nodeId}: ${a.category} — ${oneLine(a.reason)}`)],
+    [
+      'Places',
+      of('place').map((a) => {
+        const parts = [
+          a.concept ? `concept ${'none' in a.concept ? 'none' : conceptKey(a.concept)}` : '',
+          a.label ? `label “${a.label}”` : '',
+          a.milestone ? `milestone ${a.milestone}` : ''
+        ]
+        return `- ${a.nodeId}: ${parts.filter(Boolean).join(', ')} — ${oneLine(a.reason)}`
+      })
+    ],
     ['Epic changes', of('epic').map((a) => `- ${a.tool}: ${oneLine(a.text)}`)],
     ['Refused', of('refused').map((a) => `- ${a.tool}: ${a.reason}`)]
   ]
@@ -421,6 +465,7 @@ function summaryOf(run: RethinkRun, file: string): RethinkRunSummary {
     supersede: 0,
     depend: 0,
     categorize: 0,
+    place: 0,
     epic: 0,
     refused: 0
   }
@@ -486,10 +531,12 @@ export interface RethinkRunnerDeps {
     | 'setStreamStatus'
     | 'setStreamParent'
     | 'mergeStreams'
+    | 'status'
     | 'supersede'
     | 'depend'
     | 'deleteEdge'
     | 'setCategory'
+    | 'setPlace'
   >
   threads: {
     /** A live (not archived) thread of the membrane with this label. */
@@ -503,6 +550,13 @@ export interface RethinkRunnerDeps {
     busy(threadId: string): boolean
     /** Queue a system message; the thread runs a turn on it. */
     send(threadId: string, text: string): Promise<void>
+    /**
+     * The next turn (after any queued one) runs in a new backend session: nothing of the turns before it
+     * is in its context. The thread's history stays. Refuses a thread that is not a forge-rethink thread.
+     */
+    fresh(threadId: string): Promise<void>
+    /** Stop the thread's turn and drop what is queued (a timed-out run). */
+    abort?(threadId: string): Promise<void>
     /** Agent status changes of the thread ('working' | 'thinking' | 'idle' …). Returns the unsubscribe. */
     onStatus(threadId: string, cb: (status: string) => void): () => void
   }
@@ -514,7 +568,7 @@ export interface RethinkRunnerDeps {
   /** The org + project whose checkout is this repo (so the draft publishes there). */
   projectOf?(membrane: string, repo: string): { orgId: string; projectId: string } | undefined
   /** Usage of the thread's turns since a time; undefined when the backend does not report it. */
-  usage?(threadId: string, sinceMs: number): RethinkUsage | undefined
+  usage?(threadId: string, sinceMs: number): Promise<RethinkUsage | undefined>
   bus?: Pick<EventBus, 'emit'>
   now?: () => number
   log?: (msg: string) => void
@@ -557,6 +611,7 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
   const log = deps.log ?? ((m: string) => console.log(`[forge-rethink] ${m}`))
   const states = new Map<string, RethinkStateFile>()
   const active = new Map<string, ActiveRun>()
+  const warnedJobs = new Set<string>()
 
   const dirOf = (m: string) => path.join(deps.dataDir, 'forge', safeSegment(m), 'rethink')
   const stateFile = (m: string) => path.join(dirOf(m), 'state.json')
@@ -591,7 +646,9 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
   const creating = new Map<string, Promise<string>>()
   function ensureThread(m: string): Promise<string> {
     const s = state(m)
-    const label = deps.service().config().rethink.threads?.[m] ?? RETHINK_THREAD_LABEL
+    // Only the membrane's own forge-rethink thread: never a chat thread (a state file or the retired
+    // forge.rethink.threads may still name one).
+    const label = RETHINK_THREAD_LABEL
     if (s.threadId && deps.threads.exists(s.threadId) && deps.threads.label(s.threadId) === label)
       return Promise.resolve(s.threadId)
     let p = creating.get(m)
@@ -607,7 +664,13 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
     return p
   }
 
-  function finish(m: string, status: Exclude<RethinkRun['status'], 'running'>, error?: string) {
+  /** `readUsage: false` ends the run at once, for a server that is stopping. */
+  function finish(
+    m: string,
+    status: Exclude<RethinkRun['status'], 'running'>,
+    error?: string,
+    { readUsage = true } = {}
+  ) {
     const a = active.get(m)
     if (!a) return
     active.delete(m)
@@ -617,25 +680,35 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
     run.status = status
     run.endedAt = iso()
     if (error) run.error = error
-    const usage = deps.usage?.(run.threadId, Date.parse(run.startedAt))
-    if (usage) {
-      run.usage = usage
-      if (usage.tokens > run.limits.tokenBudget && !run.limitsHit.some((l) => l.startsWith('token budget'))) {
-        run.limitsHit.push(`token budget: ${fmt(usage.tokens)} of ${fmt(run.limits.tokenBudget)} tokens added`)
-      }
+    const announce = () => {
+      writeRun(run)
+      log(`${m} ${run.id}: ${status}, ${run.actions.length} action(s)`)
+      emit('forge.rethink', {
+        membrane: m,
+        runId: run.id,
+        status,
+        trigger: run.trigger,
+        threadId: run.threadId,
+        events: run.digest.events,
+        actions: run.actions.filter((x) => x.kind !== 'refused').length,
+        ...(error ? { error } : {})
+      })
     }
+    if (!readUsage || !deps.usage) return announce()
+    // The end is on disk before the read; the event waits, so its readers find the tokens.
     writeRun(run)
-    log(`${m} ${run.id}: ${status}, ${run.actions.length} action(s)`)
-    emit('forge.rethink', {
-      membrane: m,
-      runId: run.id,
-      status,
-      trigger: run.trigger,
-      threadId: run.threadId,
-      events: run.digest.events,
-      actions: run.actions.filter((x) => x.kind !== 'refused').length,
-      ...(error ? { error } : {})
-    })
+    void deps
+      .usage(run.threadId, Date.parse(run.startedAt))
+      .then((usage) => {
+        if (!usage) return
+        run.usage = usage
+        if (usage.tokens > run.limits.tokenBudget && !run.limitsHit.some((l) => l.startsWith('token budget'))) {
+          run.limitsHit.push(`token budget: ${fmt(usage.tokens)} of ${fmt(run.limits.tokenBudget)} tokens added`)
+        }
+      })
+      .catch((err) => log(`${m} ${run.id}: usage read failed: ${(err as Error).message}`))
+      .then(announce)
+      .catch((err) => log(`${m} ${run.id}: end not recorded: ${(err as Error).message}`))
   }
 
   function open(m: string, threadId: string, trigger: RethinkTrigger, digest: ForgeDigest): RethinkRun {
@@ -676,7 +749,11 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
       idlesLeft: busyNow ? 2 : 1,
       sawBusy: inTurn || busyNow,
       off: () => undefined,
-      timer: setTimeout(() => finish(m, 'timed-out'), deps.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS)
+      timer: setTimeout(() => {
+        finish(m, 'timed-out')
+        // The turn may still be queued behind the harness cap, or working: it would act outside the run.
+        deps.threads.abort?.(threadId).catch((err) => log(`${m} ${id}: abort failed: ${(err as Error).message}`))
+      }, deps.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS)
     }
     a.timer.unref?.()
     a.off = deps.threads.onStatus(threadId, (status) => {
@@ -744,10 +821,54 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
   }
 
   function membraneOfThread(threadId: string): string | undefined {
+    // Only a thread labelled forge-rethink: a state file from before the override was retired may still name a chat thread.
+    if (deps.threads.label(threadId) !== RETHINK_THREAD_LABEL) return undefined
     for (const m of [...states.keys(), ...deps.service().membranes()]) {
       if (state(m).threadId === threadId) return m
     }
     return undefined
+  }
+
+  const SEARCH_KINDS = ['change', 'issue', 'branch', 'plan', 'task'] as const
+  const SEARCH_LIMIT = 30
+  /** forge_search: graph cards by title or id (the graph holds only trusted authors' items). */
+  async function search(m: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const query = str(args, 'query', false).toLowerCase()
+    const kind = args.kind
+    if (kind !== undefined && !SEARCH_KINDS.includes(kind as (typeof SEARCH_KINDS)[number]))
+      throw new ForgeError(`kind must be one of ${SEARCH_KINDS.join(', ')}`, 400)
+    const openOnly = args.open === true
+    const [graph, owners] = await Promise.all([deps.service().graph(m), ownersOf(m)])
+    const notes = state(m).notes
+    const hits = graph.nodes.filter(
+      (n) =>
+        (kind === undefined || n.kind === kind) &&
+        (!openOnly || leafState(n) === 'open') &&
+        (!query ||
+          n.id.toLowerCase() === query ||
+          n.title.toLowerCase().includes(query) ||
+          refOf(n).toLowerCase().includes(query))
+    )
+    const nodes = hits.slice(0, SEARCH_LIMIT).map((n) => ({
+      id: n.id,
+      kind: n.kind,
+      ...(n.repo ? { repo: n.repo } : {}),
+      ...(n.number !== undefined ? { number: n.number } : {}),
+      title: n.title,
+      state: n.state,
+      ...(n.url ? { url: n.url } : {}),
+      ...(n.author ? { author: n.author } : {}),
+      ...(n.ci && n.ci !== 'none' ? { ci: n.ci } : {}),
+      ...(n.branch ? { branch: n.branch } : {}),
+      ...(n.reviewers.length ? { reviews: n.reviewers.map((r) => `${r.login} ${r.state}`) } : {}),
+      ...(n.labels.length ? { labels: n.labels } : {}),
+      ...(n.status ? { status: n.status } : {}),
+      ...(n.category ? { category: n.category } : {}),
+      ...(n.workstreams.length ? { streams: n.workstreams } : {}),
+      ...(owners.get(n.id) ? { owner: owners.get(n.id)!.threadId } : {}),
+      ...(notes[n.id]?.length ? { notes: notes[n.id].slice(-3).map((x) => x.text) } : {})
+    }))
+    return { nodes, total: hits.length }
   }
 
   async function tool(threadId: string, name: ForgeToolName, args: Record<string, unknown>) {
@@ -755,6 +876,8 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
     const own = membraneOfThread(threadId)
     if (!own) throw new ForgeError('forge tools work only in a forge-rethink thread', 403)
     if (own !== m) throw new ForgeError(`this is the forge-rethink thread of "${own}", not "${m}"`, 403)
+    // A read: it opens no run and records nothing.
+    if (name === 'forge_search') return search(m, args)
     const run = active.get(m)?.run ?? open(m, threadId, 'chat', { membrane: m, count: 0, groups: [] })
     const svc = deps.service()
     const at = iso()
@@ -783,11 +906,12 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
         const explicit = str(args, 'threadId', false)
         const c = svc.config().rethink
         const f = inFlight(run)
+        // Read first: nothing may await between counting the jobs and holding a slot.
+        const usage = await deps.usage?.(run.threadId, Date.parse(run.startedAt))
+        if (usage) run.usage = usage
         const used = run.actions.filter((a) => a.kind === 'dispatch').length + f.dispatches
         if (used >= c.maxJobs)
           return refuse(m, run, name, `job limit: ${c.maxJobs} dispatch${c.maxJobs === 1 ? '' : 'es'} per run`, true)
-        const usage = deps.usage?.(run.threadId, Date.parse(run.startedAt))
-        if (usage) run.usage = usage
         if (usage && usage.tokens >= c.tokenBudget) {
           return refuse(
             m,
@@ -818,6 +942,15 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
               target = owner.threadId
               await deps.threads.send(target, text)
             } else if (node.workstreams.length) {
+              // A new thread works the user's own change only: anyone else's PR is theirs to work.
+              const me = (await svc.status(m)).identity
+              if (!me || node.author?.toLowerCase() !== me.toLowerCase())
+                return refuse(
+                  m,
+                  run,
+                  name,
+                  `${refOf(node)} is by ${node.author ?? 'an unknown author'}, not by ${me ?? 'you'}, so no thread was started: put it in forge_attention`
+                )
               const r = await svc.assign({ membrane: m, nodeId, newThread: { label: node.title }, prompt: text })
               target = r.threadId!
               newThread = true
@@ -1022,6 +1155,29 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
         record(m, run, { kind: 'categorize', at, nodeId, category, reason })
         return { categorized: true, category }
       }
+      case 'forge_place': {
+        const nodeId = str(args, 'nodeId')
+        const reason = clip(str(args, 'reason'), 500)
+        const patch: { concept?: ConceptRef; label?: string; milestone?: string } = {}
+        if (args.concept !== undefined) {
+          const c = args.concept as { repo?: unknown; page?: unknown; none?: unknown } | null
+          if (c && typeof c === 'object' && c.none === true) patch.concept = { none: true }
+          else if (c && typeof c === 'object' && typeof c.repo === 'string' && typeof c.page === 'string')
+            patch.concept = { repo: c.repo, page: c.page }
+          else throw new ForgeError('concept must be { repo, page } or { none: true }', 400)
+        }
+        if (args.label !== undefined) patch.label = str(args, 'label')
+        if (args.milestone !== undefined) patch.milestone = str(args, 'milestone')
+        try {
+          await svc.setPlace(m, nodeId, patch, 'rethink', reason)
+        } catch (err) {
+          // The user's choice wins: say so to the agent rather than failing the call.
+          if (err instanceof ForgeError && err.status === 409) return refuse(m, run, name, err.message)
+          throw err
+        }
+        record(m, run, { kind: 'place', at, nodeId, ...patch, reason })
+        return { placed: true }
+      }
       case 'forge_note': {
         const nodeId = str(args, 'nodeId')
         const text = clip(str(args, 'text'), 500)
@@ -1041,6 +1197,7 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
       if (active.has(m)) throw new ForgeError(`a rethink run is already in progress for ${m}`, 409)
       const run = open(m, threadId, opts.trigger ?? 'manual', digest)
       try {
+        await deps.threads.fresh(threadId)
         const svc = deps.service()
         const [owners, graph] = await Promise.all([ownersOf(m), svc.graph(m)])
         await deps.threads.send(
@@ -1054,7 +1211,8 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
             streams: graph.workstreams,
             planned: graph.nodes.filter((n) => n.kind === 'task' && n.state === 'planned'),
             uncategorised: graph.nodes.filter((n) => !n.category && (n.kind === 'branch' || leafState(n) === 'open')),
-            trusted: trustedAuthorsOf(svc.config().trustedAuthors, m)?.logins
+            trusted: trustedAuthorsOf(svc.config().trustedAuthors, m)?.logins,
+            jobs: loadJobsTemplate(svc.config().rethink.jobsFile, m, log, warnedJobs)
           })
         )
       } catch (err) {
@@ -1069,6 +1227,7 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
       if (!text) throw new ForgeError('prompt is required', 400)
       const epics = await deps.service().epics(m)
       const threadId = await ensureThread(m)
+      await deps.threads.fresh(threadId)
       await deps.threads.send(threadId, buildEpicsRefinePrompt({ membrane: m, prompt: text, epics }))
       return { threadId }
     },
@@ -1107,7 +1266,7 @@ export function createRethinkRunner(deps: RethinkRunnerDeps): RethinkRunner {
     },
     active: (m) => active.get(m)?.run,
     stop() {
-      for (const m of active.keys()) finish(m, 'failed', 'server stopped')
+      for (const m of active.keys()) finish(m, 'failed', 'server stopped', { readUsage: false })
     }
   }
 }

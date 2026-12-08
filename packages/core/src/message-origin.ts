@@ -33,7 +33,7 @@ export interface MessageOrigin {
 }
 
 /** Render a MessageOrigin as a compact one-line tag for the agent's context
- *  envelope. Keep this stable — PRESENCE.md teaches the agent to read it. */
+ *  envelope. Keep this stable — PRESENCE_INTERNAL.md teaches the agent to read it. */
 export function renderOriginTag(origin: MessageOrigin): string {
   const parts: string[] = [`modality=${origin.modality}`]
   if (origin.deviceId) parts.push(`deviceId=${origin.deviceId}`)

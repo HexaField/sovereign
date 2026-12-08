@@ -84,6 +84,12 @@ describe('hit index', () => {
     expect(h.at(5025, 3025)).toBe('far')
   })
 
+  it('skips rects `accept` refuses, so a point falls through to the one below', () => {
+    const h = createHitIndex(rects)
+    expect(h.at(95, 20, (id) => id !== 'b')).toBe('a')
+    expect(h.at(150, 45, (id) => id !== 'b')).toBeNull()
+  })
+
   it('finds rects in a region, across cell boundaries, without duplicates', () => {
     const h = createHitIndex(rects, 64)
     expect(h.inRect(0, 0, 200, 60)).toEqual(['a', 'b'])

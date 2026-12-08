@@ -32,11 +32,30 @@ export function findNode<T extends TreeNode>(nodes: readonly T[], path: string):
   return undefined
 }
 
-/** `nodes` with `children` (paths relative to `dirPath`) set as `dirPath`'s children. */
-export function withChildren<T extends TreeNode>(nodes: readonly T[], dirPath: string, children: readonly T[]): T[] {
+/** A fresh listing that keeps what was already loaded under the folders still in it. */
+export function keepLoaded<T extends TreeNode>(old: readonly T[], fresh: readonly T[]): T[] {
+  const loaded = new Map(old.map((n) => [n.path, n.children]))
+  return fresh.map((n) => {
+    const children = loaded.get(n.path)
+    return n.type === 'directory' && children ? { ...n, children } : n
+  })
+}
+
+/**
+ * `nodes` with `children` (paths relative to `dirPath`) set as `dirPath`'s children; folders loaded below stay loaded.
+ * `undefined` unloads `dirPath`.
+ */
+export function withChildren<T extends TreeNode>(
+  nodes: readonly T[],
+  dirPath: string,
+  children: readonly T[] | undefined
+): T[] {
   return nodes.map((n) => {
     if (n.type !== 'directory') return n
-    if (n.path === dirPath) return { ...n, children: children.map((c) => ({ ...c, path: `${dirPath}/${c.path}` })) }
+    if (n.path === dirPath) {
+      const fresh = children?.map((c) => ({ ...c, path: `${dirPath}/${c.path}` }))
+      return { ...n, children: fresh && keepLoaded((n.children ?? []) as T[], fresh) }
+    }
     if (n.children && dirPath.startsWith(n.path + '/'))
       return { ...n, children: withChildren(n.children as T[], dirPath, children) }
     return n

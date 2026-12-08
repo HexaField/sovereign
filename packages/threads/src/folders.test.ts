@@ -111,7 +111,7 @@ describe('Thread folders (/api/thread-folders, PUT /api/threads/:key/folder)', (
   it('deleting a folder keeps its threads, back in the main list', async () => {
     const dogs = await newFolder('Dogs')
     const [a, b] = ['breeding', 'training'].map((label) => tm.create({ label }))
-    for (const t of [a, b]) tm.moveToFolder!(t.id, dogs.id)
+    for (const t of [a, b]) tm.moveToFolder(t.id, dogs.id)
     const updates = events('thread.updated')
     const res = await request(app).delete(`/api/thread-folders/${dogs.id}`)
     expect(res.status).toBe(200)
@@ -129,8 +129,8 @@ describe('Thread folders (/api/thread-folders, PUT /api/threads/:key/folder)', (
   it('reorders within a folder, and refuses a reorder mixing lists', async () => {
     const dogs = await newFolder('Dogs')
     const [a, b, c] = ['a', 'b', 'c'].map((label) => tm.create({ label }))
-    tm.moveToFolder!(a.id, dogs.id)
-    tm.moveToFolder!(b.id, dogs.id)
+    tm.moveToFolder(a.id, dogs.id)
+    tm.moveToFolder(b.id, dogs.id)
     const ok = await request(app)
       .post('/api/threads/reorder')
       .send({ ids: [b.id, a.id] })
@@ -146,22 +146,29 @@ describe('Thread folders (/api/thread-folders, PUT /api/threads/:key/folder)', (
   it('survives a restart: folders, membership and order', async () => {
     const dogs = await newFolder('Dogs')
     const [a, b] = ['a', 'b'].map((label) => tm.create({ label }))
-    tm.moveToFolder!(a.id, dogs.id)
-    tm.moveToFolder!(b.id, dogs.id)
-    tm.reorder!([b.id, a.id])
+    tm.moveToFolder(a.id, dogs.id)
+    tm.moveToFolder(b.id, dogs.id)
+    tm.reorder([b.id, a.id])
     const again = createThreadManager(createEventBus(dataDir), dataDir)
-    expect(again.listFolders!()).toEqual([dogs])
+    expect(again.listFolders()).toEqual([dogs])
     expect(again.get(a.id)?.folderId).toBe(dogs.id)
     expect(again.get(b.id)!.sortOrder!).toBeLessThan(again.get(a.id)!.sortOrder!)
   })
 
-  it('a thread whose folder file is gone loads into the main list', async () => {
+  it('a folder file it cannot read is kept aside, and no chat loses its folder', async () => {
     const dogs = await newFolder('Dogs')
-    const t = tm.create({ label: 'a' })
-    tm.moveToFolder!(t.id, dogs.id)
-    fs.rmSync(path.join(dataDir, 'thread-folders.json'))
+    const [a, b] = ['a', 'b'].map((label) => tm.create({ label }))
+    tm.moveToFolder(a.id, dogs.id)
+    const file = path.join(dataDir, 'thread-folders.json')
+    fs.writeFileSync(file, '{ "folders": [ broken')
     const again = createThreadManager(createEventBus(dataDir), dataDir)
-    expect(again.get(t.id)?.folderId).toBeUndefined()
+    expect(again.listFolders()).toEqual([])
+    // The lists show both chats in the main list, so they reorder together.
+    expect(() => again.reorder([b.id, a.id])).not.toThrow()
+    again.createFolder('Cats')
+    expect(fs.readFileSync(`${file}.corrupt`, 'utf-8')).toBe('{ "folders": [ broken')
+    const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'threads.json'), 'utf-8')).threads
+    expect(stored.find((t: { id: string }) => t.id === a.id).folderId).toBe(dogs.id)
   })
 
   it('broadcasts the folder list on thread.folders, over the threads WS channel', async () => {
@@ -177,18 +184,12 @@ describe('Thread folders (/api/thread-folders, PUT /api/threads/:key/folder)', (
   it('a rename to the same name broadcasts nothing; filing a thread where it already is neither', async () => {
     const dogs = await newFolder('Dogs')
     const t = tm.create({ label: 'a' })
-    tm.moveToFolder!(t.id, dogs.id)
+    tm.moveToFolder(t.id, dogs.id)
     const folderEvents = events('thread.folders')
     const updates = events('thread.updated')
     await request(app).patch(`/api/thread-folders/${dogs.id}`).send({ name: 'Dogs' })
     await request(app).put(`/api/threads/${t.id}/folder`).send({ folderId: dogs.id })
     expect(folderEvents).toHaveLength(0)
     expect(updates).toHaveLength(0)
-  })
-
-  it('answers 501 when the manager has no folders', async () => {
-    const bare = mount({ ...tm, listFolders: undefined, createFolder: undefined } as ThreadManager)
-    expect((await request(bare).get('/api/thread-folders')).status).toBe(501)
-    expect((await request(bare).post('/api/thread-folders').send({ name: 'X' })).status).toBe(501)
   })
 })

@@ -5,7 +5,7 @@ test.describe('Meetings (§8.9)', () => {
 
     await page.goto('/')
     await page.waitForLoadState('networkidle')
-    await page.keyboard.press('Meta+2')
+
     await page.waitForTimeout(500)
     await page.getByTitle('Meetings').click()
     await page.waitForTimeout(300)

@@ -13,7 +13,6 @@
 // See plans/presence-thread-spec.md for the spec.
 
 export { createLastOriginTracker, type LastOriginTracker } from './last-origin.js'
-export { createPresenceDigest, summariseAssistantContent, type PresenceDigest, type DigestEntry } from './digest.js'
 export {
   createResponseTools,
   renderInboundEnvelope,
@@ -30,7 +29,6 @@ export {
 } from './response-tools.js'
 export { createAd4mPoster } from './ad4m-poster.js'
 export { createPresenceModule, type PresenceModule, type PresenceModuleDeps } from './module.js'
-export { bootstrapKnowledgeGraph, type KnowledgeGraphBootstrapOpts } from './knowledge-graph.js'
 export {
   createSimpleConversation,
   type SimpleConversation,

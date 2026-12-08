@@ -8,6 +8,8 @@
 //                background processing thread.
 // See plans/presence-thread-spec.md.
 
+import { apiFetch } from '../../lib/api.js'
+
 interface PresenceThreads {
   internalId: string | null
   gatewayId: string | null
@@ -22,7 +24,7 @@ async function fetchOnce(): Promise<PresenceThreads> {
   inflight = (async () => {
     const empty: PresenceThreads = { internalId: null, gatewayId: null }
     try {
-      const res = await fetch('/api/threads/presence')
+      const res = await apiFetch('/api/threads/presence')
       if (!res.ok) {
         cached = empty
         return empty

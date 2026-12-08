@@ -7,37 +7,48 @@
 
 import path from 'node:path'
 import {
+  canvasRegionIds,
+  conceptKey,
   defaultWorkPrompt,
   EPIC_STATUSES,
   epicStatusOf,
   leafState,
   parseRefKey,
+  prWatchHears,
   stateOfEpicStatus,
   trustedAuthorsOf,
   WORK_CATEGORIES,
+  withoutRetiredFilters,
+  type CanvasPosition,
+  type Change,
+  type ConceptRef,
+  type ConceptTree,
   type EpicStatus,
   type EventBus,
   type Forge,
   type ForgeGraph,
   type ForgeRef,
   type ForgeView,
+  type PrWatchItem,
   type RethinkNote,
   type WorkCategory,
   type WorkEdgeKind,
   type WorkNode,
   type WorkStream
 } from '@sovereign/core'
-import { repoKey, type ForgeRegistry, type ForgeRepo } from '@sovereign/forges'
+import { primaryRepo, repoKey, type ForgeRegistry, type ForgeRepo } from '@sovereign/forges'
 import type { StructureOf } from '@sovereign/graphcoder-core/contract'
 import type { HostForges } from '@sovereign/orgs'
 import { applyView, buildGraph, searchGraph, windowGraph, type BuiltGraph } from './build.js'
 import { createRepoCacheStore, readJson, writeJsonAtomic } from './cache.js'
 import { isWorkCategory } from './category.js'
+import { createConceptLoader } from './concepts.js'
 import { createDecisionService, type DecisionService } from './decisions.js'
 import { buildDigest, createEventLog, forgeEventLine, safeSegment, triage, type EventLog } from './events.js'
+import { milestoneTags, userPlaceFields } from './place.js'
 import { buildOverlay, currentBranch, resolveCheckouts, type OverlayResult } from './overlay.js'
 import { isPlanPath, planMakesStream, scanPlans, type Plan } from './plans.js'
-import { resolveScope, type MembraneScope, type ScopeSource } from './scope.js'
+import { parseRepoSpec, resolveScope, type MembraneScope, type ScopeSource } from './scope.js'
 import { createRepoSync, type RepoSync } from './sync.js'
 import { createStructureHook } from './structure.js'
 import { admitsEvent, trustedCache, trusts, untrustedMessage, type Trusts } from './trust.js'
@@ -149,6 +160,8 @@ export interface ForgeStatus {
   backfill: { done: boolean; pages: number; items: number }
   triage: ReturnType<EventLog['coverage']>
   events: number
+  /** Background cost since boot, all membranes: overlay passes run and work graphs built. */
+  work: { overlayRuns: number; graphBuilds: number }
 }
 
 /** A work stream with its members and related items, as the epics refine prompt lists them. */
@@ -179,6 +192,11 @@ export interface ForgeService {
   ): Promise<{ ran: boolean; count: number; runId?: string }>
   /** A node of the membrane's full history (not only the window). */
   node(membrane: string, nodeId: string): Promise<WorkNode | undefined>
+  /**
+   * The description of a change or issue the membrane's caches hold, read from the forge now (the caches keep no
+   * text). Rejects with 404 for an unknown item and 403 for one whose author the membrane does not trust.
+   */
+  body(membrane: string, nodeId: string): Promise<{ body: string }>
   /** A suggested `related` edge between two nodes of the membrane (shown dashed until accepted). */
   relate(
     membrane: string,
@@ -221,6 +239,22 @@ export interface ForgeService {
     source: 'user' | 'rethink',
     reason?: string
   ): Promise<WorkNode>
+  /**
+   * Set (absent: unchanged, null: clear) the concept, label and milestone of a node or, for a milestone, of a work
+   * stream. Per field user > rethink: rethink is refused (409) on a field the user set, and cannot clear (400).
+   * Answers the updated node or stream.
+   */
+  setPlace(
+    membrane: string,
+    id: string,
+    patch: PlacePatch,
+    source: 'user' | 'rethink',
+    reason?: string
+  ): Promise<WorkNode | WorkStream>
+  /** Upsert stored canvas positions (all or none are written). Answers the membrane's positions. */
+  setPositions(membrane: string, positions: unknown): Promise<{ positions: CanvasPosition[] }>
+  /** Clear the stored positions of `ids`, or all of them. Answers what is left. */
+  clearPositions(membrane: string, ids?: unknown): Promise<{ positions: CanvasPosition[] }>
   /** The membrane's work streams; archived ones only with `archived`. */
   streams(membrane: string, opts?: { archived?: boolean }): Promise<WorkStream[]>
   /** Every work stream of the membrane, archived ones included, with its members (not its child streams). */
@@ -235,6 +269,13 @@ export interface ForgeService {
   acceptEdge(from: string, to: string, kind: WorkEdgeKind, membrane?: string): Promise<boolean>
   deleteEdge(from: string, to: string, kind: WorkEdgeKind, membrane?: string): Promise<boolean>
   status(membrane: string): Promise<ForgeStatus>
+  /**
+   * The PR (or MR) a local branch heads, read from the sync caches only (never a forge call): the newest
+   * open or draft one, else the newest merged or closed one. Only changes by authors a reader of the repo
+   * trusts (forge.trustedAuthors). Undefined when the checkout's origin is on no known forge or no cached
+   * change has that head branch.
+   */
+  changeForBranch(checkoutPath: string, branch: string): Change | undefined
   /** Open decisions for the user, per membrane; resolving sends one message per receiving thread (`threads.sendToThread`). */
   readonly decisions: DecisionService
 }
@@ -251,9 +292,20 @@ interface MembraneState {
   lastError?: string
   repoErrors: Map<string, string>
   overlayJson?: string
+  /** The overlay's graph nodes and the inputs (as one string) they were built from. */
+  overlayGraph?: { inputs: string; nodes: WorkNode[] }
+}
+
+/** A place change: a field absent stays, null clears. */
+export interface PlacePatch {
+  concept?: ConceptRef | null
+  label?: string | null
+  milestone?: string | null
 }
 
 interface MembraneFile {
+  /** The user's canvas positions, by card id. */
+  positions?: CanvasPosition[]
   rethinkCursor?: string
   /** nodeId → the login Forge added as assignee (only those may be removed). */
   assignedByForge: Record<string, string>
@@ -274,7 +326,9 @@ export function resolveConfig(c: Partial<ForgeConfig> | undefined): ForgeConfig 
     repos: { ...d.repos, ...c?.repos },
     trustedAuthors: c?.trustedAuthors ?? d.trustedAuthors,
     planDirs: c?.planDirs ?? d.planDirs,
-    mentions: c?.mentions ?? d.mentions
+    mentions: c?.mentions ?? d.mentions,
+    triage: c?.triage ?? d.triage,
+    membraneTriage: c?.membraneTriage ?? d.membraneTriage
   }
 }
 
@@ -455,6 +509,23 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     return undefined
   }
 
+  async function body(membrane: string, nodeId: string): Promise<{ body: string }> {
+    const scope = scopeOf(membrane)
+    const missing = () => new ForgeError(`node not found: ${nodeId}`, 404)
+    const asked = parseRefKey(nodeId, 'change')
+    if (!asked) throw missing()
+    const found = itemOf(scope, nodeId)
+    // An author no reader of the repo trusts never entered the cache: only the sync that refused the item knows it
+    const inScope = scope.repos.find((r) => sameRepo(r, asked))
+    const author = found?.item.author ?? (inScope && syncs.get(repoKey(inScope))?.refused(nodeId))
+    if (author && !trustsIn(membrane)(author)) throw new ForgeError(untrustedMessage(asked.repo, asked.id, author), 403)
+    if (!found) throw missing()
+    const forge = forgeOf(found.ref)
+    const item = await (found.ref.kind === 'change' ? forge?.getChange?.(found.ref) : forge?.getIssue?.(found.ref))
+    if (!item) throw missing()
+    return { body: item.body }
+  }
+
   async function identityFor(r: Pick<ForgeRepo, 'forge' | 'host'>): Promise<string | undefined> {
     const configured = cfg().identities.github
     if (r.forge === 'github' && configured) return configured
@@ -475,20 +546,84 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
   const identityOf = (scope: MembraneScope) =>
     scope.repos[0] ? identityFor(scope.repos[0]) : Promise.resolve(cfg().identities.github)
 
+  const work: ForgeStatus['work'] = { overlayRuns: 0, graphBuilds: 0 }
+
+  const milestonesOf = (membrane: string) => cfg().milestones?.[membrane] ?? []
+
+  /** The mental-model trees of a membrane, read once per sync (the loader caches per commit). */
+  const conceptLoader = createConceptLoader()
+  const conceptMemo = new Map<string, { key: string; trees: Promise<ConceptTree[]> }>()
+  function conceptsOf(membrane: string, scope: MembraneScope): Promise<ConceptTree[]> {
+    const sources = cfg().mentalModels?.[membrane] ?? []
+    const key = JSON.stringify(sources)
+    const memo = conceptMemo.get(membrane)
+    if (memo?.key === key) return memo.trees
+    const trees = Promise.all(
+      sources.map(async (src) => {
+        const spec = parseRepoSpec(src.repo)
+        const repo = spec && scope.repos.find((r) => sameRepo(r, spec))
+        const checkout = repo?.checkouts[0]
+        if (!checkout) return undefined
+        return conceptLoader.load(checkout.path, checkout.remote, src).catch(() => undefined)
+      })
+    ).then((all) => all.filter((t): t is ConceptTree => !!t))
+    conceptMemo.set(membrane, { key, trees })
+    return trees
+  }
+
+  /** What a membrane's graph is built from besides the repo caches, read fresh. */
+  async function inputsOf(membrane: string, scope: MembraneScope) {
+    const s = state(membrane)
+    if (!s.plansScanned) rescanPlans(membrane, scope)
+    const [tasks, related, categories, places] = await Promise.all([
+      deps.tasks.listByMembrane(membrane),
+      deps.tasks.listRelated(membrane),
+      deps.tasks.listCategories(membrane),
+      deps.tasks.listPlaces(membrane)
+    ])
+    // Config is read live: milestones changed in the file apply on the next build.
+    return { plans: s.plans, tasks, related, categories, places, milestones: milestonesOf(membrane) }
+  }
+
+  function build(membrane: string, scope: MembraneScope, inputs: Awaited<ReturnType<typeof inputsOf>>): BuiltGraph {
+    work.graphBuilds++
+    // The one place a membrane's graph reads the caches: only its trusted authors' items
+    const repos = [...caches(scope), ...trackedCaches(scope, inputs.tasks)].map(trustedFor(membrane))
+    return buildGraph({ repos, ...inputs })
+  }
+
   async function full(
     membrane: string,
     scope = state(membrane).scope ?? scopeOf(membrane)
   ): Promise<{ graph: BuiltGraph; tasks: PortTask[] }> {
-    const s = state(membrane)
-    if (!s.plansScanned) rescanPlans(membrane, scope)
-    const [tasks, related, categories] = await Promise.all([
-      deps.tasks.listByMembrane(membrane),
-      deps.tasks.listRelated(membrane),
-      deps.tasks.listCategories(membrane)
+    const inputs = await inputsOf(membrane, scope)
+    return { graph: build(membrane, scope, inputs), tasks: inputs.tasks }
+  }
+
+  /**
+   * The overlay's nodes, built again only when something a graph is built from
+   * changed: a repo cache, the allow list, the plans, the tasks, the related
+   * edges or the categories. Building every membrane's graph on every overlay
+   * pass blocks the event loop.
+   */
+  async function overlayGraph(membrane: string): Promise<{ nodes: WorkNode[]; tasks: PortTask[] }> {
+    const scope = state(membrane).scope ?? scopeOf(membrane)
+    const read = await inputsOf(membrane, scope)
+    // No await from here to the build: the key and the nodes see the same caches.
+    const syncsRead = [...scope.repos.map(syncOf), ...trackedSyncs.values()]
+    const inputs = JSON.stringify([
+      allowListOf(membrane),
+      syncsRead.map((x) => x && [x.key, x.revision()]),
+      read.plans.map((p) => [p.id, p.hash]),
+      read.tasks,
+      read.related,
+      read.categories,
+      read.places,
+      read.milestones
     ])
-    // The one place a membrane's graph reads the caches: only its trusted authors' items
-    const repos = [...caches(scope), ...trackedCaches(scope, tasks)].map(trustedFor(membrane))
-    return { graph: buildGraph({ repos, plans: s.plans, tasks, related, categories }), tasks }
+    const s = state(membrane)
+    if (s.overlayGraph?.inputs !== inputs) s.overlayGraph = { inputs, nodes: build(membrane, scope, read).nodes }
+    return { nodes: s.overlayGraph.nodes, tasks: read.tasks }
   }
 
   /** Rescan plans; plan_changed events for files whose text changed (after the first scan). */
@@ -524,8 +659,11 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     events: ForgeEvent[],
     graph: BuiltGraph,
     tasks: PortTask[],
-    identity: string | undefined
+    identity: string | undefined,
+    membrane?: string
   ): Promise<TriagedEvent[]> {
+    const c = cfg()
+    const overrides = { ...c.triage, ...(membrane ? c.membraneTriage[membrane] : undefined) }
     const nodes = new Map(graph.nodes.map((n) => [n.id, n]))
     const byKey = new Map(tasks.filter((t) => t.key).map((t) => [t.key!, t]))
     const out: TriagedEvent[] = []
@@ -539,7 +677,8 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
             owned: Boolean(byKey.get(e.nodeId)?.threadId),
             tracked: (id) => byKey.has(id),
             ...(identity ? { identity } : {}),
-            mentions: cfg().mentions
+            mentions: c.mentions,
+            triage: overrides
           },
           deps.classifier
         )
@@ -617,6 +756,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     const s = state(membrane)
     const scope = scopeOf(membrane)
     s.syncing = true
+    conceptMemo.delete(membrane)
     try {
       await refreshWatched().catch(() => undefined)
       const events: ForgeEvent[] = sharedEvents.get(membrane) ?? []
@@ -668,7 +808,13 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         })
       }
 
-      const triaged = await triageAll(trustedEvents(membrane, scope, events), graph, tasks, await identityOf(scope))
+      const triaged = await triageAll(
+        trustedEvents(membrane, scope, events),
+        graph,
+        tasks,
+        await identityOf(scope),
+        membrane
+      )
       logEvents(membrane, 'sync', triaged, nodes)
 
       const ts = await syncTasks(deps.tasks, {
@@ -692,17 +838,38 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     }
   }
 
-  /** CI results a thread hears from its own `pr_watch` (with `ci`) on that change: the forge does not repeat them. */
-  function heardByPrWatch(n: { threadId: string; nodeId: string; type: string }, nodes: Map<string, WorkNode>) {
+  /**
+   * What the thread already hears from its own `pr_watch` on that change: the
+   * forge does not send it again. A CI red, a review or new comments the watch
+   * delivers (`prWatchHears`, the rule PR watch filters with) go out once, as
+   * the watch's message, which carries the text; the forge's is only a pointer.
+   */
+  function heardByPrWatch(
+    n: { threadId: string; nodeId: string; type: string; detail?: Record<string, unknown> },
+    nodes: Map<string, WorkNode>
+  ) {
     const node = nodes.get(n.nodeId)
-    if (n.type !== 'ci_failed' || !node?.repo) return false
+    if (!node?.repo) return false
+    const d = n.detail ?? {}
+    const items: PrWatchItem[] =
+      n.type === 'ci_failed'
+        ? [{ kind: 'ci_failed' }]
+        : n.type === 'reviewed'
+          ? [{ kind: 'review', author: String(d.login ?? ''), state: String(d.state ?? '') }]
+          : n.type === 'commented'
+            ? (Array.isArray(d.authors) && d.authors.length ? d.authors : [undefined]).map((a) => ({
+                kind: 'comment' as const,
+                ...(typeof a === 'string' ? { author: a } : {})
+              }))
+            : []
+    if (!items.length) return false
     return (deps.prWatch?.list() ?? []).some(
       (w) =>
         w.threadKey === n.threadId &&
-        w.events.includes('ci') &&
         w.repo.toLowerCase() === node.repo!.toLowerCase() &&
         ((w.target.kind === 'pr' && w.target.number === node.number) ||
-          (w.target.kind === 'branch' && w.target.name === node.branch?.head))
+          (w.target.kind === 'branch' && w.target.name === node.branch?.head)) &&
+        items.every((item) => prWatchHears(w, item))
     )
   }
 
@@ -958,28 +1125,40 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     }
   }
 
-  async function overlay(membrane: string): Promise<OverlayResult> {
-    const { graph, tasks } = await full(membrane)
+  /** What agents work on right now: the same for every membrane, so a pass reads it once. */
+  async function agentsNow() {
     const subagents = (await deps.subagents?.list().catch(() => [])) ?? []
     const checkouts = await resolveCheckouts(subagents, deps.branchOf ?? currentBranch)
-    return buildOverlay({
-      nodes: graph.nodes,
+    return { subagents, checkouts, prWatches: deps.prWatch?.list() ?? [] }
+  }
+
+  async function overlay(membrane: string, agents?: Awaited<ReturnType<typeof agentsNow>>): Promise<OverlayResult> {
+    const { nodes, tasks } = await overlayGraph(membrane)
+    const result = buildOverlay({
+      nodes,
       tasks,
       presence: (id) => deps.threads.presence(id),
-      subagents,
-      prWatches: deps.prWatch?.list() ?? [],
-      checkouts
+      ...(agents ?? (await agentsNow()))
     })
+    // buildOverlay sees this membrane's tasks; the item's task may be another membrane's, and owned there.
+    const held = await Promise.all(result.claims.map((c) => deps.tasks.findByKey(c.nodeId)))
+    return { ...result, claims: result.claims.filter((_, i) => !held[i]?.threadId) }
   }
+
+  /** Let timers and requests run between two stretches of synchronous work. */
+  const breathe = () => new Promise<void>((r) => setImmediate(r))
 
   let overlayBusy = false
   async function pushOverlays() {
     if (overlayBusy || !started || !cfg().enabled) return
     overlayBusy = true
+    work.overlayRuns++
     try {
+      const agents = await agentsNow()
       for (const m of membranes()) {
-        let o = await overlay(m)
-        if (await applyClaims(m, o.claims)) o = await overlay(m)
+        await breathe()
+        let o = await overlay(m, agents)
+        if (await applyClaims(m, o.claims)) o = await overlay(m, agents)
         const json = JSON.stringify(o.overlays)
         const s = state(m)
         if (json !== s.overlayJson) {
@@ -1000,6 +1179,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     let any = false
     for (const c of claims) {
       if (!deps.threads.presence(c.threadId)) continue
+      await breathe()
       try {
         await api.assign({ membrane, nodeId: c.nodeId, threadId: c.threadId })
         log(`auto-link ${c.nodeId} → ${c.threadId} (${c.by})`)
@@ -1026,7 +1206,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     const s = state(m)
     const { graph, tasks } = await full(m)
     if (events.length) {
-      const triaged = await triageAll(events, graph, tasks, await identityOf(s.scope ?? scopeOf(m)))
+      const triaged = await triageAll(events, graph, tasks, await identityOf(s.scope ?? scopeOf(m)), m)
       logEvents(m, 'plans', triaged, new Map(graph.nodes.map((n) => [n.id, n])))
     }
     const streams = await syncPlanStreams(m, tasks)
@@ -1071,18 +1251,19 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
   /**
    * Two-way assignee sync: an owner thread adds the membrane's forge
    * identity as assignee; unassigning removes it only when Forge added it.
-   * Returns the forge's error message, if the write failed.
+   * `wrote`: an assignee changed. `error`: the forge's message when the write
+   * failed.
    */
   async function writeAssignee(
     membrane: string | null,
     nodeId: string,
     kind: 'change' | 'issue',
     on: boolean
-  ): Promise<string | undefined> {
+  ): Promise<{ wrote: boolean; error?: string }> {
     const ref = parseRefKey(nodeId, kind)
-    if (!ref) return undefined
+    if (!ref) return { wrote: false }
     const forge = forgeOf(ref)
-    if (!forge?.capabilities.assignees) return undefined
+    if (!forge?.capabilities.assignees) return { wrote: false }
     const m = membrane ?? ''
     const scope =
       membrane && deps.scope.getMembrane(membrane) ? (state(membrane).scope ?? scopeOf(membrane)) : undefined
@@ -1090,7 +1271,8 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     try {
       if (on) {
         const identity = await identityFor(ref)
-        if (!identity || found?.item.assignees.some((a) => a.toLowerCase() === identity.toLowerCase())) return undefined
+        if (!identity || found?.item.assignees.some((a) => a.toLowerCase() === identity.toLowerCase()))
+          return { wrote: false }
         await forge.setAssignees(ref, [identity], [])
         if (found) {
           found.item.assignees = [...found.item.assignees, identity]
@@ -1099,7 +1281,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         updateFile(m, (f) => (f.assignedByForge[nodeId] = identity))
       } else {
         const login = readFile(m).assignedByForge[nodeId]
-        if (!login) return undefined
+        if (!login) return { wrote: false }
         await forge.setAssignees(ref, [], [login])
         if (found) {
           found.item.assignees = found.item.assignees.filter((a) => a !== login)
@@ -1107,10 +1289,10 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         }
         updateFile(m, (f) => delete f.assignedByForge[nodeId])
       }
-      return undefined
+      return { wrote: true }
     } catch (err) {
       log(`assignee ${nodeId}: ${(err as Error).message}`)
-      return (err as Error).message
+      return { wrote: false, error: (err as Error).message }
     }
   }
 
@@ -1156,6 +1338,17 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
 
   const api: ForgeService = {
     decisions,
+    changeForBranch(checkoutPath, branch) {
+      const r = primaryRepo(checkoutPath, deps.hosts)
+      if (!r || !branch) return undefined
+      const lists = readersOf(r).map(trustsIn)
+      const candidates = [repoSync(r), trackedSyncs.get(repoKey(r))]
+        .flatMap((s) => (s ? Object.values(s.cache().changes) : []))
+        .filter((c) => c.head.branch === branch && lists.some((ok) => ok(c.author)))
+      const live = (c: Change) => c.state === 'open' || c.state === 'draft'
+      candidates.sort((a, b) => Number(live(b)) - Number(live(a)) || b.updatedAt.localeCompare(a.updatedAt))
+      return candidates[0]
+    },
     start() {
       if (started) return
       started = true
@@ -1244,12 +1437,14 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       const s = state(membrane)
       const syncs_ = scope.repos.map((r) => syncOf(r)).filter((x): x is RepoSync => Boolean(x))
       const notes = deps.rethinkNotes?.(membrane) ?? {}
+      const milestones = milestonesOf(membrane)
+      const tags = milestoneTags(await deps.tasks.listPlaces(membrane))
       const streams = withRelatedCounts(
         withProgress(await deps.tasks.streamsOf(membrane), graph.nodes, graph.edges).filter(
           (w) => opts.archived || w.status !== 'archived'
         ),
         graph.nodes
-      )
+      ).map((w) => (milestones.some((m) => m.id === tags[w.id]) ? { ...w, milestone: tags[w.id] } : w))
       const shown = new Set(streams.map((w) => w.id))
       // A shown stream's plan node frames the goal tree, so it is served whatever the view filters
       const served = new Set(g.nodes.map((n) => n.id))
@@ -1278,6 +1473,9 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         }),
         edges: [...g.edges, ...streamEnds],
         workstreams: streams,
+        milestones,
+        concepts: await conceptsOf(membrane, scope),
+        positions: readFile(membrane).positions ?? [],
         ...(cfg().enabled
           ? { syncing: s.syncing || syncs_.some((x) => !x.cache().windowSyncedAt || !x.backfillDone()) }
           : { syncing: false, syncOff: true }),
@@ -1291,6 +1489,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       return searchGraph(graph, q)
     },
 
+    body,
     overlay,
     sync,
     backfillStep,
@@ -1350,7 +1549,11 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         const at = queue.shift()!
         for (const r of needs) {
           if (r.from !== at || seen.has(r.to)) continue
-          if (r.to === edge.from) throw new ForgeError(`${edge.to} already depends on ${edge.from}`, 400)
+          if (r.to === edge.from)
+            throw new ForgeError(
+              `${edge.from} depends on ${edge.to} would close a loop: ${edge.to} already depends on ${edge.from}, directly or through other items`,
+              409
+            )
           seen.add(r.to)
           queue.push(r.to)
         }
@@ -1370,14 +1573,17 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     async assign(input) {
       const membrane = await membraneOfNode(input.nodeId, input.membrane)
       const { node } = await nodeIn(membrane, input.nodeId)
+      const prior = node.taskId ? await deps.tasks.get(node.taskId) : await deps.tasks.findByKey(node.id)
       const task = await taskFor(membrane, node)
       const forgeItem = node.kind === 'change' || node.kind === 'issue' ? node.kind : undefined
+      // A task made, or one that joins this membrane, changes the graph by itself.
+      const joined = !prior || prior.membrane !== task.membrane
 
       if (input.threadId === null) {
         await deps.tasks.setThread(task.id, null)
-        const forgeError = forgeItem ? await writeAssignee(membrane, node.id, forgeItem, false) : undefined
-        emit('forge.updated', { membrane })
-        return { taskId: task.id, threadId: null, ...(forgeError ? { forgeError } : {}) }
+        const assignee = forgeItem ? await writeAssignee(membrane, node.id, forgeItem, false) : undefined
+        if (joined || task.threadId || assignee?.wrote) emit('forge.updated', { membrane })
+        return { taskId: task.id, threadId: null, ...(assignee?.error ? { forgeError: assignee.error } : {}) }
       }
 
       let threadId = input.threadId ?? undefined
@@ -1387,13 +1593,14 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       if (!threadId) throw new ForgeError('threadId or newThread is required', 400)
       await deps.tasks.setThread(task.id, threadId)
       // An epic's status is the user's: a thread on its plan node does not make it active.
-      if (task.state === 'pending' && !task.isStream) await deps.tasks.setState(task.id, 'in_progress')
-      const forgeError = forgeItem ? await writeAssignee(membrane, node.id, forgeItem, true) : undefined
+      const begins = task.state === 'pending' && !task.isStream
+      if (begins) await deps.tasks.setState(task.id, 'in_progress')
+      const assignee = forgeItem ? await writeAssignee(membrane, node.id, forgeItem, true) : undefined
       const prompt = input.prompt?.trim() || (input.newThread ? defaultWorkPrompt(node) : undefined)
       if (prompt) await deps.threads.sendToThread(threadId, prompt)
       watchedIds.add(node.id)
-      emit('forge.updated', { membrane })
-      return { taskId: task.id, threadId, ...(forgeError ? { forgeError } : {}) }
+      if (joined || task.threadId !== threadId || begins || assignee?.wrote) emit('forge.updated', { membrane })
+      return { taskId: task.id, threadId, ...(assignee?.error ? { forgeError: assignee.error } : {}) }
     },
 
     pollTask,
@@ -1417,7 +1624,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
           membrane,
           title: String(v.title ?? id),
           repos: Array.isArray(v.repos) ? v.repos.filter((r) => typeof r === 'string') : [],
-          filters: v.filters && typeof v.filters === 'object' ? v.filters : {},
+          filters: v.filters && typeof v.filters === 'object' ? withoutRetiredFilters(v.filters) : {},
           ...(typeof v.height === 'number' ? { height: v.height } : {})
         }
       })
@@ -1502,6 +1709,108 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       await deps.tasks.setCategory(membrane, nodeId, source, category, reason?.trim() || undefined)
       emit('forge.updated', { membrane })
       return (await nodeIn(membrane, nodeId)).node
+    },
+
+    async setPlace(membrane, id, patch, source, reason) {
+      scopeOf(membrane)
+      const fields = (['concept', 'label', 'milestone'] as const).filter((f) => patch[f] !== undefined)
+      if (!fields.length) throw new ForgeError('give a concept, a label or a milestone (null clears one)', 400)
+      if (source === 'rethink' && fields.some((f) => patch[f] === null))
+        throw new ForgeError('rethink sets a place; only the user clears one', 400)
+      const stream = (await deps.tasks.streamsOf(membrane)).find((w) => w.id === id)
+      if (stream && fields.some((f) => f !== 'milestone'))
+        throw new ForgeError(
+          'a work stream takes a milestone only; its items show the concept and label of their own',
+          400
+        )
+      const before = stream ? undefined : (await nodeIn(membrane, id)).node.milestone?.id
+      const clean: PlacePatch = {}
+      if (patch.milestone !== undefined) {
+        const known = milestonesOf(membrane)
+        if (patch.milestone !== null && !known.some((m) => m.id === patch.milestone))
+          throw new ForgeError(
+            known.length
+              ? `milestone must be one of ${known.map((m) => m.id).join(', ')}, or null`
+              : `${membrane} has no milestones (forge.milestones)`,
+            400
+          )
+        clean.milestone = patch.milestone
+      }
+      if (patch.label !== undefined) {
+        const label = typeof patch.label === 'string' ? patch.label.trim() : patch.label
+        if (label !== null && (typeof label !== 'string' || label.length < 1 || label.length > 80))
+          throw new ForgeError('label must be 1-80 characters, or null', 400)
+        clean.label = label
+      }
+      if (patch.concept !== undefined) {
+        const c = patch.concept as unknown
+        const none = !!c && typeof c === 'object' && (c as { none?: unknown }).none === true
+        if (c !== null && !none) {
+          const { repo, page } = (c ?? {}) as { repo?: unknown; page?: unknown }
+          const trees = await conceptsOf(membrane, state(membrane).scope ?? scopeOf(membrane))
+          const known = typeof repo === 'string' && typeof page === 'string' ? conceptKey({ repo, page }) : undefined
+          if (!known || !trees.some((t) => t.pages.some((p) => conceptKey({ repo: t.repo, page: p.id }) === known)))
+            throw new ForgeError('concept must be {repo, page} of a loaded concept tree, {none: true}, or null', 400)
+          clean.concept = { repo: repo as string, page: page as string }
+        } else clean.concept = none ? { none: true } : null
+      }
+      if (source === 'rethink') {
+        const owned = userPlaceFields(await deps.tasks.listPlaces(membrane), id).filter((f) => f in clean)
+        if (owned.length)
+          throw new ForgeError(
+            `${id} has its ${owned.join(', ')} by the user's choice; rethink never overrides it`,
+            409
+          )
+      }
+      await deps.tasks.setPlace(membrane, id, source, clean, reason?.trim() || undefined)
+      if (!stream) {
+        const node = (await nodeIn(membrane, id)).node
+        // A node that changes milestone lands in its new region: its stored canvas place is dropped.
+        if (node.milestone?.id !== before)
+          updateFile(membrane, (f) => {
+            if (f.positions?.some((p) => p.id === id)) f.positions = f.positions.filter((p) => p.id !== id)
+          })
+        emit('forge.updated', { membrane })
+        return node
+      }
+      emit('forge.updated', { membrane })
+      const milestone = milestoneTags(await deps.tasks.listPlaces(membrane))[id]
+      const { milestone: _old, ...rest } = await streamOf(membrane, id)
+      return milestonesOf(membrane).some((m) => m.id === milestone) ? { ...rest, milestone } : rest
+    },
+
+    async setPositions(membrane, positions) {
+      scopeOf(membrane)
+      if (!Array.isArray(positions)) throw new ForgeError('positions must be a list', 400)
+      const regions = canvasRegionIds(milestonesOf(membrane))
+      const valid: CanvasPosition[] = positions.map((p: Partial<CanvasPosition> | null) => {
+        if (!p || typeof p.id !== 'string' || !p.id) throw new ForgeError('every position needs an id', 400)
+        if (typeof p.region !== 'string' || !regions.includes(p.region))
+          throw new ForgeError(`region must be one of ${regions.join(', ')}`, 400)
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) throw new ForgeError('x and y must be finite numbers', 400)
+        return { id: p.id, region: p.region, x: p.x as number, y: p.y as number }
+      })
+      let out: CanvasPosition[] = []
+      updateFile(membrane, (f) => {
+        const next = new Map((f.positions ?? []).map((p) => [p.id, p]))
+        for (const p of valid) next.set(p.id, p)
+        f.positions = out = [...next.values()]
+      })
+      emit('forge.updated', { membrane })
+      return { positions: out }
+    },
+
+    async clearPositions(membrane, ids) {
+      scopeOf(membrane)
+      if (ids !== undefined && (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string')))
+        throw new ForgeError('ids must be a list of card ids', 400)
+      let out: CanvasPosition[] = []
+      updateFile(membrane, (f) => {
+        const drop = ids && new Set<string>(ids)
+        f.positions = out = drop ? (f.positions ?? []).filter((p) => !drop.has(p.id)) : []
+      })
+      emit('forge.updated', { membrane })
+      return { positions: out }
     },
 
     async streams(membrane, opts = {}) {
@@ -1649,7 +1958,8 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
           items: repos.reduce((a, r) => a + r.backfill.changes.items + r.backfill.issues.items, 0)
         },
         triage: s.log.coverage(),
-        events: s.log.count()
+        events: s.log.count(),
+        work: { ...work }
       }
     }
   }

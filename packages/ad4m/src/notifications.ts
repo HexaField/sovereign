@@ -28,8 +28,7 @@ export function startNotificationBridge(bus: EventBus, notifications: Notificati
     }
 
     try {
-      notifications._store.append(sov)
-      bus.emit({ type: 'notification.created', source: 'ad4m', timestamp: new Date().toISOString(), payload: sov })
+      notifications.create(sov)
     } catch (err) {
       console.error('[ad4m] notification bridge error:', err)
     }

@@ -5,7 +5,8 @@
 
 import { createSignal, For, Show, type Component, type JSX } from 'solid-js'
 import type { ForgeMode } from './kanban-model.js'
-import type { MembraneMeta } from './membrane.js'
+import type { MembraneMeta, MembraneScope } from './membrane.js'
+import MembraneSelect from './MembraneSelect.js'
 import { useDismiss } from './dismiss.js'
 
 export interface MobileBarProps {
@@ -13,8 +14,9 @@ export interface MobileBarProps {
   onMode: (m: ForgeMode) => void
   openDecisions: number
   membranes: MembraneMeta[]
-  membrane: string | null
-  onMembrane: (id: string) => void
+  scope: MembraneScope
+  /** A membrane id, or ALL_MEMBRANES. */
+  onMembrane: (value: string) => void
   /** null: nothing to filter yet (the panel has not mounted). */
   filterCount: number | null
   onFilters: () => void
@@ -34,11 +36,18 @@ const ICONS: Record<ForgeMode, string> = {
   graph: 'M6 7a2 2 0 1 0 0-.01M18 5a2 2 0 1 0 0-.01M15 18a2 2 0 1 0 0-.01M7.8 7.6l8.4-2M7.4 8.5l6.2 8.2',
   // Three columns.
   kanban: 'M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z',
+  // Indented lines.
+  outline: 'M4 6h16M8 11h12M8 16h12M12 21h8',
   // A question mark in a speech bubble.
   decisions: 'M4 5h16v11H9l-4 4v-4H4zM10 9a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.3M12 14h.01'
 }
 const FILTER_ICON = 'M4 5h16l-6 7.5V19l-4-2v-4.5z'
-const LABELS: Record<ForgeMode, string> = { graph: 'Graph', kanban: 'Kanban', decisions: 'Decisions' }
+const LABELS: Record<ForgeMode, string> = {
+  graph: 'Graph',
+  kanban: 'Kanban',
+  outline: 'Outline',
+  decisions: 'Decisions'
+}
 
 const MobileBar: Component<MobileBarProps> = (props) => {
   const [menuOpen, setMenuOpen] = createSignal(false)
@@ -58,7 +67,7 @@ const MobileBar: Component<MobileBarProps> = (props) => {
       data-testid="forge-mobile-bar"
     >
       <div class="flex shrink-0" role="tablist" data-testid="forge-mode">
-        <For each={['graph', 'kanban', 'decisions'] as const}>
+        <For each={['graph', 'kanban', 'outline', 'decisions'] as const}>
           {(m) => (
             <button
               class="relative flex h-10 min-w-10 items-center justify-center gap-1 rounded px-2"
@@ -84,23 +93,13 @@ const MobileBar: Component<MobileBarProps> = (props) => {
         </For>
       </div>
 
-      <select
+      <MembraneSelect
         class="h-10 min-w-0 flex-1 truncate rounded border px-2 text-sm"
         style={fieldStyle}
-        value={props.membrane ?? ''}
-        onChange={(e) => props.onMembrane(e.currentTarget.value)}
-        aria-label="Membrane"
-        data-testid="forge-membrane"
-      >
-        {/* `selected` per option: the select's value can land before its options load. */}
-        <For each={props.membranes}>
-          {(m) => (
-            <option value={m.id} selected={m.id === props.membrane}>
-              {m.name}
-            </option>
-          )}
-        </For>
-      </select>
+        membranes={props.membranes}
+        scope={props.scope}
+        onChoose={props.onMembrane}
+      />
 
       <button
         class="relative flex h-10 w-10 shrink-0 items-center justify-center rounded disabled:opacity-40"

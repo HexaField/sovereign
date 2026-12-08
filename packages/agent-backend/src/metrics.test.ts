@@ -32,7 +32,7 @@ function compactionMetric(overrides: Partial<CompactionMetric> = {}): Compaction
     preTokens: 100000,
     postTokens: 40000,
     tokensReclaimed: 60000,
-    method: 'recycle',
+    method: 'compaction',
     isSubagent: false,
     ...overrides
   }
@@ -124,7 +124,7 @@ describe('MetricsAccumulator', () => {
     const m = createMetricsAccumulator()
 
     m.recordCompaction(compactionMetric({ tokensReclaimed: 60000 }))
-    m.recordCompaction(compactionMetric({ tokensReclaimed: 20000, method: 'auto-recycle' }))
+    m.recordCompaction(compactionMetric({ tokensReclaimed: 20000 }))
 
     expect(m.globalTotals().compactions).toBe(2)
     expect(m.globalTotals().totalTokensReclaimed).toBe(80000)
@@ -176,13 +176,11 @@ describe('MetricsAccumulator', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
     const m = createMetricsAccumulator()
 
-    m.recordCompaction(
-      compactionMetric({ method: 'auto-recycle', preTokens: 90000, postTokens: 35000, tokensReclaimed: 55000 })
-    )
+    m.recordCompaction(compactionMetric({ preTokens: 90000, postTokens: 35000, tokensReclaimed: 55000 }))
 
     expect(logSpy).toHaveBeenCalledOnce()
     const line = logSpy.mock.calls[0][0] as string
-    expect(line).toContain('[metrics] auto-recycle ')
+    expect(line).toContain('[metrics] compaction ')
     expect(line).toContain('pre=90000')
     expect(line).toContain('post=35000')
     expect(line).toContain('reclaimed=55000')
@@ -296,6 +294,64 @@ describe('MetricsAccumulator', () => {
     expect(stratLine).toContain('replaced=2')
     expect(stratLine).toContain('dur=12ms')
     expect(stratLine).toMatch(/ at=\d{4}-\d{2}-\d{2}T[\d:.]+Z$/)
+  })
+
+  it('appends the strategy table to the context-strategy log line', () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const m = createMetricsAccumulator()
+
+    m.recordContextStrategy(
+      strategyMetric({
+        strategies: [
+          {
+            name: 'compact-summary-collapse',
+            charsSaved: 10716474,
+            messagesAffected: 3583,
+            messagesRemoved: 3583,
+            messagesReplaced: 0
+          },
+          {
+            name: 'tool-use-result-strip',
+            charsSaved: 79257,
+            messagesAffected: 18,
+            messagesRemoved: 18,
+            messagesReplaced: 0
+          }
+        ],
+        originalChars: 12163482,
+        prunedChars: 10795731,
+        messagesRemoved: 3601
+      })
+    )
+
+    const lines = logSpy.mock.calls.map((c) => c[0] as string)
+    const stratLine = lines.find((l) => l.includes('[metrics] context-strategy'))
+    expect(stratLine).toBeDefined()
+    expect(stratLine).toContain('strategies=compact-summary-collapse:10716474:3583;tool-use-result-strip:79257:18')
+    // The review parser takes the first (<digits>%) — the savings pct must stay first.
+    expect(stratLine).toMatch(/\] context-strategy .*?\([\d.]+%\)/)
+    expect(stratLine).toMatch(/ at=\d{4}-\d{2}-\d{2}T[\d:.]+Z$/)
+  })
+
+  it('emits harness on subagent tool-call log lines', () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const m = createMetricsAccumulator()
+
+    m.recordToolCall(toolMetric({ isSubagent: true, harness: 'claude' }))
+
+    const line = logSpy.mock.calls[0][0] as string
+    expect(line).toContain('[metrics] subagent-tool ')
+    expect(line).toContain('harness=claude')
+  })
+
+  it('emits harness on subagent compaction log lines', () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const m = createMetricsAccumulator()
+
+    m.recordCompaction(compactionMetric({ isSubagent: true, harness: 'claude' }))
+
+    const line = logSpy.mock.calls[0][0] as string
+    expect(line).toContain('harness=claude')
   })
 
   it('returns a copy of byStrategy in globalTotals (no mutation leaks)', () => {

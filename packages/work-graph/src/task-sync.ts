@@ -2,7 +2,7 @@
 // attached to forge nodes get the provider status, a state that follows the
 // work (forward only) and a one-line transientState. The notifier tells owner
 // threads about CI red and green again, changes requested, approved, merged,
-// closed unmerged, new comments, closed issues and conflicts.
+// closed unmerged, new comments and closed issues.
 
 import type { WorkEdge, WorkNode } from '@sovereign/core'
 import type {
@@ -167,8 +167,6 @@ export function notificationFor(e: ForgeEvent, node: WorkNode): string | undefin
       const n = Number(d.count ?? 1)
       return `${tag} ${n} new comment${n > 1 ? 's' : ''}. Run \`${view}\` to review.`
     }
-    case 'conflict':
-      return `${tag} Conflicts with ${d.base}. Merge the base in and resolve.`
     default:
       return undefined
   }
@@ -186,7 +184,14 @@ export interface TaskSyncInput {
 
 export interface TaskSyncResult {
   updated: number
-  notifications: Array<{ threadId: string; text: string; nodeId: string; type: ForgeEvent['type'] }>
+  notifications: Array<{
+    threadId: string
+    text: string
+    nodeId: string
+    type: ForgeEvent['type']
+    /** The event's detail (who reviewed or commented), for the PR watch overlap check. */
+    detail: ForgeEvent['detail']
+  }>
 }
 
 /** Write status, state and transientState onto every task attached to a node. */
@@ -243,7 +248,8 @@ export async function syncTasks(port: TaskPort, input: TaskSyncInput): Promise<T
       for (const e of input.events) {
         if (e.nodeId !== node.id || e.triage !== 'needs-agent') continue
         const text = notificationFor(e, node)
-        if (text) result.notifications.push({ threadId: t.threadId, text, nodeId: node.id, type: e.type })
+        if (text)
+          result.notifications.push({ threadId: t.threadId, text, nodeId: node.id, type: e.type, detail: e.detail })
       }
     }
   }

@@ -1,7 +1,6 @@
 import type { ParsedTurn } from '@sovereign/core'
 import { agentName } from '../../lib/identity.js'
-
-const BASE = typeof import.meta !== 'undefined' ? import.meta.env?.BASE_URL || '/' : '/'
+import { apiFetch } from '../../lib/api.js'
 
 // ── Markdown export ─────────────────────────────────────────────────
 
@@ -60,7 +59,7 @@ export function downloadText(content: string, filename: string, mime = 'text/mar
 
 async function downloadPdf(markdown: string, filename: string) {
   try {
-    const res = await fetch(`${BASE}api/export/pdf`, {
+    const res = await apiFetch('api/export/pdf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ markdown })

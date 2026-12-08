@@ -1,4 +1,5 @@
 import { createEffect, lazy, onCleanup, onMount, Suspense } from 'solid-js'
+import { apiFetch } from './lib/api.js'
 import type { ThreadInfo } from '@sovereign/core'
 import './app.css'
 
@@ -15,17 +16,19 @@ import './features/theme/store.js'
 import {
   activeWorkspace,
   autoSelectProject,
-  openFileTab,
-  setChatExpanded,
+  showWorkspace,
   setMainContentView,
+  setActiveMobileTab,
   syncWorkspaceForThread,
   restoreWorkspaceForThread
 } from './features/workspace/store.js'
+import { initOpenFiles, openFromOutside, threadFiles } from './features/workspace/open-files.js'
 
 // WS + connection stores
 import { wsStore } from './ws/index.js'
 import { pageTitle } from './lib/page-title.js'
 import { initTtsPlayer } from './features/voice/tts-player.js'
+import { initDeviceMuteStore } from './features/voice/device-mute-store.js'
 import { initRemoteDictation } from './features/voice/remote-dictation.js'
 import { initConnectionStore, setConnectionStatus } from './features/connection/store.js'
 import { initThreadStore, threadKey, threads, threadPrimaryWorkspace } from './features/threads/store.js'
@@ -89,11 +92,15 @@ export default function App() {
     // Voice TTS playback — listens for voice.tts.audio JSON messages
     const cleanupTts = initTtsPlayer(wsStore)
     cleanups.push(cleanupTts)
+    // This device's speech mute, as the server holds it
+    cleanups.push(initDeviceMuteStore(wsStore))
     // Live text from a voice node's push-to-talk, as a draft in the presence thread
     cleanups.push(initRemoteDictation(wsStore))
 
     const cleanupThreads = initThreadStore(wsStore, activeWorkspace()?.orgId)
     cleanups.push(cleanupThreads)
+    // The files each thread has open, kept in step with the user's other devices
+    cleanups.push(initOpenFiles(wsStore))
 
     // Tab title follows the active thread (and its renames).
     createEffect(() => {
@@ -108,6 +115,7 @@ export default function App() {
       if (!key || key === lastSyncedThreadId) return
       lastSyncedThreadId = key
       restoreWorkspaceForThread(key)
+      void threadFiles.load(key)
       const local = threads().find((t) => t.id === key)
       const applyFrom = (t: ThreadInfo): void => {
         const target = threadPrimaryWorkspace(t) ?? '_global'
@@ -117,7 +125,7 @@ export default function App() {
         applyFrom(local)
         return
       }
-      fetch(`/api/threads/${encodeURIComponent(key)}`)
+      apiFetch(`/api/threads/${encodeURIComponent(key)}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data: { thread?: ThreadInfo } | null) => {
           if (data?.thread && threadKey() === key) applyFrom(data.thread)
@@ -141,19 +149,20 @@ export default function App() {
     const cleanupSimpleConversation = initSimpleConversationStore(wsStore, threadKey)
     cleanups.push(cleanupSimpleConversation)
 
-    // TTS override — tracks the speaker toggle state per thread
-    const cleanupTtsOverride = initTtsOverrideStore(wsStore, threadKey)
+    // TTS override — "Speak every reply" in the thread actions menu
+    const cleanupTtsOverride = initTtsOverrideStore(wsStore)
     cleanups.push(cleanupTtsOverride)
 
     void loadMutes()
 
-    // Listen for sovereign:open-file events from file chips
+    // Listen for sovereign:open-file events from file chips and quick open
     const handleOpenFile = (e: Event) => {
       const { path } = (e as CustomEvent).detail
-      setChatExpanded(false)
+      showWorkspace()
       setMainContentView('files')
-      openFileTab(path, '_workspace')
+      setActiveMobileTab('files')
       setActiveView('workspace')
+      void openFromOutside(path)
     }
     window.addEventListener('sovereign:open-file', handleOpenFile)
     cleanups.push(() => window.removeEventListener('sovereign:open-file', handleOpenFile))

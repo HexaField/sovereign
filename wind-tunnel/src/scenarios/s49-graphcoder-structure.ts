@@ -4,7 +4,8 @@
 // caller Point.scale(). With the fixture an org root, the scenario asks the
 // cache-only route (nothing yet), computes the structure through
 // /api/graphcoder/structure (both sides indexed in one detached checkout),
-// checks symbols, module, reach and tests, then reads it back from the cache.
+// checks symbols, module, reach, tests, units and graph, then reads it back
+// from the cache.
 
 import type { Scenario, ScenarioContext, ScenarioResult } from '../scenario.js'
 
@@ -26,7 +27,7 @@ export const s49GraphcoderStructure: Scenario = {
   id: 's49',
   name: 'Graphcoder: structure of a change',
   description:
-    'structure route: symbols added/removed/modified, module, reach and tests of a fixture branch; cached afterwards',
+    'structure route: symbols added/removed/modified, module, reach, tests, units and graph of a fixture branch; cached afterwards',
 
   async run(ctx: ScenarioContext): Promise<ScenarioResult> {
     const { client } = ctx
@@ -74,6 +75,10 @@ export const s49GraphcoderStructure: Scenario = {
           tests: s.tests
         }
         metrics.structure = got
+        metrics.units = s.units?.length
+        metrics.graphSymbols = s.graph?.symbols?.length
+        if (!s.units?.length) problems.push(`units: ${JSON.stringify(s.units)}`)
+        if (!s.graph?.symbols?.length) problems.push(`graph: ${JSON.stringify(s.graph)}`)
         for (const [key, want] of Object.entries(EXPECTED)) {
           const have = got[key as keyof typeof got]
           const sorted = Array.isArray(want) && typeof want[0] === 'string' ? [...(want as string[])].sort() : want

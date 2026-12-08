@@ -1,4 +1,5 @@
 import { createSignal, onMount, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 
 interface ForecastDay {
   date: string
@@ -51,7 +52,7 @@ export default function WeatherCard() {
 
   onMount(async () => {
     try {
-      const res = await fetch('/api/system/weather')
+      const res = await apiFetch('/api/system/weather')
       if (res.ok) setWeather(await res.json())
     } catch {
       /* ignore */

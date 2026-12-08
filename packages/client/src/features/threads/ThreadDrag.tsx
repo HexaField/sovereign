@@ -13,6 +13,7 @@ import type { ThreadDrag } from './thread-drag-controller.js'
 /**
  * The ⠿ handle. Shown on hover with a mouse, always on touch screens (no hover)
  * and while its row is dragged. `touch-action: none`: a finger on it drags.
+ * A coarse pointer (a finger) gets a wider target.
  */
 export function DragGrip(props: { drag: ThreadDrag; threadId: string; class?: string }) {
   return (
@@ -20,7 +21,7 @@ export function DragGrip(props: { drag: ThreadDrag; threadId: string; class?: st
       data-drag-grip
       role="presentation"
       title="Drag to reorder"
-      class={`flex shrink-0 cursor-grab items-center justify-center self-stretch text-[13px] leading-none opacity-0 transition-opacity select-none group-hover:opacity-60 hover:!opacity-100 active:cursor-grabbing [@media(hover:none)]:opacity-50 ${props.class ?? 'w-4'}`}
+      class={`flex shrink-0 cursor-grab items-center justify-center self-stretch text-[13px] leading-none opacity-0 transition-opacity select-none group-hover:opacity-60 hover:!opacity-100 active:cursor-grabbing [@media(hover:none)]:opacity-50 [@media(pointer:coarse)]:min-w-7 ${props.class ?? 'w-4'}`}
       classList={{ '!opacity-100': props.drag.draggingId() === props.threadId }}
       style={{ color: 'var(--c-text-muted)', 'touch-action': 'none', '-webkit-touch-callout': 'none' }}
       onPointerDown={(e) => props.drag.onGripPointerDown(e, props.threadId)}
@@ -29,7 +30,11 @@ export function DragGrip(props: { drag: ThreadDrag; threadId: string; class?: st
         e.preventDefault()
         e.stopPropagation()
       }}
-      onContextMenu={(e) => e.preventDefault()}
+      // A finger that rests here before it moves is a drag, not the row's long-press menu.
+      onContextMenu={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      }}
     >
       ⠿
     </span>

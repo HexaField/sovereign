@@ -2,9 +2,10 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createVoiceResponse } from './voice-response.js'
-import type { VoiceResponseDeps, LlmCompleter, VoiceResponseConfig } from './voice-response.js'
+import { createVoiceResponse, DEFAULT_SUMMARY_SYSTEM, NOTIFY_MAX_CHARS, notificationSpeech } from './voice-response.js'
+import type { VoiceResponseDeps, LlmCompleter, VoiceResponseConfig, TtsStreamChunk } from './voice-response.js'
 import type { EventBus, BusEvent } from '@sovereign/core'
+import type { SpeakerHints } from '@sovereign/primitives'
 
 // --- Helpers ---
 
@@ -35,9 +36,8 @@ function createMockBus(): EventBus {
   } as unknown as EventBus
 }
 
-/** Drain the microtask queue across several macrotask ticks — enough for
- *  the ack/summary pipelines' chained awaits (getRecentTurns → llm.complete
- *  → synthesize) to settle before assertions run. */
+/** Drain the microtask queue across several macrotask ticks — enough for a
+ *  job's chained awaits (getRecentTurns → LLM → TTS) to settle. */
 async function flush(times = 6): Promise<void> {
   for (let i = 0; i < times; i++) {
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -45,8 +45,10 @@ async function flush(times = 6): Promise<void> {
 }
 
 const tmpDirs: string[] = []
+const running: Array<{ shutdown(): void }> = []
 
 afterEach(() => {
+  for (const vr of running.splice(0)) vr.shutdown()
   for (const d of tmpDirs) {
     try {
       fs.rmSync(d, { recursive: true })
@@ -55,6 +57,7 @@ afterEach(() => {
     }
   }
   tmpDirs.length = 0
+  vi.restoreAllMocks()
 })
 
 function makeTmpDir(): string {
@@ -63,31 +66,33 @@ function makeTmpDir(): string {
   return d
 }
 
-function createDeps(): {
-  deps: VoiceResponseDeps
-  bus: EventBus
-  sendToDeviceName: ReturnType<typeof vi.fn>
-  getDeviceName: ReturnType<typeof vi.fn>
-  dataDir: string
-} {
-  const bus = createMockBus()
-  const sendToDeviceName = vi.fn()
-  const getDeviceName = vi.fn((_deviceId: string): string | undefined => undefined)
-  const synthesize = vi.fn(async (_text: string) => ({ audio: Buffer.from('fake-audio'), durationMs: 10 }))
-  const llm: LlmCompleter = {
-    complete: vi.fn(async () => ({ choices: [{ message: { content: 'Spoken text.' } }] }))
-  }
-  const getRecentTurns = vi.fn(async () => [])
-  const config = vi.fn(
-    (): VoiceResponseConfig => ({
-      autoTts: true,
-      ttsUrl: 'http://tts.local',
-      ackDelayMs: 0,
-      ackSystemPrompt: '',
-      summarySystemPrompt: ''
-    })
-  )
+const reply = (content: string) => ({ choices: [{ message: { content } }] })
 
+const baseConfig: VoiceResponseConfig = {
+  autoTts: true,
+  ttsUrl: 'http://tts.local',
+  ackDelayMs: 0,
+  ackSystemPrompt: '',
+  summarySystemPrompt: ''
+}
+
+function createDeps() {
+  const bus = createMockBus()
+  // Audio goes to one connection under the name, whose id comes back.
+  const sendToDeviceName = vi.fn(
+    (_name: string, msg: Record<string, unknown>, _hints?: SpeakerHints): string | undefined =>
+      msg.audio ? 'conn-1' : undefined
+  )
+  const getDeviceName = vi.fn((_deviceId: string): string | undefined => undefined)
+  // No activity known by default: override summaries fall back to the stored name.
+  const getLastActiveDeviceName = vi.fn((): string | undefined => undefined)
+  const isDeviceConnected = vi.fn((_name: string) => true)
+  const pushFallback = vi.fn((_threadId: string, _text: string) => {})
+  const synthesize = vi.fn(async (_text: string) => ({ audio: Buffer.from('fake-audio'), durationMs: 10 }))
+  const complete = vi.fn<LlmCompleter['complete']>(async () => reply('Spoken text.'))
+  const llm: LlmCompleter = { complete }
+  const getRecentTurns = vi.fn(async () => [] as Array<{ role: string; content: string }>)
+  const config = vi.fn((): VoiceResponseConfig => ({ ...baseConfig }))
   const dataDir = makeTmpDir()
 
   const deps: VoiceResponseDeps = {
@@ -97,27 +102,172 @@ function createDeps(): {
     getRecentTurns,
     sendToDeviceName,
     getDeviceName,
+    getLastActiveDeviceName,
+    isDeviceConnected,
+    pushFallback,
     config,
     dataDir
   }
-  return { deps, bus, sendToDeviceName, getDeviceName, dataDir }
+  return {
+    deps,
+    bus,
+    sendToDeviceName,
+    getDeviceName,
+    getLastActiveDeviceName,
+    isDeviceConnected,
+    pushFallback,
+    synthesize,
+    complete,
+    config,
+    dataDir
+  }
+}
+
+/** The module under test with no player: nothing reports a clip as played. */
+function silent(deps: VoiceResponseDeps) {
+  const vr = createVoiceResponse(deps)
+  running.push(vr)
+  return vr
+}
+
+/** The module under test with a player that reports every clip it gets as played. */
+function listen(deps: VoiceResponseDeps) {
+  const vr: ReturnType<typeof createVoiceResponse> = silent({
+    ...deps,
+    sendToDeviceName: (name, msg, hints) => {
+      const speaker = deps.sendToDeviceName(name, msg, hints)
+      if (msg.audio && speaker) {
+        const { index } = msg.chunk as { index: number }
+        queueMicrotask(() => vr.played(name, { utterance: msg.utterance as string, index, outcome: 'ended' }))
+      }
+      return speaker
+    }
+  })
+  return vr
 }
 
 function emitMessageSent(bus: EventBus, payload: Record<string, unknown>): void {
   bus.emit({ type: 'chat.message.sent', timestamp: new Date().toISOString(), source: 'chat', payload })
 }
 
-function emitTurnCompleted(bus: EventBus, payload: Record<string, unknown>): void {
-  bus.emit({ type: 'chat.turn.completed', timestamp: new Date().toISOString(), source: 'chat', payload })
+function emitTurnCompleted(
+  bus: EventBus,
+  payload: Record<string, unknown>,
+  timestamp = new Date().toISOString()
+): void {
+  bus.emit({ type: 'chat.turn.completed', timestamp, source: 'chat', payload })
+}
+
+/** The reply to a message the user sent, unless told otherwise. */
+function assistantTurn(bus: EventBus, threadId: string, content: string, userCaused: boolean | undefined = true): void {
+  emitTurnCompleted(bus, { threadId, turn: { role: 'assistant', content }, userCaused })
+}
+
+function emitTtsOverride(
+  bus: EventBus,
+  payload: { threadId: string; enabled: boolean; deviceName?: string | null }
+): void {
+  bus.emit({ type: 'voice.tts-override', timestamp: new Date().toISOString(), source: 'ws', payload })
+}
+
+function emitNotificationSent(bus: EventBus, payload: Record<string, unknown> = {}): void {
+  bus.emit({
+    type: 'notification.sent',
+    timestamp: new Date().toISOString(),
+    source: 'notifications',
+    payload: { id: 'n1', title: 'Build finished', body: 'All checks pass.', ...payload }
+  })
+}
+
+function speakOn(bus: EventBus, threadId: string, deviceName = 'Alex Phone'): void {
+  emitTtsOverride(bus, { threadId, enabled: true, deviceName })
+}
+
+const eventsOf = (bus: EventBus, type: string): BusEvent[] =>
+  (bus.emit as ReturnType<typeof vi.fn>).mock.calls.map(([e]: any) => e).filter((e: BusEvent) => e.type === type)
+
+type Sent = ReturnType<typeof createDeps>['sendToDeviceName']
+const sentOf = (send: Sent, type: string) => send.mock.calls.filter(([, msg]) => msg.type === type)
+const audioOf = (send: Sent) => sentOf(send, 'voice.tts.audio')
+const messagesOf = (send: Sent) => audioOf(send).map(([, msg]) => msg as any)
+
+/** An LLM stream the test writes by hand. */
+function manualStream() {
+  const queue: string[] = []
+  const signals: AbortSignal[] = []
+  let done = false
+  let wake: (() => void) | undefined
+  const stream: NonNullable<LlmCompleter['stream']> = async function* (_messages, opts) {
+    if (opts?.signal) signals.push(opts.signal)
+    for (;;) {
+      if (queue.length) {
+        yield { choices: [{ delta: { content: queue.shift()! } }] }
+        continue
+      }
+      if (done) return
+      await new Promise<void>((resolve) => (wake = resolve))
+    }
+  }
+  return {
+    stream: vi.fn(stream),
+    signals,
+    push(text: string): void {
+      queue.push(text)
+      wake?.()
+    },
+    end(): void {
+      done = true
+      wake?.()
+    }
+  }
+}
+
+/** A streaming TTS stand-in: `chunks` chunks per request, the last one done. */
+const ttsStream = (chunks = 1) =>
+  vi.fn(async (text: string, onChunk: (c: TtsStreamChunk) => void, _options?: { signal?: AbortSignal }) => {
+    for (let index = 0; index < chunks; index++) {
+      onChunk({
+        index,
+        total: chunks,
+        sentence: text,
+        audio: Buffer.from(`${text}#${index}`),
+        durationMs: 800,
+        done: index === chunks - 1
+      })
+    }
+  })
+
+function fakeClock() {
+  let now = 0
+  let ids = 0
+  const timers = new Map<number, { at: number; fn: () => void }>()
+  return {
+    clock: {
+      setTimeout(fn: () => void, ms: number) {
+        timers.set(++ids, { at: now + ms, fn })
+        return ids
+      },
+      clearTimeout(handle: unknown) {
+        timers.delete(handle as number)
+      }
+    },
+    async advance(ms: number): Promise<void> {
+      now += ms
+      for (const [id, timer] of [...timers]) {
+        if (timer.at <= now && timers.delete(id)) timer.fn()
+      }
+      await flush()
+    }
+  }
 }
 
 // --- Tests ---
 
 describe('voice response — device-name routing', () => {
-  it('routes the ack pipeline via sendToDeviceName using the live wsHandler-known name', async () => {
+  it('routes the acknowledgement to the live name the wsHandler knows', async () => {
     const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    getDeviceName.mockImplementation((deviceId: string) => (deviceId === 'dev-1' ? 'Alex Phone' : undefined))
-    const vr = createVoiceResponse(deps)
+    getDeviceName.mockImplementation((deviceId) => (deviceId === 'dev-1' ? 'Alex Phone' : undefined))
+    listen(deps)
 
     emitMessageSent(bus, {
       threadId: 't1',
@@ -126,19 +276,17 @@ describe('voice response — device-name routing', () => {
     })
     await flush()
 
-    const pendingCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.ack.pending')
-    const audioCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(pendingCall?.[0]).toBe('Alex Phone')
-    expect(audioCall?.[0]).toBe('Alex Phone')
-    expect(audioCall?.[1]).toMatchObject({ kind: 'ack', threadId: 't1' })
-
-    vr.shutdown()
+    expect(sentOf(sendToDeviceName, 'voice.ack.pending')[0]?.slice(0, 2)).toEqual([
+      'Alex Phone',
+      { type: 'voice.ack.pending', threadId: 't1', text: 'Spoken text.' }
+    ])
+    expect(audioOf(sendToDeviceName)[0]?.[0]).toBe('Alex Phone')
+    expect(audioOf(sendToDeviceName)[0]?.[1]).toMatchObject({ kind: 'ack', threadId: 't1' })
   })
 
   it('falls back to origin.deviceName when the wsHandler carries no live name yet', async () => {
-    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    getDeviceName.mockReturnValue(undefined) // simulates the ws.device-name announcement racing behind the HTTP send
-    const vr = createVoiceResponse(deps)
+    const { deps, bus, sendToDeviceName } = createDeps()
+    listen(deps)
 
     emitMessageSent(bus, {
       threadId: 't1',
@@ -147,17 +295,13 @@ describe('voice response — device-name routing', () => {
     })
     await flush()
 
-    const audioCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(audioCall?.[0]).toBe('Alex Phone')
-
-    vr.shutdown()
+    expect(audioOf(sendToDeviceName)[0]?.[0]).toBe('Alex Phone')
   })
 
   it('skips routing and logs a warning when no device name resolves from either source', async () => {
-    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    getDeviceName.mockReturnValue(undefined)
+    const { deps, bus, sendToDeviceName, complete } = createDeps()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
     emitMessageSent(bus, {
       threadId: 't1',
@@ -167,33 +311,28 @@ describe('voice response — device-name routing', () => {
     await flush()
 
     expect(sendToDeviceName).not.toHaveBeenCalled()
+    expect(complete).not.toHaveBeenCalled()
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('no device name'))
-
-    warnSpy.mockRestore()
-    vr.shutdown()
   })
 
   it('ignores non-voice-originated messages entirely', async () => {
     const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
     getDeviceName.mockReturnValue('Alex Phone')
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
     emitMessageSent(bus, { threadId: 't1', text: 'a typed message', origin: { modality: 'text', deviceId: 'dev-1' } })
     await flush()
 
     expect(sendToDeviceName).not.toHaveBeenCalled()
-    vr.shutdown()
   })
 
-  // The regression this whole feature fixes: a page refresh mints a fresh
-  // deviceId, so the wsHandler forgets the old deviceId → name mapping by
-  // the time the assistant turn completes. The summary pipeline must still
-  // reach the tab because it routes off the deviceName captured when the
-  // voice message entered — never re-resolved from the (now stale) deviceId.
-  it('routes the summary pipeline to the deviceName captured at message time, surviving a mid-turn deviceId change', async () => {
+  // A page refresh mints a fresh deviceId, so the wsHandler forgets the old
+  // deviceId → name mapping by the time the assistant turn completes. The
+  // summary routes off the name captured when the voice message entered.
+  it('routes the summary to the name captured at message time, surviving a mid-turn deviceId change', async () => {
     const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    getDeviceName.mockImplementation((deviceId: string) => (deviceId === 'dev-1' ? 'Alex Phone' : undefined))
-    const vr = createVoiceResponse(deps)
+    getDeviceName.mockImplementation((deviceId) => (deviceId === 'dev-1' ? 'Alex Phone' : undefined))
+    listen(deps)
 
     emitMessageSent(bus, {
       threadId: 't1',
@@ -202,55 +341,20 @@ describe('voice response — device-name routing', () => {
     })
     await flush()
     sendToDeviceName.mockClear()
-
-    // Simulate the refresh: the old connection drops, so its deviceId no
-    // longer resolves to a name. A real refresh also mints a new deviceId
-    // for the reconnecting tab, but the pending-voice origin never looks
-    // that up again — it already holds the captured name.
     getDeviceName.mockReturnValue(undefined)
 
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'Done — lights on.' } })
+    assistantTurn(bus, 't1', 'Done — lights on.')
     await flush()
 
-    const pendingCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.summary.pending')
-    const audioCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(pendingCall?.[0]).toBe('Alex Phone')
-    expect(audioCall?.[0]).toBe('Alex Phone')
-    expect(audioCall?.[1]).toMatchObject({ kind: 'summary', threadId: 't1' })
-
-    vr.shutdown()
-  })
-
-  it('emits presence.reply with the summary text for the simple conversation log', async () => {
-    const { deps, bus, getDeviceName } = createDeps()
-    getDeviceName.mockReturnValue('Alex Phone')
-    const vr = createVoiceResponse(deps)
-
-    emitMessageSent(bus, {
-      threadId: 't1',
-      text: 'check the deploy',
-      origin: { modality: 'voice', deviceId: 'dev-1' }
-    })
-    await flush()
-    ;(bus.emit as ReturnType<typeof vi.fn>).mockClear()
-
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'All services healthy.' } })
-    await flush()
-
-    const replyEvents = (bus.emit as ReturnType<typeof vi.fn>).mock.calls
-      .map(([e]: any) => e)
-      .filter((e: BusEvent) => e.type === 'presence.reply')
-    expect(replyEvents).toHaveLength(1)
-    expect(replyEvents[0].payload).toEqual({ modality: 'voice', text: 'Spoken text.', threadId: 't1' })
-    expect(replyEvents[0].source).toBe('voice-response')
-
-    vr.shutdown()
+    expect(sentOf(sendToDeviceName, 'voice.summary.pending')[0]?.[0]).toBe('Alex Phone')
+    expect(audioOf(sendToDeviceName)[0]?.[0]).toBe('Alex Phone')
+    expect(audioOf(sendToDeviceName)[0]?.[1]).toMatchObject({ kind: 'summary', threadId: 't1' })
   })
 
   it('clears the pending voice origin after the summary fires (one-shot per message)', async () => {
     const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
     getDeviceName.mockReturnValue('Alex Phone')
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
     emitMessageSent(bus, {
       threadId: 't1',
@@ -258,158 +362,345 @@ describe('voice response — device-name routing', () => {
       origin: { modality: 'voice', deviceId: 'dev-1' }
     })
     await flush()
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'Done — lights on.' } })
+    assistantTurn(bus, 't1', 'Done — lights on.')
     await flush()
     sendToDeviceName.mockClear()
 
-    // A second completion for the same thread without a new voice message
-    // finds no pending origin — the summary pipeline must not fire again.
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'A follow-up turn.' } })
+    assistantTurn(bus, 't1', 'A follow-up turn.')
     await flush()
 
     expect(sendToDeviceName).not.toHaveBeenCalled()
-    vr.shutdown()
+  })
+})
+
+// ── The speech pipeline ───────────────────────────────────────────
+
+describe('voice response — streaming pipeline', () => {
+  it('sends the contract message for every clip', async () => {
+    const { deps, bus, sendToDeviceName } = createDeps()
+    listen({ ...deps, synthesizeStream: ttsStream(2) })
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Build succeeded.')
+    await flush()
+
+    const [first, second] = messagesOf(sendToDeviceName)
+    expect(first).toEqual({
+      type: 'voice.tts.audio',
+      threadId: 't1',
+      text: 'Spoken text.',
+      audio: Buffer.from('Spoken text.#0').toString('base64'),
+      kind: 'summary',
+      utterance: expect.any(String),
+      chunk: { index: 0, done: false },
+      durationMs: 800
+    })
+    expect(second).toMatchObject({ utterance: first.utterance, chunk: { index: 1, done: true } })
+  })
+
+  it('speaks the first sentence while the LLM still writes, one TTS request per sentence', async () => {
+    const { deps, bus, sendToDeviceName, synthesize } = createDeps()
+    const llm = manualStream()
+    const synthesizeStream = ttsStream()
+    listen({ ...deps, llm: { ...deps.llm, stream: llm.stream }, synthesizeStream })
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'A long reply about the build.')
+    await flush()
+    llm.push('The build passed. Two warn')
+    await flush()
+
+    expect(synthesizeStream.mock.calls.map(([text]) => text)).toEqual(['The build passed.'])
+    expect(messagesOf(sendToDeviceName).map((m) => [m.text, m.chunk.done])).toEqual([['The build passed.', false]])
+    expect(sentOf(sendToDeviceName, 'voice.summary.pending')).toHaveLength(0)
+
+    llm.push('ings remain. ')
+    await flush()
+    llm.end()
+    await flush()
+    expect(synthesizeStream.mock.calls.map(([text]) => text)).toEqual(['The build passed.', 'Two warnings remain.'])
+    expect(sentOf(sendToDeviceName, 'voice.summary.pending')[0]?.[1]).toMatchObject({
+      text: 'The build passed. Two warnings remain.'
+    })
+    expect(synthesize).not.toHaveBeenCalled()
+  })
+
+  it('synthesises an acknowledgement through the streaming TTS path', async () => {
+    const { deps, bus, sendToDeviceName, getDeviceName, synthesize } = createDeps()
+    getDeviceName.mockReturnValue('Alex Phone')
+    const synthesizeStream = ttsStream(3)
+    listen({ ...deps, synthesizeStream })
+
+    emitMessageSent(bus, { threadId: 't1', text: 'status', origin: { modality: 'voice', deviceId: 'dev-1' } })
+    await flush()
+
+    expect(synthesizeStream).toHaveBeenCalledTimes(1)
+    expect(synthesize).not.toHaveBeenCalled()
+    expect(messagesOf(sendToDeviceName).map((m) => [m.kind, m.chunk.index, m.chunk.done])).toEqual([
+      ['ack', 0, false],
+      ['ack', 1, false],
+      ['ack', 2, true]
+    ])
+  })
+
+  it('prompts the acknowledgement with the recent turns and the new message', async () => {
+    const { deps, bus, getDeviceName, complete } = createDeps()
+    getDeviceName.mockReturnValue('Alex Phone')
+    ;(deps.getRecentTurns as ReturnType<typeof vi.fn>).mockResolvedValue([{ role: 'assistant', content: 'Ready.' }])
+    listen(deps)
+
+    emitMessageSent(bus, { threadId: 't1', text: 'deploy it', origin: { modality: 'voice', deviceId: 'dev-1' } })
+    await flush()
+
+    const [messages] = complete.mock.calls[0]
+    expect(messages[0].role).toBe('system')
+    expect(messages[1].content).toContain('assistant: Ready.')
+    expect(messages[1].content).toContain('New user message: "deploy it"')
+  })
+
+  it('calls the LLM for a job only when it reaches the front', async () => {
+    const { deps, bus, sendToDeviceName, complete } = createDeps()
+    const vr = silent(deps)
+
+    speakOn(bus, 't1')
+    speakOn(bus, 't2')
+    assistantTurn(bus, 't1', 'First reply here.')
+    assistantTurn(bus, 't2', 'Second reply here.')
+    await flush()
+    expect(complete).toHaveBeenCalledTimes(1)
+
+    const [first] = messagesOf(sendToDeviceName)
+    vr.played('Alex Phone', { utterance: first.utterance, index: 0, outcome: 'ended' })
+    await flush()
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(messagesOf(sendToDeviceName).map((m) => m.threadId)).toEqual(['t1', 't2'])
+  })
+
+  it('drops an acknowledgement the reply overtook', async () => {
+    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
+    getDeviceName.mockReturnValue('Alex Phone')
+    listen(deps)
+
+    emitMessageSent(bus, { threadId: 't1', text: 'status', origin: { modality: 'voice', deviceId: 'dev-1' } })
+    assistantTurn(bus, 't1', 'All services healthy.')
+    await flush()
+
+    expect(messagesOf(sendToDeviceName).map((m) => m.kind)).toEqual(['summary'])
+    expect(sentOf(sendToDeviceName, 'voice.ack.pending')).toHaveLength(0)
+  })
+
+  it('skips the active job on stop and aborts its LLM stream and synthesis', async () => {
+    const { deps, bus, sendToDeviceName } = createDeps()
+    const llm = manualStream()
+    const ttsSignals: AbortSignal[] = []
+    const synthesizeStream = vi.fn(
+      (_text: string, _onChunk: (c: TtsStreamChunk) => void, options?: { signal?: AbortSignal }) => {
+        ttsSignals.push(options!.signal!)
+        return new Promise<void>(() => {})
+      }
+    )
+    const vr = silent({ ...deps, llm: { ...deps.llm, stream: llm.stream }, synthesizeStream })
+
+    speakOn(bus, 't1')
+    speakOn(bus, 't2')
+    assistantTurn(bus, 't1', 'First reply here.')
+    assistantTurn(bus, 't2', 'Second reply here.')
+    await flush()
+    llm.push('One. Two')
+    await flush()
+    expect(llm.stream).toHaveBeenCalledTimes(1)
+
+    vr.stop('Alex Phone')
+    await flush()
+
+    expect(llm.signals[0].aborted).toBe(true)
+    expect(ttsSignals[0].aborted).toBe(true)
+    expect(llm.stream).toHaveBeenCalledTimes(2)
+    expect(audioOf(sendToDeviceName).filter(([, msg]) => msg.threadId === 't1')).toEqual([])
+  })
+
+  it('drops a muted device’s jobs, takes no new ones, and plays no backlog on unmute', async () => {
+    const { deps, bus, sendToDeviceName, complete, pushFallback } = createDeps()
+    const vr = silent(deps)
+
+    speakOn(bus, 't1')
+    speakOn(bus, 't2')
+    assistantTurn(bus, 't1', 'First reply here.')
+    assistantTurn(bus, 't2', 'Second reply here.')
+    await flush()
+    vr.mute('Alex Phone', true)
+    expect(vr.isMuted('Alex Phone')).toBe(true)
+    assistantTurn(bus, 't1', 'Third reply here.')
+    await flush()
+    vr.mute('Alex Phone', false)
+    await flush()
+
+    expect(vr.isMuted('Alex Phone')).toBe(false)
+    expect(complete).toHaveBeenCalledTimes(1)
+    expect(audioOf(sendToDeviceName)).toHaveLength(1)
+    expect(pushFallback).not.toHaveBeenCalled()
+  })
+
+  it('keeps each device’s mute across restarts', () => {
+    const { deps, dataDir } = createDeps()
+    const first = silent(deps)
+    first.mute('Alex Phone', true)
+    first.mute('Alex Phone', true)
+    first.mute('Mac', true)
+    first.mute('Mac', false)
+    first.shutdown()
+
+    const file = path.join(dataDir, 'voice', 'device-mutes.json')
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ version: 1, data: ['Alex Phone'] })
+    const second = silent(deps)
+    expect([second.isMuted('Alex Phone'), second.isMuted('Mac')]).toEqual([true, false])
+    expect(second.speak({ deviceName: 'Alex Phone', text: 'Anything.' })).toBeUndefined()
+    expect(second.speak({ deviceName: 'Mac', text: 'Anything.' })).toEqual(expect.any(String))
+
+    second.mute('Alex Phone', false)
+    second.shutdown()
+    expect(silent(deps).isMuted('Alex Phone')).toBe(false)
+  })
+
+  it('holds the report timeout while the device captures speech', async () => {
+    const { deps, bus, complete } = createDeps()
+    const time = fakeClock()
+    const vr = silent({ ...deps, clock: time.clock })
+
+    speakOn(bus, 't1')
+    speakOn(bus, 't2')
+    assistantTurn(bus, 't1', 'First reply here.')
+    assistantTurn(bus, 't2', 'Second reply here.')
+    await flush()
+
+    vr.capture('Alex Phone', true)
+    await time.advance(60_000)
+    expect(complete).toHaveBeenCalledTimes(1)
+
+    vr.capture('Alex Phone', false)
+    await time.advance(5_010)
+    expect(complete).toHaveBeenCalledTimes(2)
   })
 })
 
 // ── TTS override (cross-device sync) ─────────────────────────────────
 
-function emitTtsOverride(
-  bus: EventBus,
-  payload: { threadId: string; enabled: boolean; deviceName?: string | null }
-): void {
-  bus.emit({
-    type: 'voice.tts-override',
-    timestamp: new Date().toISOString(),
-    source: 'ws',
-    payload
-  })
-}
-
 describe('voice response — TTS override toggle', () => {
   it('emits voice.tts-override.state with enabled=true when toggled on', async () => {
     const { deps, bus } = createDeps()
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
     emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
-    await flush()
 
-    const stateEvents = (bus.emit as ReturnType<typeof vi.fn>).mock.calls
-      .map(([e]: any) => e)
-      .filter((e: any) => e.type === 'voice.tts-override.state')
-    expect(stateEvents).toHaveLength(1)
-    expect(stateEvents[0].payload).toMatchObject({
-      threadId: 't1',
-      enabled: true,
-      deviceName: 'Alex Phone'
-    })
-
-    vr.shutdown()
+    const states = eventsOf(bus, 'voice.tts-override.state')
+    expect(states).toHaveLength(1)
+    expect(states[0].payload).toMatchObject({ threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
   })
 
   it('emits voice.tts-override.state with enabled=false when toggled off', async () => {
     const { deps, bus } = createDeps()
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
-    // Turn on first
     emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
-    await flush()
     ;(bus.emit as ReturnType<typeof vi.fn>).mockClear()
-
-    // Turn off
     emitTtsOverride(bus, { threadId: 't1', enabled: false })
-    await flush()
 
-    const stateEvents = (bus.emit as ReturnType<typeof vi.fn>).mock.calls
-      .map(([e]: any) => e)
-      .filter((e: any) => e.type === 'voice.tts-override.state')
-    expect(stateEvents).toHaveLength(1)
-    expect(stateEvents[0].payload).toMatchObject({
-      threadId: 't1',
-      enabled: false,
-      deviceName: null
-    })
-
-    vr.shutdown()
+    const states = eventsOf(bus, 'voice.tts-override.state')
+    expect(states).toHaveLength(1)
+    expect(states[0].payload).toMatchObject({ threadId: 't1', enabled: false, deviceName: null })
   })
 
   it('routes TTS to the override device on assistant turn completion (non-voice origin)', async () => {
     const { deps, bus, sendToDeviceName } = createDeps()
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
-    // Enable TTS override (no voice message needed)
-    emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Build succeeded.')
     await flush()
 
-    // Simulate a text-originated assistant turn completing
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'Build succeeded.' } })
-    await flush()
-
-    // Summary pipeline should fire for the override device
-    const pendingCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.summary.pending')
-    const audioCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(pendingCall?.[0]).toBe('Alex Phone')
-    expect(audioCall?.[0]).toBe('Alex Phone')
-
-    vr.shutdown()
+    expect(sentOf(sendToDeviceName, 'voice.summary.pending')[0]?.[0]).toBe('Alex Phone')
+    expect(audioOf(sendToDeviceName)[0]?.[0]).toBe('Alex Phone')
   })
 
   it('re-toggling from a different device updates the target device', async () => {
     const { deps, bus, sendToDeviceName } = createDeps()
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
-    // Toggle on from phone
-    emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
+    speakOn(bus, 't1', 'Alex Phone')
+    speakOn(bus, 't1', 'Alex Desktop')
+    assistantTurn(bus, 't1', 'All done.')
     await flush()
 
-    // Toggle on from desktop (overrides phone)
-    emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Desktop' })
+    expect(audioOf(sendToDeviceName)[0]?.[0]).toBe('Alex Desktop')
+  })
+
+  it('routes override summaries to the device the user was last active on', async () => {
+    const { deps, bus, sendToDeviceName, getLastActiveDeviceName } = createDeps()
+    const vr = listen(deps)
+
+    speakOn(bus, 't1', 'Alex Phone')
+    getLastActiveDeviceName.mockReturnValue('Alex Desktop')
+    assistantTurn(bus, 't1', 'Build succeeded.')
     await flush()
 
-    // Assistant turn should route to the desktop, not the phone
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'Done.' } })
+    expect(sentOf(sendToDeviceName, 'voice.summary.pending')[0]?.[0]).toBe('Alex Desktop')
+    expect(audioOf(sendToDeviceName)[0]?.[0]).toBe('Alex Desktop')
+    expect(sendToDeviceName.mock.calls.some(([name]) => name === 'Alex Phone')).toBe(false)
+    // The override still names the device that switched it on (the client's speaker icon reads it).
+    expect(vr.getTtsOverride('t1')).toEqual({ enabled: true, deviceName: 'Alex Phone' })
+  })
+
+  // A background run (a cron, a subagent report, a restart) says
+  // `userCaused: false`; a turn an agent delivered itself says nothing.
+  it.each([
+    ['a background run', false],
+    ['a turn no run produced', undefined]
+  ])('does not speak %s under the override', async (_name, userCaused) => {
+    const { deps, bus, sendToDeviceName, complete } = createDeps()
+    listen(deps)
+
+    speakOn(bus, 't1')
+    emitTurnCompleted(bus, {
+      threadId: 't1',
+      turn: { role: 'assistant', content: 'Nightly check passed.' },
+      userCaused
+    })
     await flush()
 
-    const audioCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(audioCall?.[0]).toBe('Alex Desktop')
+    expect(sendToDeviceName).not.toHaveBeenCalled()
+    expect(complete).not.toHaveBeenCalled()
+  })
 
-    vr.shutdown()
+  it('speaks the reply to a spoken message without asking what caused the run', async () => {
+    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
+    getDeviceName.mockReturnValue('Alex Phone')
+    listen(deps)
+
+    emitMessageSent(bus, { threadId: 't1', text: 'status please', origin: { modality: 'voice', deviceId: 'dev-1' } })
+    await flush()
+    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'All builds pass.' } })
+    await flush()
+
+    expect(messagesOf(sendToDeviceName).map((m) => m.kind)).toEqual(['ack', 'summary'])
   })
 
   it('fires TTS via override even when autoTts is false', async () => {
-    const { deps, bus, sendToDeviceName } = createDeps()
-    ;(deps.config as ReturnType<typeof vi.fn>).mockReturnValue({
-      autoTts: false,
-      ttsUrl: 'http://tts.local',
-      ackDelayMs: 0,
-      ackSystemPrompt: '',
-      summarySystemPrompt: ''
-    })
-    const vr = createVoiceResponse(deps)
+    const { deps, bus, sendToDeviceName, config } = createDeps()
+    config.mockReturnValue({ ...baseConfig, autoTts: false })
+    listen(deps)
 
-    emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Build succeeded.')
     await flush()
 
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'Build succeeded.' } })
-    await flush()
-
-    const audioCall = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(audioCall?.[0]).toBe('Alex Phone')
-
-    vr.shutdown()
+    expect(audioOf(sendToDeviceName)[0]?.[0]).toBe('Alex Phone')
   })
 
   it('does not fire voice-origin TTS when autoTts is false', async () => {
-    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    ;(deps.config as ReturnType<typeof vi.fn>).mockReturnValue({
-      autoTts: false,
-      ttsUrl: 'http://tts.local',
-      ackDelayMs: 0,
-      ackSystemPrompt: '',
-      summarySystemPrompt: ''
-    })
+    const { deps, bus, sendToDeviceName, getDeviceName, config } = createDeps()
+    config.mockReturnValue({ ...baseConfig, autoTts: false })
     getDeviceName.mockReturnValue('Alex Phone')
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
     emitMessageSent(bus, {
       threadId: 't1',
@@ -419,47 +710,318 @@ describe('voice response — TTS override toggle', () => {
     await flush()
 
     expect(sendToDeviceName).not.toHaveBeenCalled()
-
-    vr.shutdown()
   })
 
-  it('does not fire the summary pipeline after TTS override is toggled off', async () => {
+  it('does not fire the summary after the override is toggled off', async () => {
     const { deps, bus, sendToDeviceName } = createDeps()
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
-    // Toggle on, then off
-    emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
-    await flush()
+    speakOn(bus, 't1')
     emitTtsOverride(bus, { threadId: 't1', enabled: false })
-    await flush()
-    sendToDeviceName.mockClear()
-
-    // Assistant turn — should NOT trigger TTS
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'Silent response.' } })
+    assistantTurn(bus, 't1', 'Silent response.')
     await flush()
 
     expect(sendToDeviceName).not.toHaveBeenCalled()
-    vr.shutdown()
+  })
+
+  it('drops a thread’s queued jobs when its override is toggled off', async () => {
+    const { deps, bus, sendToDeviceName, complete } = createDeps()
+    const vr = silent(deps)
+
+    speakOn(bus, 't1')
+    speakOn(bus, 't2')
+    assistantTurn(bus, 't1', 'First reply here.')
+    assistantTurn(bus, 't2', 'Second reply here.')
+    await flush()
+    emitTtsOverride(bus, { threadId: 't2', enabled: false })
+    const [first] = messagesOf(sendToDeviceName)
+    vr.played('Alex Phone', { utterance: first.utterance, index: 0, outcome: 'ended' })
+    await flush()
+
+    expect(complete).toHaveBeenCalledTimes(1)
+    expect(audioOf(sendToDeviceName)).toHaveLength(1)
+    expect(eventsOf(bus, 'presence.reply.dropped').map((e: any) => e.payload.threadId)).toEqual(['t2'])
   })
 
   it('getTtsOverride returns current state for a thread', () => {
     const { deps, bus } = createDeps()
-    const vr = createVoiceResponse(deps)
+    const vr = listen(deps)
 
-    // Initially off
     expect(vr.getTtsOverride('t1')).toEqual({ enabled: false, deviceName: null })
-
-    // Toggle on
-    emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
-
+    speakOn(bus, 't1')
     expect(vr.getTtsOverride('t1')).toEqual({ enabled: true, deviceName: 'Alex Phone' })
-
-    // Toggle off
     emitTtsOverride(bus, { threadId: 't1', enabled: false })
-
     expect(vr.getTtsOverride('t1')).toEqual({ enabled: false, deviceName: null })
+  })
+})
 
+// ── The simple conversation view ──────────────────────────────────
+
+describe('voice response — simple conversation events', () => {
+  it('announces a reply to come, then delivers its text as presence.reply', async () => {
+    const { deps, bus } = createDeps()
+    listen(deps)
+
+    speakOn(bus, 't1')
+    emitTurnCompleted(
+      bus,
+      { threadId: 't1', turn: { role: 'assistant', content: 'All services healthy.' }, userCaused: true },
+      '2026-01-01T00:00:00.000Z'
+    )
+
+    const [pending] = eventsOf(bus, 'presence.reply.pending') as any[]
+    expect(pending.payload).toEqual({
+      threadId: 't1',
+      replyId: expect.any(String),
+      turnAt: '2026-01-01T00:00:00.000Z'
+    })
+    await flush()
+
+    const replies = eventsOf(bus, 'presence.reply')
+    expect(replies).toHaveLength(1)
+    expect(replies[0].payload).toEqual({
+      modality: 'voice',
+      text: 'Spoken text.',
+      threadId: 't1',
+      replyId: pending.payload.replyId
+    })
+    expect(replies[0].source).toBe('voice-response')
+    expect(eventsOf(bus, 'presence.reply.dropped')).toHaveLength(0)
+  })
+
+  const dropped = (bus: EventBus) => ({
+    pending: eventsOf(bus, 'presence.reply.pending').map((e: any) => e.payload.replyId),
+    dropped: eventsOf(bus, 'presence.reply.dropped').map((e: any) => e.payload.replyId),
+    replies: eventsOf(bus, 'presence.reply').length
+  })
+
+  it('withdraws the announcement when the LLM answers SKIP', async () => {
+    const { deps, bus, sendToDeviceName, complete } = createDeps()
+    complete.mockResolvedValue(reply('SKIP'))
+    listen(deps)
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Good to hear.')
+    await flush()
+
+    const seen = dropped(bus)
+    expect(seen.pending).toHaveLength(1)
+    expect(seen.dropped).toEqual(seen.pending)
+    expect(seen.replies).toBe(0)
+    expect(sendToDeviceName).not.toHaveBeenCalled()
+  })
+
+  it('withdraws the announcement when the job is stopped before the text is ready', async () => {
+    const { deps, bus } = createDeps()
+    const llm = manualStream()
+    const vr = listen({ ...deps, llm: { ...deps.llm, stream: llm.stream } })
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'A long reply here.')
+    await flush()
+    vr.stop('Alex Phone')
+    await flush()
+
+    const seen = dropped(bus)
+    expect(seen.dropped).toEqual(seen.pending)
+    expect(seen.replies).toBe(0)
+  })
+
+  it('announces nothing for a muted device', async () => {
+    const { deps, bus } = createDeps()
+    const vr = listen(deps)
+
+    vr.mute('Alex Phone', true)
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'A reply here.')
+    await flush()
+
+    expect(dropped(bus)).toEqual({ pending: [], dropped: [], replies: 0 })
+  })
+
+  it('announces and speaks nothing for a reply of under five characters', async () => {
+    const { deps, bus, complete } = createDeps()
+    listen(deps)
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Ok.')
+    await flush()
+
+    expect(complete).not.toHaveBeenCalled()
+    expect(dropped(bus)).toEqual({ pending: [], dropped: [], replies: 0 })
+  })
+
+  it('withdraws the announcements of unfinished replies on shutdown, without pushing', async () => {
+    const { deps, bus, pushFallback } = createDeps()
+    const llm = manualStream()
+    const vr = silent({ ...deps, llm: { ...deps.llm, stream: llm.stream } })
+
+    speakOn(bus, 't1')
+    speakOn(bus, 't2')
+    assistantTurn(bus, 't1', 'First reply here.')
+    assistantTurn(bus, 't2', 'Second reply here.')
+    await flush()
     vr.shutdown()
+    await flush()
+
+    const seen = dropped(bus)
+    expect([...seen.dropped].sort()).toEqual([...seen.pending].sort())
+    expect(seen.dropped).toHaveLength(2)
+    expect(llm.signals[0].aborted).toBe(true)
+    expect(pushFallback).not.toHaveBeenCalled()
+  })
+})
+
+// ── Push fallback for a device with no connection ─────────────────
+
+describe('voice response — offline device', () => {
+  it('pushes the spoken text of a summary once, and records it for the simple view', async () => {
+    const { deps, bus, sendToDeviceName, isDeviceConnected, pushFallback, synthesize } = createDeps()
+    isDeviceConnected.mockReturnValue(false)
+    listen(deps)
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Build succeeded.')
+    await flush()
+
+    expect(pushFallback.mock.calls).toEqual([['t1', 'Spoken text.']])
+    expect(eventsOf(bus, 'presence.reply').map((e: any) => e.payload.text)).toEqual(['Spoken text.'])
+    expect(audioOf(sendToDeviceName)).toHaveLength(0)
+    expect(synthesize).not.toHaveBeenCalled()
+  })
+
+  it('pushes once when the connection is gone by the first clip', async () => {
+    const { deps, bus, sendToDeviceName, pushFallback } = createDeps()
+    sendToDeviceName.mockReturnValue(undefined)
+    listen({ ...deps, synthesizeStream: ttsStream(3) })
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Build succeeded.')
+    await flush()
+
+    expect(pushFallback.mock.calls).toEqual([['t1', 'Spoken text.']])
+    expect(eventsOf(bus, 'presence.reply')).toHaveLength(1)
+  })
+
+  it('pushes nothing once part of the reply has reached the device', async () => {
+    const { deps, bus, sendToDeviceName, pushFallback } = createDeps()
+    sendToDeviceName.mockImplementation((_name, msg) =>
+      (msg.chunk as { index: number } | undefined)?.index === 0 ? 'conn-1' : undefined
+    )
+    listen({ ...deps, synthesizeStream: ttsStream(3) })
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Build succeeded.')
+    await flush()
+
+    expect(pushFallback).not.toHaveBeenCalled()
+  })
+
+  it('pushes nothing for an acknowledgement', async () => {
+    const { deps, bus, getDeviceName, isDeviceConnected, pushFallback, complete } = createDeps()
+    getDeviceName.mockReturnValue('Alex Phone')
+    isDeviceConnected.mockReturnValue(false)
+    listen(deps)
+
+    emitMessageSent(bus, { threadId: 't1', text: 'status', origin: { modality: 'voice', deviceId: 'dev-1' } })
+    await flush()
+
+    expect(complete).not.toHaveBeenCalled()
+    expect(pushFallback).not.toHaveBeenCalled()
+  })
+
+  it('pushes nothing when the summary is SKIP', async () => {
+    const { deps, bus, isDeviceConnected, pushFallback, complete } = createDeps()
+    isDeviceConnected.mockReturnValue(false)
+    complete.mockResolvedValue(reply('SKIP.'))
+    listen(deps)
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Good to hear.')
+    await flush()
+
+    expect(pushFallback).not.toHaveBeenCalled()
+    expect(eventsOf(bus, 'presence.reply.dropped')).toHaveLength(1)
+  })
+
+  it('reports a failed summary for an offline device and withdraws the announcement', async () => {
+    const { deps, bus, isDeviceConnected, pushFallback, complete } = createDeps()
+    isDeviceConnected.mockReturnValue(false)
+    complete.mockRejectedValue(new Error('LLM down'))
+    listen(deps)
+
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Build succeeded.')
+    await flush()
+
+    expect(pushFallback).not.toHaveBeenCalled()
+    expect(eventsOf(bus, 'voice.error')[0]?.payload).toMatchObject({
+      stage: 'summary-generation',
+      message: 'LLM down',
+      threadId: 't1'
+    })
+    expect(eventsOf(bus, 'presence.reply.dropped')).toHaveLength(1)
+  })
+})
+
+// ── Play aloud ────────────────────────────────────────────────────
+
+describe('voice response — speak (Play aloud)', () => {
+  it('queues the text and sends its audio to the asking connection', async () => {
+    const { deps, bus, sendToDeviceName, complete, pushFallback } = createDeps()
+    const vr = listen(deps)
+
+    const utterance = vr.speak({ deviceName: 'Mac', text: 'A long reply.', threadId: 't1', origin: 'tab-2' })
+    await flush()
+
+    expect(utterance).toEqual(expect.any(String))
+    expect(audioOf(sendToDeviceName)).toEqual([
+      [
+        'Mac',
+        expect.objectContaining({ kind: 'speak', utterance, threadId: 't1', text: 'Spoken text.' }),
+        { origin: 'tab-2' }
+      ]
+    ])
+    expect(complete.mock.calls[0][0]).toEqual([
+      { role: 'system', content: DEFAULT_SUMMARY_SYSTEM },
+      { role: 'user', content: 'Summarize this assistant response for spoken delivery:\n\nA long reply.' }
+    ])
+    expect(sentOf(sendToDeviceName, 'voice.summary.pending')).toHaveLength(0)
+    expect(eventsOf(bus, 'presence.reply')).toHaveLength(0)
+    expect(eventsOf(bus, 'presence.reply.pending')).toHaveLength(0)
+    expect(pushFallback).not.toHaveBeenCalled()
+  })
+
+  it('reads the text itself when the LLM answers SKIP', async () => {
+    const { deps, sendToDeviceName, complete } = createDeps()
+    complete.mockResolvedValue(reply('SKIP'))
+    const vr = listen(deps)
+
+    vr.speak({ deviceName: 'Mac', text: 'Good to hear.' })
+    await flush()
+
+    expect(messagesOf(sendToDeviceName).map((m) => [m.text, m.threadId])).toEqual([['Good to hear.', '']])
+  })
+
+  it('reads the text itself, and reports the error, when the LLM fails', async () => {
+    const { deps, bus, sendToDeviceName, complete } = createDeps()
+    complete.mockRejectedValue(new Error('LLM down'))
+    const vr = listen(deps)
+
+    vr.speak({ deviceName: 'Mac', text: 'The report is ready.' })
+    await flush()
+
+    expect(messagesOf(sendToDeviceName).map((m) => m.text)).toEqual(['The report is ready.'])
+    expect(eventsOf(bus, 'voice.error')[0]?.payload).toMatchObject({ stage: 'speak-generation' })
+  })
+
+  it('queues nothing while the device is muted', () => {
+    const { deps } = createDeps()
+    const vr = listen(deps)
+
+    vr.mute('Mac', true)
+
+    expect(vr.speak({ deviceName: 'Mac', text: 'Anything.' })).toBeUndefined()
   })
 })
 
@@ -467,66 +1029,21 @@ describe('voice response — TTS override toggle', () => {
 
 describe('voice response — SKIP sentinel', () => {
   it('skips TTS when the summary LLM returns SKIP for a trivial response', async () => {
-    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    // Override the LLM to return the SKIP sentinel
-    ;(deps.llm.complete as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      choices: [{ message: { content: 'Spoken text.' } }]
-    }) // ack call
-    ;(deps.llm.complete as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      choices: [{ message: { content: 'SKIP' } }]
-    }) // summary call
+    const { deps, bus, sendToDeviceName, getDeviceName, complete, synthesize } = createDeps()
+    complete.mockResolvedValueOnce(reply('Spoken text.')).mockResolvedValueOnce(reply('SKIP'))
     getDeviceName.mockReturnValue('Alex Phone')
-    const vr = createVoiceResponse(deps)
+    listen(deps)
 
-    emitMessageSent(bus, {
-      threadId: 't1',
-      text: 'thanks',
-      origin: { modality: 'voice', deviceId: 'dev-1' }
-    })
+    emitMessageSent(bus, { threadId: 't1', text: 'thanks', origin: { modality: 'voice', deviceId: 'dev-1' } })
     await flush()
     sendToDeviceName.mockClear()
+    synthesize.mockClear()
 
-    // Assistant responds with something trivial like "Good to hear."
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'Good to hear.' } })
+    assistantTurn(bus, 't1', 'Good to hear.')
     await flush()
 
-    // No summary.pending or summary audio should have been sent
-    const summaryPending = sendToDeviceName.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.summary.pending')
-    const summaryAudio = sendToDeviceName.mock.calls.find(
-      ([, msg]: any[]) => msg.type === 'voice.tts.audio' && msg.kind === 'summary'
-    )
-    expect(summaryPending).toBeUndefined()
-    expect(summaryAudio).toBeUndefined()
-
-    vr.shutdown()
-  })
-
-  it('still delivers TTS when the summary LLM returns real content', async () => {
-    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    getDeviceName.mockReturnValue('Alex Phone')
-    const vr = createVoiceResponse(deps)
-
-    emitMessageSent(bus, {
-      threadId: 't1',
-      text: 'how did the build go?',
-      origin: { modality: 'voice', deviceId: 'dev-1' }
-    })
-    await flush()
-    sendToDeviceName.mockClear()
-
-    emitTurnCompleted(bus, {
-      threadId: 't1',
-      turn: { role: 'assistant', content: 'Build succeeded with 3 warnings.' }
-    })
-    await flush()
-
-    const summaryAudio = sendToDeviceName.mock.calls.find(
-      ([, msg]: any[]) => msg.type === 'voice.tts.audio' && msg.kind === 'summary'
-    )
-    expect(summaryAudio).toBeDefined()
-    expect(summaryAudio?.[0]).toBe('Alex Phone')
-
-    vr.shutdown()
+    expect(sendToDeviceName).not.toHaveBeenCalled()
+    expect(synthesize).not.toHaveBeenCalled()
   })
 })
 
@@ -535,59 +1052,42 @@ describe('voice response — SKIP sentinel', () => {
 describe('voice response — state persistence', () => {
   it('TTS override survives a simulated restart', async () => {
     const { deps, bus } = createDeps()
-    const vr1 = createVoiceResponse(deps)
+    const first = listen(deps)
+    speakOn(bus, 't1')
+    first.shutdown()
 
-    emitTtsOverride(bus, { threadId: 't1', enabled: true, deviceName: 'Alex Phone' })
-    expect(vr1.getTtsOverride('t1')).toEqual({ enabled: true, deviceName: 'Alex Phone' })
-    vr1.shutdown()
+    const next = createDeps()
+    const second = listen({ ...next.deps, dataDir: deps.dataDir })
+    expect(second.getTtsOverride('t1')).toEqual({ enabled: true, deviceName: 'Alex Phone' })
 
-    // Simulate restart — new instance, same dataDir
-    const bus2 = createMockBus()
-    const sendToDeviceName2 = vi.fn()
-    const vr2 = createVoiceResponse({ ...deps, bus: bus2, sendToDeviceName: sendToDeviceName2 })
-
-    expect(vr2.getTtsOverride('t1')).toEqual({ enabled: true, deviceName: 'Alex Phone' })
-
-    emitTurnCompleted(bus2, { threadId: 't1', turn: { role: 'assistant', content: 'Post-restart response.' } })
+    assistantTurn(next.bus, 't1', 'Post-restart response.')
     await flush()
 
-    const audioCall = sendToDeviceName2.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(audioCall?.[0]).toBe('Alex Phone')
-
-    vr2.shutdown()
+    expect(audioOf(next.sendToDeviceName)[0]?.[0]).toBe('Alex Phone')
   })
 
   it('pendingVoice survives a simulated restart within the expiry window', async () => {
     const { deps, bus, getDeviceName } = createDeps()
     getDeviceName.mockReturnValue('Alex Phone')
-    const vr1 = createVoiceResponse(deps)
-
+    const first = listen(deps)
     emitMessageSent(bus, {
       threadId: 't1',
       text: 'check the deploy',
       origin: { modality: 'voice', deviceId: 'dev-1' }
     })
     await flush()
-    vr1.shutdown()
+    first.shutdown()
 
-    // Simulate restart
-    const bus2 = createMockBus()
-    const sendToDeviceName2 = vi.fn()
-    const vr2 = createVoiceResponse({ ...deps, bus: bus2, sendToDeviceName: sendToDeviceName2 })
-
-    emitTurnCompleted(bus2, { threadId: 't1', turn: { role: 'assistant', content: 'Deploy looks good.' } })
+    const next = createDeps()
+    listen({ ...next.deps, dataDir: deps.dataDir })
+    assistantTurn(next.bus, 't1', 'Deploy looks good.')
     await flush()
 
-    const audioCall = sendToDeviceName2.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(audioCall?.[0]).toBe('Alex Phone')
-
-    vr2.shutdown()
+    expect(audioOf(next.sendToDeviceName)[0]?.[0]).toBe('Alex Phone')
   })
 
   it('expired pendingVoice entries get pruned on boot', async () => {
-    const { deps, dataDir } = createDeps()
-
-    // Seed a stale pending-voice entry directly on disk
+    const { deps, bus, dataDir, sendToDeviceName } = createDeps()
     const voiceDir = path.join(dataDir, 'voice')
     fs.mkdirSync(voiceDir, { recursive: true })
     fs.writeFileSync(
@@ -597,220 +1097,210 @@ describe('voice response — state persistence', () => {
         data: { t1: { deviceName: 'Alex Phone', threadId: 't1', timestamp: Date.now() - 10 * 60 * 1000 } }
       })
     )
+    listen(deps)
 
-    const bus2 = createMockBus()
-    const sendToDeviceName2 = vi.fn()
-    const vr = createVoiceResponse({ ...deps, bus: bus2, sendToDeviceName: sendToDeviceName2 })
-
-    // Turn completes — stale entry should have been pruned, no TTS fires
-    emitTurnCompleted(bus2, { threadId: 't1', turn: { role: 'assistant', content: 'Stale test.' } })
+    assistantTurn(bus, 't1', 'Stale test.')
     await flush()
 
-    const audioCall = sendToDeviceName2.mock.calls.find(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(audioCall).toBeUndefined()
-
-    vr.shutdown()
+    expect(audioOf(sendToDeviceName)).toHaveLength(0)
   })
 })
 
 // ── Error emission for self-healing ───────────────────────────────
 
 describe('voice response — error emission', () => {
-  it('emits voice.error on the bus when TTS synthesis fails', async () => {
-    const { deps, bus, getDeviceName } = createDeps()
-    getDeviceName.mockReturnValue('Alex Phone')
-    ;(deps.synthesize as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('TTS service down'))
-    const vr = createVoiceResponse(deps)
+  const voiceError = (bus: EventBus) => eventsOf(bus, 'voice.error').map((e) => e.payload)
+  const say = (bus: EventBus) =>
+    emitMessageSent(bus, { threadId: 't1', text: 'test voice', origin: { modality: 'voice', deviceName: 'Mac' } })
 
-    emitMessageSent(bus, {
-      threadId: 't1',
-      text: 'test voice',
-      origin: { modality: 'voice', deviceId: 'dev-1' }
-    })
+  it('emits voice.error when TTS synthesis fails', async () => {
+    const { deps, bus, synthesize } = createDeps()
+    synthesize.mockRejectedValue(new Error('TTS service down'))
+    listen(deps)
+
+    say(bus)
     await flush()
 
-    const errorEmit = (bus.emit as ReturnType<typeof vi.fn>).mock.calls.find(
-      (args: any[]) => (args[0] as BusEvent).type === 'voice.error'
-    )
-    expect(errorEmit).toBeDefined()
-    expect((errorEmit![0] as BusEvent).payload).toMatchObject({
-      stage: 'ack-generation',
-      message: 'TTS service down'
-    })
+    expect(voiceError(bus)).toEqual([{ stage: 'tts-synthesis', message: 'TTS service down', threadId: 't1' }])
+  })
 
-    vr.shutdown()
+  it('emits voice.error when the acknowledgement cannot be generated', async () => {
+    const { deps, bus, complete } = createDeps()
+    complete.mockRejectedValue(new Error('LLM down'))
+    listen(deps)
+
+    say(bus)
+    await flush()
+
+    expect(voiceError(bus)).toEqual([{ stage: 'ack-generation', message: 'LLM down', threadId: 't1' }])
   })
 
   it('emits voice.error when summary generation fails', async () => {
-    const { deps, bus, getDeviceName } = createDeps()
-    getDeviceName.mockReturnValue('Alex Phone')
-    let callCount = 0
-    ;(deps.synthesize as ReturnType<typeof vi.fn>).mockImplementation(async () => {
-      callCount++
-      if (callCount > 1) throw new Error('synthesis failed')
-      return { audio: Buffer.from('fake'), durationMs: 10 }
-    })
-    const vr = createVoiceResponse(deps)
+    const { deps, bus, complete } = createDeps()
+    complete.mockRejectedValue(new Error('LLM down'))
+    listen(deps)
 
-    emitMessageSent(bus, {
-      threadId: 't1',
-      text: 'run the deploy',
-      origin: { modality: 'voice', deviceId: 'dev-1' }
+    speakOn(bus, 't1')
+    assistantTurn(bus, 't1', 'Deploy complete.')
+    await flush()
+
+    expect(voiceError(bus)).toEqual([{ stage: 'summary-generation', message: 'LLM down', threadId: 't1' }])
+    expect(eventsOf(bus, 'presence.reply.dropped')).toHaveLength(1)
+  })
+})
+
+// ── Spoken notifications ───────────────────────────────────────────
+
+describe('voice response — spoken notifications', () => {
+  function active(name: string | undefined = 'Alex Desktop') {
+    const d = createDeps()
+    d.getLastActiveDeviceName.mockReturnValue(name)
+    // autoTts governs voice replies only.
+    d.config.mockReturnValue({ ...baseConfig, autoTts: false })
+    return d
+  }
+
+  it('reads title and body, as written, on the device the user was last active on', async () => {
+    const { deps, bus, sendToDeviceName, synthesize, complete } = active()
+    listen(deps)
+
+    emitNotificationSent(bus, { entityType: 'thread', entityId: 't1' })
+    await flush()
+
+    expect(synthesize.mock.calls.map(([text]) => text)).toEqual(['Build finished.', 'All checks pass.'])
+    expect(complete).not.toHaveBeenCalled()
+    expect(audioOf(sendToDeviceName).map(([name, msg]) => [name, msg.kind, msg.threadId])).toEqual([
+      ['Alex Desktop', 'notify', 't1'],
+      ['Alex Desktop', 'notify', 't1']
+    ])
+    // A notification is no reply: the simple view gets no entry.
+    expect(eventsOf(bus, 'presence.reply')).toEqual([])
+    expect(sentOf(sendToDeviceName, 'voice.summary.pending')).toEqual([])
+  })
+
+  it('names no thread for a notification about something else', async () => {
+    const { deps, bus, sendToDeviceName } = active()
+    listen(deps)
+
+    emitNotificationSent(bus, { entityType: 'issue', entityId: 'issue-7' })
+    await flush()
+
+    expect(messagesOf(sendToDeviceName)[0]).toMatchObject({ kind: 'notify', threadId: '' })
+  })
+
+  it('says nothing for a notification an automatic rule created', async () => {
+    const { deps, bus, sendToDeviceName } = active()
+    listen(deps)
+
+    bus.emit({
+      type: 'notification.created',
+      timestamp: new Date().toISOString(),
+      source: 'notifications',
+      payload: { id: 'n2', title: 'Pipeline failed', body: 'See the log.' }
     })
     await flush()
 
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'Deploy complete.' } })
+    expect(sendToDeviceName).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      'no device is known to be active',
+      (d: ReturnType<typeof createDeps>) => d.getLastActiveDeviceName.mockReturnValue(undefined)
+    ],
+    ['the device has no connection', (d: ReturnType<typeof createDeps>) => d.isDeviceConnected.mockReturnValue(false)],
+    [
+      'no TTS service is configured',
+      (d: ReturnType<typeof createDeps>) => d.config.mockReturnValue({ ...baseConfig, ttsUrl: '' })
+    ]
+  ])('says nothing when %s, and pushes no second copy', async (_name, arrange) => {
+    const d = active()
+    arrange(d)
+    listen(d.deps)
+
+    emitNotificationSent(d.bus)
     await flush()
 
-    const errorEmit = (bus.emit as ReturnType<typeof vi.fn>).mock.calls.find(
-      (args: any[]) =>
-        (args[0] as BusEvent).type === 'voice.error' &&
-        ((args[0] as BusEvent).payload as any).stage === 'summary-generation'
-    )
-    expect(errorEmit).toBeDefined()
+    expect(d.sendToDeviceName).not.toHaveBeenCalled()
+    expect(d.synthesize).not.toHaveBeenCalled()
+    expect(d.pushFallback).not.toHaveBeenCalled()
+  })
 
-    vr.shutdown()
+  it('says nothing on a muted device, then or after the unmute', async () => {
+    const { deps, bus, sendToDeviceName } = active()
+    const vr = listen(deps)
+
+    vr.mute('Alex Desktop', true)
+    emitNotificationSent(bus)
+    await flush()
+    vr.mute('Alex Desktop', false)
+    await flush()
+
+    expect(audioOf(sendToDeviceName)).toEqual([])
+  })
+
+  // A voice error starts a self-heal run, which may send a notification to say
+  // so: speaking that one would fail and report again, with no end.
+  it('reports no voice error when a notification cannot be synthesised', async () => {
+    const { deps, bus, synthesize } = active()
+    synthesize.mockRejectedValue(new Error('TTS service down'))
+    listen(deps)
+
+    emitNotificationSent(bus)
+    await flush()
+
+    expect(synthesize).toHaveBeenCalled()
+    expect(eventsOf(bus, 'voice.error')).toEqual([])
+  })
+
+  it('reads at most 400 characters, ending on a whole word', () => {
+    const spoken = notificationSpeech('Report', 'word '.repeat(200))
+
+    expect(spoken.length).toBeLessThanOrEqual(NOTIFY_MAX_CHARS)
+    expect(spoken.length).toBeGreaterThan(NOTIFY_MAX_CHARS - 5)
+    expect(spoken).toMatch(/^Report\.\n(word )*word$/)
+  })
+
+  it('ends a title as a sentence, and keeps its own punctuation', () => {
+    expect(notificationSpeech('Deploy done', '')).toBe('Deploy done.')
+    expect(notificationSpeech('Ship it?', 'Waiting for you.')).toBe('Ship it?\nWaiting for you.')
   })
 })
 
 // ── One speaker per utterance ──────────────────────────────────────
 
 describe('voice response — speaker', () => {
-  it('asks for the originating connection to speak the ack and the first summary chunk', async () => {
+  it('asks for the originating connection to speak the ack and the summary', async () => {
     const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    getDeviceName.mockImplementation((id: string) => (id === 'tab-1' ? 'Mac' : undefined))
-    const vr = createVoiceResponse(deps)
+    getDeviceName.mockImplementation((id) => (id === 'tab-1' ? 'Mac' : undefined))
+    sendToDeviceName.mockImplementation((_name, msg) => (msg.audio ? 'tab-1' : undefined))
+    listen(deps)
 
     emitMessageSent(bus, { threadId: 't1', text: 'status please', origin: { modality: 'voice', deviceId: 'tab-1' } })
     await flush()
-    emitTurnCompleted(bus, { threadId: 't1', turn: { role: 'assistant', content: 'All builds pass.' } })
+    assistantTurn(bus, 't1', 'All builds pass.')
     await flush()
 
-    const audio = sendToDeviceName.mock.calls.filter(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(audio.map(([, msg, speakers]: any[]) => [msg.kind, speakers])).toEqual([
-      ['ack', ['tab-1']],
-      ['summary', ['tab-1']]
+    expect(audioOf(sendToDeviceName).map(([, msg, hints]) => [msg.kind, hints])).toEqual([
+      ['ack', { origin: 'tab-1' }],
+      ['summary', { origin: 'tab-1' }]
     ])
-    vr.shutdown()
   })
 
-  /** A streaming TTS stand-in: one onChunk per sentence, chunk indices from `first`. */
-  const streamOf = (total: number, first = 0) =>
-    vi.fn(async (_text: string, onChunk: (c: any) => void) => {
-      for (let index = first; index < total; index++) {
-        onChunk({
-          index,
-          total,
-          sentence: `s${index}`,
-          audio: Buffer.from('a'),
-          durationMs: 1,
-          done: index === total - 1
-        })
-      }
-    })
-
-  const audioSpeakers = (send: ReturnType<typeof vi.fn>) =>
-    send.mock.calls
-      .filter(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-      .map(([, msg, speakers]: any[]) => [msg.chunk?.index, speakers])
-
-  it('tags every audio message with an utterance id: one per reply, shared by its chunks', async () => {
-    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    getDeviceName.mockImplementation(() => 'Mac')
-    const vr = createVoiceResponse({ ...deps, synthesizeStream: streamOf(3) })
-
-    emitMessageSent(bus, { threadId: 't5', text: 'status?', origin: { modality: 'voice', deviceId: 'd1' } })
-    await flush()
-    emitTurnCompleted(bus, { threadId: 't5', turn: { role: 'assistant', content: 'A reply in three parts.' } })
-    emitTtsOverride(bus, { threadId: 't6', enabled: true, deviceName: 'Mac' })
-    emitTurnCompleted(bus, { threadId: 't6', turn: { role: 'assistant', content: 'Another thread’s reply.' } })
-    await flush()
-
-    const audio = sendToDeviceName.mock.calls
-      .map(([, msg]: any[]) => msg)
-      .filter((m: any) => m.type === 'voice.tts.audio')
-    const ids = (thread: string, kind: string) =>
-      new Set(audio.filter((m: any) => m.threadId === thread && m.kind === kind).map((m: any) => m.utterance))
-    expect(audio.every((m: any) => typeof m.utterance === 'string' && m.utterance.length > 0)).toBe(true)
-    const [ack] = ids('t5', 'ack')
-    const [summary5] = ids('t5', 'summary')
-    const [summary6] = ids('t6', 'summary')
-    expect(ids('t5', 'summary').size).toBe(1) // all three chunks share one id
-    expect(new Set([ack, summary5, summary6]).size).toBe(3)
-    vr.shutdown()
-  })
-
-  it('an ack on the same thread mid-stream leaves the streaming reply its utterance id and speaker', async () => {
+  it('keeps a reply on the connection that spoke it, under one utterance id', async () => {
     const { deps, bus, sendToDeviceName } = createDeps()
-    sendToDeviceName.mockImplementation((_name: string, msg: any) => (msg.audio ? 'node' : undefined))
-    let release!: () => void
-    const gate = new Promise<void>((r) => (release = r))
-    const synthesizeStream = vi.fn(async (_text: string, onChunk: (c: any) => void) => {
-      const chunk = (index: number) =>
-        onChunk({ index, total: 2, sentence: `s${index}`, audio: Buffer.from('a'), durationMs: 1, done: index === 1 })
-      chunk(0)
-      await gate
-      chunk(1)
-    })
-    const vr = createVoiceResponse({ ...deps, synthesizeStream })
+    sendToDeviceName.mockImplementation((_name, msg) => (msg.audio ? 'node' : undefined))
+    listen({ ...deps, synthesizeStream: ttsStream(3) })
 
-    emitTtsOverride(bus, { threadId: 't7', enabled: true, deviceName: 'Mac' })
-    emitTurnCompleted(bus, { threadId: 't7', turn: { role: 'assistant', content: 'A reply in two parts.' } })
-    await flush()
-    emitMessageSent(bus, { threadId: 't7', text: 'one more thing', origin: { modality: 'voice', deviceName: 'Mac' } })
-    await flush()
-    release()
+    speakOn(bus, 't2', 'Mac')
+    assistantTurn(bus, 't2', 'A longer reply to read aloud.')
     await flush()
 
-    const audio = sendToDeviceName.mock.calls.filter(([, msg]: any[]) => msg.type === 'voice.tts.audio')
-    expect(audio.map(([, msg]: any[]) => msg.kind)).toEqual(['summary', 'ack', 'summary'])
-    const [[, first], [, ack, ackSpeakers], [, second, secondSpeakers]] = audio
-    expect(second.utterance).toBe(first.utterance)
-    expect(ack.utterance).not.toBe(first.utterance)
-    expect(ackSpeakers).not.toContain('node')
-    expect(secondSpeakers).toEqual(['node'])
-    vr.shutdown()
-  })
-
-  it('keeps every later chunk of a reply on the connection that spoke the chunk before it', async () => {
-    const { deps, bus, sendToDeviceName } = createDeps()
-    sendToDeviceName.mockImplementation((_name: string, msg: any) => (msg.audio ? 'node' : undefined))
-    const vr = createVoiceResponse({ ...deps, synthesizeStream: streamOf(3) })
-
-    emitTtsOverride(bus, { threadId: 't2', enabled: true, deviceName: 'Mac' })
-    emitTurnCompleted(bus, { threadId: 't2', turn: { role: 'assistant', content: 'A longer reply to read aloud.' } })
-    await flush()
-
-    expect(audioSpeakers(sendToDeviceName)).toEqual([
-      [0, []],
-      [1, ['node']],
-      [2, ['node']]
+    expect(audioOf(sendToDeviceName).map(([, msg, hints]) => [(msg.chunk as any).index, hints])).toEqual([
+      [0, {}],
+      [1, { current: 'node' }],
+      [2, { current: 'node' }]
     ])
-    vr.shutdown()
-  })
-
-  it('forgets the speaker between replies, so an old one never claims a new reply', async () => {
-    const { deps, bus, sendToDeviceName, getDeviceName } = createDeps()
-    getDeviceName.mockImplementation((id: string) => (id === 'tab-B' ? 'Mac' : undefined))
-    sendToDeviceName.mockImplementation((_name: string, msg: any) => (msg.audio ? 'tab-A' : undefined))
-    const stream = streamOf(2)
-    const vr = createVoiceResponse({ ...deps, synthesizeStream: stream })
-
-    // Reply 1 plays on tab A.
-    emitTtsOverride(bus, { threadId: 't3', enabled: true, deviceName: 'Mac' })
-    emitTurnCompleted(bus, { threadId: 't3', turn: { role: 'assistant', content: 'First reply here.' } })
-    await flush()
-    sendToDeviceName.mockClear()
-
-    // Reply 2 comes from tab B and its chunk 0 fails: chunk 1 must ask for B, not A.
-    stream.mockImplementation(streamOf(2, 1))
-    emitMessageSent(bus, { threadId: 't3', text: 'and now?', origin: { modality: 'voice', deviceId: 'tab-B' } })
-    await flush()
-    emitTurnCompleted(bus, { threadId: 't3', turn: { role: 'assistant', content: 'Second reply here.' } })
-    await flush()
-
-    const chunks = audioSpeakers(sendToDeviceName).filter(([index]) => index !== undefined)
-    expect(chunks).toEqual([[1, ['tab-B']]])
-    vr.shutdown()
+    expect(new Set(messagesOf(sendToDeviceName).map((m) => m.utterance)).size).toBe(1)
   })
 })

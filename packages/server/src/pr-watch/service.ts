@@ -4,14 +4,18 @@
 // it works for any repo the `gh` account can read, and a watch costs no model
 // turn until it has something to say.
 //
-// Events a watch can follow:
-// - ci:       one message when the checks go red or settle green. A watch with
-//             only `ci` then ends (the old CI watch). In a watch that stays
-//             alive for other events, a push (with `follow`) re-arms CI for the
-//             new head: one more message per head commit.
-// - comments: new issue comments and review comments on the PR.
-// - reviews:  newly submitted reviews, with their state and body.
+// Events a watch can follow (no default: the caller names each one it needs):
+// - ci_failed / ci_passed: the CI result for the head, once the checks go red
+//             or settle green. A watch with only CI kinds ends with the result,
+//             said or not. In a watch that stays alive for other events, a push
+//             (with `follow`) re-arms CI for the new head.
+// - changes_requested / approved: newly submitted reviews in that state.
+// - comments: new issue comments, inline comments and COMMENTED reviews by
+//             humans; bot_comments: the same by bots (`isBotLogin`).
 // - state:    merged, closed, reopened, converted to draft, ready for review.
+// - aliases:  ci = ci_failed + ci_passed; reviews = every submitted review.
+// A watch stored before the fine kinds (no `eventsVersion`) keeps its old
+// meaning: `comments` is humans and bots, reviews come only with `reviews`.
 // Comments, reviews and state changes are batched into one message once the PR
 // has been quiet for 60 s (or 5 min after the first, whichever comes first).
 // A watch with any of them lives until the PR merges or closes, it times out,
@@ -22,7 +26,16 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { EventBus } from '@sovereign/core'
+import {
+  PR_WATCH_EVENTS,
+  PR_WATCH_EVENTS_VERSION,
+  prWatchCiOnly,
+  prWatchHears,
+  prWatchWants,
+  prWatchWantsCi,
+  type EventBus,
+  type PrWatchEvent
+} from '@sovereign/core'
 import { toCheckStates, type CheckState } from '@sovereign/forges'
 
 // The fold of check runs + statuses is shared with the forge adapter's checks().
@@ -31,8 +44,7 @@ export { toCheckStates, type CheckState }
 const execFileAsync = promisify(execFile)
 const TAG = '[pr-watch]'
 
-export const PR_WATCH_EVENTS = ['ci', 'comments', 'reviews', 'state'] as const
-export type PrWatchEvent = (typeof PR_WATCH_EVENTS)[number]
+export { PR_WATCH_EVENTS, type PrWatchEvent }
 
 export type PrTarget = { kind: 'pr'; number: number } | { kind: 'branch'; name: string } | { kind: 'sha'; sha: string }
 
@@ -63,6 +75,8 @@ export interface PrWatch {
   target: PrTarget
   /** What the thread hears about. */
   events: PrWatchEvent[]
+  /** `PR_WATCH_EVENTS_VERSION` for a watch made with the fine kinds; unset: stored before them (old meaning). */
+  eventsVersion?: number
   /** For a PR or branch: move to the new head commit after a push. */
   follow: boolean
   /** Only these checks count (case-insensitive substring of the check name). */
@@ -147,8 +161,8 @@ export interface PrWatchOpts {
   threadKey: string
   repo: string
   target: PrTarget
-  /** Default `['ci']`. */
-  events?: PrWatchEvent[]
+  /** Required: what the thread needs to hear (no default). */
+  events: PrWatchEvent[]
   follow?: boolean
   checks?: string[]
   label?: string
@@ -159,6 +173,8 @@ export interface PrWatchService {
   watch(opts: PrWatchOpts): Promise<{ watch: PrWatch; snapshot?: CiSnapshot }>
   list(threadKey?: string): PrWatch[]
   unwatch(id: string): boolean
+  /** Deliver a watch to another thread from now on (the item's owner, `@sovereign/tasks` ownership); persisted. */
+  move(id: string, threadKey: string): boolean
   /** Poll every watch not in error backoff (the 10 s timer calls this). */
   pollDue(): Promise<void>
   start(): void
@@ -237,8 +253,27 @@ function targetText(w: Pick<PrWatch, 'repo' | 'target'>): string {
       : `${w.repo}:${t.sha.slice(0, 7)}`
 }
 
-/** Only `ci`: the watch ends with its CI message, as the old CI watch did. */
-export const ciOnly = (w: Pick<PrWatch, 'events'>) => w.events.every((e) => e === 'ci')
+/** Only CI kinds: the watch ends with its CI result, as the old CI watch did. */
+export const ciOnly = (w: Pick<PrWatch, 'events'>) => prWatchCiOnly(w.events)
+
+const CI_KINDS: readonly PrWatchEvent[] = ['ci', 'ci_failed', 'ci_passed']
+/** The events other than CI, for "still watching …". */
+const nonCi = (w: Pick<PrWatch, 'events'>) => w.events.filter((e) => !CI_KINDS.includes(e))
+
+/** Kinds that need the reviews endpoint (COMMENTED reviews count as comments). */
+const REVIEW_READERS: readonly PrWatchEvent[] = ['changes_requested', 'approved', 'comments', 'bot_comments']
+const readsReviews = (w: Pick<PrWatch, 'events' | 'eventsVersion'>) =>
+  w.events.includes('reviews') ||
+  (w.eventsVersion !== undefined && REVIEW_READERS.some((k) => prWatchWants(w.events, k)))
+const readsComments = (w: Pick<PrWatch, 'events'>) => w.events.includes('comments') || w.events.includes('bot_comments')
+
+/** Whether the watch delivers a batched entry (state entries are only added when wanted). */
+function hears(w: PrWatch, e: PrEntry): boolean {
+  if (e.kind === 'state') return true
+  return e.kind === 'review'
+    ? prWatchHears(w, { kind: 'review', author: e.author, state: e.reviewState })
+    : prWatchHears(w, { kind: 'comment', author: e.author })
+}
 
 /** The CI message a thread receives. Uses the cron envelope, so the chat shows it as a system card. */
 export function formatNotification(w: PrWatch, snap: CiSnapshot, at: number, reason: 'failed' | 'done'): string {
@@ -266,7 +301,7 @@ export function formatNotification(w: PrWatch, snap: CiSnapshot, at: number, rea
     )
   }
   if (w.shaChanges) lines.push(`(Followed ${w.shaChanges} push${w.shaChanges > 1 ? 'es' : ''} while watching.)`)
-  if (!ciOnly(w)) lines.push(`(Still watching ${w.events.filter((e) => e !== 'ci').join(', ')}.)`)
+  if (!ciOnly(w)) lines.push(`(Still watching ${nonCi(w).join(', ')}.)`)
   if (w.label !== targetText(w)) lines.push(`Watch: ${w.label}`)
   return `${head} ${lines.join('\n')}`
 }
@@ -512,26 +547,31 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
    *  watch, so a later poll tries again. */
   async function finish(
     w: PrWatch,
-    text: string,
+    text: string | undefined,
     outcome: Pick<PrWatchEnded, 'result' | 'sha' | 'failed' | 'message'>
   ) {
     if (!watches.has(w.id)) return // unwatched while this poll ran
-    await deps.notify(w.threadKey, text)
+    // No text: a CI result the watch did not ask for ends it quietly.
+    if (text !== undefined) await deps.notify(w.threadKey, text)
     watches.delete(w.id)
     runtime.delete(w.id)
     save()
     emit('pr.watch.ended', w, outcome)
   }
 
-  /** A CI result: ends a CI-only watch; a longer watch only closes its CI part. */
+  /** A CI result: ends a CI-only watch; a longer watch only closes its CI part.
+   *  A result of a kind the watch did not ask for (`ci_failed` / `ci_passed`)
+   *  closes the CI part without a message. */
   async function reportCi(
     w: PrWatch,
     text: string,
-    outcome: Pick<PrWatchEnded, 'result' | 'sha' | 'failed' | 'message'>
+    outcome: Pick<PrWatchEnded, 'result' | 'sha' | 'failed' | 'message'>,
+    kind?: 'ci_failed' | 'ci_passed'
   ) {
-    if (ciOnly(w)) return finish(w, text, outcome)
+    const said = kind === undefined || prWatchWants(w.events, kind) ? text : undefined
+    if (ciOnly(w)) return finish(w, said, outcome)
     if (!watches.has(w.id)) return
-    await deps.notify(w.threadKey, text)
+    if (said !== undefined) await deps.notify(w.threadKey, said)
     w.ciDone = true
     save()
     emit('pr.watch.ci', w, outcome)
@@ -562,21 +602,24 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
 
     // Red: report on the poll that first sees a failed check.
     if (failed)
-      return reportCi(w, formatNotification(w, snap, t, 'failed'), {
-        result: 'failed',
-        sha: snap.sha,
-        failed: failedOf(snap)
-      })
+      return reportCi(
+        w,
+        formatNotification(w, snap, t, 'failed'),
+        { result: 'failed', sha: snap.sha, failed: failedOf(snap) },
+        'ci_failed'
+      )
     if (allDone) {
       // Green: confirmed by the next poll, because checks register gradually.
       if (rt.finishedSince === undefined) rt.finishedSince = t
       if (t - rt.finishedSince >= PR_POLL.settleMs) {
         rt.finishedSince = undefined
-        return reportCi(w, formatNotification(w, snap, t, 'done'), {
-          result: failedOf(snap).length ? 'failed' : 'passed',
-          sha: snap.sha,
-          failed: failedOf(snap)
-        })
+        const red = failedOf(snap).length > 0
+        return reportCi(
+          w,
+          formatNotification(w, snap, t, 'done'),
+          { result: red ? 'failed' : 'passed', sha: snap.sha, failed: failedOf(snap) },
+          red ? 'ci_failed' : 'ci_passed'
+        )
       }
       return
     }
@@ -585,7 +628,7 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
       const minutes = PR_POLL.noChecksTimeoutMs / 60_000
       return reportCi(
         w,
-        `[Cron: CI ${targetText(w)} @ ${new Date(t).toISOString()}] No CI checks appeared on ${targetText(w)} (${snap.sha.slice(0, 9)}) within ${minutes} minutes${w.checks?.length ? ` matching ${w.checks.join(', ')}` : ''}. ${ciOnly(w) ? 'Stopped watching.' : `Stopped watching CI; still watching ${w.events.filter((e) => e !== 'ci').join(', ')}.`}`,
+        `[Cron: CI ${targetText(w)} @ ${new Date(t).toISOString()}] No CI checks appeared on ${targetText(w)} (${snap.sha.slice(0, 9)}) within ${minutes} minutes${w.checks?.length ? ` matching ${w.checks.join(', ')}` : ''}. ${ciOnly(w) ? 'Stopped watching.' : `Stopped watching CI; still watching ${nonCi(w).join(', ')}.`}`,
         { result: 'no-checks', sha: snap.sha, message: `no checks within ${minutes} min` }
       )
     }
@@ -609,7 +652,8 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
     return (login) => !list || (Boolean(login) && list.has(login!))
   }
 
-  function addEntries(w: PrWatch, entries: PrEntry[], t: number) {
+  function addEntries(w: PrWatch, all: PrEntry[], t: number) {
+    const entries = all.filter((e) => hears(w, e))
     if (!entries.length) return
     if (!w.batch) w.batch = { entries: [], firstAt: t, lastAt: t }
     w.batch.entries.push(...entries)
@@ -722,7 +766,14 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
         if (baseline) continue
         const login: string | undefined = r.user?.login
         if (!trusted(login)) {
-          entries.push({ kind: 'review', author: login ?? 'unknown', at: r.submitted_at, untrusted: true })
+          // The state is not text: it decides which kinds hear the entry.
+          entries.push({
+            kind: 'review',
+            author: login ?? 'unknown',
+            at: r.submitted_at,
+            reviewState: r.state,
+            untrusted: true
+          })
           continue
         }
         const entry: PrEntry = {
@@ -784,13 +835,14 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
           (pr ? readState(w, pr, t) : undefined) ??
           (w.pr && w.pr.state !== 'open' ? (w.pr.state as 'merged' | 'closed') : undefined)
         const trusted = trustCheck(w)
-        const wantsComments = w.events.includes('comments')
-        const me = wantsComments || w.events.includes('reviews') ? await self() : undefined
+        const wantsComments = readsComments(w)
+        const wantsReviews = readsReviews(w)
+        const me = wantsComments || wantsReviews ? await self() : undefined
         if (wantsComments) {
           addEntries(w, await readComments(w, rt, 'issueComments', me!, trusted), t)
           addEntries(w, await readComments(w, rt, 'reviewComments', me!, trusted), t)
         }
-        if (w.events.includes('reviews')) addEntries(w, await readReviews(w, rt, me, trusted), t)
+        if (wantsReviews) addEntries(w, await readReviews(w, rt, me, trusted), t)
         rt.errors = 0
         if (ended) {
           const entries = w.batch?.entries ?? []
@@ -817,7 +869,7 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
           )
         }
       }
-      if (w.events.includes('ci') && watches.has(w.id)) await pollCi(w, rt, t, pr)
+      if (prWatchWantsCi(w.events) && watches.has(w.id)) await pollCi(w, rt, t, pr)
       rt.errors = 0
     } catch (err) {
       rt.errors++
@@ -851,15 +903,20 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
       if (opts.target.kind === 'sha' && !/^[0-9a-f]{7,40}$/i.test(opts.target.sha)) {
         throw new Error(`pr_watch: sha must be 7–40 hex characters (got "${opts.target.sha}")`)
       }
-      const events = [...new Set(opts.events?.length ? opts.events : (['ci'] as PrWatchEvent[]))]
+      if (!opts.events?.length) {
+        throw new Error(
+          `pr_watch: events is required (no default); name the ones your next step needs: ${PR_WATCH_EVENTS.join(', ')}`
+        )
+      }
+      const events = [...new Set(opts.events)]
       const unknown = events.filter((e) => !(PR_WATCH_EVENTS as readonly string[]).includes(e))
       if (unknown.length) {
         throw new Error(`pr_watch: unknown event ${unknown.join(', ')} (use ${PR_WATCH_EVENTS.join(', ')})`)
       }
-      const long = events.some((e) => e !== 'ci')
+      const long = !prWatchCiOnly(events)
       if (long && opts.target.kind !== 'pr') {
         throw new Error(
-          `pr_watch: events ${events.filter((e) => e !== 'ci').join(', ')} need a pr target (a ${opts.target.kind} has no comments, reviews or state)`
+          `pr_watch: events ${nonCi({ events }).join(', ')} need a pr target (a ${opts.target.kind} has no comments, reviews or state)`
         )
       }
       const limits = long ? PR_POLL.longTimeoutMinutes : PR_POLL.ciTimeoutMinutes
@@ -876,6 +933,7 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
         repo: opts.repo,
         target: opts.target,
         events,
+        eventsVersion: PR_WATCH_EVENTS_VERSION,
         follow: opts.target.kind === 'sha' ? false : (opts.follow ?? true),
         ...(opts.checks?.length ? { checks: opts.checks } : {}),
         label: opts.label ?? targetText(opts as PrWatch),
@@ -892,10 +950,10 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
         w.pr = prState(pr)
         if (w.pr.state !== 'open') throw new Error(`pr_watch: ${targetText(w)} is already ${w.pr.state}`)
         rt.pr = { title: pr.title, author: pr.user?.login }
-        const me = events.includes('comments') || events.includes('reviews') ? await self() : undefined
+        const me = readsComments(w) || readsReviews(w) ? await self() : undefined
         // Reviews already there are history, not news.
-        if (events.includes('reviews')) await readReviews(w, rt, me, () => true, true)
-        if (events.includes('ci')) snap = await snapshot(w, rt, pr)
+        if (readsReviews(w)) await readReviews(w, rt, me, () => true, true)
+        if (prWatchWantsCi(events)) snap = await snapshot(w, rt, pr)
         else w.sha = pr.head.sha
       } else {
         snap = await snapshot(w, rt)
@@ -916,6 +974,16 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
       runtime.delete(id)
       if (had) save()
       return had
+    },
+
+    move(id, threadKey) {
+      const w = watches.get(id)
+      if (!w) return false
+      if (w.threadKey !== threadKey) {
+        w.threadKey = threadKey
+        save()
+      }
+      return true
     },
 
     async pollDue() {

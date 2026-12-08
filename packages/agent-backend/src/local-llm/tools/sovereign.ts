@@ -37,7 +37,9 @@ export interface SovereignToolsDeps {
     ): Promise<{ sessionKey: string }>
   }
   notifications: {
-    send(opts: { title: string; body?: string; severity?: string; entityId?: string }): { id: string }
+    send(opts: { title: string; body?: string; severity?: string; entityId?: string; sessionKey?: string }): {
+      id: string
+    }
   }
   planning: {
     createIssue(opts: {
@@ -72,6 +74,8 @@ export interface SovereignToolsDeps {
       headed?: boolean
       viewport?: { width: number; height: number }
       sessionId?: string
+      gpu?: boolean
+      deviceScaleFactor?: number
     }): Promise<{ sessionId: string; url: string; title: string; summary: string }>
     act(
       sessionId: string,
@@ -259,7 +263,10 @@ const notificationsSendSchema: ToolSchema = {
   type: 'function',
   function: {
     name: 'sovereign_notifications_send',
-    description: 'Push a notification to the user surface.',
+    description:
+      'Notify the user: it appears on their phone and desktop, and is read aloud (title, then body) on the device ' +
+      'they last used unless that device is muted. This is the only way a background run (cron, restart) reaches ' +
+      'them. Write title and body as short plain sentences. entityId is ignored when you run in a thread.',
     parameters: {
       type: 'object',
       required: ['title'],
@@ -349,7 +356,8 @@ const browserOpenSchema: ToolSchema = {
   type: 'function',
   function: {
     name: 'sovereign_browser_open',
-    description: 'Open a managed browser session at a URL. Returns a sessionId for browser_act / browser_close.',
+    description:
+      'Open a managed browser session at a URL. Returns a sessionId for browser_act / browser_close. Close the session when you are done. A session closes by itself after 15 min with no use. A maximum of 4 sessions can be open; the error at the limit lists them. The browser is the Playwright Chromium. `environment` in the result shows the renderer. `hardware: false` means software rendering.',
     parameters: {
       type: 'object',
       required: ['url'],
@@ -361,7 +369,9 @@ const browserOpenSchema: ToolSchema = {
           properties: { width: { type: 'integer' }, height: { type: 'integer' } },
           required: ['width', 'height']
         },
-        sessionId: { type: 'string', description: 'Reuse an existing browser session.' }
+        sessionId: { type: 'string', description: 'Reuse an existing browser session.' },
+        gpu: { type: 'boolean', description: 'Render with the GPU (default: software).' },
+        deviceScaleFactor: { type: 'number', description: 'Device pixel ratio (default: 1).' }
       },
       additionalProperties: false
     }
@@ -373,7 +383,7 @@ const browserActSchema: ToolSchema = {
   function: {
     name: 'sovereign_browser_act',
     description:
-      "Act on an open browser session. action.kind selects the action: 'navigate', 'click', 'type', 'fill', 'press', 'hover', 'scroll', 'wait', 'snapshot', 'screenshot', 'evaluate', 'extract', 'close'.",
+      "Act on an open browser session. action.kind selects the action: 'navigate', 'click', 'type', 'fill', 'press', 'hover', 'scroll', 'wait', 'snapshot', 'screenshot', 'evaluate', 'extract', 'close', 'metrics' (op: 'start'|'read'), 'trace' (op: 'start' with level 'summary'|'causes', 'mark' with name, 'stop', 'analyze' with path), 'input' (steps), 'emulate' (viewport, deviceScaleFactor, userAgent, touch, reducedMotion, colorScheme, reset), 'throttle' (cpuRate, network: 'off'|'offline'|{latencyMs, downKbps, upKbps}). 'trace' stop and analyze return a performance summary. They accept budgets: [{interaction, maxElementsPerRecalc, maxElementsPerInputEvent, maxRecalcsPerFrame, maxLayoutsPerFrame, maxForcedLayouts, maxDomNodes, maxDomNodeGrowth}] and return violations. 'input' sends events on a clock. A step is {type:'move'|'drag', path, durationMs, hz}, {type:'wheel', at, deltaX, deltaY, durationMs, modifiers}, {type:'pinch', at, scale, source}, {type:'pause', ms} or {type:'mark', name}. A target is {x,y}, {ref} or {selector}. A mark step needs a running trace.",
     parameters: {
       type: 'object',
       required: ['sessionId', 'action'],
@@ -514,7 +524,7 @@ const presenceReplyAd4mSchema: ToolSchema = {
   function: {
     name: 'sovereign_presence_reply_ad4m',
     description:
-      'Post a reply into the AD4M channel of the last ad4m-origin message (or explicit perspective/channel). Only callable from the presence-internal thread.',
+      'Post a reply into the AD4M channel of the last ad4m-origin message (or explicit perspective/channel). Only callable from the presence-internal thread. The reply is plain text and mentions no one: to address a person or a bot, instance_create the post instead with their DID in its mentions relation, plus a mention mark over @Name where the class keeps marks (the executor does not derive mention links from marks). The By: line of the wake gives the DID of the sender.',
     parameters: {
       type: 'object',
       required: ['text'],
@@ -606,13 +616,7 @@ export function createSovereignToolExecutor(
         case 'sovereign_cron_list': {
           const all = await deps.cron.list(true)
           const threadKey = input.threadKey as string | undefined
-          const filtered = threadKey
-            ? all.filter((j: any) => {
-                const target = j.sessionTarget ?? j.sessionKey ?? j.payload?.threadKey
-                if (!target) return false
-                return target === threadKey || target.endsWith(`:thread:${threadKey}`)
-              })
-            : all
+          const filtered = threadKey ? all.filter((j: any) => j.threadKey === threadKey) : all
           return ok({ crons: filtered })
         }
         case 'sovereign_cron_delete': {
@@ -648,7 +652,8 @@ export function createSovereignToolExecutor(
             title: String(input.title),
             body: input.body as string | undefined,
             severity: input.severity as string | undefined,
-            entityId: input.entityId as string | undefined
+            entityId: input.entityId as string | undefined,
+            sessionKey: deps.currentSessionKey?.()
           })
           return ok({ id: result.id })
         }
@@ -686,7 +691,9 @@ export function createSovereignToolExecutor(
             url: String(input.url),
             headed: input.headed as boolean | undefined,
             viewport: input.viewport as { width: number; height: number } | undefined,
-            sessionId: input.sessionId as string | undefined
+            sessionId: input.sessionId as string | undefined,
+            gpu: input.gpu as boolean | undefined,
+            deviceScaleFactor: input.deviceScaleFactor as number | undefined
           })
           return ok(result)
         }

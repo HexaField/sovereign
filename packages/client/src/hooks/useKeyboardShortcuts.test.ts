@@ -16,11 +16,11 @@ Object.defineProperty(globalThis, 'localStorage', {
   writable: true
 })
 
-import { handleShortcut, isMacPlatform, isQuickOpenKey, VIEW_SHORTCUTS } from './useKeyboardShortcuts.js'
+import { handleShortcut, isMacPlatform, isQuickOpenKey } from './useKeyboardShortcuts.js'
 import { quickSwitchOpen, setQuickSwitchOpen } from '../features/threads/QuickSwitchModal.js'
 import { quickOpenOpen, setQuickOpenOpen } from '../features/workspace/FileQuickOpen.js'
 import { activeView, _setActiveView } from '../features/nav/store.js'
-import { chatExpanded, setChatExpanded, sidebarCollapsed, setSidebarCollapsed } from '../features/workspace/store.js'
+import { splitState, setSplitState, sidebarCollapsed, setSidebarCollapsed } from '../features/workspace/store.js'
 
 function makeKeyEvent(key: string, metaKey = true, shiftKey = false): KeyboardEvent {
   let prevented = false
@@ -41,7 +41,7 @@ function makeKeyEvent(key: string, metaKey = true, shiftKey = false): KeyboardEv
 
 beforeEach(() => {
   _setActiveView('workspace')
-  setChatExpanded(false)
+  setSplitState('split')
   setSidebarCollapsed(false)
 })
 
@@ -57,12 +57,20 @@ describe('§8 Keyboard Shortcuts', () => {
     expect(activeView()).toBe('workspace')
   })
 
-  it('Cmd+Shift+E toggles chat expanded', () => {
-    expect(chatExpanded()).toBe(false)
+  it('Cmd+Shift+E closes and reopens the workspace', () => {
+    expect(splitState()).toBe('split')
     handleShortcut(makeKeyEvent('E', true, true))
-    expect(chatExpanded()).toBe(true)
+    expect(splitState()).toBe('chat')
     handleShortcut(makeKeyEvent('E', true, true))
-    expect(chatExpanded()).toBe(false)
+    expect(splitState()).toBe('split')
+  })
+
+  it('Ctrl+Shift+E does the same', () => {
+    const event = { ...makeKeyEvent('E', false, true), ctrlKey: true, preventDefault: () => {} } as KeyboardEvent
+    expect(handleShortcut(event)).toBe(true)
+    expect(splitState()).toBe('chat')
+    expect(handleShortcut(makeKeyEvent('E', false, true))).toBe(false)
+    expect(splitState()).toBe('chat')
   })
 
   it('Cmd+B toggles sidebar', () => {
@@ -71,12 +79,6 @@ describe('§8 Keyboard Shortcuts', () => {
     expect(sidebarCollapsed()).toBe(true)
     handleShortcut(makeKeyEvent('b', true, false))
     expect(sidebarCollapsed()).toBe(false)
-  })
-
-  it('Cmd+Shift+W handles workspace picker placeholder', () => {
-    const e = makeKeyEvent('W', true, true)
-    expect(handleShortcut(e)).toBe(true)
-    expect(e.defaultPrevented).toBe(true)
   })
 
   it('Cmd+P toggles file quick-open and stops the print dialog', () => {
@@ -120,9 +122,5 @@ describe('§8 Keyboard Shortcuts', () => {
   it('ignores events without metaKey', () => {
     const e = makeKeyEvent('1', false)
     expect(handleShortcut(e)).toBe(false)
-  })
-
-  it('VIEW_SHORTCUTS map has no entries (mode toggle replaces numbered shortcuts)', () => {
-    expect(Object.keys(VIEW_SHORTCUTS)).toEqual([])
   })
 })

@@ -1,0 +1,299 @@
+// @vitest-environment jsdom
+// A change node's card in a DOM (Solid's browser build): its tabs, the wide box,
+// the review sections, and the graph diff with its steps and diff pane.
+
+import { describe, it, expect, afterEach } from 'vitest'
+import { createSignal } from 'solid-js'
+import { render } from 'solid-js/web'
+import type { WorkNode } from '@sovereign/core/forge'
+import NodeCardBox from './NodeCardBox.js'
+import { createForgeApi } from './api.js'
+import { createGraphcoderApi } from '../graphcoder/api.js'
+import { body, review, storePatch, structure, utilPatch } from './review/review-fixture.js'
+
+// Node's own `localStorage` global shadows jsdom's: the card keeps its tab here.
+const stored = new Map<string, string>()
+Object.defineProperty(globalThis, 'localStorage', {
+  value: {
+    getItem: (k: string) => stored.get(k) ?? null,
+    setItem: (k: string, v: string) => void stored.set(k, String(v)),
+    removeItem: (k: string) => void stored.delete(k),
+    clear: () => stored.clear()
+  },
+  writable: true
+})
+
+let dispose: (() => void) | undefined
+let root: HTMLElement
+afterEach(() => {
+  dispose?.()
+  dispose = undefined
+  document.body.innerHTML = ''
+  localStorage.clear()
+})
+
+const change: WorkNode = {
+  id: 'change:acme/app#7',
+  forge: 'github',
+  kind: 'change',
+  repo: 'acme/app',
+  number: 7,
+  title: 'Save reports success',
+  url: 'https://example.com/acme/app/pull/7',
+  state: 'open',
+  labels: [],
+  assignees: [],
+  reviewers: [],
+  zone: 'present',
+  workstreams: [],
+  createdAt: '2026-11-01T10:00:00.000Z',
+  updatedAt: '2026-11-01T10:00:00.000Z',
+  structure: { state: 'ready', path: '/work/app', base: structure.base, head: structure.head }
+} as WorkNode
+
+interface Server {
+  body?: { status: number; json: unknown }
+  files?: Record<string, string | null>
+}
+
+function mount(node: WorkNode = change, server: Server = {}, narrow = false) {
+  const calls: string[] = []
+  const answers: Record<string, { status: number; json: unknown }> = {
+    '/api/forge/body': server.body ?? { status: 200, json: { body } },
+    '/api/graphcoder/structure/cached': { status: 200, json: { state: 'ready', structure } },
+    '/api/graphcoder/change-map': { status: 200, json: review },
+    '/api/graphcoder/patch': {
+      status: 200,
+      json: {
+        base: structure.base,
+        head: structure.head,
+        files: server.files ?? { 'src/store.ts': storePatch, 'src/util/text.ts': utilPatch }
+      }
+    }
+  }
+  const fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input).split('?')[0]
+    calls.push(path)
+    const a = answers[path] ?? { status: 404, json: { error: 'not found' } }
+    return new Response(JSON.stringify(a.json), { status: a.status })
+  }) as typeof globalThis.fetch
+  const [shown, setShown] = createSignal(node)
+  const keys: string[] = []
+  root = document.body.appendChild(document.createElement('div'))
+  dispose = render(
+    () => (
+      // Stands in for the panel's key handler, which Solid delegates as it does the box's.
+      <div onKeyDown={(e) => keys.push(e.key)}>
+        <NodeCardBox
+          narrow={narrow}
+          node={shown()}
+          nodesById={new Map([[node.id, node]])}
+          edges={[]}
+          streams={[]}
+          membrane="acme"
+          api={createForgeApi(fetch)}
+          graphcoder={createGraphcoderApi(fetch)}
+          threads={() => []}
+          onFocus={() => {}}
+          onClose={() => {}}
+          onOpenThread={() => {}}
+          onChanged={() => {}}
+        />
+      </div>
+    ),
+    root
+  )
+  return { calls, setShown, keys }
+}
+
+const q = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T & HTMLElement>(selector)
+const id = (testid: string) => q(`[data-testid="${testid}"]`)
+const click = (el: Element | null) => el!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+const tab = (name: string) => click(id(`forge-card-tab-${name}`))
+const drawn = () => [...root.querySelectorAll('[data-symbol]')].map((g) => g.getAttribute('data-symbol')).sort()
+const paneFiles = () =>
+  [...root.querySelectorAll('[data-testid="diff-pane-file"]')].map((s) => s.getAttribute('data-path'))
+const pane = () => id('diff-pane')
+
+async function until(ready: () => unknown): Promise<void> {
+  for (let i = 0; i < 300; i++) {
+    if (ready()) return
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  throw new Error(`never happened: ${ready}\n${root.innerHTML.slice(0, 3000)}`)
+}
+
+describe('change card tabs', () => {
+  it('appear for a change; other nodes show the Overview with no tab bar', () => {
+    mount()
+    expect([...root.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
+      'Overview',
+      'Review',
+      'Graph diff'
+    ])
+    dispose!()
+    document.body.innerHTML = ''
+    localStorage.setItem('sovereign:forge:card-tab', 'graph')
+    const { calls } = mount({ ...change, kind: 'issue', structure: undefined } as WorkNode)
+    expect(root.querySelectorAll('[role="tab"]')).toHaveLength(0)
+    expect(id('forge-card-box')!.className).not.toContain('inset-0')
+    expect(id('forge-card-overview')!.classList.contains('hidden')).toBe(false)
+    expect(calls).toEqual([])
+  })
+
+  it('appear for a change with no structure: Review reads the description, Graph diff says why there is no graph', async () => {
+    const { calls } = mount({ ...change, structure: undefined } as WorkNode)
+    tab('review')
+    await until(() => id('forge-review')?.textContent?.includes('Saving reports success.'))
+    tab('graph')
+    expect(id('graph-diff')).toBeNull()
+    expect(root.textContent).toContain('only for an open pull request')
+    expect(calls.filter((c) => c.startsWith('/api/graphcoder'))).toEqual([])
+    dispose!()
+    document.body.innerHTML = ''
+    mount({ ...change, structure: { ...change.structure!, state: 'computing' } } as WorkNode)
+    tab('graph')
+    expect(root.textContent).toContain('Computing the graph')
+  })
+
+  it('widen the box over the panel for Review and Graph diff, and remember the tab', async () => {
+    const { keys } = mount()
+    expect(id('forge-card-box')!.className).toContain('right-2')
+    const press = () =>
+      id('forge-card-title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    press()
+    tab('graph')
+    expect(id('forge-card-box')!.className).toContain('inset-0')
+    expect(localStorage.getItem('sovereign:forge:card-tab')).toBe('graph')
+    press()
+    // Over the covered canvas, arrows stay in the card.
+    expect(keys).toEqual(['ArrowRight'])
+    dispose!()
+    document.body.innerHTML = ''
+    mount()
+    expect(id('forge-card-tab-graph')!.getAttribute('aria-selected')).toBe('true')
+    tab('overview')
+    expect(id('forge-card-box')!.className).not.toContain('inset-0')
+  })
+
+  it('keep the bottom sheet on a phone', () => {
+    mount(change, {}, true)
+    tab('graph')
+    expect(id('forge-card-box')!.className).toContain('top-[18%]')
+    expect(id('forge-card-box')!.className).not.toContain('inset-0')
+  })
+
+  it('show What, Why and How as markdown, loading the description once', async () => {
+    const { calls, setShown } = mount()
+    expect(calls).not.toContain('/api/forge/body')
+    tab('review')
+    await until(() => id('forge-review')!.querySelector('code'))
+    expect([...root.querySelectorAll('[data-testid="forge-review"] h3')].map((h) => h.textContent!.trim())).toEqual([
+      'What',
+      'Why',
+      'How'
+    ])
+    expect(id('forge-review')!.textContent).not.toContain('Nothing else.')
+    tab('overview')
+    tab('review')
+    setShown({ ...change })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(calls.filter((c) => c === '/api/forge/body')).toHaveLength(1)
+  })
+
+  it('show the server’s reason when the description may not be read', async () => {
+    mount(change, { body: { status: 403, json: { error: 'The author is not trusted' } } })
+    tab('review')
+    await until(() => id('forge-review')!.textContent!.includes('The author is not trusted'))
+    // The graph still draws.
+    tab('graph')
+    await until(() => drawn().length)
+    expect(id('graph-diff-steps')!.textContent).toContain('The author is not trusted')
+  })
+
+  it('say so when there is no description', async () => {
+    const { calls } = mount(change, { body: { status: 200, json: { body: '' } } })
+    tab('review')
+    await until(() => id('forge-review')!.textContent!.includes('No description.'))
+    tab('graph')
+    await until(() => drawn().length)
+    expect(calls).not.toContain('/api/graphcoder/change-map')
+  })
+})
+
+describe('graph diff', () => {
+  const step = (name: string) => q(`[data-step="${name}"]`)
+  const open = async (server: Server = {}) => {
+    const m = mount(change, server)
+    tab('graph')
+    await until(() => step('g0') && drawn().length)
+    return m
+  }
+
+  it('lists the steps with their unit counts and the status, and draws without tests', async () => {
+    const { calls } = await open()
+    expect(id('graph-diff-steps')!.textContent).toContain('Bound to the code')
+    expect(
+      [...root.querySelectorAll('[role="option"]')].map((o) => o.querySelector('.gx-step-count')!.textContent)
+    ).toEqual(['5', '1', '3', '2', '1', '0'])
+    expect(step('s0')!.querySelector('strong')!.textContent).toBe('reports')
+    expect(drawn()).toEqual(['Store', 'clean', 'load', 'save', 'trim'])
+    // The text diff is asked for only once the pane needs it.
+    expect(calls).not.toContain('/api/graphcoder/patch')
+    click(id('graph-diff-tests'))
+    await until(() => drawn().includes('saves'))
+  })
+
+  it('filters the graph to a step and shows its hunks; the step stays across tabs', async () => {
+    const { calls } = await open()
+    click(step('g0.1'))
+    await until(() => drawn().join() === 'trim')
+    await until(() => pane()!.textContent!.includes('export function trim'))
+    expect(paneFiles()).toEqual(['src/util/text.ts'])
+    click(step('s0'))
+    await until(() => drawn().join() === 'Store,save')
+    expect(pane()!.textContent).toContain('this.put(key)')
+    expect(pane()!.textContent).not.toContain('this.get(key)')
+    tab('review')
+    tab('graph')
+    await until(() => drawn().join() === 'Store,save')
+    expect(step('s0')!.getAttribute('aria-selected')).toBe('true')
+    expect(calls.filter((c) => c === '/api/graphcoder/patch')).toHaveLength(1)
+    expect(calls.filter((c) => c === '/api/graphcoder/change-map')).toHaveLength(1)
+    click(step('g0.2'))
+    await until(() => pane()!.textContent!.includes('This step names no changed code.'))
+    expect(id('graph-diff')!.textContent).toContain('No symbols in this step.')
+  })
+
+  it('moves through the steps with the arrow keys', async () => {
+    await open()
+    const down = (el: Element) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    down(step('')!)
+    expect(step('s0')!.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(step('s0'))
+  })
+
+  it('shows a clicked symbol’s file with its hunks marked, and a clicked file whole', async () => {
+    await open()
+    expect(q('[data-symbol="save"] title')!.textContent).toContain('− save(key: string): void')
+    click(q('[data-symbol="save"]'))
+    await until(() => pane()?.querySelector('[data-hit]'))
+    expect(paneFiles()).toEqual(['src/store.ts'])
+    const hits = [...pane()!.querySelectorAll('[data-hit]')]
+    expect(hits).toHaveLength(1)
+    expect(hits[0].textContent).toContain('return this.put(key)')
+    expect(pane()!.textContent).toContain('this.get(key)')
+    click(q('[data-file="src/util/text.ts"]'))
+    await until(() => paneFiles().join() === 'src/util/text.ts')
+    expect(pane()!.querySelector('[data-hit]')).toBeNull()
+    click(q('[aria-label="Close diff"]'))
+    expect(pane()).toBeNull()
+  })
+
+  it('links to the PR’s files when a diff is too large', async () => {
+    await open({ files: { 'src/store.ts': null } })
+    click(q('[data-file="src/store.ts"]'))
+    await until(() => pane()?.textContent?.includes('Too large to show here'))
+    expect(pane()!.querySelector('a')!.getAttribute('href')).toBe('https://example.com/acme/app/pull/7/files')
+  })
+})

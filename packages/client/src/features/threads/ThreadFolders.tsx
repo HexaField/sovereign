@@ -11,7 +11,15 @@
 //   </For>
 
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js'
-import { createFolder, deleteFolder, isFolderOpen, renameFolder, toggleFolder, type ThreadFolder } from './store.js'
+import {
+  createFolder,
+  deleteFolder,
+  isFolderOpen,
+  renameFolder,
+  threadKey,
+  toggleFolder,
+  type ThreadFolder
+} from './store.js'
 import { createThreadDrag, type ThreadDrag } from './thread-drag-controller.js'
 import type { DragThread, ReorderPlan } from './thread-drag.js'
 import { ThreadRenameInput } from './ThreadActions.js'
@@ -59,6 +67,8 @@ export function FolderBlock<T extends DragThread>(props: {
   onReorder: (plan: ReorderPlan) => void
   onMove: (id: string, folderId: string | null) => void
   row: FolderRow<T>
+  /** The mark of a closed folder: what its hidden rows would say (working, unread). */
+  status: (members: T[]) => JSX.Element
   /** Show the threads whatever the folder's open state (a search). */
   forceOpen?: () => boolean
   /** Extra classes for the folder's row. */
@@ -82,6 +92,7 @@ export function FolderBlock<T extends DragThread>(props: {
   })
 
   const open = () => isFolderOpen(id()) || !!props.forceOpen?.()
+  const holdsOpenThread = () => !open() && props.threads().some((t) => t.id === threadKey())
   const dropping = () => {
     const m = props.hub.move()
     return m?.to === id() && m.list !== id()
@@ -142,20 +153,30 @@ export function FolderBlock<T extends DragThread>(props: {
             title={open() ? 'Close folder' : 'Open folder'}
             onClick={(e) => {
               e.stopPropagation()
-              toggleFolder(id())
+              // A search holds every match open: a click must not change what is saved.
+              if (!props.forceOpen?.()) toggleFolder(id())
             }}
           >
             <span class="w-3 shrink-0 text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
               {open() ? '▾' : '▸'}
             </span>
             <span class="shrink-0">{open() ? '📂' : '📁'}</span>
-            <span class="truncate font-medium">{props.folder.name}</span>
+            <span
+              // Beside a drop label the name keeps its room, and the label wraps.
+              class="truncate font-medium"
+              classList={{ 'max-w-[60%] shrink-0': dropping() || leaving() }}
+              data-folder-current={holdsOpenThread() ? '' : undefined}
+              style={{ color: holdsOpenThread() ? 'var(--c-accent)' : undefined }}
+            >
+              {props.folder.name}
+            </span>
             <span class="shrink-0 text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
               {props.threads().length}
             </span>
+            <Show when={!open() && !dropping()}>{props.status(props.threads())}</Show>
             <Show when={dropping()}>
               <span
-                class="ml-auto shrink-0 rounded px-1 text-[9px] leading-[14px] font-semibold whitespace-nowrap"
+                class="ml-auto min-w-0 rounded px-1 text-right text-[9px] leading-[14px] font-semibold"
                 style={{ background: 'var(--c-accent)', color: 'var(--c-bg)' }}
               >
                 Move here
@@ -163,7 +184,7 @@ export function FolderBlock<T extends DragThread>(props: {
             </Show>
             <Show when={leaving()}>
               <span
-                class="ml-auto shrink-0 rounded px-1 text-[9px] leading-[14px] font-semibold whitespace-nowrap"
+                class="ml-auto min-w-0 rounded px-1 text-right text-[9px] leading-[14px] font-semibold"
                 style={{ background: 'var(--c-accent)', color: 'var(--c-bg)' }}
               >
                 Remove from folder
@@ -193,7 +214,6 @@ export function FolderBlock<T extends DragThread>(props: {
       <Show when={menu() !== 'closed'}>
         <FolderMenu
           name={props.folder.name}
-          count={props.threads().length}
           confirming={menu() === 'confirm'}
           error={error()}
           onClose={closeMenu}
@@ -217,7 +237,7 @@ export function FolderBlock<T extends DragThread>(props: {
             when={props.threads().length > 0}
             fallback={
               <div class="px-3 py-1.5 text-[11px]" style={{ color: 'var(--c-text-muted)' }}>
-                Empty — drag a chat here, or use ⋯ → Move to folder…
+                No chats here. Drag one in, or use ⋯ → Move to folder…
               </div>
             }
           >
@@ -233,7 +253,6 @@ export function FolderBlock<T extends DragThread>(props: {
 
 function FolderMenu(props: {
   name: string
-  count: number
   confirming: boolean
   error: string
   onClose: () => void
@@ -299,11 +318,10 @@ function FolderMenu(props: {
           </>
         }
       >
-        <div class="px-3 pt-2 pb-1.5" style={{ color: 'var(--c-text)' }}>
-          Delete “{props.name}”?{' '}
-          {props.count === 0
-            ? 'It is empty.'
-            : `Its ${props.count === 1 ? 'chat goes' : `${props.count} chats go`} back to the list — no chat is deleted.`}
+        {/* `w-0 min-w-full`: wrap inside the list's width; the header dropdown would grow to fit the line. */}
+        <div class="w-0 min-w-full px-3 pt-2 pb-1.5" style={{ color: 'var(--c-text)' }}>
+          {/* No count: the list shows one workspace's chats, and a folder can hold others. */}
+          Delete “{props.name}”? Its chats go back to the list, and no chat is deleted.
         </div>
         <div class="flex justify-end gap-1 px-2 pb-2">
           <button

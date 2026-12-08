@@ -1,8 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { runGit } from '@sovereign/primitives'
+
+vi.mock('@sovereign/primitives', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@sovereign/primitives')>()
+  return { ...actual, runGit: vi.fn(actual.runGit) }
+})
 import {
   worktreeAdd,
   worktreeAddDetached,
@@ -102,5 +108,19 @@ describe('Worktree Git Wrapper', () => {
     const date = await getLastCommitDate(wtPath)
     expect(date).toBeDefined()
     expect(new Date(date!).getTime()).toBeGreaterThan(0)
+  })
+
+  it('runs every git call through the shared limiter in the background lane', async () => {
+    const spy = vi.mocked(runGit)
+    spy.mockClear()
+    const wtPath = path.join(tmpDir, 'wt-lane')
+    await worktreeAdd(repoPath, wtPath, 'feat-lane', 'main')
+    await worktreeList(repoPath)
+    await getLastCommitDate(wtPath)
+    await isBranchMerged(repoPath, 'feat-lane', 'main')
+    await worktreeRemove(repoPath, wtPath)
+    await deleteBranch(repoPath, 'feat-lane')
+    expect(spy.mock.calls.length).toBeGreaterThanOrEqual(6)
+    for (const call of spy.mock.calls) expect(call[2]?.lane).toBe('background')
   })
 })

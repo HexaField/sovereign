@@ -8,6 +8,8 @@
 #   ./wind-tunnel/run.sh --no-build               # skip docker build
 #   ./wind-tunnel/run.sh --keep                   # keep containers after run
 #   ./wind-tunnel/run.sh --benchmark --scenario s18  # real LLM via host llama-server
+#   ./wind-tunnel/run.sh --ui [--baseline]  # UI lane: client build + screenshots
+#   ./wind-tunnel/run.sh --ui --ui-script theme-tabs-shots  # another UI script from src/ui
 #
 # SAFETY: All scenarios run inside Docker containers only.
 # No --native flag exists — removed by design. The wind tunnel
@@ -26,6 +28,10 @@ NO_BUILD=false
 KEEP=false
 AD4M=false
 BENCHMARK=false
+UI=false
+SHOTS_PREFIX=after
+UI_SCRIPT=thread-decisions-shots
+BASELINE=
 LITELLM=false
 EXTRA_ARGS=()
 
@@ -36,6 +42,10 @@ while [[ $# -gt 0 ]]; do
     --native)    echo "✗ REFUSED — --native removed. The wind tunnel runs in Docker only." >&2; exit 1 ;;
     --benchmark) BENCHMARK=true; shift ;;
     --ad4m)      AD4M=true; shift ;;
+    --ui)        UI=true; shift ;;
+    --ui-script) UI_SCRIPT="$2"; shift 2 ;;
+    --shots-prefix) SHOTS_PREFIX="$2"; shift 2 ;;
+    --baseline)  BASELINE=--baseline; SHOTS_PREFIX=before; shift ;;
     --litellm)   LITELLM=true; shift ;;
     *)           EXTRA_ARGS+=("$1"); shift ;;
   esac
@@ -102,8 +112,15 @@ if [[ "$LITELLM" == "true" ]]; then
   fi
 fi
 
-# Install deps if needed
-if [[ ! -d "node_modules" ]]; then
+# UI lane: the image includes the client build (the server then serves it on
+# :5811) and, instead of the scenarios, src/ui/thread-decisions-shots.ts seeds
+# data through the API and takes the screenshots. See README "UI lane".
+if [[ "$UI" == "true" ]]; then
+  export SWT_WITH_CLIENT=1
+fi
+
+# Install deps if missing or older than package.json (a new dependency, e.g. playwright-core for --ui)
+if [[ ! -f "node_modules/.package-lock.json" || "package.json" -nt "node_modules/.package-lock.json" ]]; then
   echo "📦 Installing wind-tunnel dependencies..."
   npm install --no-audit --no-fund 2>/dev/null
 fi
@@ -136,8 +153,10 @@ docker compose "${COMPOSE_ARGS[@]}" up -d
 echo "⏳ Waiting for services to become healthy..."
 TIMEOUT=$([[ "$AD4M" == "true" ]] && echo 240 || echo 120)
 ELAPSED=0
-while ! docker compose "${COMPOSE_ARGS[@]}" ps --format json 2>/dev/null \
-    | grep -q '"Health":"healthy".*sovereign'; do
+# Ask for the service by name: the whole JSON of a mock holds paths and project
+# names that may contain "sovereign" too.
+while ! docker compose "${COMPOSE_ARGS[@]}" ps --format '{{.Health}}' sovereign 2>/dev/null \
+    | grep -qx healthy; do
   sleep 1
   ELAPSED=$((ELAPSED + 1))
   if [[ $ELAPSED -ge $TIMEOUT ]]; then
@@ -148,6 +167,15 @@ while ! docker compose "${COMPOSE_ARGS[@]}" ps --format json 2>/dev/null \
 done
 echo "✓ Services healthy"
 echo ""
+
+# UI lane: screenshots, not scenarios.
+if [[ "$UI" == "true" ]]; then
+  npx tsx "src/ui/${UI_SCRIPT}.ts" \
+    --sovereign-url "http://localhost:5811" \
+    --prefix "$SHOTS_PREFIX" $BASELINE \
+    --out "$(pwd)/.screenshots"
+  exit $?
+fi
 
 # Run scenarios
 npx tsx src/main.ts \

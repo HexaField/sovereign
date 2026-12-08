@@ -6,8 +6,8 @@
 //   - Cycle detection on link operations
 //   - Operational summary computation
 //
-// The service emits typed events on the EventBus; the TaskDigest and
-// waker subscriptions consume them downstream.
+// The service emits typed events on the EventBus for downstream consumers
+// (Forge, notifications, the client).
 
 import { randomUUID } from 'node:crypto'
 import { epicStatusOf, type EventBus, type WorkStream } from '@sovereign/core'

@@ -1,7 +1,8 @@
 import { createSignal, createEffect, Show, For, onCleanup } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import type { AgentStatus } from '@sovereign/core'
 import { AttachIcon, CloseIcon, LoaderIcon } from '../../ui/icons.js'
-import { inputValue, setInputValue, sendMessage, compacting, retryCountdownSeconds } from './store.js'
+import { inputValue, setInputValue, sendMessage, clientOrigin, compacting, retryCountdownSeconds } from './store.js'
 import { threadKey } from '../threads/store.js'
 import type { SlashCommand } from './slash-commands.js'
 import { isSlashQuery, filterCommands, buildCommandText, moveIndex } from './slash-commands.js'
@@ -15,7 +16,6 @@ import {
   initStreaming,
   hasActiveSession
 } from '../voice/streaming.js'
-import { deviceName } from '../settings/device-name.js'
 import { publishVoiceDraft, clearVoiceDraft, type VoiceDraftActions } from './voice-draft-store.js'
 
 // ── Constants (exported for tests) ───────────────────────────────────
@@ -151,9 +151,8 @@ export interface InputAreaProps {
   disabled?: boolean
 }
 
-// Dictation state is shared, not per instance: a phone mounts two input
-// areas (a hidden desktop panel and the full-screen chat), and the one that
-// owns the mic must see an edit started through the other.
+// Dictation state is module-level, not per instance, so every input area
+// mounted (one per chat pane) sees an edit started through the draft bubble.
 const [editingTranscript, setEditingTranscript] = createSignal(false)
 /** Whether STT was used at any point while composing the current message.
  *  Set when streaming starts, cleared on send/cancel. */
@@ -173,6 +172,7 @@ export function InputArea(props: InputAreaProps) {
   const [isDragging, setIsDragging] = createSignal(false)
   const [uploading, setUploading] = createSignal(false)
   let dragCounter = 0
+  let fileInputRef!: HTMLInputElement
 
   const [textFocused, setTextFocused] = createSignal(false)
   let editRef: HTMLTextAreaElement | undefined
@@ -299,7 +299,7 @@ export function InputArea(props: InputAreaProps) {
       for (const f of fileArray) formData.append('files', f)
       let serverFiles: UploadedFile[] | null = null
       try {
-        const res = await fetch('/api/uploads', { method: 'POST', body: formData })
+        const res = await apiFetch('/api/uploads', { method: 'POST', body: formData })
         if (res.ok) {
           const data = (await res.json()) as { files: UploadedFile[] }
           serverFiles = data.files
@@ -391,7 +391,7 @@ export function InputArea(props: InputAreaProps) {
     }
 
     try {
-      const res = await fetch('/api/ad4m/command', {
+      const res = await apiFetch('/api/ad4m/command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, url, threadKey: threadKey() })
@@ -457,15 +457,7 @@ export function InputArea(props: InputAreaProps) {
 
     // When voice was used during composition, attach voice origin metadata
     if (usedVoice) {
-      const deviceId = (window as unknown as { __sovereignDeviceId?: string }).__sovereignDeviceId
-      const name = deviceName()
-      sendMessage(msg, rawFiles.length ? rawFiles : undefined, {
-        origin: {
-          modality: 'voice' as const,
-          ...(deviceId ? { deviceId } : {}),
-          ...(name ? { deviceName: name } : {})
-        }
-      })
+      sendMessage(msg, rawFiles.length ? rawFiles : undefined, { origin: clientOrigin('voice') })
     } else if (props.onSend) {
       props.onSend(msg, rawFiles.length ? rawFiles : undefined)
     } else {
@@ -752,7 +744,7 @@ export function InputArea(props: InputAreaProps) {
       {/* Status indicator removed — header dot is sufficient */}
 
       {/* Attached files */}
-      <Show when={attachedFiles().length > 0}>
+      <Show when={attachedFiles().length > 0 || uploading()}>
         <div class="flex w-full flex-wrap gap-1.5 px-0.5">
           <For each={attachedFiles()}>
             {(file, idx) => (
@@ -930,7 +922,37 @@ export function InputArea(props: InputAreaProps) {
 
         {/* Text input (hidden when recording) */}
         <Show when={!hasActiveSession()}>
-          <div class="flex flex-1 items-end gap-1">
+          <div class="flex min-w-0 flex-1 items-end gap-1">
+            {/* Attach: the file picker (a phone has no drag-and-drop) */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              class="hidden"
+              onChange={(e) => {
+                const files = e.currentTarget.files
+                if (files?.length) handleUploadFiles(files)
+                // Clear it so choosing the same file again fires onChange.
+                e.currentTarget.value = ''
+              }}
+            />
+            <button
+              type="button"
+              class="flex shrink-0 cursor-pointer items-center justify-center rounded-xl transition-colors hover:opacity-80"
+              style={{
+                background: 'var(--c-bg)',
+                border: '1px solid var(--c-border)',
+                color: 'var(--c-text-muted)',
+                width: `${INPUT_MIN_HEIGHT}px`,
+                height: `${INPUT_MIN_HEIGHT}px`
+              }}
+              onClick={() => fileInputRef.click()}
+              title="Attach files"
+              aria-label="Attach files"
+              disabled={props.disabled || uploading()}
+            >
+              <AttachIcon class="h-4 w-4" />
+            </button>
             <textarea
               ref={textareaRef}
               rows={1}
@@ -950,7 +972,7 @@ export function InputArea(props: InputAreaProps) {
                 setTextFocused(false)
                 autoResize()
               }}
-              class="max-h-[120px] flex-1 resize-none rounded-xl px-3.5 py-2.5 font-[inherit] text-sm transition-colors outline-none"
+              class="max-h-[120px] min-w-0 flex-1 resize-none rounded-xl px-3.5 py-2.5 font-[inherit] text-sm transition-colors outline-none"
               style={{
                 background: 'var(--c-bg)',
                 border: '1px solid var(--c-border)',

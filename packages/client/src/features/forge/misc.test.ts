@@ -5,8 +5,18 @@ import { keyDirection, walkEdge } from './edge-walk.js'
 import { addView, moveView, newViewId, removeView, seedView, shownViews, updateView, viewFilters } from './graphs.js'
 import { computeLayout } from './layout.js'
 import { pickMembrane, threadChoices } from './membrane.js'
-import { RING_COLORS, edgeStyle, initials, reviewSummary, ringFor, ringLabel } from './style.js'
-import { MAX_SCALE, MIN_SCALE, fitRect, pan, screenToWorld, wheelFactor, worldToScreen, zoomAt } from './viewport.js'
+import { agentsWorking, initials, reviewSummary } from './style.js'
+import {
+  MAX_SCALE,
+  MIN_SCALE,
+  fitRect,
+  pan,
+  screenRectText,
+  screenToWorld,
+  wheelFactor,
+  worldToScreen,
+  zoomAt
+} from './viewport.js'
 import { NOW, change, edge, issue } from './test-fixtures.js'
 
 const R = 'demo-org/engine'
@@ -16,6 +26,10 @@ describe('viewport', () => {
     const vp = { tx: 120, ty: -40, scale: 0.5 }
     const s = worldToScreen(vp, -800, 300)
     expect(screenToWorld(vp, s.x, s.y)).toEqual({ x: -800, y: 300 })
+  })
+
+  it('puts a world rectangle on screen in whole pixels', () => {
+    expect(screenRectText({ tx: 120, ty: -40, scale: 0.5 }, { x: 100, y: 300, w: 221, h: 61 })).toBe('170,110,111,31')
   })
 
   it('zooms about the cursor', () => {
@@ -44,76 +58,20 @@ describe('viewport', () => {
   })
 })
 
-describe('card ring', () => {
+describe('agent pulse', () => {
   const o = (x: Partial<AgentOverlay>): AgentOverlay => ({ nodeId: 'n', subagents: [], ...x })
   const t = (status: 'working' | 'thinking' | 'idle') => ({ id: 't', label: 'T', status })
-  const sub = [{ key: 'k', label: 'l', startedAt: 0 }]
-  const pr = change(R, 1)
-  const approved = change(R, 2, { reviewers: [{ login: 'a', state: 'approved' }] })
-  const changes = change(R, 3, { reviewers: [{ login: 'a', state: 'changes_requested' }] })
-  const kind = (...a: Parameters<typeof ringFor>) => ringFor(...a)?.kind
 
-  it('blue pulsing for agents, red failed CI, amber running CI, grey draft, green reviewed; none otherwise', () => {
-    expect(ringFor(pr, undefined)).toBeNull()
-    expect(ringFor(pr, o({ thread: t('idle') }))).toBeNull()
-    expect(ringFor(pr, o({ thread: t('working') }))).toEqual({
-      kind: 'agent',
-      color: RING_COLORS.agent,
-      pulse: true,
-      changesRequested: false
-    })
-    expect(kind(pr, o({ subagents: sub }))).toBe('agent')
-    expect(kind(change(R, 4, { ci: 'failing' }), undefined)).toBe('ci-failed')
-    expect(kind(change(R, 5, { ci: 'pending' }), undefined)).toBe('ci-running')
-    expect(kind(change(R, 6, { state: 'draft' }), undefined)).toBe('draft')
-    expect(kind(approved, undefined)).toBe('reviewed')
-  })
-
-  it('takes the first that holds: agents, failed CI, running CI, draft, reviewed', () => {
-    const all = change(R, 7, { ci: 'failing', state: 'draft', reviewers: [{ login: 'a', state: 'approved' }] })
-    expect(kind(all, o({ thread: t('thinking') }))).toBe('agent')
-    expect(kind(all, undefined)).toBe('ci-failed')
-    expect(kind({ ...all, ci: 'pending' }, undefined)).toBe('ci-running')
-    expect(kind({ ...all, ci: 'passing' }, undefined)).toBe('draft')
-  })
-
-  it('marks changes requested over any colour, or alone', () => {
-    expect(ringFor(changes, undefined)).toEqual({ kind: null, color: null, pulse: false, changesRequested: true })
-    expect(ringFor({ ...changes, ci: 'failing' }, undefined)).toMatchObject({
-      kind: 'ci-failed',
-      changesRequested: true
-    })
-    expect(ringLabel(ringFor({ ...changes, ci: 'pending' }, undefined)!)).toBe('CI running · changes requested')
+  it('pulses while a thread works or thinks, or a subagent runs; not when idle or with no overlay', () => {
+    expect(agentsWorking(undefined)).toBe(false)
+    expect(agentsWorking(o({ thread: t('idle') }))).toBe(false)
+    expect(agentsWorking(o({ thread: t('working') }))).toBe(true)
+    expect(agentsWorking(o({ thread: t('thinking') }))).toBe(true)
+    expect(agentsWorking(o({ subagents: [{ key: 'k', label: 'l', startedAt: 0 }] }))).toBe(true)
   })
 })
 
-describe('edge style', () => {
-  it('depends-on: a solid arrow, apart from related and base', () => {
-    const dep = edgeStyle(edge('a', 'b', 'depends-on'), undefined)
-    const rel = edgeStyle(edge('a', 'b', 'related'), undefined)
-    const base = edgeStyle(edge('a', 'b', 'base'), undefined)
-    expect(dep.dash).toEqual([])
-    expect(dep.arrow).toBe(true)
-    expect(dep.color).not.toBe(rel.color)
-    expect(dep.color).not.toBe(base.color)
-    expect(rel.arrow).toBeFalsy()
-    expect(base.arrow).toBeFalsy()
-  })
-
-  it('solid for base / merged-into / paired, dashed grey for future-facing, dashed purple for related', () => {
-    const e = (kind: Parameters<typeof edge>[2]) => edge('a', 'b', kind)
-    expect(edgeStyle(e('base'), undefined).dash).toEqual([])
-    expect(edgeStyle(e('merged-into'), undefined).dash).toEqual([])
-    expect(edgeStyle(e('paired'), undefined).dash).toEqual([])
-    expect(edgeStyle(e('references'), undefined).dash.length).toBe(2)
-    expect(edgeStyle(e('plans'), undefined).dash.length).toBe(2)
-    expect(edgeStyle(e('closes'), issue(R, 1)).dash.length).toBe(2)
-    expect(edgeStyle(e('closes'), issue(R, 1, { state: 'closed' })).dash).toEqual([])
-    const rel = edgeStyle(e('related'), undefined)
-    expect(rel.dash.length).toBe(2)
-    expect(rel.color).toBe('#a855f7')
-  })
-
+describe('style', () => {
   it('initials and review summary', () => {
     expect(initials('alex')).toBe('AL')
     expect(initials('sam-robin')).toBe('SR')
@@ -137,15 +95,16 @@ describe('edge walk', () => {
     const b = change(R, 2)
     const i = issue(R, 3)
     const other = change('demo-org/app', 4)
-    const edges = [edge(b, a, 'base'), edge(a, i, 'closes'), edge(other, a, 'paired')]
+    // b is stacked on a, other needs a, a needs i: i, then a, then b and other, left to right.
+    const edges = [edge(b, a, 'base'), edge(a, i, 'depends-on'), edge(other, a, 'depends-on')]
     const l = computeLayout({ nodes: [a, b, i, other], edges, workstreams: [], now: NOW })
-    expect(walkEdge(a.id, 'right', l.edges, l.nodes)).toBe(b.id)
-    // Issue in the future zone and the paired node above: each reached from its side.
+    expect(walkEdge(a.id, 'left', l.edges, l.nodes)).toBe(i.id)
+    expect(walkEdge(i.id, 'right', l.edges, l.nodes)).toBe(a.id)
     expect(walkEdge(b.id, 'left', l.edges, l.nodes)).toBe(a.id)
-    expect(walkEdge(a.id, 'up', l.edges, l.nodes)).toBe(other.id)
-    expect(walkEdge(a.id, 'left', l.edges, l.nodes)).toBeNull()
-    // Hidden nodes are skipped: with the stack top and the pair hidden, right reaches the issue.
-    expect(walkEdge(a.id, 'right', l.edges, l.nodes, (id) => id !== b.id && id !== other.id)).toBe(i.id)
+    expect([b.id, other.id]).toContain(walkEdge(a.id, 'right', l.edges, l.nodes))
+    // Hidden nodes are skipped.
+    expect(walkEdge(a.id, 'right', l.edges, l.nodes, (id) => id !== b.id)).toBe(other.id)
+    expect(walkEdge(a.id, 'left', l.edges, l.nodes, (id) => id !== i.id)).toBeNull()
     expect(keyDirection('ArrowUp')).toBe('up')
     expect(keyDirection('x')).toBeNull()
   })
@@ -162,8 +121,8 @@ describe('graphs', () => {
     list = moveView(list, 'view-x', -1)
     expect(list[0].id).toBe('view-x')
     expect(moveView(list, 'view-x', -1)).toBe(list)
-    list = updateView(list, 'view-x', { filters: { dim: true } })
-    expect(list[0].filters).toEqual({ dim: true })
+    list = updateView(list, 'view-x', { filters: { showPaused: true } })
+    expect(list[0].filters).toEqual({ showPaused: true })
     expect(removeView(list, 'view-x').map((x) => x.id)).toEqual(['view-demo-all'])
   })
 

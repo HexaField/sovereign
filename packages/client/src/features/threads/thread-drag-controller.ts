@@ -7,16 +7,18 @@
 //   click (no movement) still opens the thread. Touch on the row keeps
 //   scrolling, and a long-press keeps opening the ⋯ menu.
 // - Buttons, links' own controls and text fields in a row never start a drag.
-// - Near the list's top or bottom edge the list scrolls; Escape cancels.
+// - Near the list's top or bottom edge the list scrolls; Escape cancels, and so
+//   does a release the page never saw, or a list that closed under the drag.
 //
-// - With folders (`onMoveToFolder`): dropping on a folder's row
-//   (`data-drop-folder="<id>"`) files the thread there, and a thread dragged
-//   out of its folder's block (`section`) goes back to the main list.
+// - With folders (`onMoveToFolder`): dropping on a folder's block (its row and,
+//   when open, its threads: `data-drop-folder="<id>"`) files the thread there,
+//   and a thread dragged above or below its own folder's block (`section`) goes
+//   back to the main list.
 //
 // Rows are the elements carrying `data-thread-row="<id>"` inside `container`
 // (and, with `list`, `data-drag-list="<list>"`), in the same order as `items()`.
 
-import { createSignal } from 'solid-js'
+import { createMemo, createSignal } from 'solid-js'
 import { autoScrollStep, dropIndexAt, planDrop, type DragThread, type ReorderPlan } from './thread-drag.js'
 
 /**
@@ -41,7 +43,7 @@ export interface ThreadDragOptions<T extends DragThread> {
   onReorder: (plan: ReorderPlan) => void
   /** File the dragged thread in a folder, or (`null`) take it out of its folder. Enables folder drops. */
   onMoveToFolder?: (id: string, folderId: string | null) => void
-  /** The folder this list is (undefined: the main list). Its own row is not a drop target. */
+  /** The folder this list is (undefined: the main list). Its own block is not a drop target. */
   ownFolder?: string
   /** The folder's block (its row and threads): a drop outside it takes the thread out. */
   section?: () => HTMLElement | undefined
@@ -56,7 +58,22 @@ const OWN_POINTER = 'button, input, textarea, select, [contenteditable="true"], 
 
 export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T>) {
   const [draggingId, setDraggingId] = createSignal<string | null>(null)
-  const [target, setTarget] = createSignal<DropTarget | null>(null)
+  const [index, setIndex] = createSignal<number | null>(null)
+  // The folder move under the pointer (see `folderMove`); undefined: a reorder.
+  const [moveTo, setMoveTo] = createSignal<string | null | undefined>(undefined)
+  // From the list as it is now: it can change under a pointer that rests.
+  // Null where a drop would change nothing, so no line shows there.
+  const target = createMemo<DropTarget | null>(() => {
+    const id = draggingId()
+    if (!id) return null
+    const folderId = moveTo()
+    if (folderId !== undefined) return { index: -1, folderId }
+    const at = index()
+    if (at === null) return null
+    const plan = planDrop(opts.items(), id, at)
+    if (!plan) return null
+    return { index: at, ...(plan.pinned !== undefined ? { pinned: plan.pinned } : {}) }
+  })
 
   let press: { id: string; pointerId: number; x: number; y: number; threshold: number } | null = null
   let lastX = 0
@@ -64,14 +81,12 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
   let frame = 0
   let bodyUserSelect = ''
 
-  const rowSelector = opts.list ? `[data-thread-row][data-drag-list="${CSS.escape(opts.list)}"]` : '[data-thread-row]'
-
   function rows(): HTMLElement[] {
-    const el = opts.container()
-    return el ? Array.from(el.querySelectorAll<HTMLElement>(rowSelector)) : []
+    const all = Array.from(opts.container()?.querySelectorAll<HTMLElement>('[data-thread-row]') ?? [])
+    return opts.list ? all.filter((r) => r.dataset.dragList === opts.list) : all
   }
 
-  /** The folder move the pointer is over, if any: a folder row, or (null) outside this folder. */
+  /** The folder move the pointer is over, if any: another folder's block, or (null) outside this folder's. */
   function folderMove(): string | null | undefined {
     if (!opts.onMoveToFolder) return undefined
     const el = opts.container()
@@ -91,20 +106,16 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
   }
 
   function retarget(): void {
-    const id = draggingId()
-    if (!id) return
+    if (!draggingId()) return
     const move = folderMove()
-    if (move !== undefined) {
-      setTarget({ index: -1, folderId: move })
-      return
-    }
-    const index = dropIndexAt(
-      rows().map((r) => r.getBoundingClientRect()),
-      lastY
+    setMoveTo(move)
+    if (move !== undefined) return
+    setIndex(
+      dropIndexAt(
+        rows().map((r) => r.getBoundingClientRect()),
+        lastY
+      )
     )
-    const plan = planDrop(opts.items(), id, index)
-    // No line where a drop would change nothing.
-    setTarget(plan ? { index, ...(plan.pinned !== undefined ? { pinned: plan.pinned } : {}) } : null)
   }
 
   function tick(): void {
@@ -137,11 +148,12 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
     if (frame) cancelAnimationFrame(frame)
     frame = 0
     setDraggingId(null)
-    setTarget(null)
+    setIndex(null)
+    setMoveTo(undefined)
     document.body.style.userSelect = bodyUserSelect
     // The click that ends a mouse drag must not also open the row.
     swallowNextClick()
-    if (!drop || !t) return
+    if (!drop || !t || !opts.container()?.isConnected) return
     if (t.folderId !== undefined) {
       opts.onMoveToFolder?.(id, t.folderId)
       return
@@ -152,6 +164,12 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
 
   function onMove(e: PointerEvent): void {
     if (!press || e.pointerId !== press.pointerId) return
+    // The button came up where the page got no `pointerup` (a native menu, another window).
+    if (e.buttons === 0) {
+      release()
+      end(false)
+      return
+    }
     lastX = e.clientX
     lastY = e.clientY
     if (!draggingId()) {
@@ -180,6 +198,8 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
     e.stopPropagation()
     release()
     end(false)
+    // The button is still down: its release, later, must not open the row.
+    swallowClickOfThisPress()
   }
 
   function listen(): void {
@@ -204,6 +224,16 @@ export function createThreadDrag<T extends DragThread>(opts: ThreadDragOptions<T
     }
     window.addEventListener('click', swallow, { capture: true, once: true })
     setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0)
+  }
+
+  function swallowClickOfThisPress(): void {
+    const done = (e: Event) => {
+      window.removeEventListener('pointerup', done, true)
+      window.removeEventListener('pointerdown', done, true)
+      if (e.type === 'pointerup') swallowNextClick()
+    }
+    window.addEventListener('pointerup', done, true)
+    window.addEventListener('pointerdown', done, true)
   }
 
   function startPress(e: PointerEvent, id: string, threshold: number): void {

@@ -1,11 +1,28 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { runGit, GIT_NETWORK_TIMEOUT_MS } from '@sovereign/primitives'
 
-const execFileAsync = promisify(execFile)
-
-const git = async (cwd: string, args: string[]): Promise<string> => {
-  const { stdout } = await execFileAsync('git', args, { cwd })
+// Worktree upkeep is not interactive: it queues in the shared limiter's background lane.
+const git = async (cwd: string, args: string[], timeoutMs?: number): Promise<string> => {
+  const stdout = await runGit(cwd, args, { lane: 'background', timeoutMs })
   return stdout.trim()
+}
+
+export function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if (c < 0x20 || c === 0x7f) return true
+  }
+  return false
+}
+
+/**
+ * Refuses a ref git would read as an option (leading `-`) or one with control
+ * characters. Callers put refs after `--end-of-options` as well.
+ */
+export function assertRef(value: string, what = 'ref'): string {
+  if (typeof value !== 'string' || !value || value.startsWith('-') || hasControlChar(value)) {
+    throw new Error(`invalid ${what}: ${JSON.stringify(value)}`)
+  }
+  return value
 }
 
 export interface GitWorktreeEntry {
@@ -22,18 +39,23 @@ export async function worktreeAdd(
   branch: string,
   baseBranch?: string
 ): Promise<void> {
-  const args = ['worktree', 'add', '-b', branch, worktreePath]
-  if (baseBranch) args.push(baseBranch)
-  await git(repoPath, args)
+  const args = ['worktree', 'add', '-b', assertRef(branch, 'branch'), '--end-of-options', worktreePath]
+  if (baseBranch) args.push(assertRef(baseBranch, 'base branch'))
+  // A checkout of a large tree can take longer than a local query.
+  await git(repoPath, args, GIT_NETWORK_TIMEOUT_MS)
 }
 
 /** Checks `ref` out, detached (no branch), into a new worktree at `worktreePath`. */
 export async function worktreeAddDetached(repoPath: string, worktreePath: string, ref: string): Promise<void> {
-  await git(repoPath, ['worktree', 'add', '--detach', worktreePath, ref])
+  await git(
+    repoPath,
+    ['worktree', 'add', '--detach', '--end-of-options', worktreePath, assertRef(ref)],
+    GIT_NETWORK_TIMEOUT_MS
+  )
 }
 
 export async function worktreeRemove(repoPath: string, worktreePath: string): Promise<void> {
-  await git(repoPath, ['worktree', 'remove', worktreePath, '--force'])
+  await git(repoPath, ['worktree', 'remove', '--force', '--end-of-options', worktreePath])
 }
 
 export async function worktreeList(repoPath: string): Promise<GitWorktreeEntry[]> {
@@ -62,13 +84,13 @@ export async function worktreeList(repoPath: string): Promise<GitWorktreeEntry[]
 }
 
 export async function isBranchMerged(repoPath: string, branch: string, target: string): Promise<boolean> {
-  const output = await git(repoPath, ['branch', '--merged', target])
+  const output = await git(repoPath, ['branch', '--merged', assertRef(target, 'target branch')])
   const branches = output.split('\n').map((b) => b.replace(/^[*+]?\s*/, ''))
   return branches.includes(branch)
 }
 
 export async function deleteBranch(repoPath: string, branch: string): Promise<void> {
-  await git(repoPath, ['branch', '-d', branch])
+  await git(repoPath, ['branch', '-d', '--end-of-options', assertRef(branch, 'branch')])
 }
 
 export async function getLastCommitDate(worktreePath: string): Promise<string | undefined> {

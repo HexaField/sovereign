@@ -1,7 +1,8 @@
 import { createMemo, createSignal, Show, For, onCleanup, onMount } from 'solid-js'
 import { wsStore } from '../../ws/index.js'
 import { formatRelativeTime } from '../../lib/format.js'
-import { activeWorkspace, chatExpanded, toggleChatExpanded, setActiveWorkspace } from './store.js'
+import { activeWorkspace, splitState, toggleSplit, setActiveWorkspace } from './store.js'
+import { TOGGLE_LABEL } from './split.js'
 import {
   threadKey,
   switchThread,
@@ -16,15 +17,18 @@ import {
 } from '../threads/store.js'
 import { createThreadActions } from '../threads/thread-actions.js'
 import { PinMark, ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
+import { WorkingBadge, isWorking } from '../threads/ThreadStatus.js'
 import { listedThreads } from '../threads/thread-order.js'
 import { layoutThreads } from '../threads/thread-folders.js'
 import { createFolderDragHub, FolderBlock, NewFolderButton } from '../threads/ThreadFolders.js'
 import { createThreadDrag, type ThreadDrag } from '../threads/thread-drag-controller.js'
 import { DragGrip, DropLine } from '../threads/ThreadDrag.js'
+import { keepOnScreen } from './keep-on-screen.js'
 import { ChatSettingsButton } from '../chat/ChatSettings.js'
 import { startNotificationPolling } from '../notifications/store.js'
 import { ExpandIcon, CollapseIcon } from '../../ui/icons.js'
-import { fetchGitContext, type ThreadGitContext } from '../diff/store.js'
+import { createThreadGitContext, loadGitContext } from '../diff/store.js'
+import { startVisiblePoll } from '../../lib/visible-poll.js'
 
 interface OrgListItem {
   id: string
@@ -425,16 +429,14 @@ export function WorkspaceHeaderContent() {
   // Ticks every 60s so relative-time strings re-compute even when thread data is unchanged.
   const [nowTick, setNowTick] = createSignal(Date.now())
 
-  const [gitContexts, setGitContexts] = createSignal<ThreadGitContext[] | null>(null)
-  let gitPollTimer: ReturnType<typeof setInterval> | undefined
+  // The shared copy (diff/store): the diff panels read the same one. It follows the thread itself, and a slow
+  // response for the previous thread never lands after a switch.
+  const { contexts: gitContexts } = createThreadGitContext(threadKey)
 
+  /** Refresh the shared copy; every view re-reads it when it lands. */
   const pollGitContext = async () => {
     const tid = threadKey()
-    if (!tid) {
-      setGitContexts(null)
-      return
-    }
-    setGitContexts(await fetchGitContext(tid))
+    if (tid) await loadGitContext(tid)
   }
 
   const totalChangedFiles = createMemo(() => {
@@ -443,11 +445,6 @@ export function WorkspaceHeaderContent() {
     let n = 0
     for (const c of ctxs) n += c.files.length
     return n
-  })
-
-  createMemo(() => {
-    threadKey()
-    pollGitContext()
   })
 
   const fetchActiveSubagents = async () => {
@@ -485,17 +482,18 @@ export function WorkspaceHeaderContent() {
       if (threadPickerOpen()) void fetchActiveSubagents()
     }, 10_000)
 
-    pollGitContext()
-    gitPollTimer = setInterval(pollGitContext, 30_000)
+    // Each poll costs the server several git spawns per repo: a hidden tab
+    // skips it and catches up when it is shown again.
+    const stopGitPoll = startVisiblePoll(() => void pollGitContext(), 30_000)
 
     onCleanup(() => {
+      stopGitPoll()
       offSpawned()
       offCompleted()
       offFailed()
       if (subagentRefetchTimer) clearTimeout(subagentRefetchTimer)
       clearInterval(clockInterval)
       clearInterval(pollInterval)
-      if (gitPollTimer) clearInterval(gitPollTimer)
     })
   })
 
@@ -574,11 +572,16 @@ export function WorkspaceHeaderContent() {
               </Show>
               <span class="truncate">{t.label ?? t.id}</span>
               <PinMark thread={t} />
-              <Show when={t.lastActivity}>
-                <span class="ml-auto shrink-0 text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
-                  {t.lastActivity ? formatRelativeTime(t.lastActivity, nowTick()) : ''}
-                </span>
-              </Show>
+              <span class="ml-auto flex shrink-0 items-center gap-2 text-[10px]">
+                <Show when={isWorking(t.agentStatus)}>
+                  <WorkingBadge />
+                </Show>
+                <Show when={t.lastActivity}>
+                  <span style={{ color: 'var(--c-text-muted)' }}>
+                    {t.lastActivity ? formatRelativeTime(t.lastActivity, nowTick()) : ''}
+                  </span>
+                </Show>
+              </span>
             </a>
           }
         >
@@ -804,7 +807,7 @@ export function WorkspaceHeaderContent() {
         <button
           class="relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent transition-all"
           style={{ color: 'var(--c-text-muted)' }}
-          onClick={() => toggleChatExpanded()}
+          onClick={() => toggleSplit()}
           onMouseEnter={(e) => {
             e.currentTarget.style.background = 'var(--c-hover-bg)'
             e.currentTarget.style.color = 'var(--c-accent)'
@@ -813,10 +816,11 @@ export function WorkspaceHeaderContent() {
             e.currentTarget.style.background = 'transparent'
             e.currentTarget.style.color = 'var(--c-text-muted)'
           }}
-          title={chatExpanded() ? 'Minimize chat' : 'Maximize chat'}
+          title={TOGGLE_LABEL[splitState()]}
+          aria-label={TOGGLE_LABEL[splitState()]}
         >
-          <Show when={chatExpanded()} fallback={<ExpandIcon class="h-3.5 w-3.5" />}>
-            <CollapseIcon class="h-3.5 w-3.5" />
+          <Show when={splitState() === 'split'} fallback={<CollapseIcon class="h-3.5 w-3.5" />}>
+            <ExpandIcon class="h-3.5 w-3.5" />
           </Show>
           <Show when={totalChangedFiles() > 0}>
             <span
@@ -845,6 +849,12 @@ export function WorkspaceHeaderContent() {
         <Show when={threadPickerOpen()}>
           <div class="fixed inset-0 z-[199]" onClick={() => setThreadPickerOpen(false)} />
           <div
+            // On every size change (the first one is the insert): a folder that opens makes it wider.
+            ref={(el) => {
+              const fit = new ResizeObserver(() => keepOnScreen(el))
+              fit.observe(el)
+              onCleanup(() => fit.disconnect())
+            }}
             class="absolute top-full left-0 z-[200] mt-1 flex min-w-[240px] flex-col overflow-hidden rounded-lg shadow-lg"
             style={{
               background: 'var(--c-bg-raised)',
@@ -876,6 +886,13 @@ export function WorkspaceHeaderContent() {
                     hub={folderHub}
                     onReorder={onPickerReorder}
                     onMove={onPickerMove}
+                    status={(members) => (
+                      <Show when={members.some((t) => isWorking(t.agentStatus))}>
+                        <span class="ml-auto pl-2">
+                          <WorkingBadge />
+                        </span>
+                      </Show>
+                    )}
                     row={(t, i, isLast, d, list) => pickerRow(t, i, isLast, d, list)}
                   />
                 )}

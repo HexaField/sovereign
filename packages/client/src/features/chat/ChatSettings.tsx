@@ -1,18 +1,20 @@
-// Chat Settings — floating popover for thread info (model, context, cron jobs)
+// Chat Settings — floating popover for thread info (model, context, crons)
 import { createSignal, createEffect, onMount, onCleanup, Show, For } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { Portal } from 'solid-js/web'
-import { threadKey } from '../threads/store.js'
+import { threadKey, threads } from '../threads/store.js'
+import { isListed } from '../threads/thread-order.js'
+import { GitHubItemsSection } from './GitHubItemsSection.js'
 import { agentStatus, abortChat } from './store.js'
-import { CronManagerModal } from '../crons/CronManagerModal.js'
+import { ThreadCrons } from '../crons/ThreadCrons.js'
 import { isThreadMuted, setThreadMute } from '../threads/mute-store.js'
+import type { AgentRoute, RouteContext, RouteRole } from '@sovereign/core/agent-route'
+import { RoutePicker } from './RoutePicker.js'
 
-interface ModelCatalogEntry {
-  id: string
-  provider: string
-  family: string
-  familyLabel: string
-  version: string | null
-  versionLabel: string
+/** GET/PUT /api/threads/:key/routes: each role's route and what it may choose from. */
+interface ThreadRoutes {
+  main: { route: AgentRoute; context: RouteContext; folder?: { cwd: string; choices: string[] } }
+  subagent: { route: AgentRoute; inherited?: boolean; context: RouteContext }
 }
 
 interface ThreadInfo {
@@ -28,16 +30,6 @@ interface ThreadInfo {
   agentStatus: string
   sessionKey: string | null
   backendKind: string | null
-  lastRecycleAt: number | null
-}
-
-interface CronJob {
-  id: string
-  name: string
-  enabled: boolean
-  schedule: { kind: string; expr?: string; everyMs?: number }
-  payload: { kind: string; message?: string; text?: string }
-  state?: { lastStatus?: string; nextRunAtMs?: number }
 }
 
 interface WatchEntry {
@@ -59,36 +51,19 @@ function formatTokens(n: number): string {
   return String(n)
 }
 
-function formatSchedule(s: CronJob['schedule']): string {
-  if (s.expr) return s.expr
-  if (s.everyMs) {
-    const mins = Math.round(s.everyMs / 60000)
-    if (mins < 60) return `every ${mins}m`
-    const hrs = Math.round(mins / 60)
-    return `every ${hrs}h`
-  }
-  return s.kind
-}
-
-function formatNextRun(ms?: number): string {
-  if (!ms) return ''
-  const diff = ms - Date.now()
-  if (diff < 0) return 'overdue'
-  if (diff < 60000) return 'in <1m'
-  if (diff < 3600000) return `in ${Math.round(diff / 60000)}m`
-  return `in ${Math.round(diff / 3600000)}h`
+/** The context-window option to show selected: the thread's stored window,
+ *  else the window the backend reports in use (the model's native window). */
+export function contextWindowChoice(
+  stored: number | null | undefined,
+  inUse: number | null | undefined
+): '200000' | '1000000' {
+  return (stored ?? inUse ?? 0) >= 1_000_000 ? '1000000' : '200000'
 }
 
 export function ChatSettingsButton() {
   const [open, setOpen] = createSignal(false)
   const [info, setInfo] = createSignal<ThreadInfo | null>(null)
-  const [crons, setCrons] = createSignal<CronJob[]>([])
   const [loading, setLoading] = createSignal(false)
-  const [availableModels, setAvailableModels] = createSignal<string[]>([])
-  const [modelCatalog, setModelCatalog] = createSignal<ModelCatalogEntry[]>([])
-  const [defaultModel, setDefaultModel] = createSignal<string | null>(null)
-  const [selectedModel, setSelectedModel] = createSignal<string>('')
-  const [modelSaving, setModelSaving] = createSignal(false)
   const [availableEfforts, setAvailableEfforts] = createSignal<string[]>([])
   const [defaultEffort, setDefaultEffort] = createSignal<string | null>(null)
   const [selectedEffort, setSelectedEffort] = createSignal<string>('')
@@ -96,115 +71,69 @@ export function ChatSettingsButton() {
   const [contextWindowSize, setContextWindowSize] = createSignal<number | undefined>(undefined)
   const [contextWindowSaving, setContextWindowSaving] = createSignal(false)
   const [actionFeedback, setActionFeedback] = createSignal('')
-  const [cronManagerOpen, setCronManagerOpen] = createSignal(false)
   const [watchedNeighbourhoods, setWatchedNeighbourhoods] = createSignal<WatchEntry[]>([])
   const [allPerspectives, setAllPerspectives] = createSignal<PerspectiveItem[]>([])
   const [ad4mLoaded, setAd4mLoaded] = createSignal(false)
   const [watchInput, setWatchInput] = createSignal('')
   const [watchSaving, setWatchSaving] = createSignal(false)
-  const [availableBackends, setAvailableBackends] = createSignal<Array<{ kind: string; status: string }>>([])
   const [currentBackend, setCurrentBackend] = createSignal<string | null>(null)
-  const [backendSaving, setBackendSaving] = createSignal(false)
-  const [subagentBackend, setSubagentBackend] = createSignal<string | null>(null)
-  const [subagentModel, setSubagentModel] = createSignal<string | null>(null)
-  const [subagentSaving, setSubagentSaving] = createSignal(false)
-  const [subagentModels, setSubagentModels] = createSignal<string[]>([])
+  const [routes, setRoutes] = createSignal<ThreadRoutes | null>(null)
+  const [routeSaving, setRouteSaving] = createSignal<RouteRole | null>(null)
+  const [routeError, setRouteError] = createSignal<{ role: RouteRole; error: string } | null>(null)
+
   let containerRef!: HTMLDivElement
   let dropdownRef!: HTMLDivElement
+
+  /** Session info and the efforts of the thread's backend (the backend follows the main route). */
+  const fetchSession = async (key: string) => {
+    let backend: string | null = null
+    const infoRes = await apiFetch(`/api/threads/${encodeURIComponent(key)}/session-info`)
+    if (infoRes.ok) {
+      const data = await infoRes.json()
+      setInfo(data)
+      setSelectedEffort(data.reasoningEffort ?? '')
+      if (data.backendKind) {
+        setCurrentBackend(data.backendKind)
+        backend = data.backendKind
+      }
+    }
+    const effortsRes = await apiFetch(`/api/efforts${backend ? `?backend=${encodeURIComponent(backend)}` : ''}`)
+    if (effortsRes.ok) {
+      const data = await effortsRes.json()
+      setAvailableEfforts(data.efforts ?? [])
+      setDefaultEffort(data.defaultEffort ?? null)
+      if (!selectedEffort() && data.defaultEffort) setSelectedEffort(data.defaultEffort)
+    }
+  }
 
   const fetchData = async () => {
     const key = threadKey()
     if (!key) return
     setLoading(true)
+    setRouteError(null)
     try {
-      // Fetch session info, thread data, and backends in parallel.
-      // Models + efforts depend on the thread's backendKind (from session-info),
-      // so we fetch those after we know the backend.
-      const [infoRes, threadRes, backendsRes] = await Promise.all([
-        fetch(`/api/threads/${encodeURIComponent(key)}/session-info`),
-        fetch(`/api/threads/${encodeURIComponent(key)}`),
-        fetch('/api/backends')
+      const [threadRes, routesRes] = await Promise.all([
+        apiFetch(`/api/threads/${encodeURIComponent(key)}`),
+        apiFetch(`/api/threads/${encodeURIComponent(key)}/routes`),
+        fetchSession(key)
       ])
-      let resolvedBackend: string | null = null
-      if (infoRes.ok) {
-        const data = await infoRes.json()
-        setInfo(data)
-        const current = data.model ?? ''
-        setSelectedModel(current)
-        setSelectedEffort(data.reasoningEffort ?? '')
-        if (data.backendKind) {
-          setCurrentBackend(data.backendKind)
-          resolvedBackend = data.backendKind
-        }
-      }
-      if (backendsRes?.ok) {
-        const data = await backendsRes.json()
-        setAvailableBackends(data.backends ?? [])
-        if (!currentBackend() && data.defaultBackend) setCurrentBackend(data.defaultBackend)
-      }
-
-      // Fetch models + efforts for the thread's actual backend
-      const backendParam = resolvedBackend ? `?backend=${encodeURIComponent(resolvedBackend)}` : ''
-      const [modelsRes, effortsRes] = await Promise.all([
-        fetch(`/api/models${backendParam}`),
-        fetch(`/api/efforts${backendParam}`)
-      ])
-      if (modelsRes.ok) {
-        const data = await modelsRes.json()
-        setAvailableModels(data.models ?? [])
-        setModelCatalog(data.catalog ?? [])
-        setDefaultModel(data.defaultModel ?? null)
-      }
-      if (effortsRes.ok) {
-        const data = await effortsRes.json()
-        setAvailableEfforts(data.efforts ?? [])
-        setDefaultEffort(data.defaultEffort ?? null)
-        if (!selectedEffort() && data.defaultEffort) setSelectedEffort(data.defaultEffort)
-      }
       if (threadRes.ok) {
         const data = await threadRes.json()
         setContextWindowSize(data.thread?.contextWindow)
-        setSubagentBackend(data.thread?.subagentBackend ?? null)
-        setSubagentModel(data.thread?.subagentModel ?? null)
-        // Fetch models for the subagent backend (if configured and different from main)
-        if (data.thread?.subagentBackend) {
-          try {
-            const subModelsRes = await fetch(`/api/models?backend=${encodeURIComponent(data.thread.subagentBackend)}`)
-            if (subModelsRes.ok) {
-              const subData = await subModelsRes.json()
-              setSubagentModels(subData.models ?? [])
-            }
-          } catch {
-            /* ignore */
-          }
-        }
       }
+      setRoutes(routesRes.ok ? await routesRes.json() : null)
     } catch {
       /* ignore */
     }
     setLoading(false)
 
-    // Fetch crons independently with a short timeout so a slow/down gateway doesn't block UI
-    const key2 = threadKey()
-    if (!key2) return
-    try {
-      const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 5000)
-      const cronsRes = await fetch(`/api/threads/${encodeURIComponent(key2)}/crons`, { signal: controller.signal })
-      clearTimeout(timeout)
-      if (cronsRes.ok) {
-        const data = await cronsRes.json()
-        setCrons(data.crons ?? [])
-      }
-    } catch {
-      /* crons unavailable — UI still works */
-    }
+    if (!threadKey()) return
 
     // AD4M neighbourhood watches — best-effort, won't block if AD4M is down
     try {
       const [watchRes, perspRes] = await Promise.all([
-        fetch('/api/ad4m/watch/perspectives'),
-        fetch('/api/ad4m/perspectives')
+        apiFetch('/api/ad4m/watch/perspectives'),
+        apiFetch('/api/ad4m/perspectives')
       ])
       const currentKey = threadKey()
       if (watchRes.ok) {
@@ -221,169 +150,33 @@ export function ChatSettingsButton() {
     }
   }
 
-  // ── Two-axis model selection (family + version) ──────────────────────
-  // The catalog buckets ids by family (Opus / Sonnet / Haiku) and version
-  // (a "Latest" alias, or a pinned release like 4.6). Selecting a family
-  // jumps to that family's default; selecting a version pins it.
-  const catalogEntry = (id: string) => modelCatalog().find((e) => e.id === id)
-
-  // Distinct families, in catalog order.
-  const families = () => {
-    const seen = new Set<string>()
-    const out: { family: string; familyLabel: string }[] = []
-    for (const e of modelCatalog()) {
-      if (!seen.has(e.family)) {
-        seen.add(e.family)
-        out.push({ family: e.family, familyLabel: e.familyLabel })
-      }
-    }
-    return out
-  }
-
-  // Family of the current selection — from the catalog when known, else
-  // inferred from the id so a custom/pinned model still resolves a family.
-  const selectedFamily = () => {
-    const entry = catalogEntry(selectedModel())
-    if (entry) return entry.family
-    const m = /claude-(opus|sonnet|haiku)/.exec(selectedModel())
-    if (m) return m[1]
-    return families()[0]?.family ?? ''
-  }
-
-  const versionsForFamily = (family: string) => modelCatalog().filter((e) => e.family === family)
-
-  // When switching families, prefer the global default if it's in that family,
-  // otherwise the "Latest" alias, otherwise the family's first entry.
-  const handleFamilyChange = (family: string) => {
-    const entries = versionsForFamily(family)
-    if (entries.length === 0) return
-    const def = entries.find((e) => e.id === defaultModel())
-    const latest = entries.find((e) => e.version === null)
-    void handleModelSwitch((def ?? latest ?? entries[0]).id)
-  }
-
-  const handleModelSwitch = async (model: string) => {
-    const key = threadKey()
-    if (!key || !model) return
-    setModelSaving(true)
-    try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}/model`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model })
-      })
-      if (res.ok) {
-        setSelectedModel(model)
-        setActionFeedback('Model updated')
-      } else {
-        setActionFeedback('Failed to update model')
-      }
-    } catch {
-      setActionFeedback('Failed')
-    }
-    setModelSaving(false)
-    setTimeout(() => setActionFeedback(''), 2000)
-  }
-
-  const handleBackendSwitch = async (backend: string) => {
-    const key = threadKey()
-    if (!key || !backend) return
-    setBackendSaving(true)
-    try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}/backend`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ backend })
-      })
-      if (res.ok) {
-        setCurrentBackend(backend)
-        setActionFeedback('Backend updated')
-        // Re-fetch models + efforts for the new backend
-        const [modelsRes, effortsRes] = await Promise.all([
-          fetch(`/api/models?backend=${encodeURIComponent(backend)}`),
-          fetch(`/api/efforts?backend=${encodeURIComponent(backend)}`)
-        ])
-        if (modelsRes.ok) {
-          const data = await modelsRes.json()
-          setAvailableModels(data.models ?? [])
-          setModelCatalog(data.catalog ?? [])
-          setDefaultModel(data.defaultModel ?? null)
-        }
-        if (effortsRes.ok) {
-          const data = await effortsRes.json()
-          setAvailableEfforts(data.efforts ?? [])
-          setDefaultEffort(data.defaultEffort ?? null)
-        }
-      } else {
-        setActionFeedback('Failed to switch backend')
-      }
-    } catch {
-      setActionFeedback('Failed')
-    }
-    setBackendSaving(false)
-    setTimeout(() => setActionFeedback(''), 2000)
-  }
-
-  const handleSubagentBackendSwitch = async (backend: string) => {
+  /** Save one role's route. The server refuses a route it cannot run, with the reason, and saves nothing. */
+  const saveRoutes = async (
+    body: { route?: AgentRoute; subagentRoute?: AgentRoute | null; cwd?: string },
+    role: RouteRole
+  ) => {
     const key = threadKey()
     if (!key) return
-    setSubagentSaving(true)
-    const value = backend || null // empty string → clear
+    setRouteSaving(role)
+    setRouteError(null)
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
-        method: 'PATCH',
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}/routes`, {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ subagentBackend: value })
+        body: JSON.stringify(body)
       })
+      const data = await res.json().catch(() => ({}))
       if (res.ok) {
-        setSubagentBackend(value)
-        setActionFeedback(value ? 'Subagent backend updated' : 'Subagent backend cleared')
-        // Refresh model list for the new subagent backend
-        if (value) {
-          try {
-            const modelsRes = await fetch(`/api/models?backend=${encodeURIComponent(value)}`)
-            if (modelsRes.ok) {
-              const data = await modelsRes.json()
-              setSubagentModels(data.models ?? [])
-            }
-          } catch {
-            /* ignore */
-          }
-        } else {
-          setSubagentModels([])
-          setSubagentModel(null)
-        }
+        setRoutes({ main: data.main, subagent: data.subagent })
+        setActionFeedback(role === 'thread' ? 'Main agent updated' : 'Subagents updated')
+        if (role === 'thread') await fetchSession(key)
       } else {
-        setActionFeedback('Failed to update subagent backend')
+        setRouteError({ role, error: data.error ?? `Failed (${res.status})` })
       }
     } catch {
-      setActionFeedback('Failed')
+      setRouteError({ role, error: 'Failed to save' })
     }
-    setSubagentSaving(false)
-    setTimeout(() => setActionFeedback(''), 2000)
-  }
-
-  const handleSubagentModelSwitch = async (model: string) => {
-    const key = threadKey()
-    if (!key) return
-    setSubagentSaving(true)
-    const value = model || null
-    try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ subagentModel: value })
-      })
-      if (res.ok) {
-        setSubagentModel(value)
-        setActionFeedback(value ? 'Subagent model updated' : 'Subagent model cleared')
-      } else {
-        setActionFeedback('Failed to update subagent model')
-      }
-    } catch {
-      setActionFeedback('Failed')
-    }
-    setSubagentSaving(false)
+    setRouteSaving(null)
     setTimeout(() => setActionFeedback(''), 2000)
   }
 
@@ -393,7 +186,7 @@ export function ChatSettingsButton() {
     setContextWindowSaving(true)
     const contextWindow = value === '1000000' ? 1000000 : null
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}/context-window`, {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}/context-window`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ contextWindow })
@@ -416,7 +209,7 @@ export function ChatSettingsButton() {
     if (!key || !effort) return
     setEffortSaving(true)
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(key)}/effort`, {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}/effort`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ effort })
@@ -442,7 +235,7 @@ export function ChatSettingsButton() {
 
   const handleUnwatch = async (uuid: string) => {
     try {
-      await fetch(`/api/ad4m/watch/perspectives/${encodeURIComponent(uuid)}`, { method: 'DELETE' })
+      await apiFetch(`/api/ad4m/watch/perspectives/${encodeURIComponent(uuid)}`, { method: 'DELETE' })
       setWatchedNeighbourhoods((prev) => prev.filter((e) => e.uuid !== uuid))
     } catch {
       /* ignore */
@@ -456,7 +249,7 @@ export function ChatSettingsButton() {
     const label = persp?.name || `AD4M: ${uuid.slice(0, 8)}`
     setWatchSaving(true)
     try {
-      const res = await fetch('/api/ad4m/watch/perspectives', {
+      const res = await apiFetch('/api/ad4m/watch/perspectives', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uuid, threadKey: key, label })
@@ -572,174 +365,20 @@ export function ChatSettingsButton() {
               <Show when={!loading() && info()}>
                 {(i) => (
                   <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
-                    {/* Backend Selector — shown when multiple backends are enabled */}
-                    <Show when={availableBackends().length > 1}>
-                      <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                        <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                          Backend
-                        </span>
-                        <select
-                          class="text-xs"
-                          style={{
-                            background: 'var(--c-bg)',
-                            color: 'var(--c-text)',
-                            border: '1px solid var(--c-border)',
-                            'border-radius': '6px',
-                            padding: '2px 8px',
-                            cursor: backendSaving() ? 'wait' : 'pointer',
-                            opacity: backendSaving() ? '0.6' : '1'
-                          }}
-                          disabled={backendSaving()}
-                          value={currentBackend() ?? ''}
-                          onChange={(e) => void handleBackendSwitch(e.currentTarget.value)}
-                        >
-                          <For each={availableBackends()}>
-                            {(b) => (
-                              <option value={b.kind} selected={b.kind === currentBackend()}>
-                                {b.kind}
-                              </option>
-                            )}
-                          </For>
-                        </select>
-                      </div>
-                    </Show>
-
-                    {/* Model Selector — two axes when a catalog is available:
-                        family (Opus/Sonnet/Haiku) + version (Latest / pinned). */}
-                    <Show
-                      when={modelCatalog().length > 0}
-                      fallback={
-                        <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                          <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                            Model
-                          </span>
-                          <Show
-                            when={availableModels().length > 0}
-                            fallback={
-                              <span
-                                class="text-xs font-medium"
-                                style={{
-                                  color: 'var(--c-text)',
-                                  background: 'var(--c-bg)',
-                                  padding: '1px 8px',
-                                  'border-radius': '9999px',
-                                  border: '1px solid var(--c-border)'
-                                }}
-                              >
-                                {selectedModel() || i().model || 'Unknown'}
-                              </span>
-                            }
-                          >
-                            <select
-                              class="rounded-md text-xs font-medium"
-                              style={{
-                                background: 'var(--c-bg)',
-                                border: '1px solid var(--c-border)',
-                                color: 'var(--c-text)',
-                                'max-width': '170px',
-                                padding: '2px 6px',
-                                cursor: 'pointer',
-                                opacity: modelSaving() ? '0.5' : '1',
-                                'border-radius': '9999px'
-                              }}
-                              value={selectedModel()}
-                              disabled={modelSaving()}
-                              onChange={(e) => handleModelSwitch(e.currentTarget.value)}
-                            >
-                              <For each={availableModels()}>
-                                {(m) => (
-                                  <option value={m} selected={m === selectedModel()}>
-                                    {m.includes('/') ? m.split('/').pop() : m}
-                                    {m === defaultModel() ? ' (default)' : ''}
-                                  </option>
-                                )}
-                              </For>
-                              <Show when={selectedModel() && !availableModels().includes(selectedModel())}>
-                                <option value={selectedModel()} selected>
-                                  {selectedModel().includes('/') ? selectedModel().split('/').pop() : selectedModel()}{' '}
-                                  (current)
-                                </option>
-                              </Show>
-                            </select>
-                          </Show>
-                        </div>
-                      }
-                    >
-                      {/* Family */}
-                      <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                        <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                          Model
-                        </span>
-                        <select
-                          class="rounded-md text-xs font-medium"
-                          style={{
-                            background: 'var(--c-bg)',
-                            border: '1px solid var(--c-border)',
-                            color: 'var(--c-text)',
-                            'max-width': '170px',
-                            padding: '2px 6px',
-                            cursor: 'pointer',
-                            opacity: modelSaving() ? '0.5' : '1',
-                            'border-radius': '9999px'
-                          }}
-                          value={selectedFamily()}
-                          disabled={modelSaving()}
-                          onChange={(e) => handleFamilyChange(e.currentTarget.value)}
-                        >
-                          <For each={families()}>
-                            {(f) => (
-                              <option value={f.family} selected={f.family === selectedFamily()}>
-                                {f.familyLabel}
-                              </option>
-                            )}
-                          </For>
-                        </select>
-                      </div>
-
-                      {/* Version — pinned release within the selected family */}
-                      <Show when={versionsForFamily(selectedFamily()).length > 1}>
-                        <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                          <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                            Version
-                          </span>
-                          <select
-                            class="rounded-md text-xs font-medium"
-                            style={{
-                              background: 'var(--c-bg)',
-                              border: '1px solid var(--c-border)',
-                              color: 'var(--c-text)',
-                              'max-width': '170px',
-                              padding: '2px 6px',
-                              cursor: 'pointer',
-                              opacity: modelSaving() ? '0.5' : '1',
-                              'border-radius': '9999px'
-                            }}
-                            value={selectedModel()}
-                            disabled={modelSaving()}
-                            onChange={(e) => handleModelSwitch(e.currentTarget.value)}
-                          >
-                            <For each={versionsForFamily(selectedFamily())}>
-                              {(v) => (
-                                <option value={v.id} selected={v.id === selectedModel()}>
-                                  {v.versionLabel}
-                                  {v.id === defaultModel() ? ' (default)' : ''}
-                                </option>
-                              )}
-                            </For>
-                            <Show
-                              when={
-                                selectedModel() &&
-                                !versionsForFamily(selectedFamily()).some((v) => v.id === selectedModel())
-                              }
-                            >
-                              <option value={selectedModel()} selected>
-                                {selectedModel().includes('/') ? selectedModel().split('/').pop() : selectedModel()}{' '}
-                                (current)
-                              </option>
-                            </Show>
-                          </select>
-                        </div>
-                      </Show>
+                    {/* Main agent — harness, provider, model and version of the thread itself */}
+                    <Show when={routes()}>
+                      {(r) => (
+                        <RoutePicker
+                          title="Main agent"
+                          route={r().main.route}
+                          context={r().main.context}
+                          saving={routeSaving() === 'thread'}
+                          error={routeError()?.role === 'thread' ? routeError()!.error : undefined}
+                          onChange={(route) => void saveRoutes({ route }, 'thread')}
+                          folder={r().main.folder}
+                          onFolder={(cwd) => void saveRoutes({ cwd }, 'thread')}
+                        />
+                      )}
                     </Show>
 
                     {/* Reasoning Effort Selector */}
@@ -811,94 +450,32 @@ export function ChatSettingsButton() {
                             opacity: contextWindowSaving() ? '0.5' : '1',
                             'border-radius': '9999px'
                           }}
-                          value={contextWindowSize() === 1000000 ? '1000000' : '200000'}
+                          value={contextWindowChoice(contextWindowSize(), info()?.contextTokens)}
                           disabled={contextWindowSaving()}
                           onChange={(e) => handleContextWindowSwitch(e.currentTarget.value)}
                         >
-                          <option value="200000">200K (default)</option>
-                          <option value="1000000">1M (extended)</option>
+                          <option value="200000">200K</option>
+                          <option value="1000000">1M</option>
                         </select>
                       </Show>
                     </div>
 
-                    {/* Subagent Routing — backend + model for spawned subagents */}
-                    <Show when={availableBackends().length > 0}>
-                      <div
-                        style={{
-                          'padding-top': '8px',
-                          'border-top': '1px solid var(--c-border)',
-                          display: 'flex',
-                          'flex-direction': 'column',
-                          gap: '6px'
-                        }}
-                      >
-                        <span
-                          class="text-xs font-medium"
-                          style={{ color: 'var(--c-text-heading)', 'margin-bottom': '2px' }}
-                        >
-                          Subagent Routing
-                        </span>
-                        <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                          <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                            Backend
-                          </span>
-                          <select
-                            class="text-xs"
-                            style={{
-                              background: 'var(--c-bg)',
-                              color: 'var(--c-text)',
-                              border: '1px solid var(--c-border)',
-                              'border-radius': '6px',
-                              padding: '2px 8px',
-                              cursor: subagentSaving() ? 'wait' : 'pointer',
-                              opacity: subagentSaving() ? '0.6' : '1'
-                            }}
-                            disabled={subagentSaving()}
-                            value={subagentBackend() ?? ''}
-                            onChange={(e) => void handleSubagentBackendSwitch(e.currentTarget.value)}
-                          >
-                            <option value="">Inherit (parent)</option>
-                            <For each={availableBackends()}>
-                              {(b) => (
-                                <option value={b.kind} selected={b.kind === subagentBackend()}>
-                                  {b.kind}
-                                </option>
-                              )}
-                            </For>
-                          </select>
+                    {/* Subagents — the route agents_spawn runs on when the call names no harness */}
+                    <Show when={routes()}>
+                      {(r) => (
+                        <div style={{ 'padding-top': '8px', 'border-top': '1px solid var(--c-border)' }}>
+                          <RoutePicker
+                            title="Subagents"
+                            route={r().subagent.route}
+                            context={r().subagent.context}
+                            inherited={r().subagent.inherited}
+                            saving={routeSaving() === 'subagent'}
+                            error={routeError()?.role === 'subagent' ? routeError()!.error : undefined}
+                            onChange={(subagentRoute) => void saveRoutes({ subagentRoute }, 'subagent')}
+                            onReset={() => void saveRoutes({ subagentRoute: null }, 'subagent')}
+                          />
                         </div>
-                        <Show when={subagentBackend() && subagentModels().length > 0}>
-                          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                            <span class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
-                              Model
-                            </span>
-                            <select
-                              class="text-xs"
-                              style={{
-                                background: 'var(--c-bg)',
-                                color: 'var(--c-text)',
-                                border: '1px solid var(--c-border)',
-                                'border-radius': '6px',
-                                padding: '2px 8px',
-                                cursor: subagentSaving() ? 'wait' : 'pointer',
-                                opacity: subagentSaving() ? '0.6' : '1'
-                              }}
-                              disabled={subagentSaving()}
-                              value={subagentModel() ?? ''}
-                              onChange={(e) => void handleSubagentModelSwitch(e.currentTarget.value)}
-                            >
-                              <option value="">Default</option>
-                              <For each={subagentModels()}>
-                                {(m) => (
-                                  <option value={m} selected={m === subagentModel()}>
-                                    {m.includes('/') ? m.split('/').pop() : m}
-                                  </option>
-                                )}
-                              </For>
-                            </select>
-                          </div>
-                        </Show>
-                      </div>
+                      )}
                     </Show>
 
                     {/* Notifications mute toggle for THIS thread */}
@@ -1021,119 +598,11 @@ export function ChatSettingsButton() {
                 )}
               </Show>
 
-              {/* Cron Jobs */}
-              <Show when={crons().length > 0}>
-                <div
-                  style={{
-                    'margin-top': '10px',
-                    'padding-top': '10px',
-                    'border-top': '1px solid var(--c-border)'
-                  }}
-                >
-                  <div class="text-xs font-medium" style={{ color: 'var(--c-text-heading)', 'margin-bottom': '6px' }}>
-                    Cron Jobs ({crons().length})
-                  </div>
-                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
-                    <For each={crons()}>
-                      {(job) => (
-                        <div
-                          class="text-xs"
-                          style={{
-                            display: 'flex',
-                            'align-items': 'center',
-                            gap: '6px',
-                            padding: '4px 6px',
-                            'border-radius': '6px',
-                            background: 'var(--c-bg)',
-                            color: 'var(--c-text)'
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: '6px',
-                              height: '6px',
-                              'border-radius': '50%',
-                              background: job.enabled ? 'var(--c-success, #22c55e)' : 'var(--c-text-muted)',
-                              'flex-shrink': '0'
-                            }}
-                          />
-                          <span
-                            style={{
-                              flex: '1',
-                              'min-width': '0',
-                              overflow: 'hidden',
-                              'text-overflow': 'ellipsis',
-                              'white-space': 'nowrap'
-                            }}
-                          >
-                            {job.name || job.id}
-                          </span>
-                          <span style={{ color: 'var(--c-text-muted)', 'flex-shrink': '0', 'font-size': '10px' }}>
-                            {formatSchedule(job.schedule)}
-                          </span>
-                          <Show when={job.state?.nextRunAtMs}>
-                            <span style={{ color: 'var(--c-text-muted)', 'flex-shrink': '0', 'font-size': '10px' }}>
-                              {formatNextRun(job.state?.nextRunAtMs)}
-                            </span>
-                          </Show>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                  <button
-                    class="cursor-pointer text-xs"
-                    style={{
-                      'margin-top': '6px',
-                      padding: '4px 10px',
-                      'border-radius': '6px',
-                      border: '1px solid var(--c-border)',
-                      background: 'transparent',
-                      color: 'var(--c-accent)',
-                      cursor: 'pointer',
-                      'font-weight': '500',
-                      width: '100%',
-                      'text-align': 'center'
-                    }}
-                    onClick={() => {
-                      setCronManagerOpen(true)
-                      setOpen(false)
-                    }}
-                  >
-                    Manage Crons
-                  </button>
-                </div>
-              </Show>
+              <GitHubItemsSection threadId={threadKey()} threads={threads().filter(isListed)} />
 
-              {/* Manage Crons — always visible even when no per-thread crons */}
-              <Show when={crons().length === 0 && !loading()}>
-                <div
-                  style={{
-                    'margin-top': '10px',
-                    'padding-top': '10px',
-                    'border-top': '1px solid var(--c-border)'
-                  }}
-                >
-                  <button
-                    class="cursor-pointer text-xs"
-                    style={{
-                      padding: '4px 10px',
-                      'border-radius': '6px',
-                      border: '1px solid var(--c-border)',
-                      background: 'transparent',
-                      color: 'var(--c-accent)',
-                      cursor: 'pointer',
-                      'font-weight': '500',
-                      width: '100%',
-                      'text-align': 'center'
-                    }}
-                    onClick={() => {
-                      setCronManagerOpen(true)
-                      setOpen(false)
-                    }}
-                  >
-                    Manage Crons
-                  </button>
-                </div>
+              {/* Crons: managed in place, always for this thread */}
+              <Show when={threadKey()} keyed>
+                {(key) => <ThreadCrons threadKey={key} />}
               </Show>
 
               {/* AD4M Neighbourhoods — only shown when AD4M is reachable */}
@@ -1297,11 +766,6 @@ export function ChatSettingsButton() {
             </div>
           </div>
         </Portal>
-      </Show>
-
-      {/* Cron Manager Modal */}
-      <Show when={cronManagerOpen()}>
-        <CronManagerModal threadKey={threadKey() || 'main'} onClose={() => setCronManagerOpen(false)} />
       </Show>
     </div>
   )

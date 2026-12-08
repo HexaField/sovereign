@@ -25,9 +25,11 @@ export default defineConfig({
       cert: fs.readFileSync(path.resolve(process.cwd(), '../../.certs/localhost.cert'))
     },
     proxy: {
-      '/ws': { target: API_TARGET, ws: true, secure: false },
-      '/api': { target: API_TARGET, secure: false, changeOrigin: true },
-      '/health': { target: API_TARGET, secure: false, changeOrigin: true }
+      // xfwd: X-Forwarded-Host keeps the browser's host, so the server's
+      // request guard (server/src/request-guard.ts) sees the dev origin as its own.
+      '/ws': { target: API_TARGET, ws: true, secure: false, xfwd: true },
+      '/api': { target: API_TARGET, secure: false, changeOrigin: true, xfwd: true },
+      '/health': { target: API_TARGET, secure: false, changeOrigin: true, xfwd: true }
     }
   },
   test: {

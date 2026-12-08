@@ -3,7 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { HarnessProfile } from '@sovereign/config'
+import { threadBackendKindFor } from '@sovereign/core'
 import { ENDPOINT_KEY_ENV, type HarnessRun } from './adapter.js'
+import { HARNESS_ADAPTERS } from './runner.js'
 import { codexAdapter, tomlConfig } from './adapters/codex.js'
 import { devinAdapter, stripDevinBanner, trustWorkspace } from './adapters/devin.js'
 import { opencodeAdapter, opencodeReport } from './adapters/opencode.js'
@@ -43,6 +45,54 @@ function run(profile: Partial<HarnessProfile> & Pick<HarnessProfile, 'adapter'>,
   } satisfies HarnessRun
 }
 
+describe('thread capability', () => {
+  it('agrees with threadBackendKindFor: exactly the threadCapable adapters map to acp', () => {
+    for (const [id, adapter] of Object.entries(HARNESS_ADAPTERS)) {
+      expect(threadBackendKindFor({ adapter: id }), id).toBe(adapter.threadCapable ? 'acp' : null)
+    }
+    expect(devinAdapter.threadCapable).toBe(true)
+    expect(opencodeAdapter.threadCapable).toBe(true)
+    expect(piAdapter.threadCapable).toBe(true)
+    expect(opencodeAdapter.route.roles).toEqual(['thread', 'subagent'])
+    expect(piAdapter.route.roles).toEqual(['thread', 'subagent'])
+    expect(codexAdapter.route.roles).toEqual(['subagent'])
+  })
+})
+
+describe('a thread on a local endpoint', () => {
+  const endpoint = { api: 'openai' as const, baseUrl: 'http://studio.example:8080/v1', local: true }
+  const thread = { rules: 'Answer in the message.' }
+
+  it('runs `opencode acp`, with the run config and the thread rules as instructions', () => {
+    const r = run({ adapter: 'opencode', model: 'qwen3', endpoint: 'studio' }, { endpoint, thread })
+    const cmd = opencodeAdapter.prepare(r)
+    expect(cmd.args).toEqual(['acp'])
+    // The MCP servers are in the config: passing them in session/new as well would start them twice.
+    expect(cmd.acp).toMatchObject({ mcpServers: [] })
+    const config = JSON.parse(fs.readFileSync(cmd.env.OPENCODE_CONFIG!, 'utf8'))
+    expect(config.model).toBe('sovereign/qwen3')
+    expect(config.provider.sovereign.options.baseURL).toBe(endpoint.baseUrl)
+    expect(Object.keys(config.mcp)).toEqual(Object.keys(MCP))
+    expect(config.permission.bash['git commit*']).toBe('deny')
+    expect(fs.readFileSync(config.instructions[0], 'utf8')).toContain('Answer in the message.')
+    expect(cmd.env.XDG_DATA_HOME).toBe(path.join(r.keepDir, 'opencode-data'))
+  })
+
+  it('runs `pi --mode rpc`, with the thread rules appended and no extensions', () => {
+    const r = run({ adapter: 'pi', model: 'qwen3', endpoint: 'studio' }, { endpoint, thread })
+    const cmd = piAdapter.prepare(r)
+    expect(cmd.args.slice(0, 6)).toEqual(['--mode', 'rpc', '--provider', 'sovereign', '--model', 'qwen3'])
+    expect(cmd.args).toContain('--no-extensions')
+    // Pi loads the repo's AGENTS.md itself: the thread keeps it.
+    expect(cmd.args).not.toContain('--no-context-files')
+    expect(cmd.args[cmd.args.indexOf('--session-dir') + 1]).toBe(path.join(r.keepDir, 'sessions'))
+    const rules = cmd.args[cmd.args.indexOf('--append-system-prompt') + 1]!
+    expect(fs.readFileSync(rules, 'utf8')).toContain('Answer in the message.')
+    expect(typeof cmd.acp?.connect).toBe('function')
+    expect(cmd.env.PI_CODING_AGENT_DIR).toBe(path.join(r.dir, 'pi'))
+  })
+})
+
 describe('harnessMcpServers', () => {
   it('turns the Claude subagent set into neutral specs, with the cwd as the only edit root', () => {
     const configured = {
@@ -50,11 +100,12 @@ describe('harnessMcpServers', () => {
       code: { type: 'stdio', command: 'node', args: ['mcp.js', '--edit-roots', '/cfg:/orgs'], alwaysLoad: true },
       ad4m: { type: 'http', url: 'http://ad4m' }
     }
-    const out = harnessMcpServers(configured, { cwd: '/w/repo', claudeJsonPath: path.join(tmp, 'none.json') })
+    const claudeJsonPath = path.join(tmp, 'none.json')
+    const out = harnessMcpServers(configured, { cwd: '/w/repo', claudeJsonPath, origin: 'http://localhost:4100' })
     expect(out).toEqual({
       codegraph: { type: 'stdio', command: 'codegraph', args: ['serve', '--mcp'], env: {} },
       code: { type: 'stdio', command: 'node', args: ['mcp.js', '--edit-roots', '/w/repo'], env: {} },
-      sovereign: { type: 'http', url: 'http://localhost:5801/api/mcp/subagent' }
+      sovereign: { type: 'http', url: 'http://localhost:4100/api/mcp/subagent' }
     })
   })
 
@@ -66,13 +117,92 @@ describe('harnessMcpServers', () => {
   })
 })
 
+/** A fake `devin`: `acp --help` prints the subcommand's usage, or (an older CLI) the main help. */
+function fakeDevin(withAcp: boolean): string {
+  const bin = path.join(tmp, withAcp ? 'devin' : 'devin-old')
+  const usage = withAcp ? 'Usage: devin acp [OPTIONS]' : 'Usage: devin [OPTIONS] [PROMPT]'
+  fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = acp ] && echo "${usage}"\nexit 0\n`, { mode: 0o755 })
+  return bin
+}
+
 describe('devin adapter', () => {
-  it('runs print mode with the executor config, own sandbox, model, export and a per-run MCP config', () => {
+  it('runs `devin acp` with the executor config and model, the brief as the prompt and the MCP set for session/new', () => {
     const configFile = path.join(tmp, 'executor.json')
     fs.writeFileSync(configFile, '{}')
-    const r = run({ adapter: 'devin', model: 'swe-2-high', sandbox: 'harness', configFile, extraArgs: ['--x'] })
+    fs.writeFileSync(path.join(tmp, 'run-brief.md'), 'The brief.')
+    const r = run(
+      { adapter: 'devin', model: 'swe-2-high', sandbox: 'harness', configFile, extraArgs: ['--x'] },
+      { bin: fakeDevin(true), briefFile: path.join(tmp, 'run-brief.md') }
+    )
     const cmd = devinAdapter.prepare(r)
-    expect(cmd.command).toBe('/opt/bin/x')
+    expect(cmd.command).toBe(r.bin)
+    // Global flags go before the subcommand; `--sandbox` does nothing in ACP mode, DEVIN_SANDBOX does.
+    expect(cmd.args).toEqual(['--config', configFile, '--x', 'acp', '--model', 'swe-2-high'])
+    expect(cmd.env).toEqual({
+      PATH: '/usr/bin',
+      HOME: '/h',
+      XDG_CONFIG_HOME: path.join(r.dir, 'config'),
+      DEVIN_SANDBOX: 'true'
+    })
+    expect(cmd.acp).toEqual({
+      prompt: 'The brief.',
+      mcpServers: [
+        { name: 'codegraph', command: 'codegraph', args: ['serve', '--mcp'], env: [] },
+        {
+          name: 'code',
+          command: 'node',
+          args: ['mcp.js', '--edit-roots', '/w/repo'],
+          env: [{ name: 'A', value: 'b' }]
+        },
+        { type: 'http', name: 'sovereign', url: 'http://localhost:5801/api/mcp/subagent', headers: [] }
+      ]
+    })
+    expect(cmd.notice).toBeUndefined()
+    // ACP mode checks no workspace trust and reads no MCP config file.
+    expect(fs.existsSync(path.join(r.home, '.local', 'share', 'devin'))).toBe(false)
+    expect(fs.existsSync(path.join(r.dir, 'config', 'devin', 'mcp_config.json'))).toBe(false)
+    const bwrapped = devinAdapter.prepare(
+      run({ adapter: 'devin', model: 'm', configFile }, { bin: fakeDevin(true), briefFile: r.briefFile })
+    )
+    expect(bwrapped.env.DEVIN_SANDBOX).toBeUndefined()
+  })
+
+  it('adds a run deny list to a per-run copy of the executor config and passes that copy to --config', () => {
+    const configFile = path.join(tmp, 'executor.json')
+    const base = {
+      permission_mode: 'dangerous',
+      read_config_from: { agents_standard: true },
+      permissions: { allow: ['Read(**)', 'Write(**)'], deny: ['Exec(gh)'], ask: [] }
+    }
+    fs.writeFileSync(configFile, JSON.stringify(base))
+    const r = run(
+      { adapter: 'devin', model: 'swe-2-high', sandbox: 'harness', configFile },
+      { bin: fakeDevin(true), briefFile: path.join(tmp, 'run-brief.md'), deny: ['edit', 'exec', 'Write(**)'] }
+    )
+    fs.writeFileSync(r.briefFile, 'b')
+    const cmd = devinAdapter.prepare(r)
+    const runConfig = path.join(r.dir, 'executor.json')
+    expect(cmd.args).toEqual(['--config', runConfig, 'acp', '--model', 'swe-2-high'])
+    expect(JSON.parse(fs.readFileSync(runConfig, 'utf8'))).toEqual({
+      ...base,
+      permissions: { ...base.permissions, deny: ['Exec(gh)', 'edit', 'exec', 'Write(**)'] }
+    })
+    expect(fs.statSync(runConfig).mode & 0o777).toBe(0o600)
+    // The user's executor config is left as it was.
+    expect(JSON.parse(fs.readFileSync(configFile, 'utf8'))).toEqual(base)
+  })
+
+  it('falls back to print mode, saying so, for a CLI without acp: executor config, own sandbox, model, export and a per-run MCP config', () => {
+    const configFile = path.join(tmp, 'executor.json')
+    fs.writeFileSync(configFile, '{}')
+    const r = run(
+      { adapter: 'devin', model: 'swe-2-high', sandbox: 'harness', configFile, extraArgs: ['--x'] },
+      { bin: fakeDevin(false) }
+    )
+    const cmd = devinAdapter.prepare(r)
+    expect(cmd.command).toBe(r.bin)
+    expect(cmd.acp).toBeUndefined()
+    expect(cmd.notice).toMatch(/has no acp subcommand: running devin -p/)
     expect(cmd.args).toEqual([
       '--config',
       configFile,
@@ -102,7 +232,7 @@ describe('devin adapter', () => {
   it('leaves out --sandbox under bwrap, writes an empty MCP set without MCP, and needs its executor config', () => {
     const configFile = path.join(tmp, 'executor.json')
     fs.writeFileSync(configFile, '{}')
-    const r = run({ adapter: 'devin', model: 'swe-2-medium', configFile }, { mcp: {} })
+    const r = run({ adapter: 'devin', model: 'swe-2-medium', configFile }, { mcp: {}, bin: fakeDevin(false) })
     expect(devinAdapter.prepare(r).args).not.toContain('--sandbox')
     expect(JSON.parse(fs.readFileSync(path.join(r.dir, 'config', 'devin', 'mcp_config.json'), 'utf8'))).toEqual({
       mcpServers: {}
@@ -392,5 +522,11 @@ describe('pi adapter', () => {
     expect(provider.apiKey).toBe('none')
     expect(() => piAdapter.prepare(run({ adapter: 'pi', model: 'm' }))).toThrow(/endpoint/)
     expect(piAdapter.report('\u001b[1mFixed.\u001b[0m\n', '')).toBe('Fixed.')
+  })
+})
+
+describe('devinAdapter.rulesFile', () => {
+  it('is the user-level AGENTS.md under the XDG_CONFIG_HOME the adapter sets (<run dir>/config)', () => {
+    expect(devinAdapter.rulesFile).toBe('config/devin/AGENTS.md')
   })
 })

@@ -1,19 +1,22 @@
-// The `graphcoder` command line. It opens a checkout's `.codegraph` index
-// directly, with no Sovereign and no server, so it runs in CI and in a plain
-// terminal. Exit codes: 0 done, 2 error or bad usage (1 stays free for checks
-// that find problems).
+// The `graphcoder` command line. It reads codegraph indexes directly, with no
+// Sovereign and no server, so it runs in CI and in a plain terminal. Exit
+// codes: 0 done, 1 a check found problems, 2 error or bad usage.
 
 import fs from 'node:fs'
 import path from 'node:path'
 import { hasCodegraphIndex, openCodegraphIndex } from '@sovereign/graphcoder-server/codegraph'
+import { changeMap } from './change-map.js'
 
 export interface CliIo {
   out(text: string): void
   err(text: string): void
   cwd: string
+  /** All of standard input (`--body -`) */
+  stdin(): Promise<string>
 }
 
 export const EXIT_OK = 0
+export const EXIT_PROBLEMS = 1
 export const EXIT_ERROR = 2
 
 const USAGE = [
@@ -21,6 +24,10 @@ const USAGE = [
   '',
   'Commands:',
   '  stats [path] [--json]   Node, edge and file counts of the checkout holding path (default: .)',
+  '  change-map list --repo <dir> --base <ref> --head <ref> [--json]',
+  '                          The units head changes since its merge base with base',
+  '  change-map check --repo <dir> --base <ref> --head <ref> --body <file|-> [--json]',
+  '                          Whether the change-map block of a PR description covers them (1: it does not)',
   '  help                    Show this help'
 ].join('\n')
 
@@ -83,6 +90,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     switch (command) {
       case 'stats':
         return stats(args, io)
+      case 'change-map':
+        return await changeMap(args, io, USAGE)
       case undefined:
       case 'help':
       case '--help':

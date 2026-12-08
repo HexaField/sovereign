@@ -1,6 +1,7 @@
 // Devices Tab — tailnet device monitoring with CPU/RAM/GPU/storage/network breakdown.
 
 import { createSignal, onMount, onCleanup, Show, For, type Component } from 'solid-js'
+import { apiFetch } from '../../lib/api.js'
 import { DeviceNameSection } from '../settings/DeviceNameSection.js'
 import { FileBrowser } from './FileBrowser.js'
 
@@ -381,7 +382,7 @@ const DevicesTab: Component = () => {
 
   const load = async () => {
     try {
-      const res = await fetch('/api/system/devices/metrics')
+      const res = await apiFetch('/api/system/devices/metrics')
       if (!res.ok) {
         if (res.status === 404) {
           setError('Device monitoring endpoint not available')
@@ -403,7 +404,7 @@ const DevicesTab: Component = () => {
   const refresh = async () => {
     setLoading(true)
     try {
-      const res = await fetch('/api/system/devices/refresh', { method: 'POST' })
+      const res = await apiFetch('/api/system/devices/refresh', { method: 'POST' })
       if (res.ok) {
         const data = await res.json()
         setDevices(data.devices ?? [])

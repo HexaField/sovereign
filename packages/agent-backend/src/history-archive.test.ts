@@ -2,7 +2,13 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { archiveJsonlBeforeRecycle, archiveRawToolOutput, archiveMessagesBeforeStrategies } from './history-archive.js'
+import {
+  archiveRawToolOutput,
+  archiveMessagesBeforeStrategies,
+  listSessionArchives,
+  pageArchivedTurns,
+  readArchiveEntries
+} from './history-archive.js'
 
 describe('History Archive', () => {
   let tmpDir: string
@@ -15,48 +21,63 @@ describe('History Archive', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
-  describe('archiveJsonlBeforeRecycle', () => {
-    it('copies the JSONL file to the archive directory', () => {
-      const sessionId = 'test-session-1'
-      const jsonlPath = path.join(tmpDir, 'session.jsonl')
-      fs.writeFileSync(jsonlPath, '{"role":"user","content":"hello"}\n{"role":"assistant","content":"hi"}\n')
+  describe('pre-recycle snapshot reader', () => {
+    /** Write snapshot `<ts>.jsonl` holding one `{ ts, text }` line per entry. */
+    function snapshot(sessionId: string, ts: number, lines: { ts: number; text: string }[]): void {
+      const dir = path.join(tmpDir, 'agent-backend', 'history-archive', sessionId, 'pre-recycle')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, `${ts}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+    }
+    const parse = (entries: unknown[]) =>
+      (entries as { ts: number; text: string }[]).map((e) => ({ timestamp: e.ts, text: e.text }))
+    const turns = (from: number, to: number, text = 't') =>
+      Array.from({ length: to - from + 1 }, (_, i) => ({ ts: from + i, text: `${text}${from + i}` }))
 
-      const archivePath = archiveJsonlBeforeRecycle(tmpDir, sessionId, jsonlPath)
-
-      expect(archivePath).not.toBeNull()
-      expect(fs.existsSync(archivePath!)).toBe(true)
-
-      // Archived content matches the original
-      const original = fs.readFileSync(jsonlPath, 'utf-8')
-      const archived = fs.readFileSync(archivePath!, 'utf-8')
-      expect(archived).toBe(original)
+    it('lists snapshots newest first, and none for a session without archives', async () => {
+      snapshot('s1', 100, turns(1, 2))
+      snapshot('s1', 300, turns(1, 3))
+      snapshot('s1', 200, turns(1, 2))
+      expect((await listSessionArchives(tmpDir, 's1')).map((s) => s.timestamp)).toEqual([300, 200, 100])
+      expect(await listSessionArchives(tmpDir, 'none')).toEqual([])
     })
 
-    it('creates timestamped snapshots for multiple recycles', async () => {
-      const sessionId = 'test-session-2'
-      const jsonlPath = path.join(tmpDir, 'session.jsonl')
-      fs.writeFileSync(jsonlPath, '{"role":"user","content":"first"}\n')
-
-      const first = archiveJsonlBeforeRecycle(tmpDir, sessionId, jsonlPath)
-
-      // Wait 2ms so the next Date.now() differs
-      await new Promise((r) => setTimeout(r, 2))
-
-      // Simulate content change after prune
-      fs.writeFileSync(jsonlPath, '{"role":"user","content":"[pruned]"}\n')
-      const second = archiveJsonlBeforeRecycle(tmpDir, sessionId, jsonlPath)
-
-      expect(first).not.toBe(second)
-
-      // First archive has the original content
-      expect(fs.readFileSync(first!, 'utf-8')).toContain('first')
-      // Second archive has the pruned content
-      expect(fs.readFileSync(second!, 'utf-8')).toContain('[pruned]')
+    it('reads entries line by line, skipping blank and malformed lines; a missing file reads empty', async () => {
+      const file = path.join(tmpDir, 'a.jsonl')
+      fs.writeFileSync(file, '{"a":1}\n\nnot json\n{"a":2}')
+      expect(await readArchiveEntries(file)).toEqual([{ a: 1 }, { a: 2 }])
+      expect(await readArchiveEntries(path.join(tmpDir, 'missing.jsonl'))).toEqual([])
     })
 
-    it('returns null when the source file does not exist', () => {
-      const result = archiveJsonlBeforeRecycle(tmpDir, 'missing', '/nonexistent/path.jsonl')
-      expect(result).toBeNull()
+    it('pages newest first and stops reading once the page is full', async () => {
+      // A snapshot is named by the time it was taken, so after its last line. Each
+      // recycle cut the lines before its boundary, so each snapshot holds a window.
+      snapshot('s2', 10, turns(1, 10))
+      snapshot('s2', 20, turns(8, 20))
+      snapshot('s2', 30, turns(18, 30))
+      const snaps = await listSessionArchives(tmpDir, 's2')
+
+      const first = await pageArchivedTurns(snaps, { before: Infinity, limit: 5, parse })
+      expect(first.turns.map((t) => t.timestamp)).toEqual([26, 27, 28, 29, 30])
+      expect(first.hasMore).toBe(true)
+      expect(first.snapshotsRead).toBe(1)
+
+      const next = await pageArchivedTurns(snaps, { before: 18, limit: 5, parse })
+      expect(next.turns.map((t) => t.timestamp)).toEqual([13, 14, 15, 16, 17])
+      expect(next.hasMore).toBe(true)
+      // The newest snapshot (taken after 18) is skipped: an older one taken after 18 holds the same lines.
+      expect(next.snapshotsRead).toBe(1)
+
+      const last = await pageArchivedTurns(snaps, { before: 4, limit: 5, parse })
+      expect(last.turns.map((t) => t.timestamp)).toEqual([1, 2, 3])
+      expect(last.hasMore).toBe(false)
+    })
+
+    it('keeps the copy from the oldest snapshot read when snapshots overlap', async () => {
+      snapshot('s3', 4, turns(1, 4, 'full'))
+      snapshot('s3', 6, turns(3, 6, 'pruned'))
+      const page = await pageArchivedTurns(await listSessionArchives(tmpDir, 's3'), { before: 7, limit: 10, parse })
+      expect(page.turns.map((t) => t.text)).toEqual(['full1', 'full2', 'full3', 'full4', 'pruned5', 'pruned6'])
+      expect(page.hasMore).toBe(false)
     })
   })
 

@@ -23,7 +23,11 @@ export interface QueueChange {
 export type QueueChangeListener = (change: QueueChange) => void
 
 export interface MessageQueue {
-  enqueue(threadId: string, text: string, opts?: { origin?: MessageOrigin }): QueuedMessage & { deduplicated?: boolean }
+  enqueue(
+    threadId: string,
+    text: string,
+    opts?: { origin?: MessageOrigin; synthRole?: QueuedMessage['synthRole'] }
+  ): QueuedMessage & { deduplicated?: boolean }
   dequeue(threadId: string): QueuedMessage | undefined
   cancel(id: string): boolean
   peek(threadId: string): QueuedMessage | undefined
@@ -117,7 +121,7 @@ export function createMessageQueue(dataDir: string): MessageQueue {
     enqueue(
       threadId: string,
       text: string,
-      opts?: { origin?: MessageOrigin }
+      opts?: { origin?: MessageOrigin; synthRole?: QueuedMessage['synthRole'] }
     ): QueuedMessage & { deduplicated?: boolean } {
       const items = queues.get(threadId) ?? []
 
@@ -149,7 +153,8 @@ export function createMessageQueue(dataDir: string): MessageQueue {
         timestamp: Date.now(),
         status: 'queued',
         attempts: 0,
-        ...(opts?.origin ? { origin: opts.origin } : {})
+        ...(opts?.origin ? { origin: opts.origin } : {}),
+        ...(opts?.synthRole ? { synthRole: opts.synthRole } : {})
       }
       items.push(msg)
       queues.set(threadId, items)

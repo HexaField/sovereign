@@ -1,7 +1,8 @@
 // Thread actions UI shared by every thread list: the "⋯" button, the inline
-// Pin / Rename / Move to folder / Archive menu (with delete confirmation), and
-// the inline rename field.
-// State lives in a `createThreadActions()` controller (thread-actions.ts).
+// menu (Pin, Rename, "Speak every reply", Move to folder, Archive with its
+// confirmation), and the inline rename field. State lives in a
+// `createThreadActions()` controller (thread-actions.ts); "Speak every reply"
+// in chat/tts-override-store.ts.
 //
 // Usage in a list row:
 //   <div onContextMenu={(e) => actions.onContextMenu(t.id, e)}>
@@ -15,6 +16,7 @@
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js'
 import type { ThreadActions } from './thread-actions.js'
 import { isPinned } from './thread-order.js'
+import { loadTtsOverride, toggleTtsOverride, ttsActiveHere, ttsOverrideDevice } from '../chat/tts-override-store.js'
 
 /** The thread fields the menu reads. */
 type MenuThread = { id: string; pinnedAt?: number | null; folderId?: string | null }
@@ -33,7 +35,7 @@ export function PinMark(props: { thread: { pinnedAt?: number | null }; class?: s
 /** Marks the ⋯ buttons (`data-thread-actions-button`), so a press on one does not count as a click outside an open menu. */
 const BUTTON_ATTR = 'data-thread-actions-button'
 
-/** The "⋯" button that opens a thread's Pin / Rename / Archive menu. */
+/** The "⋯" button that opens a thread's actions menu. */
 export function ThreadActionsButton(props: {
   actions: ThreadActions
   threadId: string
@@ -51,7 +53,7 @@ export function ThreadActionsButton(props: {
         "shrink-0 cursor-pointer rounded border-none bg-transparent px-2 py-1 text-sm font-bold opacity-70 transition-opacity hover:!opacity-100"
       }
       style={{ color: 'var(--c-text-muted)', ...props.style }}
-      title="Pin, rename or archive"
+      title="Thread actions"
       aria-label="Thread actions"
       aria-haspopup="menu"
       aria-expanded={props.actions.isMenuOpen(props.threadId)}
@@ -67,7 +69,7 @@ export function ThreadActionsButton(props: {
   )
 }
 
-/** The inline Pin / Rename / Archive menu for one thread; renders only while that thread's menu is open. */
+/** The inline actions menu for one thread; renders only while that thread's menu is open. */
 export function ThreadActionsMenu(props: { actions: ThreadActions; thread: MenuThread; class?: string }) {
   return (
     <Show when={props.actions.isMenuOpen(props.thread.id)}>
@@ -79,6 +81,8 @@ export function ThreadActionsMenu(props: { actions: ThreadActions; thread: MenuT
 function MenuPanel(props: { actions: ThreadActions; thread: MenuThread; class?: string }) {
   let panel: HTMLDivElement | undefined
   const id = () => props.thread.id
+
+  onMount(() => void loadTtsOverride(id()))
 
   // Close on a press outside the menu (other than a ⋯ button) or on Escape.
   onMount(() => {
@@ -146,6 +150,24 @@ function MenuPanel(props: { actions: ThreadActions; thread: MenuThread; class?: 
               onClick={() => props.actions.startRename(id())}
             >
               Rename
+            </button>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={ttsActiveHere(id())}
+              class={itemClass}
+              style={{ color: 'var(--c-text)' }}
+              {...hover}
+              onClick={() => {
+                toggleTtsOverride(id())
+                props.actions.closeMenu()
+              }}
+            >
+              Speak every reply
+              {/* A tick when this device speaks them, else the device that does. */}
+              <span class="ml-auto pl-3" style={{ color: 'var(--c-text-muted)' }}>
+                {ttsActiveHere(id()) ? '✓' : ttsOverrideDevice(id())}
+              </span>
             </button>
             <button
               type="button"

@@ -73,13 +73,15 @@ function truncateForPush(text: string, max = 140): string {
 /**
  * Handle a single `chat.turn.completed` event. Returns a description of what
  * was done — useful for tests and tracing. Suppresses push + badge when the
- * thread is focused on any device OR muted.
+ * thread is focused on any device OR muted. A background run's turn
+ * (`userCaused: false`) bumps the badge and sends no push: the agent notifies
+ * with `notifications_send`.
  */
 export async function handleTurnCompleted(
   deps: OrchestratorDeps,
-  payload: { threadId: string; turn?: unknown }
+  payload: { threadId: string; turn?: unknown; userCaused?: boolean }
 ): Promise<{ pushed: boolean; bumped: boolean; reason?: string }> {
-  const { threadId, turn } = payload
+  const { threadId, turn, userCaused } = payload
   if (!threadId) return { pushed: false, bumped: false, reason: 'no-threadId' }
   const thread = deps.threadManager.get(threadId)
   if (!thread) return { pushed: false, bumped: false, reason: 'unknown-thread' }
@@ -105,6 +107,7 @@ export async function handleTurnCompleted(
     return { pushed: false, bumped: false, reason: 'focused' }
   }
   const newCount = deps.threadManager.markUnreadIncrement(threadId) ?? 0
+  if (userCaused === false) return { pushed: false, bumped: true, reason: 'background-run' }
   const body = truncateForPush(extractTurnText(turn)) || deps.defaultBody || 'Agent finished a turn.'
   const payloadOut: PushPayload = {
     type: 'thread.turn',
@@ -160,9 +163,9 @@ export function wirePresenceOrchestrator(deps: WireOrchestratorOpts): { destroy:
 
   unsubs.push(
     deps.bus.on('chat.turn.completed', (event) => {
-      const p = event.payload as { threadId?: string; turn?: unknown }
+      const p = event.payload as { threadId?: string; turn?: unknown; userCaused?: boolean }
       if (!p?.threadId) return
-      void handleTurnCompleted(deps, { threadId: p.threadId, turn: p.turn })
+      void handleTurnCompleted(deps, { ...p, threadId: p.threadId })
     })
   )
 

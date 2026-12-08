@@ -154,6 +154,46 @@ describe('folders in the thread store', () => {
     expect(isFolderOpen('f1')).toBe(false)
   })
 
+  const fakeWs = () => {
+    const handlers = new Map<string, (msg: any) => void>()
+    const ws = {
+      connected: () => true,
+      subscribe: vi.fn(),
+      unsubscribe: vi.fn(),
+      on: (type: string, h: (msg: any) => void) => {
+        handlers.set(type, h)
+        return () => handlers.delete(type)
+      },
+      send: vi.fn(),
+      close: vi.fn()
+    }
+    return { ws: ws as any, send: (type: string, msg: unknown = {}) => handlers.get(type)?.(msg) }
+  }
+
+  it('reads the folders again after the socket reconnects (a change made meanwhile never arrives)', async () => {
+    let list = [dogs]
+    mockFetch.mockImplementation(async () => ok({ threads: [], folders: list }))
+    const { ws, send } = fakeWs()
+    const cleanup = initThreadStore(ws)
+    await vi.waitFor(() => expect(folders()).toEqual([dogs]))
+    list = [dogs, { id: 'f2', name: 'Cats', createdAt: 2 }]
+    send('ws.reconnected')
+    await vi.waitFor(() => expect(folders().map((f) => f.name)).toEqual(['Dogs', 'Cats']))
+    cleanup()
+  })
+
+  it('keeps the object of a folder a broadcast does not change, so its open menu or field stays', () => {
+    mockFetch.mockResolvedValue(ok({ threads: [], folders: [] }))
+    const { ws, send } = fakeWs()
+    const cleanup = initThreadStore(ws)
+    const cats = { id: 'f2', name: 'Cats', createdAt: 2 }
+    setFolders([dogs, cats])
+    send('thread.folders', { payload: { folders: [{ ...dogs }, { ...cats, name: 'Kittens' }] } })
+    expect(folders()[0]).toBe(dogs)
+    expect(folders()[1]).toEqual({ ...cats, name: 'Kittens' })
+    cleanup()
+  })
+
   it('follows thread.folders and folder changes from thread.updated over the WS', () => {
     mockFetch.mockResolvedValue(ok({ threads: [], folders: [] }))
     const handlers = new Map<string, (msg: any) => void>()

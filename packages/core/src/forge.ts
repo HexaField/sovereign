@@ -168,6 +168,8 @@ export interface WorkNode {
   /** Streams the node is related to but not owned by: the epics of plans that name it. */
   relatedStreams?: string[]
   taskId?: string
+  /** A task node's Markdown description. */
+  description?: string
   /** Its task is paused: the user set it aside. Hidden unless `filters.showPaused`. */
   paused?: boolean
   branch?: { head: string; base: string; ahead?: number; behind?: number; conflict?: boolean }
@@ -186,6 +188,14 @@ export interface WorkNode {
   /** Its category: the user's, else the rules', else rethink's. Absent: uncategorised. */
   category?: WorkCategory
   categorySource?: WorkCategorySource
+  /** Its mental-model page (user's choice, else rethink's). Absent: not placed yet. */
+  concept?: ConceptRef
+  /** A short phrase (2–6 words) for the outline and the canvas card; the title stays the fallback. */
+  label?: string
+  /** Who set `concept` and `label`. */
+  placeSource?: 'rethink' | 'user'
+  /** Its milestone, resolved by `resolveMilestones` (own tag, else its stream's). Absent: untagged, "Not scheduled". */
+  milestone?: ResolvedMilestone
 }
 
 /**
@@ -206,6 +216,88 @@ export interface NodeCategoryRecord {
   reason?: string
   at: string
 }
+
+// ── Planning fields: concept, label, milestone, canvas position ───────────────────
+
+/** A mental-model page of a repo, or "no page fits" (the record's reason says why). */
+export type ConceptRef = { repo: string; page: string } | { none: true }
+
+/** The key of a concept page in filters and maps: "<repo>:<page path>". */
+export const conceptKey = (c: { repo: string; page: string }): string => `${c.repo}:${c.page}`
+
+/** One page of a mental-model folder. `id` is its path inside the folder ("perspectives/sync.md"). */
+export interface ConceptPage {
+  id: string
+  title: string
+  /** The parent page's id; null for the root (the folder's README). */
+  parent: string | null
+}
+
+/** A repo's mental-model tree at a ref, parsed from the folder's README index. */
+export interface ConceptTree {
+  repo: string
+  /** The commit the pages were read at. */
+  ref: string
+  pages: ConceptPage[]
+}
+
+/** A milestone of a membrane. The config lists them in time order (`forge.milestones[membrane]`). */
+export interface ForgeMilestone {
+  id: string
+  name: string
+  /** One line shown under the region title (who it is for, when). */
+  note?: string
+}
+
+/**
+ * Where a node's milestone comes from, first that applies: its own tag (`own`); the tag of its stream, a
+ * parent stream or its goal (`stream`). Neither: the node is untagged ("Not scheduled", no milestone).
+ */
+export type MilestoneSource = 'own' | 'stream'
+
+export interface ResolvedMilestone {
+  id: string
+  source: MilestoneSource
+  /** `stream`: the stream or goal id that carries the tag. */
+  from?: string
+}
+
+/**
+ * A stored planning record of a node or a stream (a stream's id is its task id). One record per id and
+ * source; precedence user > rethink per field. A field absent leaves it as it is; null clears it.
+ */
+export interface NodePlaceRecord {
+  nodeId: string
+  source: 'rethink' | 'user'
+  concept?: ConceptRef | null
+  label?: string | null
+  /** A milestone id of the membrane. */
+  milestone?: string | null
+  reason?: string
+  at: string
+}
+
+/**
+ * A card's place on the canvas, set by the user's drag (auto-placed cards store nothing).
+ * `id` is a node id, or "tree:<region id>:<goal id>" for a goal card in a region.
+ * `region` is a milestone id, `UNSCHEDULED_REGION`, or `OPEN_REGION` when the membrane has no milestones;
+ * x and y are inside that region, in canvas units.
+ */
+export interface CanvasPosition {
+  id: string
+  region: string
+  x: number
+  y: number
+}
+
+/** The one canvas region of a membrane without milestones: "Open work". */
+export const OPEN_REGION = 'open'
+/** The canvas region after the last milestone, for untagged work: "Not scheduled". */
+export const UNSCHEDULED_REGION = 'unscheduled'
+
+/** The canvas region ids of a membrane: its milestones then "Not scheduled", or the one "Open work". */
+export const canvasRegionIds = (milestones: Array<{ id: string }>): string[] =>
+  milestones.length ? [...milestones.map((m) => m.id), UNSCHEDULED_REGION] : [OPEN_REGION]
 
 /**
  * The structure of a change as its node carries it: state and the numbers a card shows. The full structure
@@ -268,8 +360,101 @@ export interface WorkEdge {
   confidence?: number
 }
 
-/** What a `pr_watch` follows: CI results, comments, reviews, PR state. */
-export type PrWatchEvent = 'ci' | 'comments' | 'reviews' | 'state'
+/**
+ * What a `pr_watch` follows. The fine kinds: `ci_failed`, `ci_passed`,
+ * `changes_requested`, `approved`, `comments` (human authors), `bot_comments`,
+ * `state` (merged, closed, reopened, draft, ready). `ci` and `reviews` are
+ * accepted aliases (`PR_WATCH_ALIASES`).
+ */
+export const PR_WATCH_EVENTS = [
+  'ci_failed',
+  'ci_passed',
+  'changes_requested',
+  'approved',
+  'comments',
+  'bot_comments',
+  'state',
+  'ci',
+  'reviews'
+] as const
+export type PrWatchEvent = (typeof PR_WATCH_EVENTS)[number]
+
+/**
+ * `ci` = ci_failed + ci_passed. `reviews` = changes_requested + approved +
+ * every other submitted review (COMMENTED, DISMISSED), whoever wrote it, as
+ * before the fine kinds existed.
+ */
+export const PR_WATCH_ALIASES: Readonly<Partial<Record<PrWatchEvent, readonly PrWatchEvent[]>>> = {
+  ci: ['ci_failed', 'ci_passed'],
+  reviews: ['changes_requested', 'approved']
+}
+
+/** A watch follows `kind` itself or through an alias. */
+export function prWatchWants(events: readonly PrWatchEvent[], kind: PrWatchEvent): boolean {
+  return events.some((e) => e === kind || Boolean(PR_WATCH_ALIASES[e]?.includes(kind)))
+}
+
+/** The watch follows any CI result. */
+export const prWatchWantsCi = (events: readonly PrWatchEvent[]) =>
+  prWatchWants(events, 'ci_failed') || prWatchWants(events, 'ci_passed')
+
+/** Every event is a CI kind: the watch ends with its CI result. */
+export const prWatchCiOnly = (events: readonly PrWatchEvent[]) =>
+  events.every((e) => e === 'ci' || e === 'ci_failed' || e === 'ci_passed')
+
+/**
+ * A bot account: GitHub App bots end in `[bot]`; machine users carry `bot` as
+ * a name segment (`lal-bot`, `data-bot-coasys`). The Forge's triage and PR
+ * watch's `comments` / `bot_comments` split share this rule.
+ */
+export function isBotLogin(login: unknown): boolean {
+  return typeof login === 'string' && /\[bot\]$|(^|[-_])bot([-_]|$)/i.test(login)
+}
+
+/** The fine-kind events version. A stored watch without it predates the fine kinds. */
+export const PR_WATCH_EVENTS_VERSION = 2
+
+/** One thing a PR watch may hear: a comment (issue or inline), a submitted review, or a CI result. */
+export type PrWatchItem =
+  | { kind: 'comment'; author?: string }
+  | {
+      kind: 'review'
+      author?: string
+      /** APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED (any case). */ state?: string
+    }
+  | { kind: 'ci_failed' | 'ci_passed' }
+
+/**
+ * Whether a watch delivers `item`. The one rule PR watch filters with and the
+ * Forge reads to leave out its own copy of an event a thread already hears.
+ *
+ * A watch stored before the fine kinds (`eventsVersion` unset) keeps its old
+ * meaning: `comments` is every comment, human or bot, and reviews come only
+ * with `reviews`. A newer watch: a comment by a bot needs `bot_comments`, by
+ * anyone else `comments`; a COMMENTED review counts as a comment the same way.
+ */
+export function prWatchHears(
+  w: { events: readonly PrWatchEvent[]; eventsVersion?: number },
+  item: PrWatchItem
+): boolean {
+  const ev = w.events
+  const legacy = w.eventsVersion === undefined
+  if (item.kind !== 'comment' && item.kind !== 'review') return prWatchWants(ev, item.kind)
+  const commentKind = isBotLogin(item.author) ? 'bot_comments' : 'comments'
+  if (item.kind === 'comment') return legacy ? ev.includes('comments') : prWatchWants(ev, commentKind)
+  if (ev.includes('reviews')) return true
+  if (legacy) return false
+  switch ((item.state ?? '').toUpperCase()) {
+    case 'APPROVED':
+      return prWatchWants(ev, 'approved')
+    case 'CHANGES_REQUESTED':
+      return prWatchWants(ev, 'changes_requested')
+    case 'COMMENTED':
+      return prWatchWants(ev, commentKind)
+    default:
+      return false
+  }
+}
 
 export interface AgentOverlay {
   nodeId: string
@@ -297,6 +482,8 @@ export interface WorkStream {
   plan?: string
   /** Its leaves over its whole subtree (sub-streams included); set by the work graph's `graph()`. */
   progress?: StreamProgress
+  /** The milestone tag stored on the stream itself (a goal or stream); its items inherit it. */
+  milestone?: string
 }
 
 /**
@@ -341,8 +528,6 @@ export interface ForgeFilters {
   kinds?: WorkNodeKind[]
   /** Categories to show; an uncategorised node passes no category filter. */
   categories?: WorkCategory[]
-  states?: WorkNodeState[]
-  zones?: Zone[]
   authors?: string[]
   assignees?: string[]
   reviewers?: string[]
@@ -368,8 +553,18 @@ export interface ForgeFilters {
   showPaused?: boolean
   /** Show plan epics that own no items (none in their subtree, no hand-made node below); default hidden. */
   showEmpty?: boolean
-  /** Dim non-matching nodes instead of hiding them. */
-  dim?: boolean
+  /** Selected concept pages (`conceptKey`): the client focuses on the nodes placed under them. */
+  concepts?: string[]
+}
+
+/** Filter keys that saved views may still carry from older releases: ignored on load, dropped on save. */
+export const RETIRED_FILTER_KEYS = ['states', 'zones', 'dim'] as const
+
+/** The filters without the retired keys. */
+export function withoutRetiredFilters(f: ForgeFilters): ForgeFilters {
+  const out = { ...f } as Record<string, unknown>
+  for (const k of RETIRED_FILTER_KEYS) delete out[k]
+  return out as ForgeFilters
 }
 
 /** GET /api/forge response. */
@@ -388,6 +583,12 @@ export interface ForgeGraph {
   lastSyncAt?: string
   /** The membrane's forge login (the account Forge acts as); the client's "requested from me" filter matches it. */
   identity?: string
+  /** The membrane's milestones in time order (config `forge.milestones`); empty: the canvas has no regions. */
+  milestones?: ForgeMilestone[]
+  /** The concept trees of the membrane's mental-model folders (config `forge.mentalModels`). */
+  concepts?: ConceptTree[]
+  /** The user's stored canvas positions (nodes and tree cards). */
+  positions?: CanvasPosition[]
 }
 
 // ── Task port ──────────────────────────────────────────────────────────
@@ -448,6 +649,8 @@ export interface PortTask {
   childIds: string[]
   /** A WorkStream task. */
   isStream: boolean
+  /** A task-only task's Markdown description. */
+  description?: string
   status?: PortTaskStatus
   createdAt: string
   updatedAt: string
@@ -517,6 +720,19 @@ export interface TaskPort {
     category: WorkCategory | null,
     reason?: string
   ): Promise<NodeCategoryRecord | null>
+  /** The membrane's stored place records (concept, label, milestone), one per (node or stream, source). */
+  listPlaces(membrane: string): Promise<NodePlaceRecord[]>
+  /**
+   * Change one source's place record of a node or stream: a field absent stays, null clears it; the record
+   * goes when no field is left (null). `reason` replaces the record's reason when given.
+   */
+  setPlace(
+    membrane: string,
+    nodeId: string,
+    source: NodePlaceRecord['source'],
+    patch: Pick<NodePlaceRecord, 'concept' | 'label' | 'milestone'>,
+    reason?: string
+  ): Promise<NodePlaceRecord | null>
   /** The membrane's decisions, open and resolved. */
   listDecisions(membrane: string): Promise<Decision[]>
   getDecision(id: string): Promise<Decision | undefined>
@@ -590,6 +806,7 @@ export function defaultWorkPrompt(n: WorkNode): string {
 
 /** The Loop 2 tools, registered only in a membrane's forge-rethink thread. */
 export const FORGE_TOOLS = [
+  'forge_search',
   'forge_relate',
   'forge_stream_add',
   'forge_dispatch',
@@ -599,6 +816,7 @@ export const FORGE_TOOLS = [
   'forge_supersede',
   'forge_depend',
   'forge_categorize',
+  'forge_place',
   'forge_stream_create',
   'forge_stream_rename',
   'forge_stream_status',

@@ -1,31 +1,36 @@
 import { createSignal, createEffect, createMemo, For, Show } from 'solid-js'
+import type { QueuedMessage } from '@sovereign/core'
 import { serverQueue, cancelQueuedMessage, retryQueuedMessage, forceSendQueuedMessage } from './store.js'
 
+/** The queue items the drawer lists: waiting and failed. A `sending` item has nothing left to act on. */
+export function actionableQueueItems(queue: QueuedMessage[]): QueuedMessage[] {
+  return queue.filter((m) => m.status !== 'sending')
+}
+
 /**
- * Collapsed queue indicator between the message list and the input area.
- * Shows actionable items — 'queued' and 'failed'.
- *
- * 'sending' items exist only transiently (between markSending and
- * removeSent within the same pumpQueue call) and are filtered out.
- * The synthetic user turn emitted by pumpQueue provides immediate
- * visual feedback that the message was accepted.
- *
- * Auto-expands when new items arrive. Auto-collapses when empty.
+ * Whether the drawer is open after the queue changes. It opens on its own only when a send fails: a waiting
+ * message already shows in the conversation as a pending bubble (`outgoing.ts`), so opening for it would show
+ * its text twice. It closes when the queue empties.
+ */
+export function queueDrawerExpanded(expanded: boolean, prevFailed: number, items: QueuedMessage[]): boolean {
+  if (items.length === 0) return false
+  return items.filter((m) => m.status === 'failed').length > prevFailed ? true : expanded
+}
+
+/**
+ * Collapsed queue indicator between the message list and the input area: the count of waiting and failed
+ * messages, and on opening their cancel, send-now and retry buttons.
  */
 export function QueueIndicator() {
   const [expanded, setExpanded] = createSignal(false)
-  let prevLength = 0
+  let prevFailed = 0
 
-  const actionableItems = createMemo(() => serverQueue().filter((m) => m.status !== 'sending'))
+  const actionableItems = createMemo(() => actionableQueueItems(serverQueue()))
 
   createEffect(() => {
-    const len = actionableItems().length
-    if (len === 0) {
-      setExpanded(false)
-    } else if (len > prevLength) {
-      setExpanded(true)
-    }
-    prevLength = len
+    const items = actionableItems()
+    setExpanded((open) => queueDrawerExpanded(open, prevFailed, items))
+    prevFailed = items.filter((m) => m.status === 'failed').length
   })
 
   return (

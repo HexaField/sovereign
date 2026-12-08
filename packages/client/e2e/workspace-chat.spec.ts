@@ -5,7 +5,7 @@ test.describe('Workspace — Chat Panel', () => {
 
     await page.goto('/')
     await page.waitForLoadState('networkidle')
-    await page.keyboard.press('Meta+2')
+
     await expect(page.getByRole('button', { name: 'Files' }).first()).toBeVisible()
   })
 

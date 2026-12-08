@@ -8,7 +8,13 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createMultiRootFileWatcher, isIgnoredName, type FileWatcher, type FileWatcherOptions } from './watcher.js'
+import {
+  createMultiRootFileWatcher,
+  DEFAULT_MAX_DIRECTORIES_PER_TREE,
+  isIgnoredName,
+  type FileWatcher,
+  type FileWatcherOptions
+} from './watcher.js'
 
 interface Emitted {
   type: string
@@ -85,7 +91,8 @@ describe('isIgnoredName', () => {
       '.venv-gpu',
       '.venv-3.14-backup',
       'training_data',
-      'training_output'
+      'training_output',
+      '.repo'
     ]) {
       expect(isIgnoredName(name), name).toBe(true)
     }
@@ -288,6 +295,140 @@ describe('createMultiRootFileWatcher — per-directory mode', () => {
     expect(String(errors.mock.calls[0][0])).toContain('max_user_watches')
     expect(String(errors.mock.calls[1][0])).toContain('3 directories left unwatched')
   })
+})
+
+describe('createMultiRootFileWatcher — cache directories', () => {
+  const TAG = 'Signature: 8a477f597d28d172789f06886806bc55\n' // https://bford.info/cachedir/
+
+  linuxIt('puts no watch on a directory tagged CACHEDIR.TAG, whatever its name', async () => {
+    const root = tmpRoot()
+    write(path.join(root, 'repo/target-aarch64/CACHEDIR.TAG'), TAG)
+    write(path.join(root, 'repo/target-aarch64/release/deps/lib.rlib'))
+    write(path.join(root, 'repo/src/main.rs'))
+    const before = inotifyWatches()
+    const { watcher, events } = await startWatcher([root], { mode: 'per-directory' })
+
+    expect(inotifyWatches() - before).toBe(3) // root, repo, repo/src
+    expect(watcher.watchedDirectoryCount()).toBe(3)
+    write(path.join(root, 'repo/target-aarch64/release/deps/new.rlib'))
+    await quiet()
+    expect(events).toEqual([])
+  })
+
+  it('releases the watches of a directory that is tagged after it was watched', async () => {
+    const root = tmpRoot()
+    write(path.join(root, 'cache/a/b/f.bin'))
+    const { watcher, events } = await startWatcher([root], { mode: 'per-directory' })
+    expect(watcher.watchedDirectoryCount()).toBe(4)
+
+    const tag = path.join(root, 'cache/CACHEDIR.TAG')
+    write(tag, TAG)
+    await waitFor(() => saw(events, 'file.changed', tag))
+    expect(watcher.watchedDirectoryCount()).toBe(1)
+    expect(events.filter((e) => e.type === 'file.deleted')).toEqual([])
+  })
+
+  it('still watches a root that carries the tag', async () => {
+    const root = tmpRoot()
+    write(path.join(root, 'CACHEDIR.TAG'), TAG)
+    const { watcher, events } = await startWatcher([root], { mode: 'per-directory' })
+    write(path.join(root, 'CACHEDIR.TAG'), TAG + 'edited')
+    await waitFor(() => saw(events, 'file.changed', path.join(root, 'CACHEDIR.TAG')))
+    expect(watcher.watchedDirectoryCount()).toBe(1)
+  })
+})
+
+describe('createMultiRootFileWatcher — watch limits', () => {
+  const quietWarnings = () => vi.spyOn(console, 'warn').mockImplementation(() => {})
+  /** Count watches without taking any from the kernel. */
+  const countingWatch = () =>
+    vi.spyOn(fs, 'watch').mockImplementation((() => ({ on() {}, close() {} })) as unknown as typeof fs.watch)
+
+  linuxIt('caps one oversized tree, shallowest first, and leaves its siblings whole', async () => {
+    const root = tmpRoot()
+    for (let i = 0; i < 4; i++) write(path.join(root, `huge/d${i}/deeper/f.txt`))
+    write(path.join(root, 'small/a/b/c/f.txt'))
+    const warnings = quietWarnings()
+    const before = inotifyWatches()
+    const { watcher, events } = await startWatcher([root], { mode: 'per-directory', maxDirectoriesPerTree: 5 })
+
+    // root + huge and its 4 children (none of the 4 deeper ones) + small, a, b, c
+    expect(inotifyWatches() - before).toBe(10)
+    expect(watcher.watchedDirectoryCount()).toBe(10)
+    expect(warnings).toHaveBeenCalledTimes(1)
+    expect(String(warnings.mock.calls[0][0])).toContain(path.join(root, 'huge'))
+
+    const shallow = path.join(root, 'huge/d3/open.md')
+    const deep = path.join(root, 'small/a/b/c/open.md')
+    write(shallow)
+    write(deep)
+    await waitFor(() => saw(events, 'file.changed', shallow) && saw(events, 'file.changed', deep))
+  })
+
+  it('holds the cap as a capped tree changes, and reuses watches it releases', async () => {
+    const root = tmpRoot()
+    write(path.join(root, 'tree/a/f.txt'))
+    write(path.join(root, 'tree/b/f.txt'))
+    quietWarnings()
+    const { watcher, events } = await startWatcher([root], { mode: 'per-directory', maxDirectoriesPerTree: 3 })
+    expect(watcher.watchedDirectoryCount()).toBe(4) // root, tree, a, b
+
+    const extra = path.join(root, 'tree/c')
+    fs.mkdirSync(extra)
+    await waitFor(() => saw(events, 'file.changed', extra))
+    expect(watcher.watchedDirectoryCount()).toBe(4)
+
+    fs.rmSync(path.join(root, 'tree/a'), { recursive: true })
+    await waitFor(() => saw(events, 'file.deleted', path.join(root, 'tree/a')))
+    const next = path.join(root, 'tree/d')
+    fs.mkdirSync(next)
+    await waitFor(() => saw(events, 'file.changed', next))
+    expect(watcher.watchedDirectoryCount()).toBe(4)
+    const inside = path.join(next, 'inside.txt')
+    write(inside)
+    await waitFor(() => saw(events, 'file.changed', inside))
+  })
+
+  it('shares one total cap between every watcher of the process, until they stop', async () => {
+    const [r1, r2] = [tmpRoot(), tmpRoot()]
+    for (const r of [r1, r2]) for (const d of ['a', 'b', 'c']) fs.mkdirSync(path.join(r, d))
+    const warnings = quietWarnings()
+    const first = await startWatcher([r1], { mode: 'per-directory', maxDirectories: 6 })
+    const second = await startWatcher([r2], { mode: 'per-directory', maxDirectories: 6 })
+    expect(first.watcher.watchedDirectoryCount()).toBe(4)
+    expect(second.watcher.watchedDirectoryCount()).toBe(2)
+    expect(warnings).toHaveBeenCalledTimes(1)
+
+    first.watcher.stop()
+    second.watcher.stop()
+    second.watcher.start()
+    await second.watcher.ready()
+    expect(second.watcher.watchedDirectoryCount()).toBe(4)
+  })
+
+  it('takes at most half of the host inotify limit by default', async () => {
+    const root = tmpRoot()
+    for (let i = 0; i < 10; i++) fs.mkdirSync(path.join(root, `d${i}`))
+    quietWarnings()
+    const readFileSync = fs.readFileSync
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, ...rest: unknown[]) =>
+      p === '/proc/sys/fs/inotify/max_user_watches'
+        ? '12\n'
+        : (readFileSync as (...a: unknown[]) => unknown)(p, ...rest)) as typeof fs.readFileSync)
+    countingWatch()
+    const { watcher } = await startWatcher([root], { mode: 'per-directory' })
+    expect(watcher.watchedDirectoryCount()).toBe(6)
+  })
+
+  it('bounds one tree by default', async () => {
+    const root = tmpRoot()
+    fs.mkdirSync(path.join(root, 'checkout'))
+    for (let i = 0; i < DEFAULT_MAX_DIRECTORIES_PER_TREE + 5; i++) fs.mkdirSync(path.join(root, 'checkout', `d${i}`))
+    quietWarnings()
+    countingWatch()
+    const { watcher } = await startWatcher([root], { mode: 'per-directory', maxDirectories: Infinity })
+    expect(watcher.watchedDirectoryCount()).toBe(DEFAULT_MAX_DIRECTORIES_PER_TREE + 1) // and the root
+  }, 60_000)
 })
 
 describe('createMultiRootFileWatcher — recursive mode', () => {

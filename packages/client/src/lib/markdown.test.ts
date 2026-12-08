@@ -1,5 +1,13 @@
+// @vitest-environment jsdom
 import { describe, it, expect, beforeAll, vi } from 'vitest'
-import { renderMarkdown, setWorkspaceFilesForTests } from './markdown.js'
+import {
+  renderMarkdown,
+  refreshWorkspaceFiles,
+  setWorkspaceFilesForTests,
+  sanitizeHtml,
+  processMarkdown
+} from './markdown.js'
+import { setActiveWorkspace } from '../features/workspace/store.js'
 
 // Access internal module state for testing tilde expansion.
 // The workspace file cache populates absoluteToRelative, which getHomeDir()
@@ -235,6 +243,35 @@ describe('file chip — paths known to the workspace', () => {
     vi.unstubAllGlobals()
   })
 
+  it('asks again after a failed check, with no new render (regression: chips missing after a server restart)', async () => {
+    vi.useFakeTimers()
+    const SPEC = '/home/u/workspaces/coasys/.specs/RETRY.md'
+    const answers: Array<'down' | 503 | 'up'> = ['down', 503, 'up']
+    const asked: string[][] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        const { paths } = JSON.parse(init.body) as { paths: string[] }
+        asked.push(paths)
+        const answer = answers.shift() ?? 'up'
+        if (answer === 'down') throw new TypeError('Failed to fetch')
+        if (answer === 503) return { ok: false, status: 503, json: async () => ({}) }
+        return { ok: true, json: async () => ({ files: paths.filter((p) => p === SPEC) }) }
+      })
+    )
+    try {
+      const md = `Spec: ${SPEC}`
+      expect(renderMarkdown(md)).not.toContain('file-chip')
+      // Only timers run from here on: the cached render of md never asks the server itself.
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(asked.filter((paths) => paths.includes(SPEC))).toHaveLength(3)
+      expect(chipFor(md)).toBe(SPEC)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('still chips plain-text ~/ paths, relative paths and bare names', () => {
     expect(chipFor('Open ~/.sovereign/membranes/coasys/plans/sdk-auth-tree-2026-10.json now')).toBe(
       `${ROOT}/membranes/coasys/plans/sdk-auth-tree-2026-10.json`
@@ -243,5 +280,107 @@ describe('file chip — paths known to the workspace', () => {
     expect(chipFor('The data sits in `sdk-auth-tree-2026-10.json`.')).toBe(
       `${ROOT}/membranes/coasys/plans/sdk-auth-tree-2026-10.json`
     )
+  })
+})
+
+// Runs last: it reloads the workspace caches from a stubbed server.
+describe('file chip — workspace file lists', () => {
+  it('chips workspace files before the project trees answer (regression: 80 trees, one by one, held every chip back)', async () => {
+    const ORG = '/home/u/workspaces/org-x'
+    const SOV = '/home/u/.sovereign'
+    const projects = ['p1', 'p2'].map((id) => ({ id, name: id, repoPath: `${ORG}/${id}` }))
+    const trees: Array<{ url: string; resolve: (res: unknown) => void }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.includes('/projects')) return Promise.resolve({ ok: true, json: async () => projects })
+        if (url.includes('/api/files/tree')) return new Promise((resolve) => trees.push({ url, resolve }))
+        if (url.includes('/api/files/workspace'))
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ entries: [{ name: 'membranes/x/PLAN.md', path: `${SOV}/membranes/x/PLAN.md` }] })
+          })
+        return Promise.resolve({ ok: false, json: async () => ({}) })
+      })
+    )
+    const chipFor = (md: string) => renderMarkdown(md).match(/data-file-path="([^"]+)"/)?.[1]
+    try {
+      setActiveWorkspace('org-x')
+      refreshWorkspaceFiles()
+      // The first project tree is still unanswered, and the workspace file chips already.
+      await vi.waitFor(() => expect(trees).toHaveLength(1))
+      await vi.waitFor(() => expect(chipFor('See `PLAN.md`')).toBe(`${SOV}/membranes/x/PLAN.md`))
+      // The trees still load, one after another, and their files chip too.
+      for (let i = 0; i < projects.length; i++) {
+        await vi.waitFor(() => expect(trees).toHaveLength(i + 1))
+        trees[i].resolve({
+          ok: true,
+          json: async () => ({
+            entries: [{ name: `p${i + 1}.md`, type: 'file', path: `${ORG}/p${i + 1}/p${i + 1}.md` }]
+          })
+        })
+      }
+      await vi.waitFor(() => expect(chipFor('Read `p2.md` first')).toBe(`${ORG}/p2/p2.md`))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('sanitizeHtml', () => {
+  it('strips script tags', () => {
+    expect(sanitizeHtml('<script>alert(1)</script><p>safe</p>')).toBe('<p>safe</p>')
+  })
+
+  it('strips event handler attributes', () => {
+    const out = sanitizeHtml('<img src=x onerror=alert(1)>')
+    expect(out).not.toContain('onerror')
+    expect(out).not.toContain('alert')
+  })
+
+  it('strips javascript: hrefs', () => {
+    const out = sanitizeHtml('<a href="javascript:alert(1)">x</a>')
+    expect(out).not.toContain('javascript:')
+  })
+
+  // Pattern stripping missed each of these.
+  it.each([
+    ['an unclosed script', '<p>a</p><script>alert(1)'],
+    ['a split script tag', '<scr<script></script>ipt>alert(1)</script>'],
+    ['an iframe', '<iframe src="https://evil.example"></iframe>'],
+    ['an object', '<object data="https://evil.example/x.swf"></object>'],
+    ['an svg handler', '<svg><animate onbegin=alert(1) attributeName=x dur=1s></animate></svg>'],
+    ['a data: html link', '<a href="data:text/html,<script>alert(1)</script>">x</a>'],
+    ['a form action', '<form action="javascript:alert(1)"><button>x</button></form>']
+  ])('removes %s', (_name, html) => {
+    const out = sanitizeHtml(html)
+    expect(out).not.toMatch(/<script|<iframe|<object|onbegin|javascript:|data:text\/html/i)
+  })
+
+  it('keeps file chips and external links as rendered', () => {
+    const chip =
+      '<span class="file-chip" data-file-path="a.ts" title="a.ts">📄 a.ts<button class="file-chip-copy" data-copy-path="a.ts" title="Copy path">⧉</button></span>'
+    expect(sanitizeHtml(chip)).toBe(chip)
+    const link = '<a href="https://x.example" target="_blank" rel="noopener noreferrer">x</a>'
+    expect(sanitizeHtml(link)).toBe(link)
+  })
+})
+
+describe('processMarkdown', () => {
+  it('renders markdown', () => {
+    expect(processMarkdown('**bold**')).toContain('<strong>bold</strong>')
+  })
+
+  it('does not let an inline img onerror through', () => {
+    const out = processMarkdown('before\n\n<img src=x onerror=alert(1)>\n\nafter')
+    expect(out).not.toContain('onerror')
+    expect(out).not.toContain('alert(1)')
+    expect(out).toContain('before')
+  })
+
+  it('does not let a script tag through', () => {
+    const out = processMarkdown('text\n\n<script>alert(1)</script>')
+    expect(out).not.toMatch(/<script/i)
+    expect(out).toContain('text')
   })
 })

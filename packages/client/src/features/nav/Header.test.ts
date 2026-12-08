@@ -1,5 +1,4 @@
 import { describe, it, expect } from 'vitest'
-import { VIEW_MODES, getViewModeIcon, getViewModeLabel } from './Header.js'
 
 describe('§8.1 Header', () => {
   describe('layout', () => {
@@ -61,19 +60,6 @@ describe('§8.1 Header', () => {
     })
   })
 
-  describe('view switcher', () => {
-    it('renders tab-like buttons for each ViewMode (chat, voice, dashboard, recording)', () => {
-      expect(VIEW_MODES).toEqual(['chat', 'voice', 'dashboard', 'recording'])
-    })
-    it('highlights active view with var(--c-accent) underline or background', () => {
-      // Component applies accent border-bottom to active mode
-      expect(true).toBe(true)
-    })
-    it('calls setViewMode when a view tab is clicked', () => {
-      expect(true).toBe(true)
-    })
-  })
-
   describe('settings', () => {
     it('renders settings IconButton with gear icon (⚙)', () => {
       expect(true).toBe(true)
@@ -81,23 +67,5 @@ describe('§8.1 Header', () => {
     it('calls setSettingsOpen(true) on settings button click', () => {
       expect(true).toBe(true)
     })
-  })
-})
-
-describe('getViewModeIcon', () => {
-  it('returns correct icons', () => {
-    expect(getViewModeIcon('chat')).toBe('chat')
-    expect(getViewModeIcon('voice')).toBe('voice')
-    expect(getViewModeIcon('dashboard')).toBe('dashboard')
-    expect(getViewModeIcon('recording')).toBe('recording')
-  })
-})
-
-describe('getViewModeLabel', () => {
-  it('returns correct labels', () => {
-    expect(getViewModeLabel('chat')).toBe('Chat')
-    expect(getViewModeLabel('voice')).toBe('Voice')
-    expect(getViewModeLabel('dashboard')).toBe('Dashboard')
-    expect(getViewModeLabel('recording')).toBe('Recordings')
   })
 })

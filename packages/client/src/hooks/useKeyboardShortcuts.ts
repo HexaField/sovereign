@@ -1,15 +1,8 @@
 import { createEffect, onCleanup } from 'solid-js'
 import { toggleMode } from '../features/nav/store.js'
-import { toggleChatExpanded, toggleSidebar } from '../features/workspace/store.js'
+import { toggleSidebar, toggleSplit } from '../features/workspace/store.js'
 import { setQuickSwitchOpen, quickSwitchOpen } from '../features/threads/QuickSwitchModal.js'
 import { setQuickOpenOpen, quickOpenOpen } from '../features/workspace/FileQuickOpen.js'
-
-/**
- * Cmd+1 toggles between workspace and agent modes.
- * No additional view shortcuts needed — agent tabs have their own
- * tab bar and don't require numbered shortcuts.
- */
-export const VIEW_SHORTCUTS: Record<string, string> = {}
 
 export function isMacPlatform(
   nav: { platform?: string; userAgent?: string } | undefined = globalThis.navigator
@@ -39,19 +32,19 @@ export function handleShortcut(e: KeyboardEvent): boolean {
     return true
   }
 
+  // Cmd+Shift+E, or Ctrl+Shift+E — the header's workspace/chat toggle
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'E' || e.key === 'e')) {
+    e.preventDefault()
+    toggleSplit()
+    return true
+  }
+
   if (!e.metaKey) return false
 
   // Cmd+1 — toggle between workspace and agent modes
   if (!e.shiftKey && e.key === '1') {
     e.preventDefault()
     toggleMode()
-    return true
-  }
-
-  // Cmd+Shift+E — toggle expand chat
-  if (e.shiftKey && (e.key === 'E' || e.key === 'e')) {
-    e.preventDefault()
-    toggleChatExpanded()
     return true
   }
 
@@ -67,12 +60,6 @@ export function handleShortcut(e: KeyboardEvent): boolean {
     e.preventDefault()
     setQuickOpenOpen(false)
     setQuickSwitchOpen(!quickSwitchOpen())
-    return true
-  }
-
-  // Cmd+Shift+W — workspace picker (placeholder)
-  if (e.shiftKey && (e.key === 'W' || e.key === 'w')) {
-    e.preventDefault()
     return true
   }
 

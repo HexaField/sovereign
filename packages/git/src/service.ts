@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import type { EventBus } from '@sovereign/core'
 import type { GitCli } from './git.js'
 import type { GitStatus, CommitInfo } from './types.js'
@@ -9,6 +10,16 @@ export interface ProjectResolution {
 
 export type ResolveProject = (orgId: string, projectId: string, worktreeId?: string) => ProjectResolution
 
+/** An unknown project, or one whose repo is gone from disk. The routes answer 404; no git runs. */
+export class GitProjectNotFoundError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'GitProjectNotFoundError'
+  }
+}
+
+export type GitDiffOptions = { staged?: boolean; untracked?: boolean }
+
 export interface GitService {
   status(orgId: string, projectId: string, worktreeId?: string): Promise<GitStatus>
   stage(orgId: string, projectId: string, paths: string[], worktreeId?: string): Promise<void>
@@ -19,12 +30,17 @@ export interface GitService {
   branches(orgId: string, projectId: string): Promise<string[]>
   checkout(orgId: string, projectId: string, branch: string, create?: boolean): Promise<void>
   log(orgId: string, projectId: string, limit?: number, worktreeId?: string): Promise<CommitInfo[]>
-  diff(orgId: string, projectId: string, path: string, worktreeId?: string): Promise<string>
+  diff(orgId: string, projectId: string, path: string, worktreeId?: string, opts?: GitDiffOptions): Promise<string>
 }
 
 export function createGitService(bus: EventBus, gitCli: GitCli, resolveProject: ResolveProject): GitService {
+  // A removed worktree leaves its project registered: git there failed with a 500 on every poll.
   function resolve(orgId: string, projectId: string, worktreeId?: string): ProjectResolution {
-    return resolveProject(orgId, projectId, worktreeId)
+    const project = resolveProject(orgId, projectId, worktreeId)
+    if (!project.repoPath || !fs.existsSync(project.repoPath)) {
+      throw new GitProjectNotFoundError(`Repo not found on disk for ${orgId}/${projectId}`)
+    }
+    return project
   }
 
   function emitEvent(type: string, payload: unknown): void {
@@ -97,9 +113,9 @@ export function createGitService(bus: EventBus, gitCli: GitCli, resolveProject: 
       return gitCli.log(repoPath, limit)
     },
 
-    async diff(orgId, projectId, filePath, worktreeId?) {
+    async diff(orgId, projectId, filePath, worktreeId?, opts?) {
       const { repoPath } = resolve(orgId, projectId, worktreeId)
-      return gitCli.diff(repoPath, filePath)
+      return gitCli.diff(repoPath, filePath, opts)
     }
   }
 }

@@ -150,6 +150,65 @@ describe.skipIf(!hasCodegraphCli)('the structure of a change', () => {
       .query({ path: fx.repo, base: 'main', head: 'feature' })
     expect(after.body).toEqual({ state: 'ready', structure: res.body })
   })
+
+  it('gives units and a graph of the change', async () => {
+    const { fx, service } = setup()
+    const s = await service.structureOf(fx.repo, 'main', 'feature')
+    expect(s.units.map((u) => u.id)).toContain('src/math.ts#negate')
+    expect(s.graph.symbols.find((n) => n.name === 'negate')).toMatchObject({
+      status: 'added',
+      unit: 'src/math.ts#negate'
+    })
+    expect(s.graph.edges.length).toBeGreaterThan(0)
+  })
+
+  it('gives the patch of each file against the merge base, without computing a structure', async () => {
+    const { fx, git, service, stats } = setup()
+    const res = await request(express().use(createGraphcoderRouter(service, (_req, _res, next) => next())))
+      .get('/api/graphcoder/patch')
+      .query({ path: fx.repo, base: 'main', head: 'feature' })
+    expect(res.status).toBe(200)
+    expect([res.body.base, res.body.head]).toEqual([fx.main, fx.feature])
+    expect(Object.keys(res.body.files).sort()).toEqual(['src/geometry.ts', 'src/index.ts', 'src/math.ts'])
+    expect(res.body.files['src/math.ts']).toMatch(/^diff --git a\/src\/math\.ts b\/src\/math\.ts\n/)
+    expect(res.body.files['src/math.ts']).toContain('\n+export function negate(a: number): number {\n')
+    expect(res.body.files['src/math.ts']).not.toContain('src/geometry.ts')
+    // the checkout has both refs, so nothing is fetched, checked out or indexed
+    expect(git.calls).toEqual([])
+    expect(stats.runs).toBe(0)
+  })
+
+  it('fetches refs the checkout lacks before a patch, and fails when they stay missing', async () => {
+    const { fx, git, service } = setup()
+    await expect(service.patch(fx.repo, 'main', 'no-such-branch')).rejects.toThrow(
+      /no commit for main or no-such-branch/
+    )
+    expect(git.calls).toEqual(['fetch main no-such-branch'])
+  })
+
+  it('resolves a change map against the cached units, and says 409 while there are none', async () => {
+    const { fx, service, stats } = setup()
+    const app = express().use(createGraphcoderRouter(service, (_req, _res, next) => next()))
+    const post = () =>
+      request(app).post('/api/graphcoder/change-map').send({
+        path: fx.repo,
+        base: 'main',
+        head: 'feature',
+        body: '## Change map\n**1. Math**\n- Adds `negate`.\n'
+      })
+    const before = await post()
+    expect([before.status, before.body]).toEqual([409, { state: 'none' }])
+    expect(stats.runs).toBe(0)
+    await service.structureOf(fx.repo, 'main', 'feature')
+    const res = await post()
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({
+      shifts: [],
+      groups: [{ title: 'Math', steps: [{ key: '1.1', text: 'Adds `negate`.', units: ['src/math.ts#negate'] }] }],
+      bound: false,
+      problems: []
+    })
+  })
 })
 
 describe('structure routes refuse what they must', () => {
@@ -183,8 +242,42 @@ describe('structure routes refuse what they must', () => {
     expect(res.status).toBe(404)
   })
 
+  it('refuses a patch or a change map with bad input', async () => {
+    const q = { path: '/srv/repo', base: 'a', head: 'b' }
+    expect(
+      (
+        await request(app())
+          .get('/api/graphcoder/patch')
+          .query({ ...q, head: '-p' })
+      ).status
+    ).toBe(400)
+    expect(
+      (
+        await request(app())
+          .get('/api/graphcoder/patch')
+          .query({ ...q, path: '/etc' })
+      ).status
+    ).toBe(404)
+    const post = async (input: object) => (await request(app()).post('/api/graphcoder/change-map').send(input)).status
+    expect(await post({ ...q })).toBe(400)
+    expect(await post({ ...q, body: 7 })).toBe(400)
+    expect(await post({ ...q, body: 'x', base: '--output=x' })).toBe(400)
+    expect(await post({ ...q, body: 'x', path: '/etc' })).toBe(404)
+    expect(await post({ ...q, body: 'x'.repeat(1024 * 1024 + 1) })).toBe(413)
+  })
+
+  it('limits the description also when the host has parsed the request', async () => {
+    const host = express().use(express.json({ limit: '50mb' }), app())
+    const res = await request(host)
+      .post('/api/graphcoder/change-map')
+      .send({ path: '/srv/repo', base: 'a', head: 'b', body: 'x'.repeat(1024 * 1024 + 1) })
+    expect([res.status, res.body]).toEqual([413, { error: 'body is over 1 MB' }])
+  })
+
   it('runs the auth middleware', async () => {
     const q = { path: '/srv/repo', base: 'a', head: 'b' }
+    expect((await request(app(true)).get('/api/graphcoder/patch').query(q)).status).toBe(401)
+    expect((await request(app(true)).post('/api/graphcoder/change-map').send(q)).status).toBe(401)
     expect((await request(app(true)).get('/api/graphcoder/structure').query(q)).status).toBe(401)
     expect((await request(app(true)).get('/api/graphcoder/structure/cached').query(q)).status).toBe(401)
   })

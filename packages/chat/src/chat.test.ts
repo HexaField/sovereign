@@ -48,7 +48,6 @@ function createMockBackend(): AgentBackend & { _handlers: Map<string, Array<(...
     status: vi.fn(() => 'connected' as BackendConnectionStatus),
     sendMessage: vi.fn(async () => {}),
     abort: vi.fn(async () => {}),
-    switchSession: vi.fn(async () => {}),
     createSession: vi.fn(async (_label?: string) => `session-${Date.now()}`),
     getHistory: vi.fn(async () => ({ turns: [], hasMore: false })),
     getFullHistory: vi.fn(async () => []),
@@ -57,16 +56,6 @@ function createMockBackend(): AgentBackend & { _handlers: Map<string, Array<(...
       handlers.get(event)!.push(handler as (...args: unknown[]) => void)
     }),
     off: vi.fn(),
-    capabilities: vi.fn(() => ({
-      subagents: 'native' as const,
-      cron: 'backend-managed' as const,
-      steering: false,
-      followUp: false,
-      compaction: 'automatic-only' as const,
-      toolStreaming: true,
-      deviceIdentity: true,
-      multiProvider: true
-    })),
     listSessions: vi.fn(async () => []),
     listSubagents: vi.fn(async () => []),
     getSessionMeta: vi.fn(async () => null),
@@ -143,6 +132,7 @@ function createMockWsHandler(): WsHandler {
     getChannels: vi.fn(() => []),
     getDeviceName: vi.fn(() => undefined),
     isDeviceNameConnected: vi.fn(() => false),
+    getLastActiveDeviceName: vi.fn(() => undefined),
     sendSpeechToDeviceName: vi.fn(() => undefined)
   }
 }
@@ -249,12 +239,6 @@ describe('§2.4 Chat Module (Server)', () => {
     )
   })
 
-  it('MUST proxy chat.session.switch to backend.switchSession(sessionKey)', async () => {
-    const { threadId, sessionKey } = await chatModule.handleSessionCreate()
-    await chatModule.handleSessionSwitch(threadId)
-    expect(backend.switchSession).toHaveBeenCalledWith(sessionKey)
-  })
-
   it('MUST proxy chat.session.create to backend — creates thread and derives session key', async () => {
     const result = await chatModule.handleSessionCreate('test-label')
     expect(threadManager.create).toHaveBeenCalledWith({ label: 'test-label' })
@@ -334,6 +318,47 @@ describe('§2.4 Chat Module (Server)', () => {
     emitBackendEvent(backend, 'chat.turn', { sessionKey, turn })
     expect(wsIdles()).toBe(5)
     expect(idleEvents).toHaveLength(5)
+  })
+
+  // One release per delivered message: a turn ends once, however many events say so.
+  for (const order of [
+    ['idle', 'reply'],
+    ['reply', 'idle']
+  ] as const) {
+    it(`releases one queued message when turn one ends with ${order.join(' then ')}`, async () => {
+      const { threadId, sessionKey } = await chatModule.handleSessionCreate()
+      const turns: string[] = []
+      chatModule.chatEvents.on('chat.turn', (d: any) => turns.push(d.turn.content))
+      for (const text of ['one', 'two', 'three']) await chatModule.handleSend(threadId, text)
+      const sent = () => vi.mocked(backend.sendMessage).mock.calls.map((c) => c[1])
+      expect(sent()).toEqual(['one'])
+
+      const end = {
+        idle: () => emitBackendEvent(backend, 'chat.status', { sessionKey, status: 'idle' }),
+        reply: () =>
+          emitBackendEvent(backend, 'chat.turn', {
+            sessionKey,
+            turn: { role: 'assistant', content: 'reply one', timestamp: 1, workItems: [], thinkingBlocks: [] }
+          })
+      }
+      for (const signal of order) end[signal]()
+      await new Promise((r) => setImmediate(r))
+
+      expect(sent()).toEqual(['one', 'two'])
+      expect(chatModule.getQueueSnapshot(threadId).map((m) => m.text)).toEqual(['three'])
+      expect(turns).toEqual(['one', 'reply one', 'two'])
+    })
+  }
+
+  it('a system turn during a run (compaction, hook output) releases no queued message', async () => {
+    const { threadId, sessionKey } = await chatModule.handleSessionCreate()
+    for (const text of ['one', 'two']) await chatModule.handleSend(threadId, text)
+    emitBackendEvent(backend, 'chat.turn', {
+      sessionKey,
+      turn: { role: 'system', content: 'Compacted', timestamp: 1, workItems: [], thinkingBlocks: [] }
+    })
+    await new Promise((r) => setImmediate(r))
+    expect(backend.sendMessage).toHaveBeenCalledTimes(1)
   })
 
   it('MUST proxy chat.work events to subscribed clients via WS', async () => {
@@ -430,12 +455,6 @@ describe('§2.4 Chat Module (Server)', () => {
     expect(threadManager.create).toHaveBeenCalledWith({ label: 'my-thread' })
     expect(result.sessionKey).toBeTruthy()
     expect(chatModule.getSessionKeyForThread(result.threadId)).toBe(result.sessionKey)
-  })
-
-  it('MUST look up backend session key for given thread key on chat.session.switch', async () => {
-    const { threadId, sessionKey } = await chatModule.handleSessionCreate()
-    await chatModule.handleSessionSwitch(threadId)
-    expect(backend.switchSession).toHaveBeenCalledWith(sessionKey)
   })
 
   it('MUST persist session mapping to {dataDir}/chat/session-map.json using atomic write', async () => {
@@ -553,11 +572,12 @@ describe('§2.4 Chat Module (Server)', () => {
     const { threadId, sessionKey } = await chatModule.handleSessionCreate()
     const touchSpy = threadManager.touch as ReturnType<typeof vi.fn>
     touchSpy.mockClear()
+    const timestamp = Date.now() - 5000
     emitBackendEvent(backend, 'chat.turn', {
       sessionKey,
-      turn: { role: 'assistant', content: 'hello', workItems: [], thinkingBlocks: [], timestamp: Date.now() }
+      turn: { role: 'assistant', content: 'hello', workItems: [], thinkingBlocks: [], timestamp }
     } as any)
-    expect(touchSpy).toHaveBeenCalledWith(threadId)
+    expect(touchSpy).toHaveBeenCalledWith(threadId, timestamp)
   })
 
   // Regression: a thread's time only moved when a turn finished, so a long
@@ -567,7 +587,7 @@ describe('§2.4 Chat Module (Server)', () => {
     const touchSpy = threadManager.touch as ReturnType<typeof vi.fn>
     touchSpy.mockClear()
     await chatModule.handleSend(threadId, 'start a long task')
-    expect(touchSpy).toHaveBeenCalledWith(threadId)
+    expect(touchSpy).toHaveBeenCalledWith(threadId, undefined)
     touchSpy.mockClear()
     await chatModule.handleSend(threadId, 'start a long task')
     expect(touchSpy).not.toHaveBeenCalled()
@@ -722,6 +742,20 @@ describe('§2.4 Chat Module (Server)', () => {
     expect(backend.sendMessage).toHaveBeenCalledWith(sessionKey, 'plain text message')
   })
 
+  // The web client marks every typed message with its connection, which is how
+  // a run is known to be the user's. The agent reads the text as written: a
+  // `[text]` tag would hide a slash command.
+  it('a message typed in a client MUST reach the backend as written, queued or immediate', async () => {
+    const { threadId, sessionKey } = await chatModule.handleSessionCreate()
+    const origin = { modality: 'text' as const, deviceId: 'dev-1', deviceName: 'Alex Laptop' }
+    await chatModule.handleSend(threadId, '/compact', undefined, { origin })
+    await chatModule.handleSend(threadId, 'and now this', undefined, { origin, immediate: true })
+    expect(vi.mocked(backend.sendMessage).mock.calls).toEqual([
+      [sessionKey, '/compact'],
+      [sessionKey, 'and now this']
+    ])
+  })
+
   // The live synthetic user chat.turn (broadcast by completeInFlight) reads
   // its content straight from the queue entry, which never held the
   // `[modality]` tag — that tag only ever reaches the agent, not the UI.
@@ -773,8 +807,7 @@ describe('§2.4 Chat Module (Server)', () => {
       const internalWsHandler = createMockWsHandler()
       const presenceModule = createChatModule(bus, internalBackend, internalThreadManager, {
         dataDir: freshDataDir,
-        wsHandler: internalWsHandler,
-        presence: { takeDigest: () => null }
+        wsHandler: internalWsHandler
       })
       const { threadId, sessionKey } = await presenceModule.handleSessionCreate()
       const thread = internalThreadManager.get(threadId) as any
@@ -919,6 +952,54 @@ describe('§2.4 Chat Module (Server)', () => {
       expect(ok).toBe(true)
       expect(backend.sendMessage).toHaveBeenCalledWith(sessionKey, 'will fail')
     })
+
+    /** The roles of the user-visible turns broadcast with this text. */
+    const turnsSaying = (text: string) =>
+      vi
+        .mocked(wsHandler.broadcastToChannel)
+        .mock.calls.map(([, msg]) => msg as any)
+        .filter((msg) => msg.type === 'chat.turn' && msg.turn.content === text)
+        .map((msg) => msg.turn.role)
+
+    // The simple view, voice replies and thread presence read the sent message from this event.
+    it('MUST report a force-sent message as sent, like a queued one', async () => {
+      const { threadId } = await chatModule.handleSessionCreate()
+      await chatModule.handleSend(threadId, 'first')
+      await chatModule.handleSend(threadId, 'right now', undefined, { immediate: true })
+      const sent = vi
+        .mocked(bus.emit)
+        .mock.calls.map(([event]) => event)
+        .filter((e) => e.type === 'chat.message.sent')
+        .map((e) => (e.payload as { text: string }).text)
+      expect(sent).toEqual(['first', 'right now'])
+    })
+
+    it('MUST pass the attachments of a force-sent message to the backend', async () => {
+      const { threadId, sessionKey } = await chatModule.handleSessionCreate()
+      const files = [{ name: 'a.png', mediaType: 'image/png', data: Buffer.from('x') }]
+      await chatModule.handleSend(threadId, 'look at this', files, { immediate: true })
+      expect(backend.sendMessage).toHaveBeenCalledWith(sessionKey, 'look at this', files)
+    })
+
+    it('MUST keep a message the backend refused as failed, not show it as sent', async () => {
+      const { threadId } = await chatModule.handleSessionCreate()
+      vi.mocked(backend.sendMessage).mockRejectedValueOnce(new Error('backend down'))
+      await chatModule.handleSend(threadId, 'urgent', undefined, { immediate: true })
+      expect(chatModule.getQueueSnapshot(threadId)).toMatchObject([
+        { text: 'urgent', status: 'failed', error: 'backend down' }
+      ])
+      expect(turnsSaying('urgent')).toEqual([])
+    })
+
+    it('MUST keep a waiting system notice marked as one, in the queue and when force-sent', async () => {
+      const { threadId } = await chatModule.handleSessionCreate()
+      await chatModule.handleSend(threadId, 'first')
+      await chatModule.handleSend(threadId, 'cron notice', undefined, { synthRole: 'system' })
+      const [item] = chatModule.getQueueSnapshot(threadId)
+      expect(item).toMatchObject({ text: 'cron notice', synthRole: 'system' })
+      await chatModule.forceSend(item!.id)
+      expect(turnsSaying('cron notice')).toEqual(['system'])
+    })
   })
 
   describe('stuck-status recovery', () => {
@@ -1016,5 +1097,76 @@ describe('§2.4 Chat Module (Server)', () => {
         vi.useRealTimers()
       }
     })
+  })
+})
+
+describe('call threads: context-only sends and ended ephemeral threads', () => {
+  let backend: ReturnType<typeof createMockBackend>
+  let threadManager: ThreadManager
+  let chatModule: ChatModule
+  let dataDir: string
+  let appendContext: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    backend = createMockBackend()
+    appendContext = vi.fn(async () => {})
+    backend.appendContext = appendContext as unknown as AgentBackend['appendContext']
+    threadManager = createMockThreadManager()
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-call-test-'))
+    chatModule = createChatModule(createMockBus(), backend, threadManager, {
+      dataDir,
+      wsHandler: createMockWsHandler()
+    })
+  })
+  afterEach(() => {
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  })
+
+  it('contextOnly appends to the backend transcript and starts no turn', async () => {
+    const thread = threadManager.create({ label: 'call' })
+    await chatModule.handleSend(thread.id, 'Alex: so', undefined, { contextOnly: true })
+    await chatModule.handleSend(thread.id, 'Alex: so', undefined, { contextOnly: true }) // a repeat is not deduped
+    expect(appendContext).toHaveBeenCalledTimes(2)
+    expect(appendContext).toHaveBeenCalledWith(chatModule.resolveSessionKey(thread.id), 'Alex: so')
+    expect(backend.sendMessage).not.toHaveBeenCalled()
+    expect(chatModule.getQueueSnapshot(thread.id)).toEqual([])
+  })
+
+  it('a normal send after context lines still starts a turn', async () => {
+    const thread = threadManager.create({ label: 'call' })
+    await chatModule.handleSend(thread.id, 'Alex: so', undefined, { contextOnly: true })
+    await chatModule.handleSend(thread.id, 'Alex: Hex?')
+    expect(backend.sendMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses contextOnly when the backend cannot take it', async () => {
+    delete (backend as { appendContext?: unknown }).appendContext
+    const thread = threadManager.create({ label: 'call' })
+    await expect(chatModule.handleSend(thread.id, 'x', undefined, { contextOnly: true })).rejects.toThrow(
+      /context-only/
+    )
+  })
+
+  it('an ended ephemeral thread takes no message of either kind', async () => {
+    const thread = threadManager.create({ label: 'call' }) as unknown as {
+      id: string
+      ephemeral?: boolean
+      archived: boolean
+    }
+    thread.ephemeral = true
+    thread.archived = true
+    await expect(chatModule.handleSend(thread.id, 'Alex: Hex?')).rejects.toThrow(/has ended/)
+    await expect(chatModule.handleSend(thread.id, 'Alex: x', undefined, { contextOnly: true })).rejects.toThrow(
+      /has ended/
+    )
+    expect(backend.sendMessage).not.toHaveBeenCalled()
+    expect(appendContext).not.toHaveBeenCalled()
+  })
+
+  it('an archived ordinary thread still takes messages (only ephemeral ones end)', async () => {
+    const thread = threadManager.create({ label: 'old' }) as unknown as { id: string; archived: boolean }
+    thread.archived = true
+    await chatModule.handleSend(thread.id, 'hello')
+    expect(backend.sendMessage).toHaveBeenCalledTimes(1)
   })
 })

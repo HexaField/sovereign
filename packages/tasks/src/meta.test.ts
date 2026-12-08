@@ -105,7 +105,7 @@ describe('forge meta store', () => {
       membrane: 'coasys',
       title: 'All',
       repos: ['coasys/ad4m'],
-      filters: { states: ['open'] }
+      filters: { kinds: ['issue'] }
     })
     const later = first.saveView({ membrane: 'coasys', title: 'Later', position: 2 })
     const sooner = first.saveView({ membrane: 'coasys', title: 'Sooner', position: 1 })

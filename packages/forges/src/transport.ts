@@ -108,7 +108,8 @@ export function createGithubTransport(opts: GithubTransportOpts = {}): GithubTra
   const maxWaitMs = opts.maxWaitMs ?? 60_000
   const etagCacheSize = opts.etagCacheSize ?? 500
   const ghToken = opts.ghToken ?? defaultGhToken
-  const etags = new Map<string, { etag: string; body: unknown }>()
+  // The 200's headers too: a 304 carries no `Link`, so a cached first page would end its list.
+  const etags = new Map<string, { etag: string; body: unknown; headers: Headers }>()
 
   let token: string | undefined = opts.token ?? env.GITHUB_TOKEN ?? env.GH_TOKEN ?? undefined
   const fromGh = !token
@@ -175,9 +176,9 @@ export function createGithubTransport(opts: GithubTransportOpts = {}): GithubTra
     'X-GitHub-Api-Version': '2022-11-28'
   }
 
-  function remember(key: string, etag: string, body: unknown) {
+  function remember(key: string, etag: string, body: unknown, headers: Headers) {
     etags.delete(key)
-    etags.set(key, { etag, body })
+    etags.set(key, { etag, body, headers })
     if (etags.size > etagCacheSize) etags.delete(etags.keys().next().value!)
   }
 
@@ -224,8 +225,8 @@ export function createGithubTransport(opts: GithubTransportOpts = {}): GithubTra
         ...(body !== undefined ? { body: JSON.stringify(body) } : {})
       })
       if (res.status === 304 && cached) {
-        remember(url, cached.etag, cached.body)
-        return { status: 304, body: cached.body as any, cached: true, headers: res.headers }
+        remember(url, cached.etag, cached.body, cached.headers)
+        return { status: 304, body: cached.body as any, cached: true, headers: cached.headers }
       }
       if (res.status >= 400) {
         let message = text.slice(0, 300)
@@ -238,7 +239,7 @@ export function createGithubTransport(opts: GithubTransportOpts = {}): GithubTra
       }
       const parsed = text ? JSON.parse(text) : undefined
       const etag = res.headers.get('etag')
-      if (isGet && etag) remember(url, etag, parsed)
+      if (isGet && etag) remember(url, etag, parsed, res.headers)
       return { status: res.status, body: parsed, cached: false, headers: res.headers }
     },
 

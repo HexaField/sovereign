@@ -5,7 +5,7 @@ test.describe('Workspace — Terminal Panel', () => {
 
     await page.goto('/')
     await page.waitForLoadState('networkidle')
-    await page.keyboard.press('Meta+2')
+
     await expect(page.getByRole('button', { name: 'Terminal' }).first()).toBeVisible()
     await page.getByRole('button', { name: 'Terminal' }).click()
   })

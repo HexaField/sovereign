@@ -39,7 +39,8 @@ export function isSessionResumedMarker(content: string | undefined): boolean {
   return !!content && SESSION_RESUMED_RE.test(content.trim())
 }
 
-function isFoldable(turn: ParsedTurn): boolean {
+/** Whether a turn folds into a neighbouring reply instead of standing alone. */
+export function isFoldableTurn(turn: ParsedTurn): boolean {
   if (turn.role !== 'system') return false
   if (turn.kind && FOLDED_VARIANTS.has(turn.kind.variant)) return true
   // Live path: the synthetic turn is broadcast straight from the chat module
@@ -85,7 +86,7 @@ export function foldSystemEventsIntoWork(turns: ParsedTurn[]): ParsedTurn[] {
   let pending: ParsedTurn[] = []
 
   for (const turn of turns) {
-    if (isFoldable(turn)) {
+    if (isFoldableTurn(turn)) {
       // Prefer attaching to the most recent assistant turn we've already kept
       // (post-round framing: compaction after the reply, PostCompact hooks).
       let attached = false
@@ -129,7 +130,7 @@ export function absorbFoldableTurn(
   incoming: ParsedTurn,
   current: ParsedTurn[]
 ): { absorbed: true; turns: ParsedTurn[] } | { absorbed: false } {
-  if (!isFoldable(incoming)) return { absorbed: false }
+  if (!isFoldableTurn(incoming)) return { absorbed: false }
   const wi = foldableToWorkItem(incoming)
   for (let i = current.length - 1; i >= 0; i--) {
     if (current[i].role === 'assistant') {

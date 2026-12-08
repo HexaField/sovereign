@@ -72,6 +72,11 @@ export interface GitPort {
   fetch(repoPath: string, refs: string[]): Promise<void>
   /** Files `head` changes since its merge base with `base` (what a pull request from head into base shows). */
   diffRefs(repoPath: string, base: string, head: string): Promise<ChangedFile[]>
+  /**
+   * The text diff of commit `head` against commit `base`, as `git diff -M` writes it: with context lines, renames
+   * detected, `a/` and `b/` prefixes, no colour or external diff tool.
+   */
+  patch(repoPath: string, base: string, head: string): Promise<string>
   /** Checks `ref` out, detached, into a temporary worktree. */
   checkout(repoPath: string, ref: string): Promise<Checkout>
   /**

@@ -236,6 +236,76 @@ describe('Git CLI Wrapper', () => {
     expect(diffOutput).toContain('diff --git')
   })
 
+  it('shows the diff of a staged file with staged, and of an untracked file as a new file', async () => {
+    await writeFile(join(repoDir, 'README.md'), '# Staged change')
+    await gitCmd(repoDir, ['add', 'README.md'])
+    expect(await cli.diff(repoDir, 'README.md')).toBe('')
+    const staged = await cli.diff(repoDir, 'README.md', { staged: true })
+    expect(staged).toContain('+# Staged change')
+
+    await writeFile(join(repoDir, 'fresh.txt'), 'brand new\n')
+    const fresh = await cli.diff(repoDir, 'fresh.txt', { untracked: true })
+    expect(fresh).toContain('new file mode')
+    expect(fresh).toContain('+brand new')
+  })
+
+  it('refuses an untracked diff of a path outside the repo', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'git-outside-'))
+    await writeFile(join(outside, 'secret.txt'), 'secret\n')
+    try {
+      await expect(cli.diff(repoDir, join(outside, 'secret.txt'), { untracked: true })).rejects.toThrow(/outside/)
+      await expect(
+        cli.diff(repoDir, '../' + outside.split('/').pop() + '/secret.txt', { untracked: true })
+      ).rejects.toThrow(/outside/)
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('lists conflicted files of a merge', async () => {
+    await gitCmd(repoDir, ['checkout', '-b', 'side'])
+    await writeFile(join(repoDir, 'README.md'), '# side')
+    await gitCmd(repoDir, ['commit', '-am', 'side'])
+    await gitCmd(repoDir, ['checkout', 'main'])
+    await writeFile(join(repoDir, 'README.md'), '# main')
+    await gitCmd(repoDir, ['commit', '-am', 'main'])
+    await expect(gitCmd(repoDir, ['merge', 'side'])).rejects.toThrow()
+    const status = await cli.status(repoDir)
+    expect(status.conflicted).toEqual(['README.md'])
+    expect(status.modified).toEqual([])
+  })
+
+  it('branchCommits lists every commit of the branch, the oldest included', async () => {
+    const base = (await gitCmd(repoDir, ['rev-parse', 'HEAD'])).trim()
+    await gitCmd(repoDir, ['checkout', '-b', 'feat'])
+    for (const n of [1, 2, 3]) {
+      await writeFile(join(repoDir, `f${n}.txt`), `${n}`)
+      await gitCmd(repoDir, ['add', '.'])
+      await gitCmd(repoDir, ['commit', '-m', `commit ${n}`])
+    }
+    const commits = await cli.branchCommits(repoDir, base, 50)
+    expect(commits.map((c) => c.message)).toEqual(['commit 3', 'commit 2', 'commit 1'])
+    expect(commits[0].refs).toContain('HEAD -> feat')
+    expect(commits[2].refs).toBeUndefined()
+    expect(await cli.branchCommits(repoDir, base, 2)).toHaveLength(2)
+  })
+
+  it('mergeBase over several refs returns the newest fork point any of them shares with HEAD', async () => {
+    const old = (await gitCmd(repoDir, ['rev-parse', 'HEAD'])).trim()
+    await gitCmd(repoDir, ['update-ref', 'refs/remotes/origin/main', old])
+    await writeFile(join(repoDir, 'main-only.txt'), 'x')
+    await gitCmd(repoDir, ['add', '.'])
+    await gitCmd(repoDir, ['commit', '-m', 'local main moves on'])
+    const tip = (await gitCmd(repoDir, ['rev-parse', 'HEAD'])).trim()
+    await gitCmd(repoDir, ['checkout', '-b', 'feat'])
+    await writeFile(join(repoDir, 'feat.txt'), 'y')
+    await gitCmd(repoDir, ['add', '.'])
+    await gitCmd(repoDir, ['commit', '-m', 'feature'])
+    expect(await cli.mergeBase(repoDir, 'origin/main')).toBe(old)
+    expect(await cli.mergeBase(repoDir, ['origin/main', 'main'])).toBe(tip)
+    expect(await cli.mergeBase(repoDir, ['origin/gone', 'main'])).toBeNull()
+  })
+
   it('handles renamed files in status', async () => {
     await writeFile(join(repoDir, 'original.txt'), 'content')
     await gitCmd(repoDir, ['add', 'original.txt'])
@@ -247,5 +317,73 @@ describe('Git CLI Wrapper', () => {
     const renamed = status.staged.find((f) => f.status === 'renamed')
     expect(renamed?.path).toBe('renamed.txt')
     expect(renamed?.oldPath).toBe('original.txt')
+  })
+})
+
+// A caller-supplied ref or path that starts with `-` must never reach git as
+// an option: `git diff --output=<file>` writes any file the server can write.
+describe('Git CLI: option injection', () => {
+  let repoDir: string
+  let outDir: string
+  let cli: GitCli
+
+  beforeEach(async () => {
+    repoDir = await initRepo()
+    outDir = await mkdtemp(join(tmpdir(), 'git-inject-'))
+    cli = createGitCli()
+  })
+
+  afterEach(async () => {
+    await rm(repoDir, { recursive: true, force: true })
+    await rm(outDir, { recursive: true, force: true })
+  })
+
+  const exists = async (p: string) =>
+    (await import('node:fs/promises')).stat(p).then(
+      () => true,
+      () => false
+    )
+
+  it('commitDiff refuses a commit that is an option and writes no file', async () => {
+    const target = join(outDir, 'x')
+    await expect(cli.commitDiff(repoDir, `--output=${target}`)).rejects.toThrow()
+    expect(await exists(target)).toBe(false)
+    expect(await exists(`${target}~1`)).toBe(false)
+  })
+
+  it('branchDiff, branchDiffStat, mergeBase, aheadCount, branchCommits and log refuse an option as a ref', async () => {
+    const target = join(outDir, 'y')
+    const opt = `--output=${target}`
+    await expect(cli.branchDiff(repoDir, opt)).rejects.toThrow()
+    await expect(cli.branchDiffStat(repoDir, opt)).rejects.toThrow()
+    await expect(cli.branchCommits(repoDir, opt)).rejects.toThrow()
+    await expect(cli.log(repoDir, 5, { since: opt })).rejects.toThrow()
+    expect(await cli.mergeBase(repoDir, opt)).toBeNull()
+    expect(await cli.aheadCount(repoDir, opt)).toBe(0)
+    expect(await exists(target)).toBe(false)
+  })
+
+  it('checkout refuses a branch that starts with a dash', async () => {
+    await expect(cli.checkout(repoDir, '--orphan=evil')).rejects.toThrow()
+    await expect(cli.checkout(repoDir, '-b', false)).rejects.toThrow()
+    expect((await cli.status(repoDir)).branch).toBe('main')
+  })
+
+  it('stage treats a dash path as a path, not an option', async () => {
+    await writeFile(join(repoDir, '--all'), 'x')
+    await writeFile(join(repoDir, 'other.txt'), 'y')
+    await cli.stage(repoDir, ['--all'])
+    const status = await cli.status(repoDir)
+    expect(status.staged.map((f) => f.path)).toEqual(['--all'])
+    expect(status.untracked).toContain('other.txt')
+  })
+
+  it('commitDiff still shows a real commit', async () => {
+    await writeFile(join(repoDir, 'second.txt'), 'two')
+    await gitCmd(repoDir, ['add', 'second.txt'])
+    await gitCmd(repoDir, ['commit', '-m', 'second'])
+    const head = (await gitCmd(repoDir, ['rev-parse', 'HEAD'])).trim()
+    expect(await cli.commitDiff(repoDir, head)).toContain('second.txt')
+    expect(await cli.commitDiff(repoDir, head, 'second.txt')).toContain('+two')
   })
 })

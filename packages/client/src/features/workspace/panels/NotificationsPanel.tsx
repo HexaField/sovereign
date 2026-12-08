@@ -1,4 +1,5 @@
 import { Show, For, createSignal, onMount, onCleanup, type JSX } from 'solid-js'
+import { apiFetch } from '../../../lib/api.js'
 import type { Component } from 'solid-js'
 import { activeWorkspace } from '../store.js'
 import { wsStore } from '../../../ws/index.js'
@@ -51,12 +52,12 @@ const NotificationsPanel: Component = () => {
   const unreadBadge = () => items().filter((n) => !n.read && !n.dismissed).length
 
   onMount(() => {
-    fetch('/api/notifications/unread-count')
+    apiFetch('/api/notifications/unread-count')
       .then((r) => r.json())
       .then(() => {})
       .catch(() => {})
 
-    fetch('/api/notifications?limit=50')
+    apiFetch('/api/notifications?limit=50')
       .then((r) => r.json())
       .then((data) => {
         if (data.notifications) {
@@ -105,7 +106,7 @@ const NotificationsPanel: Component = () => {
       .map((n) => n.id)
     setItems((prev) => prev.map((n) => ({ ...n, read: true })))
     if (ids.length) {
-      fetch('/api/notifications/read', {
+      apiFetch('/api/notifications/read', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids })
@@ -115,7 +116,7 @@ const NotificationsPanel: Component = () => {
 
   const markRead = (id: string) => {
     setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)))
-    fetch('/api/notifications/read', {
+    apiFetch('/api/notifications/read', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids: [id] })
@@ -124,7 +125,7 @@ const NotificationsPanel: Component = () => {
 
   const dismiss = (id: string) => {
     setItems((prev) => prev.map((n) => (n.id === id ? { ...n, dismissed: true } : n)))
-    fetch('/api/notifications/dismiss', {
+    apiFetch('/api/notifications/dismiss', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids: [id] })
