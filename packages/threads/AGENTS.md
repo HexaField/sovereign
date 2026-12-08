@@ -46,3 +46,12 @@ The thread list (REST `GET /api/threads`, WS `thread.updated`) is the user's ove
 - **Order:** `POST /api/threads/reorder` with `{ ids, pinned? }` places the given threads in that order (1 to 1000 unique ids; an unknown id is a 404 and changes nothing). `ids` is what one list shows, so threads outside it keep their `sortOrder` (`sort-order.ts` reuses the numbers the listed threads hold). `pinned` pins or unpins the listed threads in the same call. Only changed threads send `thread.updated`; `sortOrder` or `pinnedAt` null means removed. A pin or unpin by `PATCH` removes `sortOrder`. A reorder is not activity.
 - **Archive:** `DELETE /api/threads/:key` marks the record `archived` and keeps all history. It works on every thread, the presence threads included. An archived thread loses its `presence` role, and the presence module then makes a replacement (`packages/presence/AGENTS.md`).
 - **Labels:** `getByLabel` returns a live thread before an archived one with the same label, because a replaced presence thread keeps its name.
+
+# Folders
+
+- **One level, named by the user.** A folder is `{ id, name }` in `<dataDir>/thread-folders.json` (atomic write). A thread is in at most one folder: `ThreadInfo.folderId`. Folders are global, not per workspace.
+- **Routes:** `GET`/`POST /api/thread-folders`, `PATCH`/`DELETE /api/thread-folders/:id`, `PUT /api/threads/:key/folder` with `{ folderId }` (`null` takes it out). A name is trimmed, 1 to 80 characters and unique without regard to case (409); at most 500 folders.
+- **Events:** `thread.folders` carries the whole folder list. A thread that moves sends `thread.updated` with `folderId` and `sortOrder` (`null` means removed). A change that changes nothing sends nothing.
+- **A move** removes `sortOrder` (the thread goes to the top of its new list) and keeps the pin. It is not activity. `POST /api/threads/reorder` refuses ids from two lists (400).
+- **Delete** removes the folder and takes its threads, archived ones too, back to the main list. It never archives or deletes a thread.
+- **An unreadable folder file** is copied to `thread-folders.json.corrupt` and the server starts with no folders. Threads keep their `folderId`, and a `folderId` with no folder counts as the main list (server `reorder`, client `folderOf`). So the user can repair the file and get the folders back.

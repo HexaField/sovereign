@@ -218,6 +218,8 @@ It checks that the header badge (a compact count pill) reads 3, that the panel l
 
 `./wind-tunnel/run.sh --ui --ui-script thread-drag-shots` drags threads in the header dropdown and the Overview list, with a mouse at desktop width and with touch at phone width, and checks that the new order is stored, shows on a second page and survives a reload. With `--baseline` it makes the same gestures and asserts nothing. Shots: `<prefix>-thread-drag-{desktop,mobile}-{picker,overview}-{1-grip,2-dragging,3-pin-line,4-result}.png`.
 
+`./wind-tunnel/run.sh --ui --ui-script thread-folders-shots` makes thread folders in the header dropdown and the Overview list, files chats from the ⋯ menu and by drag (mouse at desktop width, touch at phone width), renames and deletes a folder, and checks that each change is stored and shows on a second page. With `--baseline` it shoots the list, the ⋯ menu and the search, and asserts nothing. Shots: `<prefix>-thread-folders-{desktop,mobile}-{picker,overview}-<step>.png`.
+
 ## Isolation (HARD RULE)
 
 The wind tunnel runs **only inside Docker containers**. No `--native` mode exists. The runner refuses any `--sovereign-url` pointing at port 5801 (production). Scenarios must never interact with the live production Sovereign instance.

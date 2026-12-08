@@ -7,6 +7,8 @@ const EDGE = 12
  * phone screen, so its own max width does not keep it visible.
  */
 export function keepOnScreen(el: HTMLElement): void {
+  // Measure from its own place, not from an earlier move.
+  el.style.left = ''
   const { left, right } = el.getBoundingClientRect()
   const over = Math.min(right - (window.innerWidth - EDGE), left - EDGE)
   if (over > 0) el.style.left = `${-over}px`

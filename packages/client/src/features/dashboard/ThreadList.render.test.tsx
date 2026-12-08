@@ -37,6 +37,7 @@ const server = vi.hoisted(() => {
 })
 
 import ThreadList from './ThreadList.js'
+import { isFolderOpen, setFolderOpen, setFolders, setThreadKey } from '../threads/store.js'
 
 const T0 = 1_800_000_000_000
 
@@ -49,6 +50,7 @@ interface Row {
   archived: boolean
   presence?: string
   unreadCount?: number
+  folderId?: string
 }
 
 const row = (id: string, over: Partial<Row> = {}): Row => ({
@@ -174,6 +176,66 @@ describe('ThreadList unread dot', () => {
     expect(unreadOf('a')).not.toBeNull()
     server.threadUpdated('a', { unreadCount: 0 })
     expect(unreadOf('a')).toBeNull()
+  })
+})
+
+describe('ThreadList folders', () => {
+  const dogs = { id: 'f1', name: 'Dogs', createdAt: 1 }
+  const folderRow = () => document.querySelector('[data-testid="thread-folder"]') as HTMLElement
+  const toggle = () => folderRow().querySelector('button[aria-expanded]') as HTMLButtonElement
+  const click = (el: Element) => el.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  const byText = (text: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!
+
+  beforeEach(() => {
+    setFolderOpen('f1', false)
+    setFolders([dogs])
+    setThreadKey('')
+  })
+  afterEach(() => setFolders([]))
+
+  it('a closed folder shows that a chat inside is working or unread; an open one leaves that to the rows', async () => {
+    rows = [row('a', { folderId: 'f1' }), row('b', { folderId: 'f1' })]
+    await mount()
+    const dot = () => folderRow().querySelector('.rounded-full') as HTMLElement | null
+    expect(dot()).toBeNull()
+    server.threadUpdated('a', { unreadCount: 1 })
+    expect(dot()?.getAttribute('aria-label')).toBe('Unread messages')
+    server.threadUpdated('b', { agentStatus: 'working' })
+    expect(dot()?.title).toBe('Working')
+    click(toggle())
+    // Open: the folder row itself has no dot, each chat has its own.
+    expect(toggle().querySelector('.rounded-full')).toBeNull()
+    expect(unreadOf('a')).not.toBeNull()
+  })
+
+  it('marks the closed folder that holds the open chat', async () => {
+    rows = [row('a', { folderId: 'f1' })]
+    await mount()
+    expect(folderRow().querySelector('[data-folder-current]')).toBeNull()
+    setThreadKey('a')
+    expect(folderRow().querySelector('[data-folder-current]')?.textContent).toBe('Dogs')
+  })
+
+  it('never calls a folder empty before deleting it: another workspace may have chats in it', async () => {
+    rows = []
+    await mount()
+    click(folderRow().querySelector('[aria-label="Folder actions"]')!)
+    click(byText('Delete folder'))
+    const menu = document.querySelector('[data-testid="folder-actions-menu"]')!
+    expect(menu.textContent).toContain('no chat is deleted')
+    expect(menu.textContent).not.toContain('empty')
+  })
+
+  it('a search opens the matching folder, and a click then does not change what is saved', async () => {
+    rows = [row('a', { folderId: 'f1' })]
+    await mount()
+    const search = document.querySelector('input[placeholder="Search threads..."]') as HTMLInputElement
+    search.value = 'dogs'
+    search.dispatchEvent(new InputEvent('input', { bubbles: true }))
+    expect(order()).toEqual(['a'])
+    click(toggle())
+    expect(isFolderOpen('f1')).toBe(false)
+    expect(order()).toEqual(['a'])
   })
 })
 

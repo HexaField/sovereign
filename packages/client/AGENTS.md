@@ -78,7 +78,15 @@ One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop
 - The same file orders the lists: pinned threads first, then the others. In each group the threads the user never dragged come first (pins: newest pin first; others: latest activity), then the dragged ones by `sortOrder`. So a new chat shows on top and a dragged thread does not move with activity. A new list uses `compareThreads` and does not sort by itself.
 - **Drag to reorder** (header dropdown, Overview): `thread-drag.ts` plans a drop (pure; its `assignSortOrders` mirrors `packages/threads/src/sort-order.ts`, change both), `thread-drag-controller.ts` handles the pointer, `ThreadDrag.tsx` draws the grip and drop line. The list shows the drop at once (`applyReorder`) and restores it when `POST /api/threads/reorder` fails (`restoreOrder`). A mouse drags the grip or the row; a finger drags only the grip, so a row still scrolls and long-presses. A drag places only the rows the list shows (one workspace's threads, or the search result).
 - A `.tsx` component that a jsdom test renders must be in `SOLID_RENDER_TEST_FILES` (`vitest.solid.ts`), imported components too, or the test fails with `React is not defined`.
-- The header dropdown moves left when it passes the window edge (`features/workspace/keep-on-screen.ts`).
+- The header dropdown moves left when it passes the window edge (`features/workspace/keep-on-screen.ts`), again on every size change.
+
+## Thread folders (`features/threads/thread-folders.ts`, `ThreadFolders.tsx`)
+
+- The header dropdown and the Overview share one layout (`layoutThreads`): pinned threads with no folder, then folders by name, then the rest. In a folder the threads keep the `thread-order.ts` order, so a pin there puts a thread at the top of its folder only. Archived and internal threads stay hidden (`listedThreads` runs first).
+- A closed folder shows what its rows would show: the Overview a status dot (working, else unread), the dropdown the "Working" badge. The folder that holds the open thread has its name in the accent colour.
+- Open or closed is per browser (`localStorage` `sovereign:openThreadFolders`). A search opens every folder it matches and does not change the saved state.
+- Each folder and the main list is its own drag list (`data-drag-list`). A drop on another folder's block moves the thread there; a drop above or below its own folder takes it out.
+- `receiveFolders` keeps an unchanged folder's object, so a broadcast does not draw its row again (an open name field keeps its text). `ws.reconnected` reads the folders again.
 
 ## File quick-open (Cmd+P / Ctrl+P)
 

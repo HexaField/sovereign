@@ -42,6 +42,7 @@ export const SOLID_RENDER_TEST_FILES = [
   here('./src/features/dashboard/ThreadList.render.test.tsx'),
   here('./src/features/threads/ThreadActions.tsx'),
   here('./src/features/threads/ThreadDrag.tsx'),
+  here('./src/features/threads/ThreadFolders.tsx'),
   here('./src/features/threads/ThreadStatus.tsx')
 ]
 
