@@ -78,14 +78,40 @@ describe('description sections', () => {
 
 describe('steps', () => {
   it('lists shifts, then groups with their bullets; a group covers its bullets', () => {
-    const blocks = stepBlocks(review)
+    const blocks = stepBlocks(review, [])
     expect(blocks.map((b) => [b.heading, ids(b.steps)])).toEqual([
       ['Mental model shifts', ['s0']],
       ['Change map', ['g0', 'g0.0', 'g0.1', 'g0.2']]
     ])
     expect(blocks[1].steps[0]).toMatchObject({ level: 'group', text: 'Store' })
     expect(blocks[1].steps[0].units).toEqual(['src/store.ts#Store.load', 'src/store.ts', 'src/util/text.ts#trim'])
-    expect(stepBlocks({ ...review, shifts: [] }).map((b) => b.heading)).toEqual(['Change map'])
+    expect(stepBlocks({ ...review, shifts: [] }, []).map((b) => b.heading)).toEqual(['Change map'])
+  })
+
+  it('ends with the units that no shift or bullet holds, in the order of the change', () => {
+    const readme = { id: 'README.md', kind: 'file', path: 'README.md', status: 'file', test: false } as const
+    const [last] = stepBlocks(review, [readme, ...units]).slice(-1)
+    expect(last).toEqual({
+      heading: 'Other changes',
+      steps: [{ id: 'other', level: 'other', text: 'Not in any step', units: ['README.md', 'src/store.test.ts#saves'] }]
+    })
+  })
+
+  it('counts a unit that only a shift holds as covered', () => {
+    const shiftOnly = units.filter((u) => u.id === 'src/store.ts#Store.save')
+    expect(stepBlocks({ ...review, groups: [] }, shiftOnly).map((b) => b.heading)).toEqual(['Mental model shifts'])
+  })
+
+  it('has no other changes when the steps hold every unit', () => {
+    const covered = units.filter((u) => !u.test)
+    expect(stepBlocks(review, covered).map((b) => b.heading)).toEqual(['Mental model shifts', 'Change map'])
+  })
+
+  it('holds every unit, test code too, when there is no change map', () => {
+    const [other, ...rest] = stepBlocks(null, units)
+    expect(rest).toEqual([])
+    expect(other.heading).toBe('Other changes')
+    expect(other.steps[0].units).toEqual(units.map((u) => u.id))
   })
 
   it('says how the steps are bound to the code', () => {

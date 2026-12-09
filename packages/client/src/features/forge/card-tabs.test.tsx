@@ -6,6 +6,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import type { WorkNode } from '@sovereign/core/forge'
+import type { ChangeStructure } from '@sovereign/graphcoder-core/contract'
 import NodeCardBox from './NodeCardBox.js'
 import { createForgeApi } from './api.js'
 import { createGraphcoderApi } from '../graphcoder/api.js'
@@ -53,6 +54,8 @@ const change: WorkNode = {
 
 interface Server {
   body?: { status: number; json: unknown }
+  structure?: ChangeStructure
+  changeMap?: { status: number; json: unknown }
   files?: Record<string, string | null>
 }
 
@@ -60,8 +63,11 @@ function mount(node: WorkNode = change, server: Server = {}, narrow = false) {
   const calls: string[] = []
   const answers: Record<string, { status: number; json: unknown }> = {
     '/api/forge/body': server.body ?? { status: 200, json: { body } },
-    '/api/graphcoder/structure/cached': { status: 200, json: { state: 'ready', structure } },
-    '/api/graphcoder/change-map': { status: 200, json: review },
+    '/api/graphcoder/structure/cached': {
+      status: 200,
+      json: { state: 'ready', structure: server.structure ?? structure }
+    },
+    '/api/graphcoder/change-map': server.changeMap ?? { status: 200, json: review },
     '/api/graphcoder/patch': {
       status: 200,
       json: {
@@ -235,7 +241,7 @@ describe('graph diff', () => {
     expect(id('graph-diff-steps')!.textContent).toContain('Bound to the code')
     expect(
       [...root.querySelectorAll('[role="option"]')].map((o) => o.querySelector('.gx-step-count')!.textContent)
-    ).toEqual(['5', '1', '3', '2', '1', '0'])
+    ).toEqual(['5', '1', '3', '2', '1', '0', '1'])
     expect(step('s0')!.querySelector('strong')!.textContent).toBe('reports')
     expect(drawn()).toEqual(['Store', 'clean', 'load', 'save', 'trim'])
     // The text diff is asked for only once the pane needs it.
@@ -288,6 +294,60 @@ describe('graph diff', () => {
     expect(pane()!.querySelector('[data-hit]')).toBeNull()
     click(q('[aria-label="Close diff"]'))
     expect(pane()).toBeNull()
+  })
+
+  /** The fixture's change plus a README, which no step of `review` holds. */
+  const withReadme: Server = {
+    structure: {
+      ...structure,
+      units: [{ id: 'README.md', kind: 'file', path: 'README.md', status: 'file', test: false }, ...structure.units]
+    },
+    files: {
+      'README.md': 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-Old\n+Saving\n',
+      'src/store.ts': storePatch,
+      'src/util/text.ts': utilPatch
+    }
+  }
+  const rows = () => [...root.querySelectorAll('[role="option"]')].map((o) => o.getAttribute('data-step'))
+
+  it('ends the list with the changes no step names, and opens their diff', async () => {
+    await open(withReadme)
+    expect(rows().slice(-1)).toEqual(['other'])
+    expect(id('graph-diff-steps')!.textContent).toContain('Other changes')
+    expect(step('other')!.textContent).toContain('Not in any step')
+    expect(step('other')!.querySelector('.gx-step-count')!.textContent).toBe('2')
+    click(step('other'))
+    await until(() => pane()?.textContent?.includes('Saving'))
+    expect(paneFiles()).toEqual(['README.md', 'src/store.test.ts'])
+    await until(() => drawn().join() === 'saves')
+  })
+
+  it('reaches the other changes with the arrow keys', async () => {
+    await open(withReadme)
+    const down = (el: Element) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    click(step('g0.2'))
+    down(step('g0.2')!)
+    expect(step('other')!.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(step('other'))
+  })
+
+  it.each([
+    ['no description', { body: { status: 200, json: { body: '' } } }, 'No description.'],
+    [
+      'a description that may not be read',
+      { body: { status: 403, json: { error: 'The author is not trusted' } } },
+      'The author is not trusted'
+    ],
+    ['no change map', { changeMap: { status: 500, json: { error: 'No change map here' } } }, 'No change map here']
+  ])('holds every unit in the other changes with %s', async (_, server: Server, notice) => {
+    mount(change, { ...withReadme, ...server })
+    tab('graph')
+    await until(() => step('other') && id('graph-diff-steps')!.textContent!.includes(notice))
+    expect(rows()).toEqual(['', 'other'])
+    expect(step('other')!.querySelector('.gx-step-count')!.textContent).toBe('6')
+    click(step('other'))
+    await until(() => pane()?.textContent?.includes('Saving'))
+    expect(paneFiles()).toEqual(['README.md', 'src/store.ts', 'src/store.test.ts', 'src/util/text.ts'])
   })
 
   it('links to the PR’s files when a diff is too large', async () => {

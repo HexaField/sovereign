@@ -31,7 +31,7 @@ One idea: the ledger owns the question "can this order have this item?", and the
 **3. Receipt in its own file (≈ +10 / −2)**
 
 - `src/orders/receipt.ts`: `formatReceipt` moves here unchanged.
-- `src/index.ts`: exports the ledger and the new receipt path, and drops `hasStock`.
+- `src/index.ts`, `README.md`: export the ledger and the new receipt path, drop `hasStock`, and say how an order holds stock.
 
 <!-- change-map v1
 s1: src/stock/ledger.ts#ReservationLedger src/stock/ledger.ts#ReservationLedger.held
@@ -42,5 +42,5 @@ s2: src/stock/ledger.ts#ReservationLedger.reserve src/stock/shelf.ts#hasStock
 2.2: src/stock/shelf.ts
 2.3: src/stock/shelf.ts#restock
 3.1: src/orders/receipt.ts
-3.2: src/index.ts
+3.2: src/index.ts README.md
 -->
