@@ -42,6 +42,10 @@ Never signal the server pid directly. Use `bin/sovereign restart` or the supervi
 
 A client-only change needs no restart: the server serves `packages/client/dist` as static files (`packages/server/src/index.ts`), so `pnpm --filter @sovereign/client build` ships it on the next page load. A full build restarts the server and ends every running agent turn and subagent run.
 
+## Seed folder (`seed/`)
+
+Default skills ship in `seed/skills/`, not in any harness folder (`.claude/` is ignored). At boot they are copied into a config dir that lacks them: `seed/README.md`.
+
 ## Rebuild semantics
 
 A rebuild severs in-flight agent turns rather than draining them. Draining deadlocks whenever the rebuild is triggered from inside an in-flight session, which is the common case. Recovery is `packages/agent-backend/src/resume.ts`, which runs at boot over `active-sessions.json`:
@@ -94,7 +98,7 @@ Shell edits (sed -i, heredoc rewrites, Python read-modify-write) fail silently a
 
 ## Pull request descriptions
 
-Every PR description follows `.claude/skills/reviewable-pr/SKILL.md`: What, Why and How, a change map, and a `<!-- change-map v1 -->` block that binds each change-map bullet to the code it describes. `graphcoder change-map check` must exit 0 on the current head before review and after every push. The Forge's Graph diff tab shows the PR step by step from that block. Claude Code loads the file as the `reviewable-pr` skill; other agents read it directly.
+Every PR description has What, Why and How sections, a change map (numbered bold group lines, each followed by bullets), and a `<!-- change-map v1 -->` block that binds each change-map bullet (`G.B: <unit ids, files or folders/>`) to the code it describes. `graphcoder change-map list --repo . --base <base> --head HEAD` prints the changed units; `graphcoder change-map check … --body <file>` must exit 0 on the current head before review and after every push. The Forge's Graph diff tab shows the PR step by step from that block.
 
 ## Where the detail lives
 

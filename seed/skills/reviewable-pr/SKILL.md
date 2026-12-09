@@ -1,6 +1,6 @@
 ---
 name: reviewable-pr
-description: Write a pull request description that a reviewer can work through step by step in the Forge. It covers the What, Why and How format, the change map, and the change-map block that binds each bullet to the code it describes, checked with `graphcoder change-map check`. It also explains what Graphcoder computes and how the Forge shows the result. Use it whenever you open a PR, push to one, or update its description, in this repo or in any repo whose PRs the Forge shows.
+description: Write a pull request description that a reviewer can work through step by step in the Forge. It covers the What, Why and How format, the change map, and the change-map block that binds each bullet to the code it describes, checked with `graphcoder change-map check`. It also explains what Graphcoder computes and how the Forge shows the result. Use it whenever you open a PR, push to one, or update its description, in any repo whose PRs the Forge shows.
 ---
 
 # Reviewable pull requests
@@ -108,10 +108,11 @@ s1: <entries>
 Rules for the parts:
 
 - **Mental model shifts** are optional. A small fix has none. Give one bullet per shift that a reviewer must update in their head.
-- **The change map** is required. Groups are numbered, bold lines (`**1. Title**`) followed by bullets. The parser reads only groups that have bullets.
+- **The change map** is required. Groups are numbered, bold lines (`**1. Title**`) followed by bullets. The parser reads only groups that have bullets. Say which changes are mechanical (renames, moved code, generated files), so the reviewer can skim them. Put tables and paragraphs after the groups, never more bullets: the parser reads a bullet after a group as part of it.
 - **Contracts**: show changed or new interfaces as TypeScript or Rust types in fenced code.
-- **Diagrams**: ASCII, tables, or Mermaid (no `;` inside a Mermaid block).
-- **Screenshots**: for any visible change, Before from the base branch and After from the head, side by side, with test data only.
+- **Diagrams**: ASCII, tables, or Mermaid. A `;` inside a Mermaid block ends a statement, so use none. Parse each Mermaid block with the `mermaid` package before you push.
+- **Screenshots** are required for any visible change: one pair per changed surface, Before from the base branch and After from the head, side by side, with test data only. Write "new screen" where there is no Before. Check every pixel.
+- **Connective text**: one or two sentences per part. Never repeat in prose what a diagram or table shows.
 - **Size table**: from `git diff --numstat <base>...HEAD`, split into implementation, tests, docs, and generated files or lockfiles when the PR touches them.
 
 ## The change-map block

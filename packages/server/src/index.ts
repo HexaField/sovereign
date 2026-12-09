@@ -26,7 +26,7 @@ timestampConsole()
 process.on('unhandledRejection', (r) => console.error('[server] Unhandled rejection:', r))
 
 import { createEventBus } from '@sovereign/core'
-import { createConfigStore } from '@sovereign/config'
+import { createConfigStore, seedConfigDir } from '@sovereign/config'
 import healthRouter from './routes/health.js'
 import { bootstrapServer } from './bootstrap.js'
 import { createLockfile } from './lockfile.js'
@@ -39,6 +39,13 @@ const repoRoot = path.resolve(__dirname, '../../..')
 // ── Config dir + data dir (the two bootstrap env reads) ─────────────────
 const configDir = process.env.SOVEREIGN_CONFIG_DIR || path.join(os.homedir(), '.sovereign')
 fs.mkdirSync(configDir, { recursive: true })
+// Copy the repo's default skills into the config dir where they are missing.
+try {
+  const seeded = seedConfigDir(configDir, path.join(repoRoot, 'seed'))
+  if (seeded.length > 0) console.log(`Seeded skills: ${seeded.join(', ')}`)
+} catch (err) {
+  console.warn('[seed] could not seed the config dir:', (err as Error)?.message ?? err)
+}
 const dataDir = process.env.SOVEREIGN_DATA_DIR || path.join(configDir, 'data')
 fs.mkdirSync(dataDir, { recursive: true })
 console.log(
