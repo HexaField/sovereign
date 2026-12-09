@@ -216,38 +216,41 @@ export class VectorStore {
     } = {}
   ): SearchResult[] {
     const limit = opts.limit ?? 10
-
-    // vec0 scans every vector anyway. With a collection or source filter,
-    // rank all of them and filter in the join: a fixed over-fetch returns
-    // too few rows once other collections hold the nearest vectors.
-    const filtered = Boolean(opts.collection || opts.source)
-    const k = filtered ? this.count() : limit
-    if (k === 0) return []
+    const query = new Uint8Array(new Float32Array(queryEmbedding).buffer)
 
     const where: string[] = []
-    const params: (string | number | Uint8Array)[] = [new Uint8Array(new Float32Array(queryEmbedding).buffer), k]
+    const filters: string[] = []
     if (opts.collection) {
       where.push('d.collection = ?')
-      params.push(opts.collection)
+      filters.push(opts.collection)
     }
     if (opts.source) {
       where.push('d.source = ?')
-      params.push(opts.source)
+      filters.push(opts.source)
     }
-    params.push(limit)
 
-    const rows = this.db
-      .prepare(
-        `WITH knn AS (
-           SELECT id, distance FROM vec_documents WHERE embedding MATCH ? AND k = ?
-         )
-         SELECT d.id, d.content, d.source, d.metadata, knn.distance
-         FROM knn JOIN documents d ON d.id = knn.id
-         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-         ORDER BY knn.distance
+    // The vec0 knn knows no filter and takes at most k = 4096, so a filtered
+    // search computes the distance of each matching row itself: exact, and
+    // independent of how many vectors other collections hold.
+    const sql = where.length
+      ? `SELECT d.id, d.content, d.source, d.metadata, vec_distance_cosine(v.embedding, ?) AS distance
+         FROM documents d JOIN vec_documents v ON v.id = d.id
+         WHERE ${where.join(' AND ')}
+         ORDER BY distance
          LIMIT ?`
-      )
-      .all(...params) as Array<{ id: string; content: string; source: string; metadata: string; distance: number }>
+      : `SELECT d.id, d.content, d.source, d.metadata, knn.distance
+         FROM (SELECT id, distance FROM vec_documents WHERE embedding MATCH ? AND k = ?) knn
+         JOIN documents d ON d.id = knn.id
+         ORDER BY knn.distance`
+    const params = where.length ? [query, ...filters, limit] : [query, limit]
+
+    const rows = this.db.prepare(sql).all(...params) as Array<{
+      id: string
+      content: string
+      source: string
+      metadata: string
+      distance: number
+    }>
 
     return rows.map((r) => ({
       id: r.id,

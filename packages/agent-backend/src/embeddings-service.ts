@@ -64,9 +64,9 @@ export function createEmbeddingsService(opts: EmbeddingsServiceOpts): Embeddings
       })
     },
 
-    listCollections() {
-      if (!store) return []
-      return store.listCollections()
+    async listCollections() {
+      const { store: s } = await ensureReady()
+      return s.listCollections()
     },
 
     async healthy() {

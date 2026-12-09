@@ -867,7 +867,6 @@ pre:hover .code-copy-btn {
   width: 340px;
   flex: none;
   overflow-y: auto;
-  border-right: 1px solid var(--c-border);
   padding-bottom: 8px;
 }
 .gx-steps-narrow {
@@ -998,16 +997,18 @@ pre:hover .code-copy-btn {
   background: var(--c-hover-bg);
 }
 .gx-wrap {
+  position: relative;
   display: flex;
   min-height: 0;
   flex: 1;
   overflow: hidden;
 }
-/* The graph takes what the diff pane leaves */
+/* The graph takes what the diff pane leaves: on a phone nothing, so its note must not paint over the pane */
 .gx-canvas {
   position: relative;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 .gx-fit {
   position: absolute;
@@ -1143,15 +1144,73 @@ pre:hover .code-copy-btn {
   fill: #94a3b8;
 }
 
+/* The dividers between the panels, and the tab a shut panel leaves at its edge (wide layout) */
+.gx-divider {
+  position: relative;
+  flex: none;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  background: var(--c-border);
+}
+.gx-divider:hover {
+  background: color-mix(in srgb, var(--c-accent) 40%, transparent);
+}
+.gx-divider.gx-divider-active {
+  background: var(--c-accent);
+}
+/* A wider grab area than the divider draws */
+.gx-divider::after {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+  z-index: 10;
+}
+.gx-tab {
+  position: absolute;
+  z-index: 20;
+  display: flex;
+  height: 48px;
+  width: 16px;
+  align-items: center;
+  justify-content: center;
+  top: calc(50% - 24px);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-bg-raised);
+  padding: 0;
+  font-size: 10px;
+  color: var(--c-text-muted);
+}
+.gx-tab:hover {
+  color: var(--c-text);
+}
+.gx-tab-left {
+  left: 0;
+  border-left: 0;
+  border-radius: 0 4px 4px 0;
+}
+.gx-tab-right {
+  right: 0;
+  border-right: 0;
+  border-radius: 4px 0 0 4px;
+}
+/* Clear of the steps' tab, which is at the same edge when both panels are shut */
+.gx-tab-graph {
+  top: 25%;
+}
+
 /* Text diff beside the graph; on a phone it takes the whole width */
 .gx-pane-box {
   flex: 0 0 min(760px, 55%);
   min-width: 0;
-  border-left: 1px solid var(--c-border);
   background: var(--c-bg-raised);
 }
 .gx-narrow .gx-pane-box {
   flex-basis: 100%;
+  border-left: 1px solid var(--c-border);
 }
 .gx-pane {
   display: flex;

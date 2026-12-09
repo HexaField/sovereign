@@ -3,8 +3,10 @@
 
 import { createEffect, createMemo, For, Match, Show, Switch, type Component } from 'solid-js'
 import type { ChangeStructure, DiffSymbol } from '@sovereign/graphcoder-core/contract'
-import { UnifiedHunks } from '../../diff/DiffLines.js'
+import { SplitHunks, UnifiedHunks } from '../../diff/DiffLines.js'
 import { preloadHighlighter } from '../../diff/highlight.js'
+import { diffViewMode } from '../../diff/store.js'
+import { ViewModeToggle } from '../../diff/ViewModeToggle.js'
 import { processMarkdown } from '../../../lib/markdown.js'
 import type { PatchResult } from '../../graphcoder/api.js'
 import {
@@ -57,6 +59,7 @@ export const DiffPane: Component<DiffPaneProps> = (props) => {
   // A picked symbol: bring its first hunk to the top.
   createEffect(() => {
     props.target
+    diffViewMode()
     if (!files()) return
     queueMicrotask(() => {
       const hit = scroller.querySelector<HTMLElement>('[data-hit]')
@@ -120,7 +123,12 @@ export const DiffPane: Component<DiffPaneProps> = (props) => {
               <For each={hunks()}>
                 {(h) => (
                   <div classList={{ 'gx-hit': hits().has(h) }} data-hit={hits().has(h) ? '' : undefined}>
-                    <UnifiedHunks hunks={[h]} filePath={p.section.path} />
+                    <Show
+                      when={diffViewMode() === 'split'}
+                      fallback={<UnifiedHunks hunks={[h]} filePath={p.section.path} />}
+                    >
+                      <SplitHunks hunks={[h]} filePath={p.section.path} />
+                    </Show>
                   </div>
                 )}
               </For>
@@ -166,6 +174,7 @@ export const DiffPane: Component<DiffPaneProps> = (props) => {
             </Match>
           </Switch>
         </div>
+        <ViewModeToggle />
         <button
           class="shrink-0 px-1 text-lg leading-none"
           style={muted}

@@ -113,3 +113,24 @@ describe('contextsFor', () => {
     expect(contextsFor({ tid: '', ctxs: null }, '')).toBe(null)
   })
 })
+
+describe('diffViewMode', () => {
+  const load = async (stored: Record<string, string>) => {
+    vi.resetModules()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => stored[k] ?? null,
+      setItem: (k: string, v: string) => void (stored[k] = v)
+    })
+    return import('./store.js')
+  }
+
+  it('starts unified and remembers the choice for the next page load', async () => {
+    const stored: Record<string, string> = {}
+    const first = await load(stored)
+    expect(first.diffViewMode()).toBe('unified')
+    first.setDiffViewMode('split')
+    const next = await load(stored)
+    expect(next.diffViewMode()).toBe('split')
+    vi.unstubAllGlobals()
+  })
+})

@@ -224,7 +224,7 @@ export interface EmbeddingsToolDeps {
     opts?: { collection?: string; source?: string; limit?: number }
   ): Promise<Array<{ content: string; source: string; score: number; metadata: Record<string, unknown> }>>
   index(content: string, opts: { source: string; collection?: string }): Promise<{ chunksIndexed: number }>
-  listCollections(): Array<{ collection: string; count: number }>
+  listCollections(): Promise<Array<{ collection: string; count: number }>>
   healthy(): Promise<boolean>
 }
 
@@ -759,7 +759,7 @@ export function createSovereignMcpServer(
         }
       ),
       tool('embeddings_collections', 'List all embedding collections with document counts.', {}, async () => {
-        const collections = emb.listCollections()
+        const collections = await emb.listCollections()
         return okJson({ collections })
       }),
       tool(

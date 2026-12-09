@@ -142,6 +142,26 @@ describe('readHistoryLog', () => {
     expect(result).toHaveLength(2)
   })
 
+  it('filters Claude Code skill-load turns written by older syncs', () => {
+    appendBatchToHistoryLog(dataDir, 'skill-load', [
+      { role: 'user', content: 'run the ops skill', timestamp: 1000 },
+      {
+        role: 'user',
+        content: 'Base directory for this skill: /srv/skills/ops\n\n# Ops\nDo the thing.',
+        timestamp: 2000
+      },
+      { role: 'assistant', content: 'Done.', timestamp: 3000 },
+      { role: 'user', content: 'what does "Base directory for this skill:" mean?', timestamp: 4000 }
+    ])
+
+    const result = readHistoryLog(dataDir, 'skill-load')
+    expect(result.map((m) => m.content)).toEqual([
+      'run the ops skill',
+      'Done.',
+      'what does "Base directory for this skill:" mean?'
+    ])
+  })
+
   it('preserves message properties (role, content, timestamp, tool_calls)', () => {
     const msg = {
       role: 'assistant',
