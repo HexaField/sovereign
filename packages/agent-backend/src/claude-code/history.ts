@@ -49,6 +49,10 @@ export function normalizeClaudeCodeEntry(entry: any): any | null {
     // any entry tagged transcript-only-visible. Honour both.
     if (entry.isCompactSummary === true) return null
     if (entry.isVisibleInTranscriptOnly === true) return null
+    // `isMeta` user entries are text the CLI injects for the model, never
+    // typed by the user: a skill's full text after a `Skill` call, image size
+    // notes after an image, local-command caveats, "no visible output" nudges.
+    if (entry.isMeta === true) return null
     // Slash-command artefacts (`/compact`, future `/something` invocations)
     // arrive as user turns whose content is a `<command-name>…` envelope.
     // Pure Claude Code internal chatter — drop.
