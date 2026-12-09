@@ -42,6 +42,10 @@ Never signal the server pid directly. Use `bin/sovereign restart` or the supervi
 
 A client-only change needs no restart: the server serves `packages/client/dist` as static files (`packages/server/src/index.ts`), so `pnpm --filter @sovereign/client build` ships it on the next page load. A full build restarts the server and ends every running agent turn and subagent run.
 
+## Seed folder (`seed/`)
+
+Default skills ship in `seed/skills/`, not in any harness folder (`.claude/` is ignored). At boot they are copied into a config dir that lacks them: `seed/README.md`.
+
 ## Rebuild semantics
 
 A rebuild severs in-flight agent turns rather than draining them. Draining deadlocks whenever the rebuild is triggered from inside an in-flight session, which is the common case. Recovery is `packages/agent-backend/src/resume.ts`, which runs at boot over `active-sessions.json`:
