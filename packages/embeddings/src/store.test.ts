@@ -103,6 +103,18 @@ describe('VectorStore', () => {
     expect(results.map((r) => r.id)).toEqual(['a1'])
   })
 
+  it('filters a store larger than the knn limit of sqlite-vec (4096)', () => {
+    const query = randomEmbedding()
+    store.insertMany(
+      'coll-b',
+      Array.from({ length: 4200 }, (_, i) => ({ id: `b${i}`, content: `B ${i}`, source: 'b.txt', embedding: query }))
+    )
+    store.insert('coll-a', { id: 'a1', content: 'In collection A', source: 'a.txt', embedding: randomEmbedding() })
+
+    expect(store.search(query, { source: 'a.txt', limit: 3 }).map((r) => r.id)).toEqual(['a1'])
+    expect(store.search(query, { collection: 'coll-b', limit: 2 })).toHaveLength(2)
+  })
+
   it('batch inserts documents', () => {
     const docs = Array.from({ length: 50 }, (_, i) => ({
       id: `doc${i}`,
