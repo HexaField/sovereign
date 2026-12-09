@@ -108,10 +108,11 @@ s1: <entries>
 Rules for the parts:
 
 - **Mental model shifts** are optional. A small fix has none. Give one bullet per shift that a reviewer must update in their head.
-- **The change map** is required. Groups are numbered, bold lines (`**1. Title**`) followed by bullets. The parser reads only groups that have bullets.
+- **The change map** is required. Groups are numbered, bold lines (`**1. Title**`) followed by bullets. The parser reads only groups that have bullets. Say which changes are mechanical (renames, moved code, generated files), so the reviewer can skim them.
 - **Contracts**: show changed or new interfaces as TypeScript or Rust types in fenced code.
-- **Diagrams**: ASCII, tables, or Mermaid (no `;` inside a Mermaid block).
-- **Screenshots**: for any visible change, Before from the base branch and After from the head, side by side, with test data only.
+- **Diagrams**: ASCII, tables, or Mermaid. A `;` inside a Mermaid block ends a statement, so use none. Parse each Mermaid block with the `mermaid` package before you push.
+- **Screenshots** are required for any visible change: one pair per changed surface, Before from the base branch and After from the head, side by side, with test data only. Write "new screen" where there is no Before. Check every pixel.
+- **Connective text**: one or two sentences per part. Never repeat in prose what a diagram or table shows.
 - **Size table**: from `git diff --numstat <base>...HEAD`, split into implementation, tests, docs, and generated files or lockfiles when the PR touches them.
 
 ## The change-map block
