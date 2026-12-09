@@ -551,6 +551,8 @@ export interface ForgeFilters {
   text?: string
   /** Show paused items and paused epics (with the streams and items below a paused epic); default hidden. */
   showPaused?: boolean
+  /** Show finished items (merged, closed, done, cancelled); default hidden, except those the search text matches. */
+  showClosed?: boolean
   /** Show plan epics that own no items (none in their subtree, no hand-made node below); default hidden. */
   showEmpty?: boolean
   /** Selected concept pages (`conceptKey`): the client focuses on the nodes placed under them. */
