@@ -1,10 +1,10 @@
 // Canvas focus — pure. A stream or goal focus, a concept focus and the text search dim the
-// cards outside them and never move one; the other filters (state, kind, category, …) hide.
+// cards outside them and never move one; the other filters (closed, paused, kind, category, …) hide.
 
 import type { ForgeFilters, WorkNode } from '@sovereign/core'
 import { intersectFocus } from './concept-model.js'
 import { panelVisibility } from './epics-model.js'
-import { applyFilters, matchesFilters, type FilterContext } from './filters.js'
+import { applyFilters, isClosedOut, matchesFilters, type FilterContext } from './filters.js'
 
 /** The nodes the search text matches, or null without a search. */
 export function textFocus(f: ForgeFilters, nodes: WorkNode[], ctx: FilterContext): Set<string> | null {
@@ -31,7 +31,9 @@ export function canvasVisibility(
   ctx: FilterContext,
   picked: Set<string> | null
 ): CanvasVisibility {
-  const hidden = applyFilters(nodes, { ...f, text: undefined }, ctx)
+  // The search dims instead of hiding; closed work it matches still shows.
+  const shown = nodes.filter((n) => !isClosedOut(n, f))
+  const hidden = applyFilters(shown, { ...f, text: undefined, showClosed: true }, ctx)
   const focus = intersectFocus(picked, textFocus(f, nodes, ctx))
   return { ...panelVisibility(hidden, focus), focus }
 }

@@ -18,19 +18,27 @@ describe('focus sets', () => {
 
 describe('canvasVisibility', () => {
   it('dims what lies outside the picked focus or the search and keeps it drawn', () => {
-    const v = canvasVisibility(nodes, {}, ctx, new Set([a.id, c.id]))
+    const v = canvasVisibility(nodes, { showClosed: true }, ctx, new Set([a.id, c.id]))
     expect(v.visible).toEqual(new Set([a.id, b.id, c.id]))
     expect(v.dimmed).toEqual(new Set([b.id]))
-    const t = canvasVisibility(nodes, { text: 'docs' }, ctx, null)
+    const t = canvasVisibility(nodes, { text: 'docs', showClosed: true }, ctx, null)
     expect(t.visible.size).toBe(3)
     expect(t.dimmed).toEqual(new Set([a.id, b.id]))
   })
 
   it('still hides by a filter; nothing dims without a focus', () => {
     const other = issue('demo-org/web', 4, { title: 'Web' })
-    const v = canvasVisibility([...nodes, other], { repos: [R] }, ctx, null)
+    const v = canvasVisibility([...nodes, other], { repos: [R], showClosed: true }, ctx, null)
     expect(v.visible).toEqual(new Set([a.id, b.id, c.id]))
     expect(v.focus).toBeNull()
     expect(v.dimmed.size).toBe(0)
+  })
+
+  it('hides closed work by default, except what the search matches', () => {
+    expect(canvasVisibility(nodes, {}, ctx, null).visible).toEqual(new Set([a.id, b.id]))
+    const t = canvasVisibility(nodes, { text: 'docs' }, ctx, null)
+    expect(t.visible).toEqual(new Set([a.id, b.id, c.id]))
+    expect(t.dimmed).toEqual(new Set([a.id, b.id]))
+    expect(canvasVisibility(nodes, { text: 'parser' }, ctx, null).visible).toEqual(new Set([a.id, b.id]))
   })
 })

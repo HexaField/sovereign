@@ -109,6 +109,13 @@ describe('applyFilters', () => {
     expect([...r.visible]).toEqual([b.id])
   })
 
+  it('hides closed work (merged, closed, done, cancelled) unless showClosed or the search matches it', () => {
+    const task = { ...d, id: 'task:t1', kind: 'task' as const, state: 'cancelled' as const }
+    expect([...applyFilters([a, c, d, task], {}, ctx).visible]).toEqual([a.id, d.id])
+    expect(applyFilters([a, c, d, task], { showClosed: true }, ctx).visible.size).toBe(4)
+    expect([...applyFilters([a, c], { text: 'change 3' }, ctx).visible]).toEqual([c.id])
+  })
+
   it('ignores the retired keys of an old saved view (states, zones, dim)', () => {
     const old = { repos: [R2], states: ['merged'], zones: ['past'], dim: true } as never
     expect([...applyFilters(all, old, ctx).visible]).toEqual([b.id])
@@ -128,6 +135,8 @@ describe('filter editing', () => {
 
   it('hasActiveFilters ignores display toggles; clear keeps them', () => {
     expect(hasActiveFilters({ showPaused: true })).toBe(false)
+    expect(hasActiveFilters({ showClosed: true })).toBe(false)
+    expect(clearFilters({ repos: [R], showClosed: true })).toEqual({ showClosed: true })
     expect(hasActiveFilters({ text: '  ' })).toBe(false)
     expect(hasActiveFilters({ requestedFromMe: true })).toBe(true)
     expect(clearFilters({ repos: [R], showPaused: true })).toEqual({ showPaused: true })
@@ -212,6 +221,7 @@ describe('stableOptions', () => {
     expect(MORE_MENUS.map((m) => m.label)).toEqual(['Type', 'Author', 'Reviewer', 'Label'])
     expect(moreActiveCount({ repos: [R], kinds: ['issue'], labels: ['ui', 'perf'] })).toBe(3)
     expect(moreActiveCount({ orphans: true, agent: 'any', updatedWithinDays: 7, showPaused: true })).toBe(4)
+    expect(moreActiveCount({ showClosed: true })).toBe(1)
     expect(moreActiveCount({ repos: [R], assignees: ['alex'], categories: ['bug'] })).toBe(0)
   })
 })

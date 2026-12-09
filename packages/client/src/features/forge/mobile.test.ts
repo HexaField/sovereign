@@ -60,9 +60,10 @@ describe('activeFilterCount', () => {
         updatedWithinDays: 7,
         text: 'fix',
         showPaused: true,
+        showClosed: true,
         showEmpty: true
       })
-    ).toBe(12)
+    ).toBe(13)
   })
 
   it('ignores blank text, tree picks and status chips (the Tree panel owns those)', () => {
@@ -70,8 +71,8 @@ describe('activeFilterCount', () => {
   })
 
   it('keeps counting the display toggles that Clear keeps', () => {
-    const f = { repos: ['acme/a'], showEmpty: true, showPaused: true }
-    expect(activeFilterCount(clearFilters(f))).toBe(2)
+    const f = { repos: ['acme/a'], showEmpty: true, showPaused: true, showClosed: true }
+    expect(activeFilterCount(clearFilters(f))).toBe(3)
   })
 })
 

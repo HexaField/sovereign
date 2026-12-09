@@ -1,6 +1,6 @@
 // Filter chips for one graph: a text filter, Repo, Assignee and the category chips; everything
 // else (Type, Author, Reviewer, Label, Requested from me, Not in a tree, Agent, Updated, Paused,
-// Empty plans) behind "More". Filters hide; tree nodes and concepts are picked in the tree panel.
+// Closed, Empty plans) behind "More". Filters hide; tree nodes and concepts are picked in the tree panel.
 
 import { createSignal, For, Show, type Component, type JSX } from 'solid-js'
 import type { ForgeFilters, WorkCategory } from '@sovereign/core'
@@ -224,6 +224,15 @@ const FilterBar: Component<FilterBarProps> = (props) => {
               </button>
               <button
                 class={chip}
+                style={chipStyle(!!props.filters.showClosed)}
+                title="Show merged, closed and finished items (hidden by default)"
+                onClick={() => set({ showClosed: !props.filters.showClosed })}
+                data-testid="forge-filter-closed"
+              >
+                Closed
+              </button>
+              <button
+                class={chip}
                 style={chipStyle(!!props.filters.showEmpty)}
                 title="Show plans that own no work items yet (hidden from the goal tree by default)"
                 onClick={() => set({ showEmpty: !props.filters.showEmpty })}
@@ -424,6 +433,12 @@ const FilterSheet: Component<
               label="Paused"
               onClick={() => props.set({ showPaused: !props.filters.showPaused })}
               testid="forge-filter-paused"
+            />
+            <Toggle
+              on={!!props.filters.showClosed}
+              label="Closed"
+              onClick={() => props.set({ showClosed: !props.filters.showClosed })}
+              testid="forge-filter-closed"
             />
             <Toggle
               on={!!props.filters.showEmpty}

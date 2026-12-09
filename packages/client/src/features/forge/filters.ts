@@ -5,7 +5,7 @@
 
 import type { AgentOverlay, ForgeFilters, WorkEdge, WorkNode } from '@sovereign/core'
 import { leafState, WORK_CATEGORIES } from '@sovereign/core/forge'
-import { DAY_MS } from './layout.js'
+import { DAY_MS, isDone } from './layout.js'
 import { CATEGORY_LABELS } from './style.js'
 
 export interface FilterContext {
@@ -67,6 +67,19 @@ export function isPausedOut(n: WorkNode, f: ForgeFilters, ctx: FilterContext): b
   return !!hidden?.size && n.workstreams.length > 0 && n.workstreams.every((id) => hidden.has(id))
 }
 
+/** The search text matches the node: every word of it is in `nodeText`. Blank text matches nothing. */
+function matchesText(n: WorkNode, text: string | undefined): boolean {
+  const q = text?.trim().toLowerCase()
+  if (!q) return false
+  const hay = nodeText(n)
+  return q.split(/\s+/).every((w) => hay.includes(w))
+}
+
+/** Finished work, hidden unless `showClosed` or the search text matches it (history search finds old items). */
+export function isClosedOut(n: WorkNode, f: ForgeFilters): boolean {
+  return !f.showClosed && isDone(n) && !matchesText(n, f.text)
+}
+
 export function matchesFilters(n: WorkNode, f: ForgeFilters, ctx: FilterContext): boolean {
   if (!one(f.repos, n.repo)) return false
   if (!one(f.kinds, n.kind)) return false
@@ -90,18 +103,15 @@ export function matchesFilters(n: WorkNode, f: ForgeFilters, ctx: FilterContext)
     const t = Date.parse(n.updatedAt)
     if (!Number.isFinite(t) || t < ctx.now - f.updatedWithinDays * DAY_MS) return false
   }
-  const q = f.text?.trim().toLowerCase()
-  if (q) {
-    const hay = nodeText(n)
-    if (!q.split(/\s+/).every((w) => hay.includes(w))) return false
-  }
+  if (f.text?.trim() && !matchesText(n, f.text)) return false
   return true
 }
 
 export function applyFilters(nodes: WorkNode[], f: ForgeFilters, ctx: FilterContext): FilterResult {
-  // Paused work is hidden, not dimmed: the user set it aside
+  // Paused and closed work is hidden, not dimmed
   const visible = new Set<string>()
-  for (const n of nodes) if (!isPausedOut(n, f, ctx) && matchesFilters(n, f, ctx)) visible.add(n.id)
+  for (const n of nodes)
+    if (!isPausedOut(n, f, ctx) && !isClosedOut(n, f) && matchesFilters(n, f, ctx)) visible.add(n.id)
   return { visible }
 }
 
@@ -146,10 +156,11 @@ export function toggleFilterValue(f: ForgeFilters, key: ListFilterKey, value: st
   return out as ForgeFilters
 }
 
-/** Drop every filter and the epic selection; the display toggles (paused, empty plans, epic neighbours, owned + related) stay. */
+/** Drop every filter and the epic selection; the display toggles (paused, closed, empty plans, epic neighbours, owned + related) stay. */
 export function clearFilters(f: ForgeFilters): ForgeFilters {
   return {
     ...(f.showPaused ? { showPaused: true } : {}),
+    ...(f.showClosed ? { showClosed: true } : {}),
     ...(f.showEmpty ? { showEmpty: true } : {}),
     ...(f.epicNeighbours === false ? { epicNeighbours: false } : {}),
     ...(f.epicRelated ? { epicRelated: true } : {})
@@ -255,7 +266,16 @@ export const MORE_MENUS: FilterMenu[] = [
 /** How many filters behind "More" are set (shown on the chip): each picked value and each toggle counts one. */
 export function moreActiveCount(f: ForgeFilters): number {
   let n = MORE_MENUS.reduce((n, m) => n + ((f[m.key] as string[] | undefined)?.length ?? 0), 0)
-  for (const on of [f.requestedFromMe, f.orphans, f.agent, f.updatedWithinDays, f.showPaused, f.showEmpty]) if (on) n++
+  for (const on of [
+    f.requestedFromMe,
+    f.orphans,
+    f.agent,
+    f.updatedWithinDays,
+    f.showPaused,
+    f.showClosed,
+    f.showEmpty
+  ])
+    if (on) n++
   return n
 }
 
@@ -266,7 +286,7 @@ const BAR_LIST_KEYS: OptionKey[] = ['repos', 'kinds', 'categories', 'assignees',
  * The phone Filters button's badge: everything the FilterBar sets away from
  * its default. Each picked list value counts one, and so does each toggle
  * (Requested from me, Not in a tree, Agent, Updated, the text filter,
- * Paused, Empty plans). Tree picks and status chips belong to
+ * Paused, Closed, Empty plans). Tree picks and status chips belong to
  * the Tree panel, not the sheet, and do not count.
  */
 export function activeFilterCount(f: ForgeFilters): number {
@@ -280,6 +300,7 @@ export function activeFilterCount(f: ForgeFilters): number {
     f.updatedWithinDays,
     f.text?.trim(),
     f.showPaused,
+    f.showClosed,
     f.showEmpty
   ])
     if (on) n++
