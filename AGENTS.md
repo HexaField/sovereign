@@ -8,7 +8,7 @@ Read [PRINCIPLES.md](./PRINCIPLES.md) before making any architectural or impleme
 
 ## Setup — ad4m submodule
 
-The `@coasys/ad4m` SDK lives in a git submodule at `vendor/coasys/ad4m` (pinned to the `coasys/ad4m` commit the AD4M executor runs, currently `bc5bca3fa`, the `staging` release 0.13.1-staging.26; the executor's deployed commit is `deployed_sha` in its `status.json`; SDK and executor move together, since the RPC and event API change between releases); `pnpm-workspace.yaml` resolves `@coasys/ad4m` from its `core/`. Check it out **before** `pnpm install`, or workspace resolution fails on the missing package.
+The `@coasys/ad4m` SDK lives in a git submodule at `vendor/coasys/ad4m` (pinned to the `coasys/ad4m` commit the AD4M executor runs, currently `51777abc1`, the `staging` release 0.13.1-staging.27; the executor's deployed commit is `deployed_sha` in its `status.json`; SDK and executor move together, since the RPC and event API change between releases); `pnpm-workspace.yaml` resolves `@coasys/ad4m` from its `core/`. Check it out **before** `pnpm install`, or workspace resolution fails on the missing package.
 
 ```bash
 git clone --recurse-submodules <repo>          # fresh clone
