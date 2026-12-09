@@ -1,5 +1,6 @@
 // The Graph diff tab of a change card: the review steps on the left, the changed
-// symbols as a graph, and the text diff of what was picked on the right.
+// symbols as a graph, and the text diff of what was picked on the right. On a
+// wide screen the three panels resize and snap shut (panels.ts).
 
 import {
   createEffect,
@@ -18,6 +19,8 @@ import { processMarkdown } from '../../../lib/markdown.js'
 import { DiffPane } from './DiffPane.js'
 import { GraphView } from './GraphView.js'
 import { layoutGraph, type GraphLayout } from './graph-layout.js'
+import { createPanels, createWidth, Divider, EdgeTab } from './PanelResize.js'
+import { diffWidth, dragDiff, dragSteps, stepsWidth, DIVIDER_PX } from './panels.js'
 import type { ReviewData } from './review-data.js'
 import {
   bindingStatus,
@@ -113,8 +116,43 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
     if (target()) props.data.needPatch()
   })
   const selectStep = (id: string): void => {
+    // A pick asks to see its diff: a diff pane that was shut comes back first, so it can scroll to the hunk.
+    if (id && layout.saved().diff === 'ide') layout.set({ diff: 'split' })
     props.onStep(id)
     setPane(id ? { kind: 'step' } : null)
+  }
+  /** A click in the graph: the graph was in view, so it stays beside the diff. */
+  const pickInGraph = (t: PaneTarget | null): void => {
+    if (t && layout.saved().diff !== 'split') layout.set({ diff: 'split' })
+    setPane(t ?? (step() ? { kind: 'step' } : null))
+  }
+
+  // ── Panel widths (wide layout) ──
+  let root!: HTMLDivElement
+  let wrap!: HTMLDivElement
+  const layout = createPanels()
+  const rootRoom = createWidth(() => root)
+  const wrapRoom = createWidth(() => wrap)
+  const stepsClosed = (): boolean => !props.narrow && layout.panels().stepsClosed
+  /** Which of the graph and the diff pane show; both until there is a diff pane to size. */
+  const diffState = () => (!props.narrow && target() ? layout.panels().diff : 'split')
+  const dragStepList = (e: PointerEvent): void =>
+    layout.drag(e, root, (from, at) =>
+      dragSteps(from, at.clientX - root.getBoundingClientRect().left - DIVIDER_PX / 2, rootRoom())
+    )
+  const dragDiffPane = (e: PointerEvent): void =>
+    layout.drag(e, wrap, (from, at) =>
+      dragDiff(from, wrap.getBoundingClientRect().right - at.clientX - DIVIDER_PX / 2, wrapRoom())
+    )
+  const stepsStyle = () => {
+    if (stepsClosed()) return { display: 'none' }
+    return !props.narrow && rootRoom() ? { width: `${stepsWidth(layout.panels(), rootRoom())}px` } : {}
+  }
+  const paneStyle = () => {
+    if (props.narrow) return {}
+    if (diffState() === 'ide') return { display: 'none' }
+    if (diffState() === 'chat') return { flex: '1 1 0' }
+    return wrapRoom() ? { flex: `0 0 ${diffWidth(layout.panels(), wrapRoom())}px` } : {}
   }
 
   // ── Graph ──
@@ -174,8 +212,18 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
   }
 
   return (
-    <div class="flex min-h-0 flex-1" classList={{ 'flex-col gx-narrow': props.narrow }} data-testid="graph-diff">
-      <div class="gx-steps" classList={{ 'gx-steps-narrow': props.narrow }} data-testid="graph-diff-steps">
+    <div
+      class="relative flex min-h-0 flex-1"
+      classList={{ 'flex-col gx-narrow': props.narrow }}
+      ref={root}
+      data-testid="graph-diff"
+    >
+      <div
+        class="gx-steps"
+        classList={{ 'gx-steps-narrow': props.narrow }}
+        style={stepsStyle()}
+        data-testid="graph-diff-steps"
+      >
         <Show when={status()}>
           {(s) => (
             <Show when={s().problems.length} fallback={<div class={`gx-status gx-status-${s().tone}`}>{s().text}</div>}>
@@ -210,6 +258,19 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
         </Show>
       </div>
 
+      <Show when={!props.narrow && (!layout.saved().stepsClosed || layout.dragging())}>
+        <Divider name="steps" label="Resize the step list" active={layout.dragging()} onPointerDown={dragStepList} />
+      </Show>
+      <Show when={!props.narrow && layout.saved().stepsClosed && !layout.dragging()}>
+        <EdgeTab
+          name="steps"
+          side="left"
+          label="Show steps"
+          onPointerDown={dragStepList}
+          onClick={(e) => layout.press(e, { stepsClosed: false })}
+        />
+      </Show>
+
       <div class="flex min-h-0 min-w-0 flex-1 flex-col">
         <div class="gx-legend">
           <For each={['added', 'changed', 'moved', 'removed', 'unchanged'] as const}>
@@ -236,8 +297,8 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
             Tests
           </button>
         </div>
-        <div class="gx-wrap">
-          <div class="gx-canvas">
+        <div class="gx-wrap" ref={wrap}>
+          <div class="gx-canvas" style={diffState() === 'chat' ? { display: 'none' } : {}}>
             <Switch>
               <Match when={result()?.error}>
                 {(e) => <div class="gx-note">Could not lay out the graph: {e()}</div>}
@@ -246,22 +307,19 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
                 <div class="gx-note">{emptyText()}</div>
               </Match>
               <Match when={result()?.layout}>
-                {(layout) => (
-                  <GraphView
-                    layout={layout()}
-                    picked={target()}
-                    onPick={(t) => setPane(t ?? (step() ? { kind: 'step' } : null))}
-                  />
-                )}
+                {(layout) => <GraphView layout={layout()} picked={target()} onPick={pickInGraph} />}
               </Match>
               <Match when={!result()}>
                 <div class="gx-note">Laying out {visible().symbols.length} symbols…</div>
               </Match>
             </Switch>
           </div>
+          <Show when={!props.narrow && target() && (layout.saved().diff === 'split' || layout.dragging())}>
+            <Divider name="diff" label="Resize the diff pane" active={layout.dragging()} onPointerDown={dragDiffPane} />
+          </Show>
           <Show when={target()}>
             {(t) => (
-              <div class="gx-pane-box">
+              <div class="gx-pane-box" style={paneStyle()}>
                 <DiffPane
                   target={t()}
                   structure={props.structure}
@@ -272,6 +330,24 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
                 />
               </div>
             )}
+          </Show>
+          <Show when={!props.narrow && target() && !layout.dragging() && layout.saved().diff === 'ide'}>
+            <EdgeTab
+              name="diff"
+              side="right"
+              label="Show diff"
+              onPointerDown={dragDiffPane}
+              onClick={(e) => layout.press(e, { diff: 'split' })}
+            />
+          </Show>
+          <Show when={!props.narrow && target() && !layout.dragging() && layout.saved().diff === 'chat'}>
+            <EdgeTab
+              name="graph"
+              side="left"
+              label="Show graph"
+              onPointerDown={dragDiffPane}
+              onClick={(e) => layout.press(e, { diff: 'split' })}
+            />
           </Show>
         </div>
       </div>

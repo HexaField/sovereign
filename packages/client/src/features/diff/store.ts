@@ -43,7 +43,27 @@ export type DiffViewMode = 'unified' | 'split'
 const [selectedFile, setSelectedFile] = createSignal<string | null>(null)
 const [selectedRepo, setSelectedRepo] = createSignal<string | null>(null)
 const [selectedCommit, setSelectedCommit] = createSignal<string | null>(null)
-const [diffViewMode, setDiffViewMode] = createSignal<DiffViewMode>('unified')
+// Remembered per browser; the Diff tab and the Forge's Graph diff share it.
+const VIEW_MODE_KEY = 'sovereign:diff-view-mode'
+
+function storedViewMode(): DiffViewMode {
+  try {
+    return localStorage.getItem(VIEW_MODE_KEY) === 'split' ? 'split' : 'unified'
+  } catch {
+    return 'unified'
+  }
+}
+
+const [diffViewMode, setViewMode] = createSignal<DiffViewMode>(storedViewMode())
+
+function setDiffViewMode(mode: DiffViewMode): void {
+  setViewMode(mode)
+  try {
+    localStorage.setItem(VIEW_MODE_KEY, mode)
+  } catch {
+    /* private mode: the choice lasts as long as the page */
+  }
+}
 
 // ── Fetch helpers ───────────────────────────────────────────────────────
 export async function fetchGitContext(threadId: string): Promise<ThreadGitContext[] | null> {

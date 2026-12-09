@@ -53,6 +53,7 @@ One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop
   - Phone: the handle stays at the bottom (`handleRoom`) with its grip and a "Show chat" button, whose hit area is the whole bar. It adds the bottom safe-area inset to its height; the chat input has its own (`safe-bottom`).
 - **A drag keeps its handle until release:** `handleRoom` and the bar's buttons go by the stored state. The drag's pointer capture is on the split container, as the tab leaves the page during its own drag.
 - **Panes:** the chat stays mounted while closed, so its draft and scroll survive. The workspace unmounts once its pane has slid shut (`createLingering`). A drag between the zones has no transition; a snap takes `SNAP_MS`.
+- **Shared:** `drag.ts` (`trackDrag`: slop, pointer capture, cursor, release) is the drag of every resizable split. The Forge's Graph diff panels use it and `split.ts` too (`features/forge/AGENTS.md`).
 - Real layout is checked only in a browser: `./wind-tunnel/run.sh --ui --ui-script split-shots`.
 
 ## Opening a thread (`features/chat/store.ts`, `load-timing.ts`)

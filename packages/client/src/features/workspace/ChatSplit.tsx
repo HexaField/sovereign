@@ -15,6 +15,7 @@ import {
   type SplitAxis,
   type SplitState
 } from './split.js'
+import { trackDrag } from './drag.js'
 import {
   splitState,
   setSplitState,
@@ -26,8 +27,6 @@ import {
 
 /** The length of the transition when a pane snaps open or shut. */
 const SNAP_MS = 200
-/** Pointer travel before a press on the handle counts as a drag rather than a click. */
-const DRAG_SLOP_PX = 4
 /** The handle between two open panes: the desktop divider and the phone bar. */
 const DIVIDER_PX = 4
 const BAR_PX = 36
@@ -122,45 +121,25 @@ export const ChatSplit: Component<{ axis: SplitAxis; workspace: Component; chat:
 
   const onPointerDown = (down: PointerEvent) => {
     if (down.button !== 0 || release) return
-    // No text selection, and an open on-screen keyboard stays open.
-    down.preventDefault()
     dragged = false
-    const along = (e: PointerEvent) => (horizontal ? e.clientX : e.clientY)
-
-    const move = (e: PointerEvent) => {
-      if (e.pointerId !== down.pointerId) return
-      if (!dragged) {
-        if (Math.abs(along(e) - along(down)) < DRAG_SLOP_PX) return
+    release = trackDrag(down, {
+      axis: props.axis,
+      capture: container,
+      move: (e) => {
         dragged = true
-        // The drag keeps its events over anything in the panes, an iframe included. The container holds them,
-        // as the edge tab goes away during its own drag.
-        container.setPointerCapture(e.pointerId)
-        document.body.style.userSelect = 'none'
-        document.body.style.cursor = horizontal ? 'col-resize' : 'row-resize'
+        const box = container.getBoundingClientRect()
+        const chatPx = (horizontal ? box.right - e.clientX : box.bottom - e.clientY) - handlePx / 2
+        setPreview(snapSplit(chatPx, room(), bounds))
+      },
+      drop: () => {
+        const rest = preview()
+        if (rest) commit(rest)
+      },
+      end: () => {
+        setPreview(null)
+        release = undefined
       }
-      const box = container.getBoundingClientRect()
-      const chatPx = (horizontal ? box.right : box.bottom) - along(e) - handlePx / 2
-      setPreview(snapSplit(chatPx, room(), bounds))
-    }
-    const end = (e: PointerEvent) => {
-      if (e.pointerId !== down.pointerId) return
-      const rest = preview()
-      if (rest && e.type === 'pointerup') commit(rest)
-      release?.()
-    }
-
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', end)
-    window.addEventListener('pointercancel', end)
-    release = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', end)
-      window.removeEventListener('pointercancel', end)
-      document.body.style.userSelect = ''
-      document.body.style.cursor = ''
-      setPreview(null)
-      release = undefined
-    }
+    })
   }
 
   /** A click on a handle button or the edge tab. */
