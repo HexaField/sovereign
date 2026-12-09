@@ -58,7 +58,8 @@ export function appendBatchToHistoryLog(dataDir: string, sessionKey: string, mes
 /** Read all messages from the session's history log.
  *  Returns an array of raw message objects (same shape as ChatMessage).
  *  Skips malformed lines gracefully. Returns empty array when the log
- *  doesn't exist. */
+ *  doesn't exist. Claude Code skill-load turns are filtered out on read
+ *  (see `isSkillLoadEntry`) — the file keeps them. */
 export function readHistoryLog(dataDir: string, sessionKey: string): any[] {
   const filePath = historyLogPath(dataDir, sessionKey)
   try {
@@ -67,7 +68,10 @@ export function readHistoryLog(dataDir: string, sessionKey: string): any[] {
     for (const line of content.split('\n')) {
       if (!line.trim()) continue
       try {
-        messages.push(JSON.parse(line))
+        const message = JSON.parse(line)
+        // Skill loads written before the JSONL filter existed stay in old
+        // logs; hide them on read (the file itself is never rewritten).
+        if (!isSkillLoadEntry(message)) messages.push(message)
       } catch {
         /* skip malformed line — partial write from crash */
       }
@@ -81,6 +85,27 @@ export function readHistoryLog(dataDir: string, sessionKey: string): any[] {
 /** Check whether a history log exists for a session. */
 export function historyLogExists(dataDir: string, sessionKey: string): boolean {
   return fs.existsSync(historyLogPath(dataDir, sessionKey))
+}
+
+/** A Claude Code skill load reaches the log as a user turn whose text opens
+ *  with this line: the JSONL entry is `isMeta` + `sourceToolUseID`, but log
+ *  entries keep only role/content/timestamp, so the text is the marker.
+ *  It is tool output, never a user turn. */
+const SKILL_LOAD_PREFIX = 'Base directory for this skill: '
+
+function isSkillLoadEntry(message: any): boolean {
+  if (message?.role !== 'user') return false
+  const content = message.content
+  const text =
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content
+            .filter((b: any) => b?.type === 'text')
+            .map((b: any) => b.text ?? '')
+            .join('\n')
+        : ''
+  return text.trimStart().startsWith(SKILL_LOAD_PREFIX)
 }
 
 /** Seed the history log from an existing messages array.

@@ -121,6 +121,41 @@ describe('claude-code/history', () => {
       }
     })
 
+    it('drops isMeta user entries the CLI injects (an image size note)', () => {
+      expect(
+        normalizeClaudeCodeEntry({
+          type: 'user',
+          isMeta: true,
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: '[Image: original 1080x2400, displayed at 900x2000]' }]
+          },
+          timestamp: '2026-12-09T00:00:00.000Z'
+        })
+      ).toBeNull()
+    })
+
+    it('drops isMeta user entries tied to a tool call (skill loads)', () => {
+      expect(
+        normalizeClaudeCodeEntry({
+          type: 'user',
+          isMeta: true,
+          sourceToolUseID: 'toolu_01SkillLoad',
+          turnCompanion: true,
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: 'Base directory for this skill: /srv/skills/ops\n\n# Ops\nDo the thing.'
+              }
+            ]
+          },
+          timestamp: '2026-12-09T00:00:00.000Z'
+        })
+      ).toBeNull()
+    })
+
     it('does NOT drop a legitimate user message that happens to mention slash commands', () => {
       const out = normalizeClaudeCodeEntry({
         type: 'user',
@@ -231,6 +266,66 @@ describe('claude-code/history', () => {
       expect(latest.outputTokens).toBe(0)
       expect(latest.cacheRead).toBe(0)
       expect(latest.cacheWrite).toBe(0)
+    })
+
+    it('a skill load between tool_result and the reply stays out of the turns', async () => {
+      const t = (s: string) => `2026-12-09T00:00:0${s}.000Z`
+      writeFileSync(
+        file,
+        [
+          JSON.stringify({
+            type: 'user',
+            message: { role: 'user', content: 'run the ops skill' },
+            timestamp: t('1')
+          }),
+          JSON.stringify({
+            type: 'assistant',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'tool_use', id: 'toolu_1', name: 'Skill', input: { skill: 'ops' } }]
+            },
+            timestamp: t('2')
+          }),
+          JSON.stringify({
+            type: 'user',
+            message: {
+              role: 'user',
+              content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Skill loaded' }]
+            },
+            timestamp: t('3')
+          }),
+          JSON.stringify({
+            type: 'user',
+            isMeta: true,
+            sourceToolUseID: 'toolu_1',
+            turnCompanion: true,
+            message: {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: 'Base directory for this skill: /srv/skills/ops\n\n# Ops\nDo the thing.'
+                }
+              ]
+            },
+            timestamp: t('4')
+          }),
+          JSON.stringify({
+            type: 'assistant',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: 'Done — followed the skill.' }]
+            },
+            timestamp: t('5')
+          })
+        ].join('\n') + '\n'
+      )
+      const { messages } = await readRecentClaudeCodeMessages(file, Infinity)
+      const turns = parseClaudeCodeTurns(messages)
+      expect(turns.map((turn) => turn.role)).toEqual(['user', 'assistant'])
+      expect(turns[0].content).toBe('run the ops skill')
+      expect(turns[1].content).toBe('Done — followed the skill.')
+      expect(turns[1].workItems.map((w) => w.type)).toEqual(['tool_call', 'tool_result'])
     })
 
     it('latestUsageFromFile skips entries without usage (user messages)', async () => {
