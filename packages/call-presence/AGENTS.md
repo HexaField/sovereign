@@ -16,6 +16,8 @@ tsx src/voice-participant.ts --world <file> --room <room> --core <ad4m core dir>
 
 The world file is `{ url, executor, users: { <name>: { token, did } } }`; `--name` picks the user.
 
+WE shows a participant (tile and audio) only while its WE presence holds a live `call` activity for the call. The participant beats that presence every 5 s (`presenceState` in `call-options.ts`, sent as `{ v: 1, state }` on `we://ephemeral/presence`) and sends an empty one when it leaves.
+
 - Without `--sovereign` the reply comes from the local LLM (`LLM_URL`).
 - With it, the participant creates a call thread (`toolProfile: 'call'`, ephemeral, `tile` = its own tile edit API) and speaks that thread's replies. `--harness` / `--model` choose its brain; without them the server's `calls.harness` / `calls.model` apply.
 - `--input waker --perspective <p> --record <iri>` makes Sovereign read the call record, and the participant runs no speech-to-text. Whether it transcribes follows the `listen` of the created thread, so a server whose `calls.defaultInput` is `waker` needs `--perspective` and `--record` alone.
@@ -68,5 +70,5 @@ Tests: `pnpm --filter @sovereign/call-presence test`.
 - The SDK replaces a participant's tracks on renegotiation; key remotes by agent DID and stop sinks of tracks no longer listed.
 
 - Never load `@roamhq/wrtc` in a worker thread (`scene.ts` does its own RGBA/I420 conversion for that reason). A second load of the addon clobbers its process-wide constructor references, and the next remote track (`ontrack` → `new MediaStream`) throws in native code and aborts the process (`Napi::FunctionReference::New` → `std::terminate`, found with gdb). It only shows when remote tracks arrive after the workers start, as with a remote SFU.
-- Remote executor: a world file may carry `executor` (base URL) instead of per-user `port`; accounts and a gateway neighbourhood on a multi-user executor are made beforehand. `CP_ICE_TRACE=1` records ICE state and candidates in the report (`live` also prints them), `CP_ALL_PAIRS=1` keeps every candidate pair and candidate in the stats series. The shim forces `iceServers: []`, ignoring the STUN server the SDK asks for.
+- Remote executor: a world file may carry `executor` (base URL) instead of per-user `port`; accounts and a gateway neighbourhood on a multi-user executor are made beforehand. `CP_ICE_TRACE=1` records ICE state and candidates in the report (`live` also prints them), `CP_ALL_PAIRS=1` keeps every candidate pair and candidate in the stats series. The shim passes the SDK's ICE servers through, so a browser behind NAT or a TURN relay reaches the participant's public address.
 - A crashed participant leaves its SFU session until the SFU times it out; the executor allows 4 devices per DID, so repeated crashes lock the account out for a while ("Already in this call from 4 devices").
