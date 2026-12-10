@@ -1,19 +1,23 @@
-// The two tools of the `call` tool profile: a thread that is a live video call
-// reads the presence thread and asks it. Presence (Claude, with every tool)
-// does the lookup and answers with a normal message into the call thread.
+// The tools of the `call` tool profile: a thread that is a live video call
+// is silent unless it calls `say`. It edits its tile, leaves, and reads and asks the presence
+// thread. Presence (Claude, with every tool) does the lookup and answers with a
+// normal message into the call thread.
 
 import type { ToolSchema } from '../inference.js'
 import type { ToolResult } from './index.js'
-import { CALL_TILE, TILE_ACTIONS, callTile } from '../../call-tile.js'
+import { CALL_TILE, TILE_ACTIONS, callTile, leaveCall } from '../../call-tile.js'
 
 export const READ_PRESENCE = 'read_presence'
 export const ASK_PRESENCE = 'ask_presence'
 export const SAY = 'say'
+export const LEAVE_CALL = 'leave_call'
 
 const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 50
 const MAX_TURN_CHARS = 2000
 const MAX_QUESTION_CHARS = 2000
+/** What `ask_presence` returns once the question is sent. */
+export const PRESENCE_ASKED = 'Asked. The answer arrives later as a new message. Say nothing now: call no tool.'
 
 export interface CallToolsDeps {
   /** The presence thread's id (the gateway thread, as presence resolves it), or null when none exists. */
@@ -36,11 +40,11 @@ export const CALL_TOOL_SCHEMAS: ToolSchema[] = [
     type: 'function',
     function: {
       name: SAY,
-      description: 'Speak a short reply in the call.',
+      description: 'Speak a short reply in the call. Only this is heard; any other text you write is not.',
       parameters: {
         type: 'object',
         required: ['text'],
-        properties: { text: { type: 'string', description: 'What to say: one or two short spoken sentences.' } },
+        properties: { text: { type: 'string', description: 'What to say: one or two short sentences.' } },
         additionalProperties: false
       }
     }
@@ -95,6 +99,14 @@ export const CALL_TOOL_SCHEMAS: ToolSchema[] = [
         additionalProperties: false
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: LEAVE_CALL,
+      description: 'Leave the video call. Only when someone in the call asks you to leave.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false }
+    }
   }
 ]
 
@@ -107,17 +119,22 @@ export function formatPresenceQuestion(callThreadId: string, question: string): 
   ].join('\n')
 }
 
-/** `replyTool`: the tool that speaks, on a backend that has one; unset where the plain reply is spoken. */
+/** `replyTool`: the tool that speaks; unset on a profile whose plain reply is its answer. */
 export function createCallToolExecutor(deps: CallToolsDeps, replyTool?: string) {
   const fail = (error: string): ToolResult => ({ content: '', error })
 
   return async (toolName: string, input: Record<string, unknown>): Promise<ToolResult> => {
-    // The tool loop speaks `say` itself; it reaches here only with no text to speak.
+    // The caller speaks `say` itself (tool loop, call MCP server); it reaches here only with no text.
     if (toolName === SAY) return fail('say needs a text to speak')
-    if (toolName === CALL_TILE) {
+    if (toolName === CALL_TILE || toolName === LEAVE_CALL) {
       const callId = deps.currentThreadId()
       const tile = callId ? deps.tileOf(callId) : undefined
-      return tile ? callTile(tile, input) : fail('this thread has no video tile')
+      if (!tile) return fail('this thread has no video tile')
+      if (toolName === CALL_TILE) return callTile(tile, input)
+      const left = await leaveCall(tile)
+      if (left.error) return left
+      const goodbye = replyTool ? `call ${replyTool} with a short goodbye` : 'say a short goodbye'
+      return { content: `${left.content} Now ${goodbye}.` }
     }
     const presenceId = deps.presenceThreadId()
     if (!presenceId) return fail('no presence thread exists')
@@ -141,10 +158,8 @@ export function createCallToolExecutor(deps: CallToolsDeps, replyTool?: string) 
         const callId = deps.currentThreadId()
         if (!callId) return fail('no calling thread')
         await deps.send(presenceId, formatPresenceQuestion(callId, question.slice(0, MAX_QUESTION_CHARS)))
-        const reply = replyTool ? `call ${replyTool} with a short reply` : 'reply with a short sentence'
-        return {
-          content: `Asked. The answer arrives later as a new message. Now ${reply}, such as that you will check.`
-        }
+        // No acknowledgement: the answer is the next thing the call hears.
+        return { content: PRESENCE_ASKED }
       }
       return fail(`Unknown tool: ${toolName}`)
     } catch (err) {

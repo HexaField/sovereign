@@ -41,14 +41,15 @@ async function parseFrom(
   handle: fs.promises.FileHandle,
   from: number,
   size: number,
-  replied: boolean
+  replied: boolean,
+  call: boolean
 ): Promise<{ turns: ParsedTurn[]; offset: number; replied: boolean }> {
   const turns: ParsedTurn[] = []
   let offset = from
   let messages: any[] = []
   let roundAt = -Infinity
   const parse = () => {
-    const parsed = parseClaudeCodeTurns(messages)
+    const parsed = parseClaudeCodeTurns(messages, call)
     // A whole-file parse folds these into the earlier reply.
     return replied ? parsed.filter((t) => !isFoldableTurn(t)) : parsed
   }
@@ -84,7 +85,10 @@ async function parseFrom(
  * the first time, and again when the file is no longer the one it read, grown:
  * another path or inode, shorter, or with other bytes where it ended.
  */
-export function createHistorySync(dataDir: string): (sessionKey: string, file: string) => Promise<void> {
+export function createHistorySync(
+  dataDir: string,
+  isCall: (sessionKey: string) => boolean = () => false
+): (sessionKey: string, file: string) => Promise<void> {
   const cursors = new Map<string, Cursor>()
   const queues = new Map<string, Promise<void>>()
 
@@ -106,7 +110,8 @@ export function createHistorySync(dataDir: string): (sessionKey: string, file: s
         handle,
         cursor?.offset ?? 0,
         stat.size,
-        cursor?.replied ?? false
+        cursor?.replied ?? false,
+        isCall(sessionKey)
       )
       const entries = turns.map(({ role, content, timestamp }) => ({ role, content, timestamp }))
       // A failed write keeps the old cursor, so the next sync reads these again.

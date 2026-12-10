@@ -1,11 +1,14 @@
 /**
  * An assistant (Hex) in a call, with ears and a voice. Speech-to-text (Parakeet), text-to-speech
- * and, without --sovereign, the reply model (the local voice LLM) run on this machine. With
- * --sovereign the reply comes from a Sovereign call thread, on whatever harness and model that has.
+ * and the local voice LLM run on this machine. With --sovereign the reply comes from a Sovereign
+ * call thread, on whatever harness and model that has, and the voice LLM only words what is not
+ * plain speech already;
+ * without it the voice LLM writes the reply.
  *
  * Each remote audio track is one person, so each utterance has a speaker.
- * An energy gate cuts utterances; one that names the assistant (or follows its reply
- * within FOLLOW_UP_MS from the same person) gets a short spoken answer.
+ * An energy gate cuts utterances; one that names the assistant (or follows its spoken
+ * answer to the same person within FOLLOW_UP_MS) starts a turn. The turn may stay silent.
+ * The call thread can ask the participant to leave (POST /leave on its local API).
  * With waker input Sovereign reads the call record itself, so nothing is transcribed here.
  * The tile shows the face, a status word and the last captions.
  *
@@ -17,7 +20,18 @@
 
 import { appendFileSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { addressPattern, participantOptions, phrases, presenceState, threadCreateBody } from './call-options.ts'
+import {
+  addressPattern,
+  followUps,
+  participantOptions,
+  phrases,
+  plainSpeech,
+  presenceState,
+  spokenForm,
+  type ChatMessage,
+  threadCreateBody,
+  whenQuiet
+} from './call-options.ts'
 import { FRAME_HEIGHT, FRAME_WIDTH } from './frame-id.ts'
 import { HtmlTile } from './tile-renderer.ts'
 import { createTileServer, listen } from './tile-server.ts'
@@ -47,7 +61,7 @@ const TTS_URL = process.env.TTS_URL ?? 'http://127.0.0.1:5813/synthesize'
 /** With --sovereign, the call's brain is a Sovereign call thread (tool profile `call`); without it, the LLM directly. */
 const SOVEREIGN = options.sovereign ?? null
 
-/** The tile edit API (GET/PUT /tile, PATCH /tile/:id, POST /tile/reset), on 127.0.0.1. */
+/** The local API (GET/PUT /tile, PATCH /tile/:id, POST /tile/reset, POST /leave), on 127.0.0.1. */
 const TILE_PORT = Number(arg('tile-port', '5830'))
 
 const RATE = 48_000
@@ -57,8 +71,11 @@ const SPEECH_RMS = 700 // int16 RMS above which a 10 ms chunk counts as speech
 const END_SILENCE_MS = 700
 const MIN_UTTERANCE_MS = 400
 const MAX_UTTERANCE_MS = 20_000
-const FOLLOW_UP_MS = 20_000
-const ADDRESSED = addressPattern(NAME)
+/** The longest the voice model may take over one reply. */
+const VOICE_MODEL_WITHIN_MS = 10_000
+/** The longest the goodbye may hold up a requested leave. */
+const LEAVE_WITHIN_MS = 15_000
+const turns = followUps(addressPattern(NAME))
 
 const me = world.users[NAME]
 if (!me) throw new Error(`the world file has no user "${NAME}"`)
@@ -123,17 +140,28 @@ function resampleTo48k(src: Int16Array, rate: number): Int16Array {
   return out
 }
 
-async function speak(text: string): Promise<void> {
-  const res = await fetch(TTS_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text })
-  })
-  if (!res.ok) throw new Error(`TTS ${res.status}`)
-  const { samples, rate } = parseWav(Buffer.from(await res.arrayBuffer()))
-  const pcm = resampleTo48k(samples, rate)
-  for (let i = 0; i + CHUNK <= pcm.length; i += CHUNK) outQueue.push(pcm.slice(i, i + CHUNK))
-  status = 'speaking'
+/** Replies being synthesized: not yet in `outQueue`. */
+let synthesizing = 0
+
+/** `say` in a `synthesizing` window: `prepare` makes the words, then they are synthesized and queued. */
+async function speak(prepare: string | (() => Promise<string>)): Promise<void> {
+  synthesizing++
+  try {
+    const text = typeof prepare === 'string' ? prepare : await prepare()
+    if (!text) return
+    const res = await fetch(TTS_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text })
+    })
+    if (!res.ok) throw new Error(`TTS ${res.status}`)
+    const { samples, rate } = parseWav(Buffer.from(await res.arrayBuffer()))
+    const pcm = resampleTo48k(samples, rate)
+    for (let i = 0; i + CHUNK <= pcm.length; i += CHUNK) outQueue.push(pcm.slice(i, i + CHUNK))
+    status = 'speaking'
+  } finally {
+    synthesizing--
+  }
 }
 
 /** One 10 ms chunk per tick on a fixed clock: speech when queued, silence otherwise. */
@@ -171,7 +199,7 @@ let tileUrl = ''
 async function startVideo(): Promise<void> {
   tile = await HtmlTile.launch()
   const live = tile
-  const server = createTileServer(live)
+  const server = createTileServer(live, () => void leaveWhenSaid())
   tileUrl = `http://127.0.0.1:${await listen(server, TILE_PORT)}`
   log(`tile edit API on ${tileUrl}/tile`)
   let last = ''
@@ -195,7 +223,6 @@ async function startVideo(): Promise<void> {
 // ---- what is heard ---------------------------------------------------------
 
 const transcript: { speaker: string; text: string }[] = []
-const lastAnswered = new Map<string, number>()
 let busy = false
 
 function wav(pcm: Int16Array, rate: number): Buffer {
@@ -224,6 +251,30 @@ async function transcribe(pcm: Int16Array, rate: number): Promise<string> {
   return ((await res.json()) as { text: string }).text.trim()
 }
 
+/** One completion of the local voice model, reasoning off. */
+async function voiceModel(
+  messages: Array<ChatMessage | { role: 'assistant'; content: string }>,
+  temperature: number,
+  maxTokens: number
+): Promise<{ text: string; cutShort: boolean }> {
+  const res = await fetch(LLM_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(VOICE_MODEL_WITHIN_MS),
+    body: JSON.stringify({
+      model: 'qwen3-8b',
+      temperature,
+      max_tokens: maxTokens,
+      chat_template_kwargs: { enable_thinking: false },
+      messages
+    })
+  })
+  if (!res.ok) throw new Error(`LLM ${res.status}`)
+  const body = (await res.json()) as { choices: { message: { content: string }; finish_reason: string }[] }
+  const [choice] = body.choices
+  return { text: choice.message.content, cutShort: choice.finish_reason === 'length' }
+}
+
 async function reply(): Promise<string> {
   // The call as chat turns: the assistant's lines are the assistant's, everyone else's are user turns named by
   // speaker, and the newest line is last. One block with "reply to X" made the model repeat its
@@ -237,24 +288,22 @@ async function reply(): Promise<string> {
     else turns.push({ role, content })
   }
   if (turns[0]?.role === 'assistant') turns.shift()
-  const res = await fetch(LLM_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: 'qwen3-8b',
-      temperature: 0.6,
-      max_tokens: 160,
-      chat_template_kwargs: { enable_thinking: false },
-      messages: [{ role: 'system', content: said.system }, ...turns]
-    })
-  })
-  if (!res.ok) throw new Error(`LLM ${res.status}`)
-  const body = (await res.json()) as { choices: { message: { content: string } }[] }
-  return body.choices[0].message.content
-    .replace(/<think>[\s\S]*?<\/think>/g, '')
-    .replace(/[*_#`]/g, '')
-    .trim()
+  const answer = await voiceModel([{ role: 'system', content: said.system }, ...turns], 0.6, 160)
+  return plainSpeech(answer.text)
 }
+
+/** The call thread writes for a reader (it may use markdown); what is not plain speech goes to the
+ *  voice model to word. */
+const inSpeech = (text: string): Promise<string> =>
+  spokenForm(
+    text,
+    async (messages) => {
+      const rewrite = await voiceModel(messages, 0.2, 200)
+      if (rewrite.cutShort) throw new Error('rewrite cut short')
+      return rewrite.text
+    },
+    (e) => log(`spoken form failed, speaking the reply as written: ${e.message}`)
+  )
 
 // ---- the call thread (Sovereign) -------------------------------------------
 
@@ -269,6 +318,12 @@ async function api(method: string, path: string, body?: unknown): Promise<any> {
   if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`)
   return res.status === 204 ? null : res.json().catch(() => null)
 }
+
+/** The thread is running a turn: what it will say may still be on its way. */
+let turnRunning = false
+
+/** When what is queued to go out has been heard. */
+const heardBy = () => Date.now() + outQueue.length * 10
 
 /** Speak each assistant message of the call thread as it arrives: answers to addressed lines and presence's answers alike. */
 async function followThread(id: string): Promise<void> {
@@ -288,21 +343,27 @@ async function followThread(id: string): Promise<void> {
       if (!event || !data) continue
       const payload = JSON.parse(data)
       if (event === 'stream' && !payload.replay) {
-        const text = String(payload.text ?? '')
-          .replace(/<think>[\s\S]*?<\/think>/g, '')
-          .replace(/[*_#`]/g, '')
-          .replace(/\p{Extended_Pictographic}/gu, '')
-          .trim()
-        if (!text || text === lastSpoken) continue
-        lastSpoken = text
-        log(`${NAME}: ${text}`)
-        record({ kind: 'said', text })
-        caption(`${NAME}: ${text}`)
-        transcript.push({ speaker: NAME, text })
-        speak(text).catch((e) => log(`speak failed: ${(e as Error).message}`))
-        for (const k of lastAnswered.keys()) lastAnswered.set(k, Date.now() + 5000)
-      } else if (event === 'status' && payload.status === 'working' && status !== 'speaking') {
-        status = 'thinking'
+        const written = String(payload.text ?? '').trim()
+        if (!plainSpeech(written) || written === lastSpoken) continue
+        lastSpoken = written
+        const heard = turns.answering()
+        speak(async () => {
+          const text = await inSpeech(written)
+          log(`${NAME}: ${text}`)
+          record({ kind: 'said', text, written })
+          caption(`${NAME}: ${text}`)
+          transcript.push({ speaker: NAME, text })
+          return text
+        })
+          .then(() => heard(heardBy()))
+          .catch((e) => log(`speak failed: ${(e as Error).message}`))
+      } else if (event === 'status') {
+        turnRunning = payload.status !== 'idle'
+        if (!turnRunning) {
+          turns.ended()
+          // A turn that said nothing.
+          if (status === 'thinking' && synthesizing === 0) status = 'listening'
+        } else if (payload.status === 'working' && status !== 'speaking') status = 'thinking'
       } else if (event === 'error') {
         log(`thread error: ${data.slice(0, 200)}`)
         if (status === 'thinking') status = 'listening'
@@ -342,13 +403,12 @@ async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Prom
   transcript.push({ speaker, text })
   record({ kind: 'heard', speaker, text })
   caption(`${speaker}: ${text}`)
-  const followUp = Date.now() - (lastAnswered.get(speaker) ?? 0) < FOLLOW_UP_MS
-  const addressed = ADDRESSED.test(text) || followUp
+  const addressed = turns.startsTurn(speaker, text, Date.now())
   if (callThread) {
     // Every line is context; an addressed one starts a turn, whose reply arrives on the event stream.
     if (addressed) {
       status = 'thinking'
-      lastAnswered.set(speaker, Date.now())
+      turns.addressed(speaker)
     }
     await api('POST', '/api/chat/send', {
       threadId: callThread,
@@ -360,6 +420,7 @@ async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Prom
   if (!addressed) return
   if (busy) return
   busy = true
+  turns.addressed(speaker)
   status = 'thinking'
   try {
     const answer = await reply()
@@ -367,8 +428,9 @@ async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Prom
     transcript.push({ speaker: NAME, text: answer })
     record({ kind: 'said', text: answer })
     caption(`${NAME}: ${answer}`)
+    const heard = turns.answering()
     await speak(answer)
-    lastAnswered.set(speaker, Date.now() + outQueue.length * 10)
+    heard(heardBy())
   } catch (e) {
     log(`reply failed: ${(e as Error).message}`)
     status = 'listening'
@@ -528,6 +590,16 @@ const leave = async () => {
   await tile?.close()
   process.exit(0)
 }
+let leaveAsked = false
+/** The call thread asked to leave: first let the goodbye be written, synthesized and played. */
+async function leaveWhenSaid(): Promise<void> {
+  if (leaveAsked) return
+  leaveAsked = true
+  log('asked to leave')
+  await whenQuiet(() => !turnRunning && synthesizing === 0 && outQueue.length === 0, LEAVE_WITHIN_MS)
+  await leave()
+}
+
 process.on('SIGTERM', leave)
 process.on('SIGINT', leave)
 setTimeout(leave, seconds * 1000)

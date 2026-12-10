@@ -45,7 +45,7 @@ import { SEMBLE_TOOL_SCHEMAS, createSembleToolExecutor } from './tools/semble.js
 import { createMcpBridge } from './tools/mcp-bridge.js'
 import type { McpBridge, McpBridgeConfig } from './tools/mcp-bridge.js'
 import { toolSearchSchema, createToolSearchRegistry } from './tools/tool-search.js'
-import { CALL_TOOL_SCHEMAS, createCallToolExecutor } from './tools/call.js'
+import { ASK_PRESENCE, CALL_TOOL_SCHEMAS, LEAVE_CALL, createCallToolExecutor } from './tools/call.js'
 import { CALL_TILE } from '../call-tile.js'
 import type { CallToolsDeps } from './tools/call.js'
 import type { ToolSearchRegistry } from './tools/tool-search.js'
@@ -944,7 +944,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
   }
 
   /** The exact tools of a profile: its configured names that exist, as schemas and as a name set.
-   *  A profile with no config entry has no tools; a thread with no tile has no `call_tile`. */
+   *  A profile with no config entry has no tools; a thread with no tile has no `call_tile` or `leave_call`. */
   function profileToolSet(
     profile: string,
     sessionKey: string
@@ -958,7 +958,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     const spec = Array.isArray(entry) ? { tools: entry } : (entry ?? { tools: [] })
     const wanted = new Set(spec.tools)
     const catalogue = [...coreSchemas, ...deferredSchemas, ...(deps.callTools ? CALL_TOOL_SCHEMAS : [])]
-    if (!deps.callTools?.tileOf(sessionKey)) wanted.delete(CALL_TILE)
+    // Both go to the participant, over the thread's tile URL.
+    if (!deps.callTools?.tileOf(sessionKey)) for (const name of [CALL_TILE, LEAVE_CALL]) wanted.delete(name)
     const schemas = catalogue.filter((s) => wanted.has(s.function.name))
     for (const name of wanted) {
       if (!schemas.some((s) => s.function.name === name)) {
@@ -1249,6 +1250,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       maxIterations: profileTools?.replyTool ? REPLY_PROFILE_MAX_ITERATIONS : DEFAULT_MAX_ITERATIONS,
       toolChoice: profileTools?.toolChoice,
       replyTool: profileTools?.replyTool,
+      // The answer arrives as a new message, so a turn that asked has nothing to say yet.
+      silentAfter: [ASK_PRESENCE],
       // Collect thinking blocks per-turn so the final chat.turn event carries them.
       onThinking: (content: string) => {
         turnThinkingBlocks.push(content)

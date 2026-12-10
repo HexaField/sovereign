@@ -1,10 +1,11 @@
 /**
- * The tile edit API, on 127.0.0.1 only:
+ * The participant's local API (its tile, and leaving the call), on 127.0.0.1 only:
  *
  *   GET   /tile        the current HTML of the tile body (text/html)
  *   PUT   /tile        body = full HTML of the tile body, morphed into the live page   -> 204
  *   PATCH /tile/:id    body = HTML of one element, morphed in place                    -> 204, 404 no such id
  *   POST  /tile/reset  back to the default page                                        -> 204
+ *   POST  /leave       leave the call once what is being said has been heard          -> 202
  *
  * Bodies are text (text/html or text/plain) and at most 256 KB (413 beyond that). A Host header that is not
  * a loopback name is refused (403), against DNS rebinding.
@@ -57,7 +58,7 @@ function reply(res: ServerResponse, status: number, body = '', type = 'text/plai
   res.end(body)
 }
 
-export function createTileServer(target: TileTarget): Server {
+export function createTileServer(target: TileTarget, onLeave?: () => void): Server {
   return createServer(async (req, res) => {
     try {
       const host = (req.headers.host ?? '').replace(/:\d+$/, '')
@@ -86,6 +87,12 @@ export function createTileServer(target: TileTarget): Server {
         if (body === null) return
         const ok = await target.patch(decodeURIComponent(m[1]), body)
         return reply(res, ok ? 204 : 404, ok ? '' : 'no element with that id\n')
+      }
+      if (path === '/leave' && onLeave) {
+        if (method !== 'POST') return reply(res, 405, 'POST\n')
+        req.resume()
+        reply(res, 202)
+        return onLeave()
       }
       reply(res, 404, 'not found\n')
     } catch (e) {

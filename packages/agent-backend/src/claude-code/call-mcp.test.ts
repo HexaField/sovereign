@@ -53,12 +53,21 @@ describe('callSessionOf', () => {
   })
   const call = { call: { tools: ['say', 'ask_presence', 'call_tile'], replyTool: 'say' } }
 
-  it('is the profile’s call tools without say, and the text prompt', () => {
-    expect(callSessionOf('call', deps(call))).toEqual({ tools: ['ask_presence', 'call_tile'], prompt: 'Be brief.' })
+  it('is the profile’s call tools, and the text prompt', () => {
+    expect(callSessionOf('call', deps(call))).toEqual({
+      tools: ['say', 'ask_presence', 'call_tile'],
+      prompt: 'Be brief.'
+    })
   })
 
   it('has no call_tile without a tile', () => {
-    expect(callSessionOf('mute', deps(call))?.tools).toEqual(['ask_presence'])
+    expect(callSessionOf('mute', deps(call))?.tools).toEqual(['say', 'ask_presence'])
+  })
+
+  it('has say always, and leave_call only with a tile to ask', () => {
+    const both = { call: ['say', 'leave_call'] }
+    expect(callSessionOf('call', deps(both))?.tools).toEqual(['say', 'leave_call'])
+    expect(callSessionOf('mute', deps(both))?.tools).toEqual(['say'])
   })
 
   it('never grants a tool outside the call tools, whatever the profile lists', () => {
@@ -155,11 +164,19 @@ describe('the MCP server of a call session', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('asks the presence thread, without asking for a say call', async () => {
-    const c = await server(['ask_presence'])
+  it('asks the presence thread, and tells the session to say nothing until the answer comes', async () => {
+    const c = await server(['say', 'ask_presence'])
     const res = await c.callTool({ name: 'ask_presence', arguments: { question: 'CI status?' } })
     expect(send).toHaveBeenCalledWith('presence', expect.stringContaining('[Call thread call asks] CI status?'))
-    expect(textOf(res)).not.toMatch(/\bsay\b/)
+    expect(textOf(res)).toBe('Asked. The answer arrives later as a new message. Say nothing now: call no tool.')
+  })
+
+  it('answers say, and refuses one with nothing to say', async () => {
+    const c = await server(['say'])
+    const said = await c.callTool({ name: 'say', arguments: { text: 'Hello.' } })
+    expect(said.isError).toBeFalsy()
+    expect(textOf(said)).toBe('Said.')
+    expect((await c.callTool({ name: 'say', arguments: { text: ' ' } })).isError).toBe(true)
   })
 
   it('edits its own tile', async () => {

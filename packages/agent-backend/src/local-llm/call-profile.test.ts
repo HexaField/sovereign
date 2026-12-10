@@ -8,7 +8,7 @@ import path from 'node:path'
 import { createLocalLlmBackend, type LocalLlmBackend } from './local-llm.js'
 import type { LocalLlmConfig, ToolProfile } from './config.js'
 import type { CompletionResponse, InferenceClient } from './inference.js'
-import { formatPresenceQuestion } from './tools/call.js'
+import { createCallToolExecutor, formatPresenceQuestion } from './tools/call.js'
 import { createTileServer, listen, type TileTarget } from '../../../call-presence/src/tile-server.js'
 import type { SovereignToolsDeps } from './tools/sovereign.js'
 
@@ -198,6 +198,35 @@ describe('call profile: presence tools', () => {
     expect(sent).toContain(`sessions_send to ${CALL_ID}`)
   })
 
+  it('says nothing while it waits for presence, then says the answer', async () => {
+    const { backend, complete, send } = setup(
+      [
+        toolCall('ask_presence', { question: 'Is PR 82 merged?' }),
+        text(''),
+        toolCall('say', { text: 'It is merged.' })
+      ],
+      { profile: { tools: ['say', 'ask_presence'], toolChoice: 'auto', replyTool: 'say' } }
+    )
+    const spoken: string[] = []
+    backend.on('chat.stream', (d) => void spoken.push(d.text as string))
+    await backend.createSession('call', { threadKey: CALL_ID })
+    let idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, is PR 82 merged?')
+    await idle
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(spoken).toEqual([])
+    const afterAsk = complete.mock.calls[1][0] as Array<{ role: string; content: string }>
+    expect(afterAsk[afterAsk.length - 1]).toMatchObject({
+      role: 'tool',
+      content: 'Asked. The answer arrives later as a new message. Say nothing now: call no tool.'
+    })
+
+    idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Yes, PR 82 is merged.')
+    await idle
+    expect(spoken).toEqual(['It is merged.'])
+  })
+
   it('read_presence returns the presence thread’s recent turns as text', async () => {
     const { backend, complete, history } = setup([toolCall('read_presence', { limit: 5 }), text('Sunny.')])
     await backend.createSession('call', { threadKey: CALL_ID })
@@ -332,15 +361,18 @@ describe('call profile: required tool choice and a reply tool', () => {
       ['user', 'Alex: Hex, hello'],
       ['assistant', 'Hello Alex.']
     ])
-    // The next completion sees the reply as an ordinary assistant message.
+    // The next completion sees the reply as the call that said it: left as plain text, the model
+    // copies it and answers the follow-up in text nobody hears. History keeps it plain.
     const idle2 = waitForIdle(backend)
     complete.mockResolvedValueOnce(say('Sure.'))
     await backend.sendMessage(CALL_ID, 'Alex: and again')
     await idle2
-    const wire = complete.mock.calls[1][0] as Array<{ role: string; content: string | null; tool_calls?: unknown }>
-    expect(wire.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user'])
-    expect(wire[2]).toMatchObject({ content: 'Hello Alex.' })
-    expect(wire[2].tool_calls).toBeUndefined()
+    const wire = complete.mock.calls[1][0] as Array<Record<string, any>>
+    expect(wire.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'user'])
+    expect(wire[2].content).toBeNull()
+    expect(wire[2].tool_calls[0].function).toEqual({ name: 'say', arguments: '{"text":"Hello Alex."}' })
+    expect(wire[3]).toMatchObject({ content: 'Said.', tool_call_id: wire[2].tool_calls[0].id })
+    expect((await backend.getFullHistory(CALL_ID)).map((t) => t.content)).toContain('Sure.')
   })
 
   it('say text loses think tags and a leading "say:" before it is spoken', async () => {
@@ -357,7 +389,7 @@ describe('call profile: required tool choice and a reply tool', () => {
   })
 
   it('text beside a non-reply tool call is not spoken', async () => {
-    const leak = toolCall('ask_presence', { question: 'Status of PR 43?' })
+    const leak = toolCall('read_presence', {})
     leak.choices[0].message.content = 'say: Hi Alex.</think>'
     const { backend } = setup([leak, say('Let me check.')], { profile: REPLY_PROFILE })
     const log = events(backend)
@@ -371,54 +403,79 @@ describe('call profile: required tool choice and a reply tool', () => {
     ])
   })
 
-  it('a completion with no tool call still speaks its cleaned text', async () => {
-    const { backend } = setup([text('say: Hi Alex.</think>')], { profile: REPLY_PROFILE })
+  it.each([
+    ['stop', 'say: Hi Alex.</think>'],
+    ['length', 'Hi Alex. What is up? What is up? What is up?']
+  ])('a completion with no tool call (%s) ends the turn silent, and its text is not kept', async (reason, words) => {
+    const aside = text(words)
+    aside.choices[0].finish_reason = reason as 'stop' | 'length'
+    const { backend, complete } = setup([aside, say('never')], { profile: REPLY_PROFILE })
     const log = events(backend)
+    const errors: unknown[] = []
+    backend.on('chat.error', (d) => errors.push(d))
     await backend.createSession('call', { threadKey: CALL_ID })
     const idle = waitForIdle(backend)
-    await backend.sendMessage(CALL_ID, 'Alex: Hex, hello')
+    await backend.sendMessage(CALL_ID, 'Alex: see you at the pub, Sam')
     await idle
+    expect(complete).toHaveBeenCalledTimes(1)
+    expect(log).toEqual([])
+    expect(errors).toEqual([])
+    expect((await backend.getFullHistory(CALL_ID)).map((t) => t.role)).toEqual(['user'])
+    // The next line follows the silent one, with no assistant message between.
+    complete.mockReset().mockResolvedValueOnce(say('Hi.'))
+    const idle2 = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, hello')
+    await idle2
+    const wire = complete.mock.calls[0][0] as Array<{ role: string }>
+    expect(wire.map((m) => m.role)).toEqual(['system', 'user', 'user'])
     expect(log).toEqual([
-      ['stream', 'Hi Alex.'],
-      ['turn', 'Hi Alex.']
+      ['stream', 'Hi.'],
+      ['turn', 'Hi.']
     ])
   })
 
-  it('a completion with no tool call that ran to the token cap is not spoken', async () => {
-    const runaway = text('Hi Alex. What is up? What is up? What is up?')
-    runaway.choices[0].finish_reason = 'length'
-    const { backend } = setup([runaway], { profile: REPLY_PROFILE })
-    const log = events(backend)
-    await backend.createSession('call', { threadKey: CALL_ID })
-    const idle = waitForIdle(backend)
-    await backend.sendMessage(CALL_ID, 'Alex: Hex, hello')
-    await idle
-    expect(log.filter(([kind]) => kind === 'stream')).toEqual([])
-  })
-
-  it('ask_presence then say: the question goes out, then the check is spoken, in order', async () => {
+  it('ask_presence then say in the next completion: the question goes out and nothing is spoken or stored', async () => {
     const { backend, complete, send } = setup(
       [toolCall('ask_presence', { question: 'Status of PR 43?' }), say('Let me check.')],
       { profile: REPLY_PROFILE }
     )
     const log = events(backend)
-    send.mockImplementation(async () => {
-      log.push(['presence', 'asked'])
-    })
     await backend.createSession('call', { threadKey: CALL_ID })
     const idle = waitForIdle(backend)
     await backend.sendMessage(CALL_ID, "Alex: Hex, what's the status of PR 43?")
     await idle
     expect(complete).toHaveBeenCalledTimes(2)
     expect(send).toHaveBeenCalledWith(PRESENCE_ID, formatPresenceQuestion(CALL_ID, 'Status of PR 43?'))
+    expect(log).toEqual([])
+    expect((await backend.getFullHistory(CALL_ID)).map((t) => t.content)).not.toContain('Let me check.')
+    // The presence answer starts a new turn, which speaks.
+    complete.mockResolvedValueOnce(say('It is open.'))
+    const idle2 = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'PR 43 is open.')
+    await idle2
     expect(log).toEqual([
-      ['presence', 'asked'],
-      ['stream', 'Let me check.'],
-      ['turn', 'Let me check.']
+      ['stream', 'It is open.'],
+      ['turn', 'It is open.']
     ])
-    // The second completion carries the assistant tool call and its result.
-    const wire = complete.mock.calls[1][0] as Array<{ role: string }>
-    expect(wire.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool'])
+    // The dropped say left no call without a result behind.
+    const wire = complete.mock.calls[2][0] as Array<Record<string, any>>
+    expect(wire.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'user'])
+  })
+
+  it('a question that could not be asked silences nothing', async () => {
+    const { backend } = setup([toolCall('ask_presence', { question: 'CI?' }), say('I cannot check that now.')], {
+      profile: REPLY_PROFILE,
+      presence: null
+    })
+    const log = events(backend)
+    await backend.createSession('call', { threadKey: CALL_ID })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(CALL_ID, 'Alex: Hex, is CI green?')
+    await idle
+    expect(log).toEqual([
+      ['stream', 'I cannot check that now.'],
+      ['turn', 'I cannot check that now.']
+    ])
   })
 
   it('a second ask_presence in one turn is refused and ends the turn without another completion', async () => {
@@ -455,7 +512,7 @@ describe('call profile: required tool choice and a reply tool', () => {
     expect(log).toEqual([])
   })
 
-  it('say called together with ask_presence keeps the tool call valid and speaks last', async () => {
+  it('say called together with ask_presence is dropped: nothing spoken, no reply stored', async () => {
     const both: CompletionResponse = {
       id: 'r',
       model: 'test-model',
@@ -475,14 +532,16 @@ describe('call profile: required tool choice and a reply tool', () => {
       ]
     }
     const { backend, complete, send } = setup([both], { profile: REPLY_PROFILE })
+    const log = events(backend)
     await backend.createSession('call', { threadKey: CALL_ID })
     const idle = waitForIdle(backend)
     await backend.sendMessage(CALL_ID, 'Alex: Hex, PR status?')
     await idle
     expect(complete).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledTimes(1)
+    expect(log).toEqual([])
     const turns = await backend.getFullHistory(CALL_ID)
-    expect(turns[turns.length - 1]).toMatchObject({ role: 'assistant', content: 'Checking.' })
+    expect(turns.map((t) => t.content)).not.toContain('Checking.')
   })
 })
 
@@ -564,5 +623,83 @@ describe('call profile: call_tile', () => {
     const t = await turn([patch, say('The screen is not answering.')], { tile: 'http://127.0.0.1:1' })
     expect(t.results(1)[0]).toMatch(/^Error: tile request failed/)
     expect(t.spoken).toEqual(['The screen is not answering.'])
+  })
+})
+
+describe('call profile: leave_call', () => {
+  const PROFILE: ToolProfile = {
+    tools: ['say', 'ask_presence', 'leave_call'],
+    toolChoice: 'required',
+    replyTool: 'say'
+  }
+  const say = (t: string) => toolCall('say', { text: t }, 'call_say')
+  const leave = toolCall('leave_call', {}, 'call_leave')
+  let left: number
+  let server: ReturnType<typeof createTileServer>
+  let tile: string
+
+  beforeEach(async () => {
+    left = 0
+    const target: TileTarget = {
+      html: async () => '',
+      setBody: async () => {},
+      patch: async () => true,
+      reset: async () => {}
+    }
+    server = createTileServer(target, () => void left++)
+    tile = `http://127.0.0.1:${await listen(server, 0)}`
+  })
+  afterEach(() => void server.close())
+
+  async function turn(responses: CompletionResponse[], opts: Parameters<typeof setup>[1] = { tile }) {
+    const s = setup(responses, { profile: PROFILE, ...opts })
+    const output: Array<[string, string]> = []
+    s.backend.on('chat.stream', (d) => output.push(['stream', (d as { text: string }).text]))
+    s.backend.on('chat.turn', (d) => output.push(['turn', (d as { turn: { content: string } }).turn.content]))
+    await s.backend.createSession('call', { threadKey: CALL_ID })
+    const run = async (line: string) => {
+      const idle = waitForIdle(s.backend)
+      await s.backend.sendMessage(CALL_ID, line)
+      await idle
+    }
+    await run('Alex: see you at the pub, Sam')
+    return { ...s, output, run }
+  }
+
+  it('leave_call asks the participant to leave, then says goodbye', async () => {
+    const t = await turn([leave, say('Bye all.')])
+    expect(left).toBe(1)
+    const history = t.complete.mock.calls[1][0] as Array<{ role: string; content: string }>
+    const result = history[history.length - 1]
+    expect(result.role).toBe('tool')
+    expect(result.content).toContain('call say')
+    expect(t.output).toEqual([
+      ['stream', 'Bye all.'],
+      ['turn', 'Bye all.']
+    ])
+  })
+
+  it('a thread with no tile does not get leave_call', async () => {
+    const t = await turn([leave, say('I cannot.')], {})
+    expect(toolNames(t.complete)).toEqual(['say', 'ask_presence'])
+    expect(left).toBe(0)
+  })
+
+  it('the executor says why it cannot leave without a tile', async () => {
+    const run = createCallToolExecutor({
+      presenceThreadId: () => null,
+      history: async () => [],
+      send: async () => {},
+      currentThreadId: () => CALL_ID,
+      tileOf: () => undefined
+    })
+    expect((await run('leave_call', {})).error).toMatch(/no video tile/)
+  })
+
+  it('reports a participant that does not answer', async () => {
+    const t = await turn([leave, say('I could not leave.')], { tile: 'http://127.0.0.1:1' })
+    const history = t.complete.mock.calls[1][0] as Array<{ role: string; content: string }>
+    const result = history[history.length - 1]
+    expect(result.content).toMatch(/^Error: leave request failed/)
   })
 })
