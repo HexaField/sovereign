@@ -70,3 +70,28 @@ export function phrases({ name, owner }: ParticipantOptions) {
       local ? `Hi, ${name} here. Everything I hear and say in this call stays on ${machine}.` : `Hi, ${name} here.`
   }
 }
+
+/**
+ * The WE presence state of an assistant in `room` (or of one that left it, `inCall` false). WE draws a
+ * tile, and plays the audio, only for an agent whose presence holds a live `call` activity for the
+ * call, so the media alone shows nothing. WE sends this as `{ v: 1, state }` on `we://ephemeral/presence`.
+ */
+export function presenceState(agentId: string, room: string, datasetUri: string, inCall: boolean, now = Date.now()) {
+  const record = room.startsWith('call:') ? room.slice('call:'.length) : undefined
+  return {
+    agentId,
+    updatedAt: now,
+    availability: 'available',
+    activities: inCall
+      ? [
+          {
+            type: 'call',
+            id: room,
+            media: { audioEnabled: true, videoEnabled: true, screenShareEnabled: false },
+            anchor: { datasetUri },
+            ...(record ? { record } : {})
+          }
+        ]
+      : []
+  }
+}

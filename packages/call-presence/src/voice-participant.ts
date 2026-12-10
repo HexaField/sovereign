@@ -17,7 +17,7 @@
 
 import { appendFileSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { addressPattern, participantOptions, phrases, threadCreateBody } from './call-options.ts'
+import { addressPattern, participantOptions, phrases, presenceState, threadCreateBody } from './call-options.ts'
 import { FRAME_HEIGHT, FRAME_WIDTH } from './frame-id.ts'
 import { HtmlTile } from './tile-renderer.ts'
 import { createTileServer, listen } from './tile-server.ts'
@@ -494,12 +494,30 @@ await session.join(new wrtc.MediaStream([audioTrack, videoTrack]))
 await attach()
 log(`joined ${room}`)
 record({ kind: 'joined', room })
+// WE shows this participant only while its presence holds the call; beat it as WE does, every 5 s.
+const PRESENCE_BEAT_MS = 5_000
+const beat = (inCall: boolean) =>
+  proxy
+    .sendBroadcastU({
+      links: [
+        {
+          source: JSON.stringify({ v: 1, state: presenceState(me.did, room, world.url, inCall) }),
+          predicate: 'we://ephemeral/presence',
+          target: '*'
+        }
+      ]
+    })
+    .catch((e: unknown) => log(`presence beat failed: ${e}`))
+void beat(true)
+const presenceTimer = setInterval(() => void beat(true), PRESENCE_BEAT_MS)
 caption(`Say "${NAME}" to talk to me.`)
 const allLocal = transcribeHere && (!thread || thread.harness === 'local')
 setTimeout(() => void speak(said.greeting(allLocal)), 2000)
 
 const leave = async () => {
   record({ kind: 'left' })
+  clearInterval(presenceTimer)
+  await beat(false)
   await endCallThread()
   try {
     await session.leave?.()

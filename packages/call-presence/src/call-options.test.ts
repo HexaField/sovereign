@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { addressPattern, participantOptions, phrases, threadCreateBody } from './call-options.ts'
+import { addressPattern, participantOptions, phrases, presenceState, threadCreateBody } from './call-options.ts'
 
 const create = (argv: string[]) => threadCreateBody(participantOptions(argv), 'room-abc', 'http://127.0.0.1:5830')
 
@@ -66,5 +66,34 @@ describe('what the participant says about itself', () => {
     expect(addressPattern('Ada').test('Ada, are you there?')).toBe(true)
     expect(addressPattern('Ada').test('Hex, are you there?')).toBe(false)
     expect(addressPattern('Ada').test('adapter')).toBe(false)
+  })
+})
+
+describe('the WE presence the participant beats', () => {
+  it('holds one live call activity for the room, with the record WE named the room after', () => {
+    expect(presenceState('did:key:hex', 'call:ad4m://obj/abc', 'neighbourhood://n', true, 7)).toEqual({
+      agentId: 'did:key:hex',
+      updatedAt: 7,
+      availability: 'available',
+      activities: [
+        {
+          type: 'call',
+          id: 'call:ad4m://obj/abc',
+          media: { audioEnabled: true, videoEnabled: true, screenShareEnabled: false },
+          anchor: { datasetUri: 'neighbourhood://n' },
+          record: 'ad4m://obj/abc'
+        }
+      ]
+    })
+  })
+
+  it('names no record for a room that is not a call record', () => {
+    expect(presenceState('did:key:hex', 'test-room', 'neighbourhood://n', true).activities[0]).not.toHaveProperty(
+      'record'
+    )
+  })
+
+  it('holds no activity once the participant leaves', () => {
+    expect(presenceState('did:key:hex', 'call:ad4m://obj/abc', 'neighbourhood://n', false).activities).toEqual([])
   })
 })
