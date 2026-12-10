@@ -1,14 +1,17 @@
-// The two tools of the `call` tool profile: a thread that is a live video call
-// reads the presence thread and asks it. Presence (Claude, with every tool)
-// does the lookup and answers with a normal message into the call thread.
+// The tools of the `call` tool profile: a thread that is a live video call
+// speaks or stays silent, edits its tile, leaves, and reads and asks the presence
+// thread. Presence (Claude, with every tool) does the lookup and answers with a
+// normal message into the call thread.
 
 import type { ToolSchema } from '../inference.js'
 import type { ToolResult } from './index.js'
-import { CALL_TILE, TILE_ACTIONS, callTile } from '../../call-tile.js'
+import { CALL_TILE, TILE_ACTIONS, callTile, leaveCall } from '../../call-tile.js'
 
 export const READ_PRESENCE = 'read_presence'
 export const ASK_PRESENCE = 'ask_presence'
 export const SAY = 'say'
+export const STAY_SILENT = 'stay_silent'
+export const LEAVE_CALL = 'leave_call'
 
 const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 50
@@ -95,6 +98,23 @@ export const CALL_TOOL_SCHEMAS: ToolSchema[] = [
         additionalProperties: false
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: STAY_SILENT,
+      description:
+        'Say nothing. For a line that is not meant for you, or that needs no answer. Call it alone, with no text.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: LEAVE_CALL,
+      description: 'Leave the video call. Only when someone in the call asks you to leave.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false }
+    }
   }
 ]
 
@@ -114,10 +134,17 @@ export function createCallToolExecutor(deps: CallToolsDeps, replyTool?: string) 
   return async (toolName: string, input: Record<string, unknown>): Promise<ToolResult> => {
     // The tool loop speaks `say` itself; it reaches here only with no text to speak.
     if (toolName === SAY) return fail('say needs a text to speak')
-    if (toolName === CALL_TILE) {
+    // The tool loop and the Claude hooks end the turn on this one.
+    if (toolName === STAY_SILENT) return { content: 'You say nothing.' }
+    if (toolName === CALL_TILE || toolName === LEAVE_CALL) {
       const callId = deps.currentThreadId()
       const tile = callId ? deps.tileOf(callId) : undefined
-      return tile ? callTile(tile, input) : fail('this thread has no video tile')
+      if (!tile) return fail('this thread has no video tile')
+      if (toolName === CALL_TILE) return callTile(tile, input)
+      const left = await leaveCall(tile)
+      if (left.error) return left
+      const goodbye = replyTool ? `call ${replyTool} with a short goodbye` : 'say a short goodbye'
+      return { content: `${left.content} Now ${goodbye}.` }
     }
     const presenceId = deps.presenceThreadId()
     if (!presenceId) return fail('no presence thread exists')

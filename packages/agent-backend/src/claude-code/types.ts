@@ -172,6 +172,9 @@ export interface ClaudeSessionState {
    * narration ("About to run ls /tmp") would otherwise be lost from the
    * live chat.turn even though it survives in the JSONL. */
   textAccum: string[]
+  /** A call session that may stay silent: text not yet streamed (spoken), since a `stay_silent`
+   *  after it takes it back. Unset elsewhere. */
+  heldStream?: string[]
   /** Aggregate usage carried forward across turns. */
   lastUsage?: ClaudeUsage
   /** Path of the session JSONL on disk (set when known). */

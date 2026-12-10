@@ -361,7 +361,9 @@ export function createCallMcpServer(deps: CallToolsDeps, tools: readonly string[
   const shapes: Record<string, z.ZodRawShape> = {
     ask_presence: { question: z.string().describe('One short question.') },
     read_presence: { limit: z.number().int().optional().describe('Messages to return.') },
-    [CALL_TILE]: CALL_TILE_SHAPE
+    [CALL_TILE]: CALL_TILE_SHAPE,
+    stay_silent: {},
+    leave_call: {}
   }
   return createSdkMcpServer({
     name: 'sovereign',

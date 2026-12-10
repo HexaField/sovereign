@@ -1,15 +1,17 @@
 // A thread with a tool profile (a call) on a backend whose tools come over MCP (claude-code):
 // what that session may use. The local-llm backend applies the profile itself (`profileToolSet`).
 
-import { ASK_PRESENCE, READ_PRESENCE } from './local-llm/tools/call.js'
+import { ASK_PRESENCE, LEAVE_CALL, READ_PRESENCE, STAY_SILENT } from './local-llm/tools/call.js'
 import { CALL_TILE } from './call-tile.js'
 import type { ToolProfile } from './local-llm/config.js'
 
 /**
  * Everything such a session can do besides speaking. A profile may list less, never more:
- * a call may only speak, ask the presence thread, and edit its tile.
+ * a call may only speak or stay silent, ask the presence thread, edit its tile, and leave.
  */
-const CALL_MCP_TOOLS = [ASK_PRESENCE, READ_PRESENCE, CALL_TILE]
+const CALL_MCP_TOOLS = [ASK_PRESENCE, READ_PRESENCE, CALL_TILE, STAY_SILENT, LEAVE_CALL]
+/** These go to the participant, over the thread's tile URL. */
+const NEEDS_TILE = [CALL_TILE, LEAVE_CALL]
 
 export interface CallSession {
   /** The MCP tools of the session. No `say`: the reply text is what gets spoken. */
@@ -44,7 +46,7 @@ export function callSessionOf(
   const entry = deps.toolProfiles()?.[thread.toolProfile]
   const listed = (Array.isArray(entry) ? entry : entry?.tools) ?? []
   return {
-    tools: CALL_MCP_TOOLS.filter((t) => listed.includes(t) && (t !== CALL_TILE || !!thread.tile)),
+    tools: CALL_MCP_TOOLS.filter((t) => listed.includes(t) && (!NEEDS_TILE.includes(t) || !!thread.tile)),
     prompt: deps.profilePrompts()?.[`${thread.toolProfile}:text`] ?? ''
   }
 }

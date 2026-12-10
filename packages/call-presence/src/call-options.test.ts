@@ -1,5 +1,13 @@
-import { describe, it, expect } from 'vitest'
-import { addressPattern, participantOptions, phrases, presenceState, threadCreateBody } from './call-options.ts'
+import { describe, it, expect, vi } from 'vitest'
+import {
+  addressPattern,
+  followUps,
+  participantOptions,
+  phrases,
+  presenceState,
+  threadCreateBody,
+  whenQuiet
+} from './call-options.ts'
 
 const create = (argv: string[]) => threadCreateBody(participantOptions(argv), 'room-abc', 'http://127.0.0.1:5830')
 
@@ -95,5 +103,99 @@ describe('the WE presence the participant beats', () => {
 
   it('holds no activity once the participant leaves', () => {
     expect(presenceState('did:key:hex', 'call:ad4m://obj/abc', 'neighbourhood://n', false).activities).toEqual([])
+  })
+})
+
+describe('which lines start a turn', () => {
+  const gate = () => followUps(addressPattern('Hex'), 20_000)
+  /** Alex names the assistant and the answer is spoken until `at`. */
+  const answered = (at: number) => {
+    const g = gate()
+    g.addressed('Alex')
+    g.answering()(at)
+    return g
+  }
+
+  it('a line that names the assistant starts one', () => {
+    expect(gate().startsTurn('Alex', 'Hex, are you there?', 0)).toBe(true)
+    expect(gate().startsTurn('Alex', 'are you there?', 0)).toBe(false)
+  })
+
+  it('the speaker who got a spoken answer follows up without the name', () => {
+    expect(answered(1000).startsTurn('Alex', 'and tomorrow?', 20_999)).toBe(true)
+  })
+
+  it('other speakers do not, unless they name the assistant', () => {
+    const g = answered(1000)
+    expect(g.startsTurn('Sam', 'see you tomorrow', 2000)).toBe(false)
+    expect(g.startsTurn('Sam', 'Hex, and me?', 2000)).toBe(true)
+  })
+
+  it('the window expires', () => {
+    expect(answered(1000).startsTurn('Alex', 'and tomorrow?', 21_000)).toBe(false)
+  })
+
+  it('a turn that ends silent opens no window and extends none', () => {
+    const g = answered(1000)
+    g.addressed('Alex')
+    g.ended()
+    expect(g.startsTurn('Alex', 'so anyway', 21_000)).toBe(false)
+    const silent = gate()
+    silent.addressed('Alex')
+    silent.ended()
+    expect(silent.startsTurn('Alex', 'so anyway', 1)).toBe(false)
+  })
+
+  it('speech with no addressed line before it, such as the answer from presence, opens no window', () => {
+    const g = answered(1000)
+    g.answering()(30_000)
+    expect(g.startsTurn('Alex', 'and tomorrow?', 30_001)).toBe(false)
+  })
+
+  it('speech after a silent turn, such as a later answer from presence, opens no window', () => {
+    const g = gate()
+    g.addressed('Alex')
+    g.ended()
+    g.answering()(5000)
+    expect(g.startsTurn('Alex', 'and tomorrow?', 6000)).toBe(false)
+  })
+
+  it('the window opens when the speech is heard, even if the turn ended first', () => {
+    const g = gate()
+    g.addressed('Alex')
+    const heard = g.answering()
+    g.ended()
+    heard(5000)
+    expect(g.startsTurn('Alex', 'and tomorrow?', 24_999)).toBe(true)
+  })
+})
+
+describe('leaving once the goodbye is spoken', () => {
+  const waiting = async (quiet: () => boolean) => {
+    const done = vi.fn()
+    void whenQuiet(quiet, 15_000).then(done)
+    return done
+  }
+
+  it('waits until nothing is being said', async () => {
+    vi.useFakeTimers()
+    let quiet = false
+    const done = await waiting(() => quiet)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(done).not.toHaveBeenCalled()
+    quiet = true
+    await vi.advanceTimersByTimeAsync(200)
+    expect(done).toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it('waits 15 s at most', async () => {
+    vi.useFakeTimers()
+    const done = await waiting(() => false)
+    await vi.advanceTimersByTimeAsync(14_800)
+    expect(done).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(done).toHaveBeenCalled()
+    vi.useRealTimers()
   })
 })

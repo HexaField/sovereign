@@ -4,8 +4,9 @@
  * --sovereign the reply comes from a Sovereign call thread, on whatever harness and model that has.
  *
  * Each remote audio track is one person, so each utterance has a speaker.
- * An energy gate cuts utterances; one that names the assistant (or follows its reply
- * within FOLLOW_UP_MS from the same person) gets a short spoken answer.
+ * An energy gate cuts utterances; one that names the assistant (or follows its spoken
+ * answer to the same person within FOLLOW_UP_MS) starts a turn. The turn may stay silent.
+ * The call thread can ask the participant to leave (POST /leave on its local API).
  * With waker input Sovereign reads the call record itself, so nothing is transcribed here.
  * The tile shows the face, a status word and the last captions.
  *
@@ -17,7 +18,15 @@
 
 import { appendFileSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { addressPattern, participantOptions, phrases, presenceState, threadCreateBody } from './call-options.ts'
+import {
+  addressPattern,
+  followUps,
+  participantOptions,
+  phrases,
+  presenceState,
+  threadCreateBody,
+  whenQuiet
+} from './call-options.ts'
 import { FRAME_HEIGHT, FRAME_WIDTH } from './frame-id.ts'
 import { HtmlTile } from './tile-renderer.ts'
 import { createTileServer, listen } from './tile-server.ts'
@@ -47,7 +56,7 @@ const TTS_URL = process.env.TTS_URL ?? 'http://127.0.0.1:5813/synthesize'
 /** With --sovereign, the call's brain is a Sovereign call thread (tool profile `call`); without it, the LLM directly. */
 const SOVEREIGN = options.sovereign ?? null
 
-/** The tile edit API (GET/PUT /tile, PATCH /tile/:id, POST /tile/reset), on 127.0.0.1. */
+/** The local API (GET/PUT /tile, PATCH /tile/:id, POST /tile/reset, POST /leave), on 127.0.0.1. */
 const TILE_PORT = Number(arg('tile-port', '5830'))
 
 const RATE = 48_000
@@ -57,8 +66,9 @@ const SPEECH_RMS = 700 // int16 RMS above which a 10 ms chunk counts as speech
 const END_SILENCE_MS = 700
 const MIN_UTTERANCE_MS = 400
 const MAX_UTTERANCE_MS = 20_000
-const FOLLOW_UP_MS = 20_000
-const ADDRESSED = addressPattern(NAME)
+/** The longest the goodbye may hold up a requested leave. */
+const LEAVE_WITHIN_MS = 15_000
+const turns = followUps(addressPattern(NAME))
 
 const me = world.users[NAME]
 if (!me) throw new Error(`the world file has no user "${NAME}"`)
@@ -123,17 +133,25 @@ function resampleTo48k(src: Int16Array, rate: number): Int16Array {
   return out
 }
 
+/** Replies being synthesized: not yet in `outQueue`. */
+let synthesizing = 0
+
 async function speak(text: string): Promise<void> {
-  const res = await fetch(TTS_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text })
-  })
-  if (!res.ok) throw new Error(`TTS ${res.status}`)
-  const { samples, rate } = parseWav(Buffer.from(await res.arrayBuffer()))
-  const pcm = resampleTo48k(samples, rate)
-  for (let i = 0; i + CHUNK <= pcm.length; i += CHUNK) outQueue.push(pcm.slice(i, i + CHUNK))
-  status = 'speaking'
+  synthesizing++
+  try {
+    const res = await fetch(TTS_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text })
+    })
+    if (!res.ok) throw new Error(`TTS ${res.status}`)
+    const { samples, rate } = parseWav(Buffer.from(await res.arrayBuffer()))
+    const pcm = resampleTo48k(samples, rate)
+    for (let i = 0; i + CHUNK <= pcm.length; i += CHUNK) outQueue.push(pcm.slice(i, i + CHUNK))
+    status = 'speaking'
+  } finally {
+    synthesizing--
+  }
 }
 
 /** One 10 ms chunk per tick on a fixed clock: speech when queued, silence otherwise. */
@@ -171,7 +189,7 @@ let tileUrl = ''
 async function startVideo(): Promise<void> {
   tile = await HtmlTile.launch()
   const live = tile
-  const server = createTileServer(live)
+  const server = createTileServer(live, () => void leaveWhenSaid())
   tileUrl = `http://127.0.0.1:${await listen(server, TILE_PORT)}`
   log(`tile edit API on ${tileUrl}/tile`)
   let last = ''
@@ -195,7 +213,6 @@ async function startVideo(): Promise<void> {
 // ---- what is heard ---------------------------------------------------------
 
 const transcript: { speaker: string; text: string }[] = []
-const lastAnswered = new Map<string, number>()
 let busy = false
 
 function wav(pcm: Int16Array, rate: number): Buffer {
@@ -270,6 +287,12 @@ async function api(method: string, path: string, body?: unknown): Promise<any> {
   return res.status === 204 ? null : res.json().catch(() => null)
 }
 
+/** The thread is running a turn: what it will say may still be on its way. */
+let turnRunning = false
+
+/** When what is queued to go out has been heard. */
+const heardBy = () => Date.now() + outQueue.length * 10
+
 /** Speak each assistant message of the call thread as it arrives: answers to addressed lines and presence's answers alike. */
 async function followThread(id: string): Promise<void> {
   const res = await fetch(`${SOVEREIGN}/api/threads/${id}/events`)
@@ -299,10 +322,17 @@ async function followThread(id: string): Promise<void> {
         record({ kind: 'said', text })
         caption(`${NAME}: ${text}`)
         transcript.push({ speaker: NAME, text })
-        speak(text).catch((e) => log(`speak failed: ${(e as Error).message}`))
-        for (const k of lastAnswered.keys()) lastAnswered.set(k, Date.now() + 5000)
-      } else if (event === 'status' && payload.status === 'working' && status !== 'speaking') {
-        status = 'thinking'
+        const heard = turns.answering()
+        speak(text)
+          .then(() => heard(heardBy()))
+          .catch((e) => log(`speak failed: ${(e as Error).message}`))
+      } else if (event === 'status') {
+        turnRunning = payload.status !== 'idle'
+        if (!turnRunning) {
+          turns.ended()
+          // A turn that said nothing.
+          if (status === 'thinking' && synthesizing === 0) status = 'listening'
+        } else if (payload.status === 'working' && status !== 'speaking') status = 'thinking'
       } else if (event === 'error') {
         log(`thread error: ${data.slice(0, 200)}`)
         if (status === 'thinking') status = 'listening'
@@ -342,13 +372,12 @@ async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Prom
   transcript.push({ speaker, text })
   record({ kind: 'heard', speaker, text })
   caption(`${speaker}: ${text}`)
-  const followUp = Date.now() - (lastAnswered.get(speaker) ?? 0) < FOLLOW_UP_MS
-  const addressed = ADDRESSED.test(text) || followUp
+  const addressed = turns.startsTurn(speaker, text, Date.now())
   if (callThread) {
     // Every line is context; an addressed one starts a turn, whose reply arrives on the event stream.
     if (addressed) {
       status = 'thinking'
-      lastAnswered.set(speaker, Date.now())
+      turns.addressed(speaker)
     }
     await api('POST', '/api/chat/send', {
       threadId: callThread,
@@ -360,6 +389,7 @@ async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Prom
   if (!addressed) return
   if (busy) return
   busy = true
+  turns.addressed(speaker)
   status = 'thinking'
   try {
     const answer = await reply()
@@ -367,8 +397,9 @@ async function onUtterance(speaker: string, pcm: Int16Array, rate: number): Prom
     transcript.push({ speaker: NAME, text: answer })
     record({ kind: 'said', text: answer })
     caption(`${NAME}: ${answer}`)
+    const heard = turns.answering()
     await speak(answer)
-    lastAnswered.set(speaker, Date.now() + outQueue.length * 10)
+    heard(heardBy())
   } catch (e) {
     log(`reply failed: ${(e as Error).message}`)
     status = 'listening'
@@ -528,6 +559,16 @@ const leave = async () => {
   await tile?.close()
   process.exit(0)
 }
+let leaveAsked = false
+/** The call thread asked to leave: first let the goodbye be written, synthesized and played. */
+async function leaveWhenSaid(): Promise<void> {
+  if (leaveAsked) return
+  leaveAsked = true
+  log('asked to leave')
+  await whenQuiet(() => !turnRunning && synthesizing === 0 && outQueue.length === 0, LEAVE_WITHIN_MS)
+  await leave()
+}
+
 process.on('SIGTERM', leave)
 process.on('SIGINT', leave)
 setTimeout(leave, seconds * 1000)

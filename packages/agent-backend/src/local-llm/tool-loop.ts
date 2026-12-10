@@ -52,6 +52,9 @@ export interface ToolLoopDeps {
    *  tool twice in a turn, and hitting `maxIterations` ends the turn quietly (no summary
    *  completion, no error) since the caller wants a spoken reply or silence, not a recap. */
   replyTool?: string
+  /** A tool that ends the turn with nothing said: it does not run, and neither its call nor any text
+   *  beside it enters history. A reply in the same completion wins over it. */
+  silentTool?: string
   /** Progressive tool disclosure — returns the currently active schema set
    *  (core + any schemas loaded via ToolSearch). When set, the tool loop
    *  calls this on each iteration instead of using the static `toolSchemas`. */
@@ -314,28 +317,35 @@ export async function runToolLoop(
         )
       : undefined
     const replyText = replyCall ? replyTextOf(replyCall.function?.arguments) : undefined
-    const callsToRun = replyCall
-      ? resolvedToolCalls?.filter((tc) => tc.function?.name !== deps.replyTool)
+    const silent = !replyCall && !!resolvedToolCalls?.some((tc) => tc.function?.name === deps.silentTool)
+    // The calls that get run and kept in history: not the one that ends the turn.
+    const endingTool = replyCall ? deps.replyTool : silent ? deps.silentTool : undefined
+    const callsToRun = endingTool
+      ? resolvedToolCalls?.filter((tc) => tc.function?.name !== endingTool)
       : resolvedToolCalls
 
     // On a reply-tool profile only the reply tool speaks: plain text beside another tool call
     // is a model leak (seen: "say: Hi.</think>" next to read_presence) and is dropped. A
     // completion with no tool call speaks its text, unless it ran to the token cap (a runaway).
-    const content = !deps.replyTool
-      ? cleanContent
-      : callsToRun?.length
-        ? null
-        : (replyText ??
-          (contentWithoutThink && choice.finish_reason !== 'length' ? (spokenText(contentWithoutThink) ?? null) : null))
+    const content = silent
+      ? null
+      : !deps.replyTool
+        ? cleanContent
+        : callsToRun?.length
+          ? null
+          : (replyText ??
+            (contentWithoutThink && choice.finish_reason !== 'length'
+              ? (spokenText(contentWithoutThink) ?? null)
+              : null))
     const assistantMsg: ChatMessage = {
       role: 'assistant',
       content,
-      tool_calls: replyCall ? (callsToRun?.length ? callsToRun : undefined) : resolvedToolCalls,
+      tool_calls: endingTool ? (callsToRun?.length ? callsToRun : undefined) : resolvedToolCalls,
       // Store reasoning for history reconstruction (populates thinkingBlocks)
       reasoning: fullReasoning || undefined,
       timestamp: Date.now()
     }
-    messages.push(assistantMsg)
+    if (!silent || assistantMsg.tool_calls) messages.push(assistantMsg)
 
     if (assistantMsg.content) {
       finalContent = assistantMsg.content
@@ -408,7 +418,7 @@ export async function runToolLoop(
       deps.emit('chat.stream', { sessionKey, text: replyText })
       break
     }
-    if (stopAfterThisRound) break
+    if (silent || stopAfterThisRound) break
 
     // Between iterations: let the caller compact if context grew too large.
     // This prevents single-turn tool loops from blowing past the context

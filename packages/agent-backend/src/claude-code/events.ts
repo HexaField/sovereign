@@ -7,6 +7,7 @@ import type { ParsedTurn, WorkItem } from '@sovereign/core'
 import type { BackendEmitter } from '@sovereign/primitives'
 import { stripThinkingBlocks } from '@sovereign/primitives'
 import { classifyClaudeCodeTurn } from './classify.js'
+import { STAY_SILENT } from '../local-llm/tools/call.js'
 import type { ClaudeSessionState, ClaudeUsage } from './types.js'
 
 interface ContentBlock {
@@ -112,6 +113,15 @@ function flushTextAccumAsNarration(state: ClaudeSessionState, emitter: BackendEm
   state.textAccum = []
 }
 
+const SILENT_TOOL = `mcp__sovereign__${STAY_SILENT}`
+
+/** Stream the text a call session was holding back: no `stay_silent` followed it. */
+function releaseHeldStream(state: ClaudeSessionState, emitter: BackendEmitter): void {
+  for (const text of state.heldStream?.splice(0) ?? []) {
+    emitter.emit('chat.stream', { sessionKey: state.sessionKey, text })
+  }
+}
+
 function setWorking(state: ClaudeSessionState, emitter: BackendEmitter) {
   if (state.agentStatus === 'working') return
   state.agentStatus = 'working'
@@ -174,7 +184,8 @@ export function handleAssistantMessage(msg: any, state: ClaudeSessionState, emit
       // streaming view matches the joined chat.turn content reconstructed
       // from textAccum in handleResult.
       const prefix = state.textAccum.length === 0 ? '' : '\n\n'
-      emitter.emit('chat.stream', { sessionKey: state.sessionKey, text: prefix + text })
+      if (state.heldStream) state.heldStream.push(prefix + text)
+      else emitter.emit('chat.stream', { sessionKey: state.sessionKey, text: prefix + text })
       state.textAccum.push(trimmed)
     }
   }
@@ -193,6 +204,10 @@ export function handleAssistantMessage(msg: any, state: ClaudeSessionState, emit
   }
   for (const tc of toolUseBlocks(blocks)) {
     flushThinking(state, emitter)
+    if (tc.name === SILENT_TOOL) {
+      state.heldStream?.splice(0)
+      state.textAccum = []
+    } else releaseHeldStream(state, emitter)
     // Whatever text we've accumulated so far in this round is
     // intermediate narration before this tool call — move it into the
     // work section so the final chat.turn doesn't render it as part of
@@ -240,6 +255,7 @@ export function handleSdkUserMessage(msg: any, state: ClaudeSessionState, emitte
  */
 export function handleResult(msg: any, state: ClaudeSessionState, emitter: BackendEmitter): void {
   flushThinking(state, emitter)
+  releaseHeldStream(state, emitter)
   // Prefer the accumulated text fragments — they include every intermediate
   // narration ("About to run X.") between tool calls. msg.result is only the
   // final fragment, which would make the live chat.turn diverge from what the

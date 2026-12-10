@@ -1,5 +1,6 @@
-// The one client of a call's video tile edit API (packages/call-presence `tile-server.ts`):
-// the `call_tile` tool of the local-llm call profile and of the Sovereign MCP server.
+// The one client of a call participant's local API (packages/call-presence `tile-server.ts`):
+// the `call_tile` tool of the local-llm call profile and of the Sovereign MCP server, and the
+// call profile's `leave_call`.
 
 import type { ToolResult } from './local-llm/tools/index.js'
 
@@ -74,5 +75,21 @@ export async function callTile(
   } catch (err) {
     const cause = (err as { cause?: Error }).cause?.message
     return fail(`tile request failed: ${(err as Error).message}${cause ? ` (${cause})` : ''}`)
+  }
+}
+
+/** Ask the participant at `tileUrl` to leave its call. It leaves once what it says next is heard. */
+export async function leaveCall(tileUrl: string, timeoutMs: number = TIMEOUT_MS): Promise<ToolResult> {
+  try {
+    const res = await fetch(new URL('/leave', tileUrl), {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs)
+    })
+    if (res.status !== 202) return { content: '', error: `leave request answered ${res.status}` }
+    return { content: 'You are leaving the call.' }
+  } catch (err) {
+    const cause = (err as { cause?: Error }).cause?.message
+    return { content: '', error: `leave request failed: ${(err as Error).message}${cause ? ` (${cause})` : ''}` }
   }
 }

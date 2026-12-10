@@ -106,8 +106,17 @@ describe('Config Schema', () => {
     it('accepts localLlm tool profiles: the call profile is the default, junk is rejected', () => {
       const ll = defaults.agentBackend.localLlm
       expect(ll.toolProfiles).toEqual({
-        call: { tools: ['say', 'ask_presence', 'call_tile'], toolChoice: 'schema', replyTool: 'say' }
+        call: {
+          tools: ['say', 'ask_presence', 'call_tile', 'stay_silent', 'leave_call'],
+          toolChoice: 'schema',
+          replyTool: 'say'
+        }
       })
+      // `schema` sends no tool schemas, so the prompt is all the model knows of them.
+      for (const prompt of [ll.profilePrompts.call, ll.profilePrompts['call:text']]) {
+        expect(prompt).toContain('- stay_silent:')
+        expect(prompt).toContain('- leave_call:')
+      }
       expect(ll.profilePrompts.call).toContain('ask_presence')
       expect(ll.profilePrompts.call).toContain('call_tile')
       // A text-reply harness has no `say`: its prompt must not ask for it.

@@ -10,6 +10,9 @@ const home = process.env.HOME ?? ''
 const CALL_TILE_GUIDANCE =
   '- call_tile: only when a "Name:" line asks you to show, draw, list or change something on your video (your screen). Never for a message without a "Name:" prefix. Never say the screen changed unless you called it. To show text or a list: action "patch", id "card", html "<div id=\'card\' class=\'card on\'>...</div>". For a colour: action "patch", id "card", html "<div id=\'card\' class=\'card\'><style>body{background:#1e3a8a}</style></div>". To clear the screen: action "reset". After its result, say one short sentence.'
 
+const STAY_SILENT_GUIDANCE =
+  '- stay_silent: for a line that is not meant for you or that needs no answer, such as people talking to each other.'
+
 export const defaults: SovereignConfig = {
   server: {
     port: 3001,
@@ -71,12 +74,17 @@ export const defaults: SovereignConfig = {
       },
       // A thread on a profile gets exactly these tools and no others. `call`: Hex in a live
       // video call. Every turn is one tool call; `say` is the spoken reply and ends the turn,
-      // ask_presence hands a lookup to the presence thread. `schema`, not `required`: under
+      // `stay_silent` ends it with no speech, ask_presence hands a lookup to the presence
+      // thread. `schema`, not `required`: under
       // `tool_choice: required` qwen3-8b on llama.cpp wrote its reply as text ("say: Hi.</think>")
       // and then called a made-up ask_presence (23 of 33 right); under the schema, 55 of 55.
       // read_presence stays out: qwen3-8b read earlier calls' questions there and asked them again.
       toolProfiles: {
-        call: { tools: ['say', 'ask_presence', 'call_tile'], toolChoice: 'schema', replyTool: 'say' }
+        call: {
+          tools: ['say', 'ask_presence', 'call_tile', 'stay_silent', 'leave_call'],
+          toolChoice: 'schema',
+          replyTool: 'say'
+        }
       },
       profilePrompts: {
         call: [
@@ -89,6 +97,8 @@ export const defaults: SovereignConfig = {
           '- say: your reply to the most recent line, one or two short spoken sentences in your own words. Use it for greetings, small talk, general knowledge, anything already said in this call, and always for a message without a "Name:" prefix (the answer to an earlier ask_presence: pass it on). Plain words, no lists, no markdown, no emoji.',
           "- ask_presence: only when the answer needs a fact about the people's own work that was not said in this call: their projects, pull requests, CI, releases, tasks, plans, code, schedules. Never invent such facts. One short question in your own words, never the transcript.",
           CALL_TILE_GUIDANCE,
+          STAY_SILENT_GUIDANCE,
+          '- leave_call: only when someone in the call asks you to leave; then say goodbye.',
           'A message without a "Name:" prefix is the answer to an earlier ask_presence: say it.'
         ].join('\n'),
         // The call profile on a harness that answers in plain text (claude): the reply is spoken, there is no `say`.
@@ -98,6 +108,8 @@ export const defaults: SovereignConfig = {
           'Reply to the most recent line with one or two short spoken sentences in your own words. Plain words, no lists, no markdown, no emoji.',
           "- ask_presence: only when the answer needs a fact about the people's own work that was not said in this call: their projects, pull requests, CI, releases, tasks, plans, code, schedules. Never invent such facts. One short question in your own words, never the transcript.",
           CALL_TILE_GUIDANCE,
+          STAY_SILENT_GUIDANCE,
+          '- leave_call: only when someone in the call asks you to leave; then say goodbye.',
           'A message without a "Name:" prefix is the answer to an earlier ask_presence: say it.'
         ].join('\n')
       },

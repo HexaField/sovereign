@@ -99,7 +99,7 @@ describe('claude call session (real CLI)', () => {
             currentThreadId: () => 'call',
             tileOf: () => 'http://127.0.0.1:1'
           },
-          ['ask_presence', 'call_tile']
+          ['ask_presence', 'call_tile', 'stay_silent', 'leave_call']
         )
         await mcp.instance.connect(transport)
         return void transport.handleRequest(req, res, JSON.parse(raw))
@@ -131,7 +131,10 @@ describe('claude call session (real CLI)', () => {
       },
       {
         sovereignOrigin: () => origin,
-        callSession: () => ({ tools: ['ask_presence', 'call_tile'], prompt: 'marker-of-call-prompt' }),
+        callSession: () => ({
+          tools: ['ask_presence', 'call_tile', 'stay_silent', 'leave_call'],
+          prompt: 'marker-of-call-prompt'
+        }),
         resolveAppendSystemPrompt: () => 'marker-of-membrane'
       }
     )
@@ -164,7 +167,9 @@ describe('claude call session (real CLI)', () => {
     const [first, second] = requests
     expect(first.tools.map((t: { name: string }) => t.name).sort()).toEqual([
       'mcp__sovereign__ask_presence',
-      'mcp__sovereign__call_tile'
+      'mcp__sovereign__call_tile',
+      'mcp__sovereign__leave_call',
+      'mcp__sovereign__stay_silent'
     ])
     const all = JSON.stringify(requests)
     expect(all).toContain('marker-of-call-prompt')
@@ -191,5 +196,25 @@ describe('claude call session (real CLI)', () => {
     expect(body).toContain('Sam: a side remark')
     expect(body).toContain('Alex: and now?')
     expect(spoken[spoken.length - 1]).toBe('The build is green.')
+  }, 60_000)
+
+  it('stay_silent ends the turn with no more model requests and nothing said', async () => {
+    const streamed: string[] = []
+    const statuses: string[] = []
+    backend.on('chat.stream', ({ text }) => void streamed.push(text))
+    backend.on('chat.status', ({ status }) => void statuses.push(status))
+    const before = requests.length
+    const said = spoken.length
+    // A model may announce its silence in text; that is not to be said either.
+    script = ['That one is not for me.', { name: 'mcp__sovereign__stay_silent', input: {} }]
+    await backend.sendMessage('call', 'Sam: see you at the pub')
+    await vi.waitFor(() => expect(statuses).toContain('idle'), { timeout: 40_000 })
+    expect(requests.length).toBe(before + 1)
+    expect(streamed).toEqual([])
+    expect(spoken.length).toBe(said)
+    // The session still answers the next line.
+    await backend.sendMessage('call', 'Alex: still there?')
+    await replies(said + 1)
+    expect(streamed).toEqual(['The build is green.'])
   }, 60_000)
 })

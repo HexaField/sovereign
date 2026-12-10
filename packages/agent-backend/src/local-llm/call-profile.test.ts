@@ -8,7 +8,7 @@ import path from 'node:path'
 import { createLocalLlmBackend, type LocalLlmBackend } from './local-llm.js'
 import type { LocalLlmConfig, ToolProfile } from './config.js'
 import type { CompletionResponse, InferenceClient } from './inference.js'
-import { formatPresenceQuestion } from './tools/call.js'
+import { createCallToolExecutor, formatPresenceQuestion } from './tools/call.js'
 import { createTileServer, listen, type TileTarget } from '../../../call-presence/src/tile-server.js'
 import type { SovereignToolsDeps } from './tools/sovereign.js'
 
@@ -564,5 +564,102 @@ describe('call profile: call_tile', () => {
     const t = await turn([patch, say('The screen is not answering.')], { tile: 'http://127.0.0.1:1' })
     expect(t.results(1)[0]).toMatch(/^Error: tile request failed/)
     expect(t.spoken).toEqual(['The screen is not answering.'])
+  })
+})
+
+describe('call profile: stay_silent and leave_call', () => {
+  const PROFILE: ToolProfile = {
+    tools: ['say', 'ask_presence', 'stay_silent', 'leave_call'],
+    toolChoice: 'required',
+    replyTool: 'say'
+  }
+  const say = (t: string) => toolCall('say', { text: t }, 'call_say')
+  const silent = toolCall('stay_silent', {}, 'call_quiet')
+  const leave = toolCall('leave_call', {}, 'call_leave')
+  let left: number
+  let server: ReturnType<typeof createTileServer>
+  let tile: string
+
+  beforeEach(async () => {
+    left = 0
+    const target: TileTarget = {
+      html: async () => '',
+      setBody: async () => {},
+      patch: async () => true,
+      reset: async () => {}
+    }
+    server = createTileServer(target, () => void left++)
+    tile = `http://127.0.0.1:${await listen(server, 0)}`
+  })
+  afterEach(() => void server.close())
+
+  async function turn(responses: CompletionResponse[], opts: Parameters<typeof setup>[1] = { tile }) {
+    const s = setup(responses, { profile: PROFILE, ...opts })
+    const output: Array<[string, string]> = []
+    s.backend.on('chat.stream', (d) => output.push(['stream', (d as { text: string }).text]))
+    s.backend.on('chat.turn', (d) => output.push(['turn', (d as { turn: { content: string } }).turn.content]))
+    await s.backend.createSession('call', { threadKey: CALL_ID })
+    const run = async (line: string) => {
+      const idle = waitForIdle(s.backend)
+      await s.backend.sendMessage(CALL_ID, line)
+      await idle
+    }
+    await run('Alex: see you at the pub, Sam')
+    return { ...s, output, run }
+  }
+
+  it('stay_silent ends the turn at once, with nothing spoken', async () => {
+    const quiet = structuredClone(silent)
+    quiet.choices[0].message.content = '(not for me)'
+    const t = await turn([quiet, say('never')])
+    expect(toolNames(t.complete)).toEqual(['say', 'ask_presence', 'stay_silent', 'leave_call'])
+    expect(t.complete).toHaveBeenCalledTimes(1)
+    expect(t.output).toEqual([])
+    // The next line follows the silent one: no empty reply and no unanswered tool call between.
+    t.complete.mockReset().mockResolvedValueOnce(say('Hi.'))
+    await t.run('Alex: Hex, hello')
+    const wire = t.complete.mock.calls[0][0] as Array<{ role: string }>
+    expect(wire.map((m) => m.role)).toEqual(['system', 'user', 'user'])
+    expect(t.output).toEqual([
+      ['stream', 'Hi.'],
+      ['turn', 'Hi.']
+    ])
+  })
+
+  it('leave_call asks the participant to leave, then says goodbye', async () => {
+    const t = await turn([leave, say('Bye all.')])
+    expect(left).toBe(1)
+    const history = t.complete.mock.calls[1][0] as Array<{ role: string; content: string }>
+    const result = history[history.length - 1]
+    expect(result.role).toBe('tool')
+    expect(result.content).toContain('call say')
+    expect(t.output).toEqual([
+      ['stream', 'Bye all.'],
+      ['turn', 'Bye all.']
+    ])
+  })
+
+  it('a thread with no tile does not get leave_call', async () => {
+    const t = await turn([leave, say('I cannot.')], {})
+    expect(toolNames(t.complete)).toEqual(['say', 'ask_presence', 'stay_silent'])
+    expect(left).toBe(0)
+  })
+
+  it('the executor says why it cannot leave without a tile', async () => {
+    const run = createCallToolExecutor({
+      presenceThreadId: () => null,
+      history: async () => [],
+      send: async () => {},
+      currentThreadId: () => CALL_ID,
+      tileOf: () => undefined
+    })
+    expect((await run('leave_call', {})).error).toMatch(/no video tile/)
+  })
+
+  it('reports a participant that does not answer', async () => {
+    const t = await turn([leave, say('I could not leave.')], { tile: 'http://127.0.0.1:1' })
+    const history = t.complete.mock.calls[1][0] as Array<{ role: string; content: string }>
+    const result = history[history.length - 1]
+    expect(result.content).toMatch(/^Error: leave request failed/)
   })
 })

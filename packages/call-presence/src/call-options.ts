@@ -59,6 +59,47 @@ export function addressPattern(name: string): RegExp {
   return new RegExp(`\\b(${forms.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'i')
 }
 
+/** How long after a spoken answer its speaker may follow up without the name. */
+export const FOLLOW_UP_MS = 20_000
+
+/**
+ * Which lines start a turn: one that names the assistant, or one from a speaker whose own line got a
+ * spoken answer less than `followUpMs` ago. Only speech opens that window, so a turn that ends silent
+ * opens none, and neither does speech with no addressed line before it (presence's answer).
+ * Accepted limit: if two turns overlap, the window goes to the speaker of the later line.
+ */
+export function followUps(address: RegExp, followUpMs = FOLLOW_UP_MS) {
+  const openUntil = new Map<string, number>()
+  /** The speaker of the last line that started a turn, until that turn speaks or ends. */
+  let lastAddressed: string | undefined
+  return {
+    startsTurn: (speaker: string, text: string, now: number): boolean =>
+      address.test(text) || now < (openUntil.get(speaker) ?? 0),
+    /** A line of `speaker` started a turn. */
+    addressed(speaker: string): void {
+      lastAddressed = speaker
+    },
+    /** The turn speaks: returns what opens the window of the speaker it answers, once the speech is heard. */
+    answering(): (heardBy: number) => void {
+      const speaker = lastAddressed
+      lastAddressed = undefined
+      return (heardBy) => {
+        if (speaker !== undefined) openUntil.set(speaker, heardBy + followUpMs)
+      }
+    },
+    /** The turn ended: a silent one answers nobody, so later speech opens no window. */
+    ended(): void {
+      lastAddressed = undefined
+    }
+  }
+}
+
+/** Resolves once `quiet()` holds, or after `maxMs`. */
+export async function whenQuiet(quiet: () => boolean, maxMs: number, pollMs = 100): Promise<void> {
+  const deadline = Date.now() + maxMs
+  while (!quiet() && Date.now() < deadline) await new Promise((r) => setTimeout(r, pollMs))
+}
+
 export function phrases({ name, owner }: ParticipantOptions) {
   const whose = owner ? `${owner}'s assistant` : 'an assistant'
   const machine = owner ? `${owner}'s machine` : 'this machine'

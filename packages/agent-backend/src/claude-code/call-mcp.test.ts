@@ -61,6 +61,12 @@ describe('callSessionOf', () => {
     expect(callSessionOf('mute', deps(call))?.tools).toEqual(['ask_presence'])
   })
 
+  it('has stay_silent always, and leave_call only with a tile to ask', () => {
+    const both = { call: ['stay_silent', 'leave_call'] }
+    expect(callSessionOf('call', deps(both))?.tools).toEqual(['stay_silent', 'leave_call'])
+    expect(callSessionOf('mute', deps(both))?.tools).toEqual(['stay_silent'])
+  })
+
   it('never grants a tool outside the call tools, whatever the profile lists', () => {
     const wide = { call: ['Bash', 'ask_presence', 'read_presence', 'agents_spawn'] }
     expect(callSessionOf('call', deps(wide))?.tools).toEqual(['ask_presence', 'read_presence'])
