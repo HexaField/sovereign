@@ -1,7 +1,9 @@
 /**
  * An assistant (Hex) in a call, with ears and a voice. Speech-to-text (Parakeet), text-to-speech
- * and, without --sovereign, the reply model (the local voice LLM) run on this machine. With
- * --sovereign the reply comes from a Sovereign call thread, on whatever harness and model that has.
+ * and the local voice LLM run on this machine. With --sovereign the reply comes from a Sovereign
+ * call thread, on whatever harness and model that has, and the voice LLM only words what is not
+ * plain speech already;
+ * without it the voice LLM writes the reply.
  *
  * Each remote audio track is one person, so each utterance has a speaker.
  * An energy gate cuts utterances; one that names the assistant (or follows its spoken
@@ -23,7 +25,10 @@ import {
   followUps,
   participantOptions,
   phrases,
+  plainSpeech,
   presenceState,
+  spokenForm,
+  type ChatMessage,
   threadCreateBody,
   whenQuiet
 } from './call-options.ts'
@@ -66,6 +71,8 @@ const SPEECH_RMS = 700 // int16 RMS above which a 10 ms chunk counts as speech
 const END_SILENCE_MS = 700
 const MIN_UTTERANCE_MS = 400
 const MAX_UTTERANCE_MS = 20_000
+/** The longest the voice model may take over one reply. */
+const VOICE_MODEL_WITHIN_MS = 10_000
 /** The longest the goodbye may hold up a requested leave. */
 const LEAVE_WITHIN_MS = 15_000
 const turns = followUps(addressPattern(NAME))
@@ -136,9 +143,12 @@ function resampleTo48k(src: Int16Array, rate: number): Int16Array {
 /** Replies being synthesized: not yet in `outQueue`. */
 let synthesizing = 0
 
-async function speak(text: string): Promise<void> {
+/** `say` in a `synthesizing` window: `prepare` makes the words, then they are synthesized and queued. */
+async function speak(prepare: string | (() => Promise<string>)): Promise<void> {
   synthesizing++
   try {
+    const text = typeof prepare === 'string' ? prepare : await prepare()
+    if (!text) return
     const res = await fetch(TTS_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -241,6 +251,30 @@ async function transcribe(pcm: Int16Array, rate: number): Promise<string> {
   return ((await res.json()) as { text: string }).text.trim()
 }
 
+/** One completion of the local voice model, reasoning off. */
+async function voiceModel(
+  messages: Array<ChatMessage | { role: 'assistant'; content: string }>,
+  temperature: number,
+  maxTokens: number
+): Promise<{ text: string; cutShort: boolean }> {
+  const res = await fetch(LLM_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(VOICE_MODEL_WITHIN_MS),
+    body: JSON.stringify({
+      model: 'qwen3-8b',
+      temperature,
+      max_tokens: maxTokens,
+      chat_template_kwargs: { enable_thinking: false },
+      messages
+    })
+  })
+  if (!res.ok) throw new Error(`LLM ${res.status}`)
+  const body = (await res.json()) as { choices: { message: { content: string }; finish_reason: string }[] }
+  const [choice] = body.choices
+  return { text: choice.message.content, cutShort: choice.finish_reason === 'length' }
+}
+
 async function reply(): Promise<string> {
   // The call as chat turns: the assistant's lines are the assistant's, everyone else's are user turns named by
   // speaker, and the newest line is last. One block with "reply to X" made the model repeat its
@@ -254,24 +288,22 @@ async function reply(): Promise<string> {
     else turns.push({ role, content })
   }
   if (turns[0]?.role === 'assistant') turns.shift()
-  const res = await fetch(LLM_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: 'qwen3-8b',
-      temperature: 0.6,
-      max_tokens: 160,
-      chat_template_kwargs: { enable_thinking: false },
-      messages: [{ role: 'system', content: said.system }, ...turns]
-    })
-  })
-  if (!res.ok) throw new Error(`LLM ${res.status}`)
-  const body = (await res.json()) as { choices: { message: { content: string } }[] }
-  return body.choices[0].message.content
-    .replace(/<think>[\s\S]*?<\/think>/g, '')
-    .replace(/[*_#`]/g, '')
-    .trim()
+  const answer = await voiceModel([{ role: 'system', content: said.system }, ...turns], 0.6, 160)
+  return plainSpeech(answer.text)
 }
+
+/** The call thread writes for a reader (it may use markdown); what is not plain speech goes to the
+ *  voice model to word. */
+const inSpeech = (text: string): Promise<string> =>
+  spokenForm(
+    text,
+    async (messages) => {
+      const rewrite = await voiceModel(messages, 0.2, 200)
+      if (rewrite.cutShort) throw new Error('rewrite cut short')
+      return rewrite.text
+    },
+    (e) => log(`spoken form failed, speaking the reply as written: ${e.message}`)
+  )
 
 // ---- the call thread (Sovereign) -------------------------------------------
 
@@ -311,19 +343,18 @@ async function followThread(id: string): Promise<void> {
       if (!event || !data) continue
       const payload = JSON.parse(data)
       if (event === 'stream' && !payload.replay) {
-        const text = String(payload.text ?? '')
-          .replace(/<think>[\s\S]*?<\/think>/g, '')
-          .replace(/[*_#`]/g, '')
-          .replace(/\p{Extended_Pictographic}/gu, '')
-          .trim()
-        if (!text || text === lastSpoken) continue
-        lastSpoken = text
-        log(`${NAME}: ${text}`)
-        record({ kind: 'said', text })
-        caption(`${NAME}: ${text}`)
-        transcript.push({ speaker: NAME, text })
+        const written = String(payload.text ?? '').trim()
+        if (!plainSpeech(written) || written === lastSpoken) continue
+        lastSpoken = written
         const heard = turns.answering()
-        speak(text)
+        speak(async () => {
+          const text = await inSpeech(written)
+          log(`${NAME}: ${text}`)
+          record({ kind: 'said', text, written })
+          caption(`${NAME}: ${text}`)
+          transcript.push({ speaker: NAME, text })
+          return text
+        })
           .then(() => heard(heardBy()))
           .catch((e) => log(`speak failed: ${(e as Error).message}`))
       } else if (event === 'status') {

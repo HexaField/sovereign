@@ -267,7 +267,7 @@ export interface SovereignConfig {
     followUpMs: number
     /** Harness profile (`agentBackend.harnesses`) of a call thread created without `harness`. Default `local`. */
     harness: string
-    /** Model of a call thread on `calls.harness` created without `model`. Default `qwen3-8b`. */
+    /** Model of a call thread on `calls.harness` created without `model`. Default `qwen4-35b-a3b`. */
     model: string
   }
   voice: {

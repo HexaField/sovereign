@@ -63,7 +63,7 @@ describe('wireAgentBackend: call threads on the MCP server', () => {
     })
 
     const inCall = await connect(wired.createSovereignMcpInstance(call.id))
-    expect(await names(inCall)).toEqual(['ask_presence', 'call_tile', 'leave_call', 'stay_silent'])
+    expect(await names(inCall)).toEqual(['ask_presence', 'call_tile', 'leave_call', 'say'])
 
     const other = await connect(wired.createSovereignMcpInstance(plain.id))
     const all = await names(other)

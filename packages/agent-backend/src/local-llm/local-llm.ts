@@ -45,7 +45,7 @@ import { SEMBLE_TOOL_SCHEMAS, createSembleToolExecutor } from './tools/semble.js
 import { createMcpBridge } from './tools/mcp-bridge.js'
 import type { McpBridge, McpBridgeConfig } from './tools/mcp-bridge.js'
 import { toolSearchSchema, createToolSearchRegistry } from './tools/tool-search.js'
-import { CALL_TOOL_SCHEMAS, LEAVE_CALL, STAY_SILENT, createCallToolExecutor } from './tools/call.js'
+import { ASK_PRESENCE, CALL_TOOL_SCHEMAS, LEAVE_CALL, createCallToolExecutor } from './tools/call.js'
 import { CALL_TILE } from '../call-tile.js'
 import type { CallToolsDeps } from './tools/call.js'
 import type { ToolSearchRegistry } from './tools/tool-search.js'
@@ -1250,7 +1250,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       maxIterations: profileTools?.replyTool ? REPLY_PROFILE_MAX_ITERATIONS : DEFAULT_MAX_ITERATIONS,
       toolChoice: profileTools?.toolChoice,
       replyTool: profileTools?.replyTool,
-      silentTool: profileTools?.names.has(STAY_SILENT) ? STAY_SILENT : undefined,
+      // The answer arrives as a new message, so a turn that asked has nothing to say yet.
+      silentAfter: [ASK_PRESENCE],
       // Collect thinking blocks per-turn so the final chat.turn event carries them.
       onThinking: (content: string) => {
         turnThinkingBlocks.push(content)

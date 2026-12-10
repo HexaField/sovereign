@@ -2,9 +2,13 @@ import { describe, it, expect, vi } from 'vitest'
 import {
   addressPattern,
   followUps,
+  needsWording,
   participantOptions,
   phrases,
+  plainSpeech,
   presenceState,
+  spokenForm,
+  spokenMessages,
   threadCreateBody,
   whenQuiet
 } from './call-options.ts'
@@ -197,5 +201,82 @@ describe('leaving once the goodbye is spoken', () => {
     await vi.advanceTimersByTimeAsync(400)
     expect(done).toHaveBeenCalled()
     vi.useRealTimers()
+  })
+})
+
+describe('the spoken form of a reply', () => {
+  const reply = '**Two** PRs are open:\n- `#82`\n- `#83` 🎉'
+
+  it('asks for a rewrite of the reply as it was written', () => {
+    const [system, user, ...rest] = spokenMessages(reply)
+    expect(system.role).toBe('system')
+    expect(system.content).toContain('one to three short spoken sentences')
+    expect(system.content).not.toContain('SKIP')
+    expect(system.content).toContain('Keep every fact and add none. Do not add greetings, offers or questions.')
+    expect(system.content).toContain('Replace file paths and URLs with a short plain name (the file or site name).')
+    expect(user).toEqual({ role: 'user', content: reply })
+    expect(rest).toEqual([])
+  })
+
+  it('is the rewrite, without markup', async () => {
+    const complete = vi.fn(async () => '<think></think>\n**Two** are open, 82 and 83.')
+    expect(await spokenForm(reply, complete, () => {})).toBe('Two are open, 82 and 83.')
+    expect(complete).toHaveBeenCalledWith(spokenMessages(reply))
+  })
+
+  it.each([
+    [
+      'the model fails',
+      async () => {
+        throw new Error('LLM 500')
+      }
+    ],
+    ['the model returns nothing', async () => '<think>hm</think> ']
+  ])('is the reply itself, cleaned, when %s', async (_name, complete) => {
+    const failed = vi.fn()
+    expect(await spokenForm(reply, complete, failed)).toBe(plainSpeech(reply))
+    expect(plainSpeech(reply)).toBe('Two PRs are open:\n- 82\n- 83')
+    expect(failed).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('which replies need wording', () => {
+  it.each([
+    'Yes.',
+    'Paris.',
+    'Four times three is twelve.',
+    "Hey Nico! What's up?",
+    'Still seven — a leap year only adds a day to the calendar year, making it 366.',
+    'PR #82 is merged, and it is 24/7 and/or 3.5 hours.',
+    'The meeting is on 10/12/2026 at 14:00.',
+    '<think>**hm**</think> Two are open.',
+    'a'.repeat(300)
+  ])('speaks %j as it is', async (text) => {
+    expect(needsWording(text)).toBe(false)
+    const complete = vi.fn(async () => 'Something else.')
+    expect(await spokenForm(text, complete, () => {})).toBe(text.replace('<think>**hm**</think>', '').trim())
+    expect(complete).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a heading', '## Today\nStand-up at ten.'],
+    ['a bullet list', 'Open:\n- one\n- two'],
+    ['a numbered list', '1. one\n2. two'],
+    ['bold', '**PR 82** is merged.'],
+    ['underscore emphasis', 'It is _really_ done.'],
+    ['inline code', 'Run `pnpm test` first.'],
+    ['a code fence', '```\nls\n```'],
+    ['a table', '| a | b |\n| 1 | 2 |'],
+    ['a link', 'See [the diff](diff).'],
+    ['a URL', 'See https://example.com for it.'],
+    ['a www address', 'It is on www.example.com now.'],
+    ['a relative path', 'The fix is in packages/server/src/index.ts.'],
+    ['a file in a folder', 'Look at src/index.ts.'],
+    ['an absolute path', 'It is in /etc/hosts.'],
+    ['a home path', 'It is in ~/notes.'],
+    ['emoji', 'The build passed ✅.'],
+    ['more than 300 characters', 'a'.repeat(301)]
+  ])('words a reply with %s', (_name, text) => {
+    expect(needsWording(text)).toBe(true)
   })
 })

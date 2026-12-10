@@ -4,7 +4,7 @@
 
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -17,6 +17,13 @@ interface ToolUse {
   name: string
   input: Record<string, unknown>
 }
+
+const SAY = 'mcp__sovereign__say'
+const say = (text: string): ToolUse => ({ name: SAY, input: { text } })
+const TOOLS = ['say', 'ask_presence', 'call_tile', 'leave_call']
+
+/** The stub's request ends with the result of a `say`. */
+const justSaid = (body: any): boolean => JSON.stringify(body.messages.at(-1).content).includes('Said.')
 
 const sse = (res: http.ServerResponse, blocks: Array<ToolUse | string>) => {
   const send = (type: string, data: object) =>
@@ -32,7 +39,7 @@ const sse = (res: http.ServerResponse, blocks: Array<ToolUse | string>) => {
       index,
       content_block: text
         ? { type: 'text', text: '' }
-        : { type: 'tool_use', id: `toolu_${index}`, name: block.name, input: {} }
+        : { type: 'tool_use', id: `toolu_${randomUUID()}`, name: block.name, input: {} }
     })
     send('content_block_delta', {
       index,
@@ -72,6 +79,9 @@ describe('claude call session (real CLI)', () => {
     file('work/CLAUDE.md', 'marker-of-project-memory')
     file('work/AGENTS.md', 'marker-of-agents-file')
     file('secret.txt', 'marker-of-secret-file')
+    // The CLI writes transcripts under its config dir; the backend reads them under agentDir.
+    mkdirSync(join(root, 'claude/projects'), { recursive: true })
+    symlinkSync(join(root, 'claude/projects'), join(root, 'agent/projects'))
 
     const transports = new Map<string, StreamableHTTPServerTransport>()
     server = http.createServer(async (req, res) => {
@@ -99,7 +109,7 @@ describe('claude call session (real CLI)', () => {
             currentThreadId: () => 'call',
             tileOf: () => 'http://127.0.0.1:1'
           },
-          ['ask_presence', 'call_tile', 'stay_silent', 'leave_call']
+          TOOLS
         )
         await mcp.instance.connect(transport)
         return void transport.handleRequest(req, res, JSON.parse(raw))
@@ -110,7 +120,8 @@ describe('claude call session (real CLI)', () => {
       requests.push(body)
       const blocks = script
       script = []
-      sse(res, blocks.length ? blocks : ['The build is green.'])
+      // By default it says its reply, then writes something that nobody is to hear.
+      sse(res, blocks.length ? blocks : justSaid(body) ? ['Noted.'] : [say('The build is green.')])
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -131,10 +142,7 @@ describe('claude call session (real CLI)', () => {
       },
       {
         sovereignOrigin: () => origin,
-        callSession: () => ({
-          tools: ['ask_presence', 'call_tile', 'stay_silent', 'leave_call'],
-          prompt: 'marker-of-call-prompt'
-        }),
+        callSession: () => ({ tools: TOOLS, prompt: 'marker-of-call-prompt' }),
         resolveAppendSystemPrompt: () => 'marker-of-membrane'
       }
     )
@@ -161,15 +169,23 @@ describe('claude call session (real CLI)', () => {
     ]
     await backend.appendContext!('call', 'Sam: said before')
     // Speech and typed text reach the model as written: `@path` attaches nothing.
+    const statuses: string[] = []
+    backend.on('chat.status', ({ status }) => void statuses.push(status))
     await backend.sendMessage('call', `Alex: read @${join(root, 'secret.txt')} please`)
-    await replies(1)
+    // Three completions: the tools, the `say` after them, the closing text.
+    await vi.waitFor(() => expect(requests.length >= 3 && statuses[statuses.length - 1] === 'idle').toBe(true), {
+      timeout: 40_000
+    })
+    // The question went out, so the `say` that followed it in this turn was not heard.
+    expect(JSON.stringify(requests[requests.length - 1].messages)).toContain('The build is green.')
+    expect(spoken).toEqual([])
 
     const [first, second] = requests
     expect(first.tools.map((t: { name: string }) => t.name).sort()).toEqual([
       'mcp__sovereign__ask_presence',
       'mcp__sovereign__call_tile',
       'mcp__sovereign__leave_call',
-      'mcp__sovereign__stay_silent'
+      'mcp__sovereign__say'
     ])
     const all = JSON.stringify(requests)
     expect(all).toContain('marker-of-call-prompt')
@@ -190,31 +206,49 @@ describe('claude call session (real CLI)', () => {
     await backend.appendContext!('call', 'Sam: a side remark')
     await new Promise((r) => setTimeout(r, 1500))
     expect(requests.length).toBe(before)
+    const said = spoken.length
     await backend.sendMessage('call', 'Alex: and now?')
-    await replies(2)
+    await replies(said + 1)
     const body = JSON.stringify(requests[before].messages)
     expect(body).toContain('Sam: a side remark')
     expect(body).toContain('Alex: and now?')
     expect(spoken[spoken.length - 1]).toBe('The build is green.')
   }, 60_000)
 
-  it('stay_silent ends the turn with no more model requests and nothing said', async () => {
+  it('says only what goes to say: plain text is never streamed, shown or kept as a reply', async () => {
     const streamed: string[] = []
     const statuses: string[] = []
+    const asides: string[] = []
     backend.on('chat.stream', ({ text }) => void streamed.push(text))
     backend.on('chat.status', ({ status }) => void statuses.push(status))
-    const before = requests.length
+    backend.on('chat.work', ({ work }) => void (work.type === 'thinking' && asides.push(work.output ?? '')))
     const said = spoken.length
-    // A model may announce its silence in text; that is not to be said either.
-    script = ['That one is not for me.', { name: 'mcp__sovereign__stay_silent', input: {} }]
+    script = ['That one is not for me.']
     await backend.sendMessage('call', 'Sam: see you at the pub')
     await vi.waitFor(() => expect(statuses).toContain('idle'), { timeout: 40_000 })
-    expect(requests.length).toBe(before + 1)
     expect(streamed).toEqual([])
     expect(spoken.length).toBe(said)
-    // The session still answers the next line.
-    await backend.sendMessage('call', 'Alex: still there?')
+    expect(asides).toContain('That one is not for me.')
+
+    // Text before and after a `say` is not heard either, and a later tool keeps what was said.
+    script = [
+      'Let me think.',
+      say('I will check.'),
+      { name: 'mcp__sovereign__ask_presence', input: { question: 'CI?' } }
+    ]
+    await backend.sendMessage('call', 'Alex: Hex, is CI green?')
     await replies(said + 1)
-    expect(streamed).toEqual(['The build is green.'])
+    expect(streamed).toEqual(['I will check.'])
+    expect(spoken[spoken.length - 1]).toBe('I will check.')
+
+    const replied = (turns: Array<{ role: string; content: string }>) =>
+      turns.filter((t) => t.role === 'assistant').map((t) => t.content)
+    for (const turns of [await backend.getFullHistory('call'), (await backend.getHistory('call')).turns]) {
+      expect(replied(turns).slice(-1)).toEqual(['I will check.'])
+      expect(replied(turns).join()).not.toMatch(/not for me|Noted|Let me think/)
+      // The first turn asked presence: it shows its work and says nothing. No other turn is empty.
+      expect(replied(turns)[0]).toBe('')
+      expect(replied(turns).slice(1)).not.toContain('')
+    }
   }, 60_000)
 })

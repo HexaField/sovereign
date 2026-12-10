@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { createBackendEmitter } from '@sovereign/primitives'
 import { dispatchSdkMessage, handleAssistantMessage, handleResult, handleSdkUserMessage } from './events.js'
+import { parseClaudeCodeTurns } from './history.js'
 import type { ClaudeSessionState } from './types.js'
 
 function makeState(): ClaudeSessionState {
@@ -569,5 +570,74 @@ describe('claude-code/events', () => {
       expect(thinkingItems.length).toBeGreaterThan(0)
       expect(thinkingItems.some((w) => /INTERNAL REASONING/.test(w.output ?? ''))).toBe(true)
     })
+  })
+})
+
+describe('claude-code/events: a call turn that asks presence says nothing', () => {
+  const ASKED = 'Asked. The answer arrives later as a new message. Say nothing now: call no tool.'
+  const use = (id: string, name: string, input: object) => ({
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: { content: [{ type: 'tool_use', id, name: `mcp__sovereign__${name}`, input }] }
+  })
+  const ask = use('a1', 'ask_presence', { question: 'CI?' })
+  const say = (id: string, text: string) => use(id, 'say', { text })
+  const result = (id: string, content: string, is_error = false) => ({
+    type: 'user',
+    parent_tool_use_id: null,
+    message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error }] }
+  })
+  const end = { type: 'result', subtype: 'success' }
+
+  function run(messages: object[]) {
+    const emitter = createBackendEmitter('claude-code')
+    const streamed: string[] = []
+    const replies: string[] = []
+    emitter.on('chat.stream', (d) => streamed.push(d.text))
+    emitter.on('chat.turn', (d) => replies.push(d.turn.content))
+    const state = { ...makeState(), callTools: ['say', 'ask_presence'] }
+    for (const m of messages) dispatchSdkMessage(m, state, emitter)
+    return { streamed, replies }
+  }
+
+  it('streams no say after the question went out, and says the answer in the next turn', () => {
+    const t = run([
+      ask,
+      result('a1', ASKED),
+      say('s1', 'Let me check.'),
+      result('s1', 'Said.'),
+      end,
+      say('s2', 'It is green.'),
+      end
+    ])
+    expect(t.streamed).toEqual(['It is green.'])
+    expect(t.replies).toEqual(['It is green.'])
+  })
+
+  it('says what it has to when the question could not be asked', () => {
+    const t = run([ask, result('a1', 'no presence thread exists', true), say('s1', 'I cannot check that.'), end])
+    expect(t.streamed).toEqual(['I cannot check that.'])
+  })
+
+  it.each([
+    ['sent', ASKED, []],
+    ['not sent', 'no presence thread exists', ['Let me check.']]
+  ])('reads back from the transcript as it was heard (question %s)', (_name, output, said) => {
+    const turns = parseClaudeCodeTurns(
+      [
+        { role: 'user', content: 'Alex: Hex, is CI green?', timestamp: 1 },
+        { role: 'assistant', content: ask.message.content.map((b) => ({ ...b })), timestamp: 2 },
+        { role: 'user', content: result('a1', output).message.content, timestamp: 3 },
+        { role: 'assistant', content: say('s1', 'Let me check.').message.content, timestamp: 4 },
+        { role: 'user', content: result('s1', 'Said.').message.content, timestamp: 5 }
+      ],
+      true
+    )
+    expect(
+      turns
+        .filter((t) => t.role === 'assistant')
+        .map((t) => t.content)
+        .filter(Boolean)
+    ).toEqual(said)
   })
 })

@@ -66,7 +66,6 @@ import {
   findSessionFile
 } from './history.js'
 import { dispatchSdkMessage } from './events.js'
-import { STAY_SILENT } from '../local-llm/tools/call.js'
 import { createHistorySync } from './history-sync.js'
 import { defaultAgentDir, projectsDirForCwd, sessionJsonlPath } from './path-encoding.js'
 import { withEditRoot } from './config.js'
@@ -338,7 +337,9 @@ export function createClaudeCodeBackend(
   // cannot safely change mid-flight.
   const initConfig = getConfig()
   const dataDir = initConfig.dataDir
-  const syncHistoryLog = createHistorySync(dataDir)
+  /** A call session's transcript reads as what the call heard (history.ts). */
+  const isCallSession = (sessionKey: string): boolean => !!deps.callSession?.(sessionKey)
+  const syncHistoryLog = createHistorySync(dataDir, isCallSession)
 
   /** Build the MCP server map from the latest config + deps.  Called per
    *  session creation so a refreshed AD4M token takes effect immediately.
@@ -967,8 +968,7 @@ export function createClaudeCodeBackend(
         })
       }
 
-      // A call's `stay_silent` ends the turn: no further completion, so nothing to speak.
-      if (filtered == null) return { continue: toolName !== `mcp__sovereign__${STAY_SILENT}` }
+      if (filtered == null) return { continue: true }
 
       // Archive the raw tool output before the trimmed version replaces it.
       // The archive preserves full, unfiltered history — the SDK's JSONL
@@ -1325,7 +1325,7 @@ export function createClaudeCodeBackend(
     // A call session may only speak and use its call tools: its own prompt, no
     // personality, membrane, skills, settings or files.
     const call = isSubagent ? undefined : deps.callSession?.(state.sessionKey)
-    state.heldStream = call?.tools.includes(STAY_SILENT) ? [] : undefined
+    state.callTools = call?.tools
     const combinedAppend = call
       ? call.prompt
       : isSubagent
@@ -1710,6 +1710,8 @@ export function createClaudeCodeBackend(
     getOrStartSession(state)
     state.streamLastLength = 0
     state.thinkingAccum = ''
+    // A new message opens a turn that has asked nothing, also after one that was cut off.
+    state.callAsks = undefined
     state.agentStatus = 'working'
     emitter.emit('chat.status', { sessionKey, status: 'working' })
     persistState(state)
@@ -1758,7 +1760,7 @@ export function createClaudeCodeBackend(
     const filePath = sessionFilePath(sessionKey)
 
     if (filePath && fs.existsSync(filePath)) {
-      const { turns, hasMore } = await readClaudeCodePage(filePath, opts ?? {})
+      const { turns, hasMore } = await readClaudeCodePage(filePath, opts ?? {}, isCallSession(sessionKey))
       return { turns, hasMore, oldestTimestamp: turns[0]?.timestamp }
     }
     // Fallback: read from the shared history log — covers sessions that
@@ -1791,7 +1793,7 @@ export function createClaudeCodeBackend(
     const filePath = sessionFilePath(sessionKey)
     if (filePath && fs.existsSync(filePath)) {
       const { messages } = await readRecentClaudeCodeMessages(filePath, Infinity)
-      return parseClaudeCodeTurns(messages)
+      return parseClaudeCodeTurns(messages, isCallSession(sessionKey))
     }
     // Fallback: read from the shared history log when no CC session file exists.
     if (historyLogExists(dataDir, sessionKey)) {
@@ -1851,7 +1853,7 @@ export function createClaudeCodeBackend(
           const msg = normalizeClaudeCodeEntry(entry)
           if (msg) normalized.push(msg)
         }
-        return parseClaudeCodeTurns(normalized)
+        return parseClaudeCodeTurns(normalized, isCallSession(sessionKey))
       }
     })
     const oldestTimestamp = turns.length > 0 ? turns[0].timestamp : undefined

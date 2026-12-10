@@ -7,7 +7,7 @@ import { z } from 'zod'
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk'
 import { decisionTools, type DecisionMcpDeps } from './decision-tools.js'
 import { CALL_TILE, TILE_ACTIONS, callTile } from '../call-tile.js'
-import { CALL_TOOL_SCHEMAS, createCallToolExecutor, type CallToolsDeps } from '../local-llm/tools/call.js'
+import { CALL_TOOL_SCHEMAS, SAY, createCallToolExecutor, type CallToolsDeps } from '../local-llm/tools/call.js'
 import type { ToolResult } from '../local-llm/tools/index.js'
 import { forgeTools, type ForgeMcpDeps } from './forge-tools.js'
 import { FORGE_TOOLS, PR_WATCH_EVENTS, prWatchCiOnly, type PrWatchEvent } from '@sovereign/core'
@@ -357,12 +357,15 @@ const fromToolResult = (r: ToolResult) => (r.error ? { ...okText(r.error), isErr
  * same executor as the local-llm call profile. Any other tool name is unknown to it.
  */
 export function createCallMcpServer(deps: CallToolsDeps, tools: readonly string[]): McpSdkServerConfigWithInstance {
-  const execute = createCallToolExecutor(deps)
+  const execute = createCallToolExecutor(deps, tools.includes(SAY) ? SAY : undefined)
+  // The speech of a `say` is the session's event stream's job (events.ts): here it only succeeds.
+  const run = (name: string, args: Record<string, unknown>): Promise<ToolResult> =>
+    name === SAY && String(args.text ?? '').trim() ? Promise.resolve({ content: 'Said.' }) : execute(name, args)
   const shapes: Record<string, z.ZodRawShape> = {
+    say: { text: z.string().describe('What to say: one or two short sentences.') },
     ask_presence: { question: z.string().describe('One short question.') },
     read_presence: { limit: z.number().int().optional().describe('Messages to return.') },
     [CALL_TILE]: CALL_TILE_SHAPE,
-    stay_silent: {},
     leave_call: {}
   }
   return createSdkMcpServer({
@@ -370,9 +373,7 @@ export function createCallMcpServer(deps: CallToolsDeps, tools: readonly string[
     version: '1.0.0',
     tools: CALL_TOOL_SCHEMAS.map((s) => s.function)
       .filter((f) => tools.includes(f.name) && f.name in shapes)
-      .map((f) =>
-        tool(f.name, f.description, shapes[f.name], async (args) => fromToolResult(await execute(f.name, args)))
-      ),
+      .map((f) => tool(f.name, f.description, shapes[f.name], async (args) => fromToolResult(await run(f.name, args)))),
     alwaysLoad: true
   })
 }

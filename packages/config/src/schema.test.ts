@@ -87,7 +87,7 @@ describe('Config Schema', () => {
         addressNames: ['Hex'],
         followUpMs: 0,
         harness: 'local',
-        model: 'qwen3-8b'
+        model: 'qwen4-35b-a3b'
       })
       // The default harness of a call is a profile the defaults define.
       expect(Object.keys(defaults.agentBackend.harnesses)).toContain(defaults.calls.harness)
@@ -107,21 +107,24 @@ describe('Config Schema', () => {
       const ll = defaults.agentBackend.localLlm
       expect(ll.toolProfiles).toEqual({
         call: {
-          tools: ['say', 'ask_presence', 'call_tile', 'stay_silent', 'leave_call'],
-          toolChoice: 'schema',
+          tools: ['say', 'ask_presence', 'call_tile', 'leave_call'],
+          toolChoice: 'auto',
           replyTool: 'say'
         }
       })
-      // `schema` sends no tool schemas, so the prompt is all the model knows of them.
+      // Both harnesses: silent unless `say` is called.
       for (const prompt of [ll.profilePrompts.call, ll.profilePrompts['call:text']]) {
-        expect(prompt).toContain('- stay_silent:')
+        expect(prompt).toContain('You are silent unless you call say')
+        expect(prompt).toContain('call no tool')
+        expect(prompt).toContain('- say:')
         expect(prompt).toContain('- leave_call:')
+        expect(prompt).toContain('ask_presence')
+        expect(prompt).toContain('call_tile')
+        expect(prompt).not.toContain('stay_silent')
+        // No acknowledgement of a lookup: the answer from presence is what gets said.
+        expect(prompt).toContain('Call it alone: no say with it or after it')
+        expect(prompt).not.toMatch(/plain words|markdown/i)
       }
-      expect(ll.profilePrompts.call).toContain('ask_presence')
-      expect(ll.profilePrompts.call).toContain('call_tile')
-      // A text-reply harness has no `say`: its prompt must not ask for it.
-      expect(ll.profilePrompts['call:text']).toContain('call_tile')
-      expect(ll.profilePrompts['call:text']).not.toMatch(/\bsay:|tool call/)
       const bad = (patch: Record<string, unknown>) =>
         invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm: { ...ll, ...patch } } })
       expect(bad({ toolProfiles: { call: [], other: ['Read'] } })).toEqual([])

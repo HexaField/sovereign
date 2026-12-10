@@ -172,9 +172,12 @@ export interface ClaudeSessionState {
    * narration ("About to run ls /tmp") would otherwise be lost from the
    * live chat.turn even though it survives in the JSONL. */
   textAccum: string[]
-  /** A call session that may stay silent: text not yet streamed (spoken), since a `stay_silent`
-   *  after it takes it back. Unset elsewhere. */
-  heldStream?: string[]
+  /** The MCP tools of a call session. Set, only what the model gives `say` is its reply (streamed,
+   *  so spoken) and `textAccum` holds that; its plain text is narration. Unset elsewhere. */
+  callTools?: string[]
+  /** A call session: the `ask_presence` calls of this turn that have not failed. While there is
+   *  one, nothing more is said: the answer arrives as a new message. */
+  callAsks?: Set<string>
   /** Aggregate usage carried forward across turns. */
   lastUsage?: ClaudeUsage
   /** Path of the session JSONL on disk (set when known). */

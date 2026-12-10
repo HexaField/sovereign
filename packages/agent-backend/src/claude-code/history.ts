@@ -17,6 +17,8 @@ import {
   stripTimestamp
 } from '@sovereign/primitives'
 import { classifyClaudeCodeTurn } from './classify.js'
+import { ASK_PRESENCE_MCP_TOOL, SAY_MCP_TOOL, saidText } from '../call-session.js'
+import { PRESENCE_ASKED } from '../local-llm/tools/call.js'
 
 /**
  * Normalize one JSONL entry from a Claude Code session file into the message
@@ -136,8 +138,33 @@ export function normalizeClaudeCodeEntry(entry: any): any | null {
   return null
 }
 
-/** Apply Claude Code-specific classification on top of the shared parser. */
-export function parseClaudeCodeTurns(messages: any[]): ParsedTurn[] {
+/**
+ * A call session's turn, as the call heard it: the reply is what went to `say` before any question
+ * to presence was sent, and its plain text, which nobody heard, is narration. A turn of narration
+ * alone is no turn, as on the live path.
+ */
+export function asSaid(turn: ParsedTurn): ParsedTurn[] {
+  if (turn.role !== 'assistant') return [turn]
+  const results = new Map(turn.workItems.filter((w) => w.type === 'tool_result').map((w) => [w.toolCallId, w.output]))
+  // No result yet counts as sent, as on the live path.
+  const asked = turn.workItems.findIndex(
+    (w) =>
+      w.type === 'tool_call' &&
+      w.name === ASK_PRESENCE_MCP_TOOL &&
+      (results.get(w.toolCallId) ?? PRESENCE_ASKED) === PRESENCE_ASKED
+  )
+  const said = turn.workItems
+    .slice(0, asked < 0 ? undefined : asked)
+    .filter((w) => w.type === 'tool_call' && w.name === SAY_MCP_TOOL)
+    .map((w) => saidText(JSON.parse(w.input ?? '{}')))
+    .filter((text, i, all) => text && text !== all[i - 1])
+  if (!said.length && turn.workItems.every((w) => w.type === 'thinking')) return []
+  const unsaid = turn.content ? [{ type: 'thinking' as const, output: turn.content, timestamp: turn.timestamp }] : []
+  return [{ ...turn, content: said.join('\n\n'), workItems: [...turn.workItems, ...unsaid] }]
+}
+
+/** Apply Claude Code-specific classification on top of the shared parser. `call`: a call session's transcript. */
+export function parseClaudeCodeTurns(messages: any[], call = false): ParsedTurn[] {
   const turns = parseTurnsGeneric(messages, {
     shouldKeepTurn: (turn) => {
       const text = (turn.content ?? '').trim()
@@ -149,7 +176,7 @@ export function parseClaudeCodeTurns(messages: any[]): ParsedTurn[] {
     }
   })
   const classified = turns.map(classifyClaudeCodeTurn)
-  return foldSystemEventsIntoWork(classified)
+  return foldSystemEventsIntoWork(call ? classified.flatMap(asSaid) : classified)
 }
 
 /** Read the tail of a Claude Code session JSONL file (recent N messages). */
@@ -196,13 +223,14 @@ function pageIsSettled(turns: ParsedTurn[], limit: number): boolean {
  */
 export async function readClaudeCodePage(
   filePath: string,
-  opts: { before?: number; limit?: number }
+  opts: { before?: number; limit?: number },
+  call = false
 ): Promise<{ turns: ParsedTurn[]; hasMore: boolean }> {
   const { before } = opts
   const limit = opts.limit ?? (before ? 50 : undefined)
   const window = before ? Infinity : RECENT_MESSAGE_WINDOW
   const parse = (newestFirst: any[]): ParsedTurn[] => {
-    const turns = parseClaudeCodeTurns(newestFirst.slice().reverse())
+    const turns = parseClaudeCodeTurns(newestFirst.slice().reverse(), call)
     return before ? turns.filter((t) => t.timestamp < before) : turns
   }
 
