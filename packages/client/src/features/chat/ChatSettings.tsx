@@ -4,6 +4,7 @@ import { apiFetch } from '../../lib/api.js'
 import { Portal } from 'solid-js/web'
 import { threadKey, threads } from '../threads/store.js'
 import { GitHubItemsSection } from './GitHubItemsSection.js'
+import { withTakeOver } from '../threads/model-lock.js'
 import { agentStatus, abortChat } from './store.js'
 import { ThreadCrons } from '../crons/ThreadCrons.js'
 import { isThreadMuted, setThreadMute } from '../threads/mute-store.js'
@@ -58,6 +59,8 @@ export function contextWindowChoice(
 ): '200000' | '1000000' {
   return (stored ?? inUse ?? 0) >= 1_000_000 ? '1000000' : '200000'
 }
+
+export const OPEN_SETTINGS_EVENT = 'sovereign:open-thread-settings'
 
 export function ChatSettingsButton() {
   const [open, setOpen] = createSignal(false)
@@ -159,11 +162,21 @@ export function ChatSettingsButton() {
     setRouteSaving(role)
     setRouteError(null)
     try {
-      const res = await apiFetch(`/api/threads/${encodeURIComponent(key)}/routes`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      })
+      const res = await withTakeOver((takeOver) =>
+        apiFetch(`/api/threads/${encodeURIComponent(key)}/routes`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(takeOver ? { ...body, takeOver } : body)
+        })
+      )
+      if (!res) {
+        // The user kept the model where it is. Remount the pickers so they show the saved route again,
+        // not the choice that was refused.
+        const saved = routes()
+        setRoutes(null)
+        setRoutes(saved)
+        return setRouteSaving(null)
+      }
       const data = await res.json().catch(() => ({}))
       if (res.ok) {
         setRoutes({ main: data.main, subagent: data.subagent })
@@ -281,6 +294,14 @@ export function ChatSettingsButton() {
   }
 
   onMount(() => document.addEventListener('mousedown', handleClickOutside))
+
+  // "Change model" on a blocked thread opens these settings, where the route is picked.
+  const openSettings = () => {
+    setOpen(true)
+    fetchData()
+  }
+  onMount(() => window.addEventListener(OPEN_SETTINGS_EVENT, openSettings))
+  onCleanup(() => window.removeEventListener(OPEN_SETTINGS_EVENT, openSettings))
   onCleanup(() => document.removeEventListener('mousedown', handleClickOutside))
 
   const usagePct = () => {

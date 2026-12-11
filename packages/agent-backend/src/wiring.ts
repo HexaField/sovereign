@@ -3,7 +3,15 @@
 // returning concrete refs the entry point binds to chat/threads/scheduler.
 
 import fs from 'node:fs'
-import { harnessNameForBackendKind, threadBackendKindFor, type EventBus, type AgentBackendKind } from '@sovereign/core'
+import {
+  harnessNameForBackendKind,
+  threadBackendKindFor,
+  type EventBus,
+  type AgentBackendKind,
+  type ModelLock,
+  type ThreadInfo
+} from '@sovereign/core'
+import { createModelLock, localModelRef, routeModelRef, type LocalModelConfig } from './model-lock.js'
 import type { ConfigStore, HarnessProfile, LocalModelServer, ModelEndpoint } from '@sovereign/config'
 import { createBackend } from './factory.js'
 import { routingAsBackend } from './routing-as-backend.js'
@@ -96,6 +104,8 @@ export interface AgentBackendWiringInput {
 }
 
 export interface AgentBackendWiringResult {
+  /** Who holds each local model. Absent without a thread manager. */
+  modelLock?: ModelLock
   routingBackend: RoutingBackend
   backend: AgentBackend
   cronService: CronService
@@ -286,6 +296,24 @@ export function makePresenceAwareAppendResolver(
   }
 }
 
+/** The thread a session works for: itself, or the thread its chain of parent sessions starts at. */
+export function rootThreadId(
+  sessionKey: string,
+  registry: { getBySession(key: string): { parentSessionKey?: string } | null | undefined },
+  threads: { get(id: string): unknown }
+): string {
+  let key = sessionKey
+  // Bounded, so a cycle in stored records cannot hang a turn.
+  for (let hops = 0; hops < 8; hops++) {
+    const id = sessionKeyToThreadKey(key) ?? key
+    if (threads.get(id)) return id
+    const parent = registry.getBySession(key)?.parentSessionKey
+    if (!parent) break
+    key = parent
+  }
+  return sessionKeyToThreadKey(sessionKey) ?? sessionKey
+}
+
 export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWiringResult {
   const {
     bus,
@@ -410,8 +438,35 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
       )
   })
 
+  // One thread per local model. The lock reads the route each thread runs on, and
+  // `beforeTurn` below checks it wherever a turn starts.
+  const localModels = (): LocalModelConfig => ({
+    localLlm: servedLocalLlmConfig(),
+    endpoints: configStore.get<Record<string, ModelEndpoint>>('agentBackend.endpoints') ?? {}
+  })
+  const modelLock = threadManager
+    ? createModelLock({
+        dataDir,
+        bus,
+        threads: threadManager,
+        refOf: (thread) => {
+          const harness =
+            thread.harness ??
+            harnessNameForBackendKind(
+              sessionsRegistry.getByThread(thread.id)?.backendKind ??
+                configStore.get<AgentBackendKind>('agentBackend.default'),
+              harnessProfiles()
+            )
+          const { route } = agentRoutes.current({ ...thread, harness } as ThreadInfo, 'thread')
+          return routeModelRef(route, agentRoutes.catalogue(), localModels())
+        },
+        refOfRun: (run) => localModelRef(run, localModels())
+      })
+    : undefined
+
   const sharedMcpDeps = buildSovereignMcpDeps({
     bus,
+    ...(modelLock ? { modelLock } : {}),
     routing: new Proxy({} as any, { get: (_t, p) => (routingBackend as any)[p as any] }),
     cronService: new Proxy({} as any, { get: (_t, p) => (cronService as any)[p as any] }),
     orgManager,
@@ -492,6 +547,13 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
       return acpProfilesExist() && !current.includes('acp') ? [...current, 'acp' as AgentBackendKind] : current
     },
     owners: [createHarnessBackend(harnessRunner)],
+    beforeTurn: (sessionKey) => {
+      if (!modelLock || !threadManager) return
+      const id = rootThreadId(sessionKey, sessionsRegistry, threadManager)
+      // A turn of the thread itself takes a free model; a subagent only needs its thread unblocked.
+      if (id === (sessionKeyToThreadKey(sessionKey) ?? sessionKey)) modelLock.claim(id)
+      else modelLock.check(id)
+    },
     factories: {
       'claude-code': () => {
         const orgRoots = () => orgManager.listOrgs().map((o) => o.path)
@@ -747,6 +809,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     createForgeMcpInstance: (callerSessionKey: string) =>
       createForgeMcpServer({ ...sharedMcpDeps, currentSessionKey: () => callerSessionKey }).instance,
     askUserQuestionStore,
-    agentRoutes
+    agentRoutes,
+    modelLock
   }
 }

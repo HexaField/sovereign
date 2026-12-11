@@ -1,7 +1,7 @@
 // System → Local models: the model servers, what each runs, and the memory left.
 // The decisions are in local-models.ts; this file draws them.
 
-import { createSignal, onMount, onCleanup, Show, For, type Component, type JSX } from 'solid-js'
+import { createSignal, onMount, onCleanup, Show, For, type Component } from 'solid-js'
 import { wsStore } from '../../ws/index.js'
 import { startVisiblePoll } from '../../lib/visible-poll.js'
 import {
@@ -26,59 +26,10 @@ import {
   type ServerState,
   type Tone
 } from './local-models.js'
+import { Button, Dialog, card, outline } from '../../ui/Dialog.js'
 
 const POLL_MS = 5000
 const DOT: Record<Tone, string> = { ok: 'var(--c-success)', busy: 'var(--c-warning)', off: 'var(--c-text-muted)' }
-const card = { background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' }
-const outline = { 'border-color': 'var(--c-border)', color: 'var(--c-text)', background: 'transparent' }
-const filled = { 'border-color': 'var(--c-accent)', color: '#fff', background: 'var(--c-accent)' }
-
-const Button: Component<{
-  children: JSX.Element
-  onClick: () => void
-  primary?: boolean
-  disabled?: boolean
-  label?: string
-}> = (props) => (
-  <button
-    type="button"
-    class="shrink-0 cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium disabled:cursor-default disabled:opacity-40"
-    style={props.primary ? filled : outline}
-    disabled={props.disabled}
-    aria-label={props.label}
-    onClick={() => props.onClick()}
-  >
-    {props.children}
-  </button>
-)
-
-const Dialog: Component<{ title: string; onClose: () => void; children: JSX.Element }> = (props) => (
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-3"
-    style={{ background: 'rgba(0,0,0,0.5)' }}
-    onClick={(e) => {
-      if (e.target === e.currentTarget) props.onClose()
-    }}
-  >
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={props.title}
-      tabindex="-1"
-      ref={(el) => queueMicrotask(() => el.focus())}
-      on:keydown={(e) => {
-        if (e.key !== 'Escape') return
-        e.stopPropagation()
-        props.onClose()
-      }}
-      class="flex max-h-[80vh] w-full max-w-md flex-col gap-3 rounded-xl border p-4 shadow-2xl outline-none"
-      style={card}
-    >
-      <h2 class="text-sm font-semibold">{props.title}</h2>
-      {props.children}
-    </div>
-  </div>
-)
 
 const MemoryBar: Component<{ label: string; free: number; total: number }> = (props) => (
   <div class="min-w-0 flex-1 basis-52">

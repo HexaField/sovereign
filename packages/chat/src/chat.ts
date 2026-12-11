@@ -12,7 +12,7 @@ import type {
   MessageOrigin,
   TurnOrigin
 } from '@sovereign/core'
-import { renderOriginTag } from '@sovereign/core'
+import { ModelLockedError, renderOriginTag, type ModelLock } from '@sovereign/core'
 import type { WsHandler } from '@sovereign/primitives'
 import { createWriteThroughStore, type WriteThroughStore } from '@sovereign/primitives'
 import type { ThreadManager } from '@sovereign/threads'
@@ -50,6 +50,9 @@ export type ChatEventHandler = (data: Record<string, unknown>) => void
  *  chat.turn broadcast matches the role the SDK persists for it). UI sends
  *  omit this and default to `user`. */
 export interface SendOptions {
+  /** True: the user confirmed that this thread takes its local model from the thread that holds it.
+   *  False: the caller asks the user, so a refusal goes to it alone, not into the thread. */
+  takeOver?: boolean
   /** Role of the synthetic chat.turn emitted by `completeInFlight` for live
    *  SSE/WS consumers. Defaults to `'user'`. Crons pass `'system'`. */
   synthRole?: 'user' | 'system'
@@ -142,8 +145,11 @@ export function createChatModule(
     dataDir?: string
     wsHandler?: WsHandler
     activeSessions?: ChatActiveSessionsHook
+    /** One thread per local model: a blocked thread starts no turn here, and keeps its queue. */
+    modelLock?: ModelLock
   }
 ): ChatModule {
+  const modelLock = options?.modelLock
   const dataDir = options?.dataDir ?? '.'
   const wsHandler = options?.wsHandler
   const activeSessionsHook = options?.activeSessions
@@ -379,6 +385,8 @@ export function createChatModule(
     if (inFlightByThread.has(threadId)) return
     const head = messageQueue.peek(threadId)
     if (!head || head.status !== 'queued') return
+    // Another thread holds the model: the message stays queued until the lock moves.
+    if (modelLock?.blocked(threadId)) return
 
     let sessionKey = threadToSession.get(threadId)
     if (!sessionKey) {
@@ -1067,6 +1075,12 @@ export function createChatModule(
       return
     }
 
+    // The user's confirmed take-over moves the model first; any other send to a blocked thread is refused.
+    if (opts?.takeOver) await modelLock?.takeOver(threadId)
+    const block = opts?.takeOver === false ? modelLock?.blocked(threadId) : undefined
+    if (block) throw new ModelLockedError(block)
+    modelLock?.check(threadId)
+
     // Server-side rapid dedup (pre-queue) to prevent accidental duplicate inbound sends
     // (e.g. user double-clicks; client retries an HTTP that already succeeded).
     const last = recentUserSends.get(threadId)
@@ -1122,14 +1136,7 @@ export function createChatModule(
     if (sessionKey) {
       await backend.abort(sessionKey)
     }
-    runCause.reset(threadId)
-    // After abort, the in-flight queue entry (if any) is moot — the agent
-    // won't produce a turn for it. Drop it so the user can re-send.
-    const id = inFlightByThread.get(threadId)
-    if (id) {
-      inFlightByThread.delete(threadId)
-      messageQueue.removeSent(id)
-    }
+    dropInFlight(threadId)
     // Stop means stop everything. Without this, aborting the running turn just
     // hands control to the next queued message, which starts immediately — the
     // user presses Stop and the agent carries straight on with the follow-up
@@ -1146,6 +1153,46 @@ export function createChatModule(
       messageQueue.cancel(item.id)
     }
   }
+
+  /** After an abort, the in-flight queue entry (if any) is moot — the agent
+   *  won't produce a turn for it. Drop it so the user can re-send. */
+  function dropInFlight(threadId: string): void {
+    runCause.reset(threadId)
+    const id = inFlightByThread.get(threadId)
+    if (id) {
+      inFlightByThread.delete(threadId)
+      messageQueue.removeSent(id)
+    }
+  }
+
+  // ── Model lock ────────────────────────────────────────────────────────────
+  // A thread that loses its model stops as a user stop does, subagents included,
+  // but keeps its queued messages: they start when it gets a model again.
+  modelLock?.onTakeOver(async (threadId) => {
+    const sessionKey = threadToSession.get(threadId) ?? deriveSessionKey(threadId)
+    await backend.abort(sessionKey)
+    dropInFlight(threadId)
+    for (const child of await backend.listSubagents(sessionKey)) {
+      if (child.status !== 'idle') await backend.stopSubagent?.(child.sessionKey)
+    }
+  })
+
+  bus.on('model-lock.changed', () => {
+    const payload = { locks: modelLock?.list() ?? [] }
+    wsHandler?.broadcastToChannel('chat', { type: 'chat.model-locks', ...payload })
+    chatEvents.emit('chat.model-locks', payload)
+    // A thread that got its model back sends what it kept.
+    for (const t of threadManager.list({ active: true })) void pumpQueue(t.id)
+  })
+
+  bus.on('model-lock.refused', (event) => {
+    const { threadId, error } = event.payload as { threadId: string; error: string }
+    // The refused send starts no turn: forget who was about to start it.
+    injectedVia.delete(threadId)
+    const errorData = { threadId, error, retryAfterMs: 0 }
+    wsHandler?.broadcastToChannel('chat', { type: 'chat.error', ...errorData })
+    chatEvents.emit('chat.error', errorData)
+  })
 
   async function handleHistory(threadId: string, deviceId: string): Promise<void> {
     if (!threadId) return // No thread selected — nothing to fetch
@@ -1242,6 +1289,7 @@ export function createChatModule(
     if (found.status === 'sending') return false
 
     const threadId = foundThreadId
+    modelLock?.check(threadId)
     let sessionKey = threadToSession.get(threadId)
     if (!sessionKey) {
       sessionKey = deriveSessionKey(threadId)

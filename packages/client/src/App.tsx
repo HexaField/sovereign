@@ -33,6 +33,8 @@ import { initRemoteDictation } from './features/voice/remote-dictation.js'
 import { initConnectionStore, setConnectionStatus } from './features/connection/store.js'
 import { initThreadStore, threadKey, threads, threadPrimaryWorkspace } from './features/threads/store.js'
 import { initPresence } from './features/threads/presence.js'
+import { initModelLocks } from './features/threads/model-lock.js'
+import { TakeOverDialog } from './features/threads/ModelLock.js'
 import { loadMutes } from './features/threads/mute-store.js'
 import { initChatStore } from './features/chat/store.js'
 import { initSummaryStore } from './features/chat/summary-store.js'
@@ -101,6 +103,8 @@ export default function App() {
     cleanups.push(cleanupThreads)
     // The files each thread has open, kept in step with the user's other devices
     cleanups.push(initOpenFiles(wsStore))
+    // Which thread holds each local model
+    cleanups.push(initModelLocks(wsStore))
 
     // Tab title follows the active thread (and its renames).
     createEffect(() => {
@@ -208,6 +212,7 @@ export default function App() {
 
       <QuickSwitchModal />
       <FileQuickOpen />
+      <TakeOverDialog />
     </div>
   )
 }

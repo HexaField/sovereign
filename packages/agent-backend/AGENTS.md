@@ -85,3 +85,16 @@ A call is one ephemeral thread (`POST /api/threads {toolProfile:'call', ephemera
 - Input modes: `listen.mode` `stt` (a participant posts every line) or `waker` (Sovereign feeds the lines from the call record in AD4M, gating who is addressed); see `packages/threads/AGENTS.md`.
 - Context-only lines: `POST /api/chat/send {threadId, message, contextOnly:true}` calls `backend.appendContext`: stored in history and shown to the next turn, no turn started. A line sent mid-turn joins the next turn. Only a normal send starts a turn.
 - Reply text ASAP: the local-llm completion is not streamed, so `stream` fires once per assistant message with the full text. Hold `GET /api/threads/:id/events` (SSE) open for the whole call: `stream {text}` is speakable text, `turn` ends a turn, `error` on failure; presence's later answer arrives as a new turn on the same stream. The WS `chat` channel carries the same as `chat.stream`/`chat.turn`. The history GET cache is not invalidated by context-only lines.
+
+## Model lock (one thread per local model)
+
+One local model on one server serves one thread. Contract: `ModelLock` in `@sovereign/core` (`model-lock.ts`). Store: `src/model-lock.ts`, persisted to `<dataDir>/model-locks.json`. No config.
+
+- **Resource.** The server's normalised base URL plus the version id the harness sends, so two providers that reach one server share a lock. local-llm runs go through `resolveEndpoint`; other harnesses lock only when the route's provider or the model endpoint says `local`. Cloud routes never lock.
+- **Holder.** A thread takes a free model at its first turn on it, or when it is given a route or model that uses it. A thread that only inherits a default takes it at its first turn. The holding ends when the thread's route moves off the model, or the thread is archived or deleted (the store follows `thread.*` bus events).
+- **Turn start.** `createBackend({beforeTurn})` wraps every backend's `sendMessage`, so users, crons, wakes, presence, `sessions_send` and `ask_presence` answers all pass one check (`wiring.ts`). A refused turn throws `ModelLockedError`, which names the holder, and the bus event `model-lock.refused` shows it as a `chat.error` in the thread. A new way to start a turn must go through `sendMessage`.
+- **Take-over** happens only on a user's confirmation: `takeOver: true` on `POST /api/chat/send` or on a route change, or `POST /api/threads/:key/take-model`. The old holder's turn is aborted as by a user stop, its running subagents are stopped, and its queued messages wait until it gets a model again.
+- **`takeOver: false`** on a send means the caller will ask the user: the refusal is a 409 (`code: 'model_locked'`) to that caller only, with no `chat.error` in the thread. Without the field the refusal is also reported in the thread.
+- **Blocked** is derived, never stored: a thread whose route uses a model another thread holds.
+- **Subagents** of the holding thread may use its model (`rootThreadId`). A subagent of any other thread on a held model fails (`checkRun` in `mcp-deps.ts`); a spawn never takes a model over, and a subagent on a free model does not take it for its parent.
+- Calls to a local model outside a thread's turns (summaries, classifiers, voice) are not locked.

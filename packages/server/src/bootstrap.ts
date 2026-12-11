@@ -555,7 +555,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     createForgeMcpInstance,
     askUserQuestionStore,
     metrics,
-    agentRoutes
+    agentRoutes,
+    modelLock
   } = wireAgentBackend({
     bus,
     dataDir,
@@ -719,6 +720,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // Chat + threads (after routing/cron exist)
   const chatModule = createChatModule(bus, backend, threadManager, {
     dataDir,
+    modelLock,
     wsHandler,
     activeSessions: {
       setInFlight: (sessionKey, info) => activeSessions.setInFlight(sessionKey, info)
@@ -1456,6 +1458,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       backend: routingBackend,
       cronService,
       askUserQuestionStore,
+      modelLock,
       getContextManagementConfig: () =>
         configStore.get<SovereignConfig['contextManagement']>('contextManagement') ?? cfg.contextManagement,
       agentRoutes,

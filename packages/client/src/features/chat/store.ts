@@ -13,6 +13,7 @@ import { acknowledged, serverCopies, type OutgoingMessage } from './outgoing.js'
 // node deps — import it directly.
 import { absorbFoldableTurn } from '@sovereign/core/fold-system-events'
 import { initQuestionsStore } from './questions-store.js'
+import { withTakeOver } from '../threads/model-lock.js'
 import { afterPaint, createThreadOpenTiming } from './load-timing.js'
 import {
   showFaviconBadge,
@@ -442,11 +443,21 @@ export async function sendMessage(
       }
       body = { ...body, attachments: uploaded.map((u) => ({ name: u.name, path: u.path, mediaType: u.mediaType })) }
     }
-    const res = await apiFetch('/api/chat/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    })
+    const res = await withTakeOver((takeOver) =>
+      apiFetch('/api/chat/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // `takeOver: false` too: it tells the server that this client asks, so no error goes into the thread.
+        body: JSON.stringify({ ...body, takeOver })
+      })
+    )
+    if (!res) {
+      // The user kept the model where it is: the message goes back into the input.
+      dropLocal()
+      lastSentText = ''
+      if (threadKey === (currentThreadKey?.() ?? '') && !inputValue()) setInputValue(text)
+      return
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     // The SSE `queue` and `turn` events take over from the outgoing entry. A
     // send the server ignored as a duplicate gets neither, so the entry goes.

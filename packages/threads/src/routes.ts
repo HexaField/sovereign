@@ -1,12 +1,14 @@
 // Threads — REST API endpoints
 
-import { Router } from 'express'
+import { Router, type Response } from 'express'
 import type { ThreadManager } from './types.js'
 import type { ForwardHandler } from './forward.js'
 import { parseOpenFiles } from './open-files.js'
 import {
   deriveSessionKey,
   harnessNameForBackendKind,
+  modelLockedBody,
+  type ModelLock,
   threadBackendKindFor,
   toolProfileKindError,
   type AgentBackend,
@@ -194,9 +196,40 @@ export function createThreadRoutes(
     callInput?: CallInputHooks
     /** Harness and model of a `toolProfile: 'call'` thread that names none (`calls.*`), read at every create. */
     callDefaults?: () => { harness: string; model: string }
+    /** One thread per local model: a route change onto a held one needs `takeOver: true` in the body. */
+    modelLock?: ModelLock
   }
 ): Router {
   const router = Router()
+
+  /** Answer 409, and true, when `next` would move the thread onto a model another thread holds. */
+  function refusedHeld(
+    res: Response,
+    threadId: string,
+    next: Parameters<ModelLock['blockedChange']>[1],
+    takeOver: unknown
+  ): boolean {
+    const block = takeOver === true ? undefined : opts?.modelLock?.blockedChange(threadId, next)
+    if (block) res.status(409).json(modelLockedBody(block))
+    return !!block
+  }
+
+  /** After the change is saved: the user's confirmed take-over. */
+  async function takeIfAsked(threadId: string, takeOver: unknown): Promise<void> {
+    if (takeOver === true) await opts?.modelLock?.takeOver(threadId)
+  }
+
+  // ── Model locks: who holds each local model, and moving one ──────────
+  router.get('/api/model-locks', (_req, res) => {
+    res.json({ locks: opts?.modelLock?.list() ?? [] })
+  })
+
+  router.post('/api/threads/:key/take-model', async (req, res) => {
+    const thread = threadManager.get(req.params.key)
+    if (!thread) return res.status(404).json({ error: 'Thread not found' })
+    await opts?.modelLock?.takeOver(thread.id)
+    res.json({ locks: opts?.modelLock?.list() ?? [] })
+  })
 
   function routingBackend(): RoutingBackend | null {
     const b = opts?.backend
@@ -712,6 +745,21 @@ export function createThreadRoutes(
           : bodyPresence === 'internal' || bodyPresence === 'gateway'
             ? { presence: bodyPresence }
             : {}
+    // A harness or model change moves the thread's route.
+    if (
+      (bodyHarness !== undefined || bodyModel !== undefined) &&
+      refusedHeld(
+        res,
+        req.params.key,
+        {
+          ...(bodyHarness !== undefined ? { harness: bodyHarness || undefined } : {}),
+          ...(bodyModel !== undefined ? { model: bodyModel ?? undefined } : {}),
+          route: undefined
+        },
+        req.body.takeOver
+      )
+    )
+      return
     let thread
     try {
       thread = threadManager.update(req.params.key, {
@@ -745,6 +793,7 @@ export function createThreadRoutes(
       const rebound = await rebindThreadBackend(thread, kind)
       if (rebound !== true) return res.status(rebound.status).json(rebound.body)
     }
+    await takeIfAsked(thread.id, req.body.takeOver)
     res.json({ thread: decorateThread(thread) })
   })
 
@@ -1261,8 +1310,10 @@ export function createThreadRoutes(
       const slashIdx = model.indexOf('/')
       const provider = slashIdx > 0 ? model.slice(0, slashIdx) : ''
       const modelName = slashIdx > 0 ? model.slice(slashIdx + 1) : model
+      if (refusedHeld(res, thread.id, { model: modelName, route: undefined }, req.body.takeOver)) return
       await backend.setSessionModel(sessionKey, provider, modelName)
       threadManager.update(threadKey, { model: modelName, route: null })
+      await takeIfAsked(thread.id, req.body.takeOver)
       res.json({ success: true, model, thread })
     } catch (err) {
       res.status(500).json({ error: 'Failed to update model', detail: (err as Error).message })
@@ -1311,7 +1362,7 @@ export function createThreadRoutes(
     if (!routes) return res.status(501).json({ error: 'Agent routes are not available' })
     const thread = threadManager.resolve(req.params.key)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
-    const body = (req.body ?? {}) as { route?: unknown; subagentRoute?: unknown; cwd?: unknown }
+    const body = (req.body ?? {}) as { route?: unknown; subagentRoute?: unknown; cwd?: unknown; takeOver?: unknown }
     const cwd = routingBackend()?.lookup?.(thread.id)?.cwd
     if (body.cwd !== undefined && (typeof body.cwd !== 'string' || !body.cwd)) {
       return res.status(400).json({ error: 'cwd must be a folder', role: 'thread' })
@@ -1341,6 +1392,11 @@ export function createThreadRoutes(
       const kind = threadBackendKindFor(opts?.harnesses?.profiles()[run.profile] ?? { adapter: route.harness })
       const refusal = role === 'thread' && thread.toolProfile && kind ? toolProfileKindError(kind) : undefined
       if (refusal) return res.status(400).json({ error: refusal, level: 'harness', role })
+      if (
+        role === 'thread' &&
+        refusedHeld(res, thread.id, { harness: run.profile, model: run.model, route }, body.takeOver)
+      )
+        return
       if (role === 'thread') {
         const found = routes.folder(decorated, run, { sessionCwd: cwd, chosen })
         if (found && 'error' in found) {
@@ -1392,6 +1448,7 @@ export function createThreadRoutes(
       threadManager.update(thread.id, { subagentRoute: null, subagentHarness: null, subagentModel: null })
     }
 
+    await takeIfAsked(thread.id, body.takeOver)
     const saved = threadManager.get(thread.id)!
     res.json({ thread: decorateThread(saved), ...routesBody(routes, saved) })
   })
@@ -1404,8 +1461,12 @@ export function createThreadRoutes(
     const thread = threadManager.get(threadKey)
     if (!thread) return res.status(404).json({ error: 'Thread not found' })
 
+    // A thread with no saved route or harness takes both from the backend it is bound to.
+    const harness = harnessNameForBackendKind(newKind, opts?.harnesses?.profiles() ?? {})
+    if (!thread.route && !thread.harness && refusedHeld(res, thread.id, { harness }, req.body.takeOver)) return
     const rebound = await rebindThreadBackend(thread, newKind as AgentBackendKind)
     if (rebound !== true) return res.status(rebound.status).json(rebound.body)
+    await takeIfAsked(thread.id, req.body.takeOver)
     res.json({ success: true, backend: newKind, thread })
   })
 
@@ -1423,7 +1484,11 @@ export function createThreadRoutes(
       const slashIdx = model.indexOf('/')
       const provider = slashIdx > 0 ? model.slice(0, slashIdx) : ''
       const modelName = slashIdx > 0 ? model.slice(slashIdx + 1) : model
+      if (refusedHeld(res, thread.id, { model: modelName, route: undefined }, req.body.takeOver)) return
       await backend.setSessionModel(derivedKey, provider, modelName)
+      // Saved, as PATCH /:key/model does: the model lock reads the thread.
+      threadManager.update(thread.id, { model: modelName, route: null })
+      await takeIfAsked(thread.id, req.body.takeOver)
       res.json({ success: true, model, thread })
     } catch (err) {
       res.status(500).json({ error: 'Failed to update model', detail: (err as Error).message })

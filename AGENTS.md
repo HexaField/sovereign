@@ -91,6 +91,10 @@ Shell edits (sed -i, heredoc rewrites, Python read-modify-write) fail silently a
 - **No bash-first steer.** In bypass and auto permission modes the bundled Claude CLI adds a reminder telling the model to edit files with sed, heredocs or scripts. Every session's `env` sets `BASH_FIRST_OFF_ENV` (`CLAUDE_CODE_THRIFTY_SONIC=0`, an internal CLI flag) in `claude-code.ts`. `bash-first-steer.test.ts` runs the real CLI against a stub API and fails if an SDK upgrade renames the flag; wind-tunnel s36 forces the flag on in the container and checks the override wins.
 - **No hard block (yet).** `shell-edit-guard.ts` parses a Bash command and names any shell file edit in it (`sed`/`perl`/`ruby -i`, `awk -i inplace`, `cat`/`echo`/`printf`/`tee` authoring, scripts that write files; `/tmp` and `mktemp` targets are scratch). It is **not wired in**: a deny hook proved too blunt, since shell edits are sometimes warranted. It stays as the candidate first layer of a future decision gate (rules, then possibly a Jev-like decision model). Until then, watch the tool-usage metrics to see whether the steer removal and the batch tools are enough.
 
+## One local model, one thread
+
+A local model on a server serves one thread. Only a user's confirmation moves it, and every turn passes one check at `sendMessage`. Rules: `packages/agent-backend/AGENTS.md` (Model lock).
+
 ## API traps
 
 - **Thread history** (`GET /api/threads/:threadId/history`) comes from the chat routes, which mount before the threads routes. Its 5 s response cache drops a thread's entry on every `chat.turn` and `chat.message.sent`, so readers without an SSE stream still see new turns.
@@ -105,7 +109,7 @@ Every PR description has What, Why and How sections, a change map (numbered bold
 Each file holds the sections named here. Where a section spans several packages, it sits with the package that owns its entry point.
 
 - `packages/ad4m/AGENTS.md` — SDK API changes to know, the mention waker, wake text config.
-- `packages/agent-backend/AGENTS.md` — post-rebuild session conflicts, one session per thread, Claude Agent SDK and model catalog, subagents (`agents_spawn`), turns cut short, context management.
+- `packages/agent-backend/AGENTS.md` — post-rebuild session conflicts, model lock, one session per thread, Claude Agent SDK and model catalog, subagents (`agents_spawn`), turns cut short, context management.
 - `packages/agent-backend/src/harness/AGENTS.md` — subagent harnesses (other coding-agent CLIs).
 - `packages/context-metrics/AGENTS.md` — context metrics.
 - `packages/browser/AGENTS.md` — managed browser sessions: lifetime, cap, idle expiry.

@@ -1,12 +1,18 @@
 // Chat Module — REST + SSE endpoints
 
-import { Router } from 'express'
+import { Router, type Response } from 'express'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import multer from 'multer'
 import type { ChatModule } from './chat.js'
-import type { AgentBackend, Attachment } from '@sovereign/core'
+import { ModelLockedError, modelLockedBody, type AgentBackend, type Attachment } from '@sovereign/core'
+
+/** A send refused by the model lock is a 409 the client can confirm; anything else is a 500. */
+function sendFailed(res: Response, err: unknown): void {
+  if (err instanceof ModelLockedError) res.status(409).json(modelLockedBody(err.block))
+  else res.status(500).json({ error: (err as Error).message })
+}
 
 /** Simple file-backed draft store for chat input drafts (syncs across devices). */
 function createChatDraftStore(dataDir: string) {
@@ -267,7 +273,7 @@ export function createChatRoutes(
 
   router.post('/api/chat/send', async (req, res) => {
     try {
-      const { threadId, message, attachments, origin, immediate, contextOnly } = req.body ?? {}
+      const { threadId, message, attachments, origin, immediate, contextOnly, takeOver } = req.body ?? {}
       if (!threadId || (!message && !attachments?.length)) {
         return res.status(400).json({ error: 'threadId and message are required' })
       }
@@ -282,6 +288,7 @@ export function createChatRoutes(
       const opts: Record<string, unknown> = {}
       if (origin) opts.origin = origin
       if (immediate) opts.immediate = true
+      if (typeof takeOver === 'boolean') opts.takeOver = takeOver
       if (contextOnly === true) {
         if (!message || attachments?.length) {
           return res.status(400).json({ error: 'contextOnly takes a message and no attachments' })
@@ -293,7 +300,7 @@ export function createChatRoutes(
       // without waiting for the SSE round-trip.
       res.json({ success: true, queue: chatModule.getQueueSnapshot(threadId) })
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      sendFailed(res, err)
     }
   })
 
@@ -320,7 +327,7 @@ export function createChatRoutes(
       if (!ok) return res.status(404).json({ error: 'not force-sendable (missing or already sending)' })
       res.json({ ok: true })
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message })
+      sendFailed(res, err)
     }
   })
 

@@ -30,6 +30,8 @@ export interface MultiBackendConfig {
    *  agents_spawn harness runs. Always on; listed by `all()` and their events
    *  go through the hub, but never a default or a `forKind` target. */
   owners?: AgentBackend[]
+  /** Runs before every turn a default or bound backend starts, whoever sends it. A throw refuses the turn. */
+  beforeTurn?: (sessionKey: string) => void
 }
 
 export interface RoutingBackend {
@@ -69,7 +71,19 @@ export function createBackend(config: MultiBackendConfig): RoutingBackend {
   for (const kind of config.enabled) {
     const factory = config.factories[kind]
     if (!factory) throw new Error(`Backend ${kind} is enabled but no factory was supplied`)
-    instances.set(kind, { kind, backend: factory() })
+    instances.set(kind, { kind, backend: guarded(factory()) })
+  }
+
+  /** The one place a turn starts for every backend: `sendMessage`. */
+  function guarded(backend: AgentBackend): AgentBackend {
+    const check = config.beforeTurn
+    if (!check) return backend
+    const send = backend.sendMessage.bind(backend)
+    backend.sendMessage = async (sessionKey, text, attachments) => {
+      check(sessionKey)
+      await send(sessionKey, text, attachments)
+    }
+    return backend
   }
 
   const owners: BackendInstance[] = (config.owners ?? []).map((backend) => ({ kind: backend.kind, backend }))

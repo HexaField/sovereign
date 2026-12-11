@@ -188,7 +188,9 @@ describe('§3.2 Chat Store', () => {
         body: JSON.stringify({
           threadId: 'main',
           message: 'hello',
-          origin: { modality: 'text', deviceId: 'tab-1' }
+          origin: { modality: 'text', deviceId: 'tab-1' },
+          // This client asks the user before it takes a held model.
+          takeOver: false
         })
       })
     )
