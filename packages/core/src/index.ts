@@ -21,6 +21,7 @@ export * from './forge.js'
 export * from './milestones.js'
 export * from './timeline.js'
 export * from './agent-route.js'
+export * from './model-lock.js'
 
 /**
  * A message in the server-side queue waiting to be sent to the agent.

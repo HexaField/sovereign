@@ -6,6 +6,7 @@ import { closeDashboardModal } from '../nav/store.js'
 import { createThreadActions } from '../threads/thread-actions.js'
 import { ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
 import { SubagentsBadge, WorkingBadge, isWorking } from '../threads/ThreadStatus.js'
+import { ModelLockBadge } from '../threads/ModelLock.js'
 
 /** The status dot's colour for a thread with unread agent replies. */
 export const UNREAD_COLOR = '#3b82f6' // blue-500
@@ -322,6 +323,8 @@ export default function ThreadList() {
                               onDone={actions.stopRename}
                             />
                           </Show>
+
+                          <ModelLockBadge threadId={thread.id} />
 
                           <span class="ml-auto shrink-0 text-[10px] opacity-40">
                             {thread.lastActivity ? shortRelativeTime(thread.lastActivity, now()) : ''}

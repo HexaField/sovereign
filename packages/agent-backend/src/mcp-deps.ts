@@ -20,10 +20,10 @@ import type { IssueTracker } from '@sovereign/issues'
 import type { MeetingsService } from '@sovereign/meetings'
 import type { Notifications } from '@sovereign/notifications'
 import type { BrowserService } from '@sovereign/browser'
-import type { AgentRoute, EventBus } from '@sovereign/core'
+import type { AgentRoute, EventBus, ModelLock, ModelRun } from '@sovereign/core'
 import { harnessNameForBackendKind, threadBackendKindFor, unwrapThreadId } from '@sovereign/core'
 import type { ThreadManager } from '@sovereign/threads'
-import { sessionKeyToThreadKey } from './wiring.js'
+import { rootThreadId, sessionKeyToThreadKey } from './wiring.js'
 import { tileOfThread } from './call-session.js'
 import type { HarnessProfile } from '@sovereign/config'
 import { MAX_SUBAGENTS_PER_PARENT } from './claude-code/subagent-runner.js'
@@ -54,6 +54,8 @@ export interface SovereignMcpDepsInput {
   /** Thread manager — used by agents.spawn to resolve per-thread subagent
    *  routing config (subagentBackend / subagentModel). */
   threadManager?: ThreadManager
+  /** A subagent may not run on a local model another thread holds. */
+  modelLock?: ModelLock
   /** Presence-thread integration. When set, registers the seven presence_*
    *  MCP tools. Sourced from `@sovereign/presence` in bootstrap. */
   presence?: PresenceMcpDeps
@@ -238,11 +240,23 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
             ? input.harnesses?.routeRun?.(thread.subagentRoute)
             : undefined
         const route = routed?.profile === harness ? routed : undefined
+        // Another thread's local model is refused: a spawn never takes a model over.
+        const checkModel = (run: ModelRun) =>
+          input.modelLock?.checkRun(
+            input.threadManager && rootThreadId(parentKey, routing.registry, input.threadManager),
+            run
+          )
         // An ACP-capable adapter (devin) still spawns one-shot subagent runs
         // through the harness runner — 'acp' is the *thread* kind it maps to.
         if (!kind || kind === 'acp') {
           // Other harnesses run their own models: the thread's and the global Claude routing do not apply.
           if (!input.harnesses) throw new Error(`agents_spawn: harness ${harness} needs the harness runner`)
+          const endpoint = route?.endpoint ?? profile?.endpoint
+          checkModel({
+            adapter: profile!.adapter,
+            model: opts.model || route?.model || profile?.model || '',
+            ...(endpoint ? { endpoint } : {})
+          })
           const sessionKey = await input.harnesses.runner.spawn(parentKey, {
             harness,
             ...(opts.harness ? { requestedHarness: opts.harness } : {}),
@@ -267,6 +281,7 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
           (!threadHarness || threadHarness === harness ? thread?.subagentModel : undefined) ||
           (!defaultHarness || defaultHarness === harness ? defaults?.model : undefined) ||
           profile?.model
+        if (kind === 'local-llm') checkModel({ adapter: 'local-llm', model: effectiveModel ?? '' })
         const childKey = await backend.spawnSubagent(parentKey, {
           task: opts.task,
           cwd: opts.cwd,

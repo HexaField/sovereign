@@ -7,6 +7,7 @@ import { threadKey, switchThread, threads, createThread, moveThread, renameThrea
 import { createThreadActions } from '../threads/thread-actions.js'
 import { ThreadActionsButton, ThreadActionsMenu, ThreadRenameInput } from '../threads/ThreadActions.js'
 import { WorkingBadge, isWorking } from '../threads/ThreadStatus.js'
+import { ModelLockBadge } from '../threads/ModelLock.js'
 import { ChatSettingsButton } from '../chat/ChatSettings.js'
 import { startNotificationPolling } from '../notifications/store.js'
 import { ExpandIcon, CollapseIcon } from '../../ui/icons.js'
@@ -611,6 +612,7 @@ export function WorkspaceHeaderContent() {
               title="Switch thread (double-click to rename)"
             >
               <span class="overflow-hidden text-ellipsis whitespace-nowrap">{activeThreadLabel()}</span>
+              <ModelLockBadge threadId={threadKey()} />
               <span class="shrink-0 text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
                 ▾
               </span>
@@ -724,6 +726,7 @@ export function WorkspaceHeaderContent() {
                             </Show>
                             <span class="truncate">{t.label ?? t.id}</span>
                             <span class="ml-auto flex shrink-0 items-center gap-2 text-[10px]">
+                              <ModelLockBadge threadId={t.id} />
                               <Show when={isWorking(t.agentStatus)}>
                                 <WorkingBadge />
                               </Show>

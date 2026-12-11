@@ -6,6 +6,7 @@
 // afford to load this index).
 
 export { createBackend } from './factory.js'
+export { createModelLock, localModelRef, routeModelRef, type LocalModelConfig } from './model-lock.js'
 export type { RoutingBackend, MultiBackendConfig, BackendInstance } from './factory.js'
 export { routingAsBackend } from './routing-as-backend.js'
 export { serverOrigin } from './server-origin.js'

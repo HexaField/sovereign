@@ -15,6 +15,7 @@ export function registerChatWs(wsHandler: WsHandler, chatModule: ChatModule, bus
       'chat.error',
       'chat.session.info',
       'chat.queue',
+      'chat.model-locks',
       'backend.status',
       'cron.run.completed',
       // Subagent lifecycle — clients refetch /api/threads/active-subagents on

@@ -57,6 +57,8 @@ import {
   reloadHistory
 } from '../chat/store.js'
 import { paneMessages } from '../chat/pane-messages.js'
+import { OPEN_SETTINGS_EVENT } from '../chat/ChatSettings.js'
+import { BlockedBanner } from '../threads/ModelLock.js'
 import { threadKey } from '../threads/store.js'
 import { createDesktopLayout } from '../../lib/media-query.js'
 import { wsStore } from '../../ws/index.js'
@@ -394,6 +396,10 @@ const ChatPane: Component = () => {
             />
           </div>
 
+          <BlockedBanner
+            threadId={threadKey()}
+            onChangeModel={() => window.dispatchEvent(new CustomEvent(OPEN_SETTINGS_EVENT))}
+          />
           <InputArea onSend={sendMessage} threadKey={threadKey()} />
         </Show>
       </Suspense>

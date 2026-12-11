@@ -38,6 +38,12 @@ The route rules and API are in `packages/agent-backend/src/harness/AGENTS.md` (A
 - `ChatSettings` replaces its whole routes state with the `PUT` answer, so that answer must hold everything the `GET` does.
 - Browser check: `./wind-tunnel/run.sh --ui --ui-script route-picker-shots`.
 
+## Model lock (`features/threads/model-lock.ts`, `ModelLock.tsx`)
+
+- `modelLocks` mirrors `GET /api/model-locks` and the `chat.model-locks` messages. `ModelLockBadge` (thread list, header, picker) and `BlockedBanner` (above the input) read it; "Change model" opens thread settings through `OPEN_SETTINGS_EVENT`.
+- A request that can be refused goes through `withTakeOver`: it sends `takeOver: false`, and on a `model_locked` 409 shows `TakeOverDialog` (mounted once in `App`), then repeats with `true`. A cancelled message returns to the input; a cancelled route change keeps the saved route.
+- `ui/Dialog.tsx` is the shared modal and button.
+
 ## Layout: the workspace/chat split (`features/workspace/split.ts`, `ChatSplit.tsx`)
 
 One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop shows the workspace left of the chat, the phone shows it above the chat. Each width mounts one layout and one `ChatPane`.
