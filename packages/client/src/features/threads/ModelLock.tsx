@@ -12,7 +12,7 @@ export function TakeOverDialog() {
       {(question) => (
         <Dialog title={`Use ${question.model} here?`} onClose={() => question.answer(false)}>
           <p class="text-xs">
-            Hex on {question.holder.label} is using it. That thread stops until you give the model back.
+            The thread {question.holder.label} is using it. That thread stops until you give the model back.
           </p>
           <div class="flex justify-end gap-2">
             <Button onClick={() => question.answer(false)}>Cancel</Button>

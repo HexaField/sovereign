@@ -43,7 +43,7 @@ describe('model lock UI', () => {
       await flush()
       expect(document.body.textContent).toContain('Use qwen4 here?')
       expect(document.body.textContent).toContain(
-        'Hex on presence is using it. That thread stops until you give the model back.'
+        'The thread presence is using it. That thread stops until you give the model back.'
       )
       expect(send.mock.calls).toEqual([[false]])
 
