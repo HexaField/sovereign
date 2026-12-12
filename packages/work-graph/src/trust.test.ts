@@ -194,9 +194,8 @@ describe('forge.trustedAuthors', () => {
       expect(onDisk.join('\n')).not.toContain('Bump CI actions')
       expect(onDisk.join('\n')).toContain(`"6"`)
       // The trusted one was read (its status written), the untrusted one never.
-      expect((await port.get(good.id))!).toMatchObject({ transientState: 'CI green' })
+      expect((await port.get(good.id))!.status).toMatchObject({ checks: 'passing' })
       expect((await port.get(bad.id))!.status).toEqual(badBefore)
-      expect((await port.get(bad.id))!.transientState).toBeFalsy()
     })
 
     it("a membrane's tracked item follows that membrane's list", async () => {

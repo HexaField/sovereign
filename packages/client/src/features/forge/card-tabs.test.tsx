@@ -147,6 +147,20 @@ describe('change card tabs', () => {
     expect(calls).toEqual([])
   })
 
+  it("show the agent's status line under the title, above the tabs, on every tab", () => {
+    mount({ ...change, status: 'Rebasing on main; review fixes pushed next' } as WorkNode)
+    const status = id('forge-card-status')!
+    expect(status.textContent).toBe('Rebasing on main; review fixes pushed next')
+    expect(id('forge-card-title')!.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(status.compareDocumentPosition(q('[role="tablist"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    tab('graph')
+    expect(id('forge-card-status')!.textContent).toBe('Rebasing on main; review fixes pushed next')
+    dispose!()
+    document.body.innerHTML = ''
+    mount()
+    expect(id('forge-card-status')).toBeNull()
+  })
+
   it('appear for a change with no structure: Review reads the description, Graph diff says why there is no graph', async () => {
     const { calls } = mount({ ...change, structure: undefined } as WorkNode)
     tab('review')

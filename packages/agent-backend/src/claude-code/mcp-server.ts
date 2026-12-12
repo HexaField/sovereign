@@ -822,7 +822,12 @@ export function createSovereignMcpServer(
             .describe(
               "New task state. paused = set aside (a work stream's paused status); cancelled archives a stream."
             ),
-          transientState: z.string().optional().describe('Freeform live status line.'),
+          transientState: z
+            .string()
+            .optional()
+            .describe(
+              'The status line the Forge shows on the item: one short sentence (two at most) for the user on where the work stands now and what comes next. Keep it current as the work moves. task_import gives the task of a PR or issue.'
+            ),
           name: z.string().optional(),
           description: z.string().optional(),
           threadId: z.string().nullable().optional().describe('Reassign (string) or unassign (null).'),
