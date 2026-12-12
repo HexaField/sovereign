@@ -2,11 +2,12 @@
 // A click selects the node, which opens the panel's NodeCard; a stack row or a
 // pair chip selects that PR instead.
 
-import { For, Show, type Component } from 'solid-js'
+import { createSignal, For, Show, type Component } from 'solid-js'
 import type { AgentOverlay, ForgeMilestone } from '@sovereign/core'
 import { ReachBadge } from '../graphcoder/ReachBadge.js'
 import { categoryBadge } from './card-model.js'
 import { KANBAN_COLUMNS, type KanbanCard, type KanbanColumn, type KanbanPair } from './kanban-model.js'
+import StatusTip, { type StatusTipAt } from './StatusTip.js'
 import { ATTENTION, needsAttention, nodeState, STATE_COLORS, stateText } from './state-words.js'
 import { AGENT_PULSE, agentsWorking, CI_COLORS, REVIEW_COLORS, REVIEW_GLYPHS, reviewSummary } from './style.js'
 
@@ -81,9 +82,11 @@ const Card: Component<{
         e.preventDefault()
         props.onSelect(n().id)
       }}
-      title={attention() ? ATTENTION.label : working() ? 'Agents working on it' : undefined}
+      // The status tip replaces the browser's tooltip when the card has a status.
+      title={n().status ? undefined : attention() ? ATTENTION.label : working() ? 'Agents working on it' : undefined}
       data-testid="forge-kanban-card"
       data-node={n().id}
+      data-status={n().status}
     >
       <div class="flex items-start gap-1.5">
         <Show when={ci()}>
@@ -147,10 +150,15 @@ const Card: Component<{
                   }}
                   data-testid="forge-kanban-stack-row"
                   data-node={row.node.id}
+                  data-status={row.node.status}
                 >
                   <button
                     class="flex min-w-36 flex-1 items-center gap-1.5 text-left"
-                    title={`${row.position}/${props.card.stack.length} ${row.ref} ${row.node.title}`}
+                    title={
+                      row.node.status
+                        ? undefined
+                        : `${row.position}/${props.card.stack.length} ${row.ref} ${row.node.title}`
+                    }
                     onClick={(e) => {
                       e.stopPropagation()
                       props.onSelect(row.node.id)
@@ -190,49 +198,61 @@ const Card: Component<{
   )
 }
 
-const KanbanBoard: Component<KanbanBoardProps> = (props) => (
-  // Phone (max-sm): each column nearly the screen's width, snapping, the next one peeking in.
-  <div
-    class="flex h-full min-h-0 gap-2 overflow-x-auto p-2 max-sm:snap-x max-sm:snap-mandatory max-sm:gap-1.5 max-sm:p-1.5"
-    data-testid="forge-kanban"
-  >
-    <For each={KANBAN_COLUMNS}>
-      {(col) => {
-        const cards = () => props.columns.get(col.id) ?? []
-        return (
-          <div
-            class="flex min-h-0 w-64 shrink-0 flex-col rounded border max-sm:w-[calc(100vw-2.5rem)] max-sm:snap-center"
-            style={{ 'border-color': 'var(--c-border)' }}
-            data-testid="forge-kanban-column"
-            data-column={col.id}
-          >
+const KanbanBoard: Component<KanbanBoardProps> = (props) => {
+  const [tip, setTip] = createSignal<StatusTipAt | null>(null)
+  // The status tip follows the mouse over a card, or over a stack row (that PR's status).
+  const hover = (e: PointerEvent): void => {
+    const el = e.pointerType === 'mouse' ? (e.target as Element).closest<HTMLElement>('[data-node]') : null
+    const text = el?.dataset.status
+    setTip(text ? { text, x: e.clientX, y: e.clientY } : null)
+  }
+  return (
+    // Phone (max-sm): each column nearly the screen's width, snapping, the next one peeking in.
+    <div
+      class="flex h-full min-h-0 gap-2 overflow-x-auto p-2 max-sm:snap-x max-sm:snap-mandatory max-sm:gap-1.5 max-sm:p-1.5"
+      data-testid="forge-kanban"
+      onPointerMove={hover}
+      onPointerLeave={() => setTip(null)}
+    >
+      <StatusTip tip={tip()} />
+      <For each={KANBAN_COLUMNS}>
+        {(col) => {
+          const cards = () => props.columns.get(col.id) ?? []
+          return (
             <div
-              class="flex items-center gap-2 px-2 py-1 text-xs font-semibold max-sm:py-2 max-sm:text-sm"
-              style={{ color: 'var(--c-text)' }}
+              class="flex min-h-0 w-64 shrink-0 flex-col rounded border max-sm:w-[calc(100vw-2.5rem)] max-sm:snap-center"
+              style={{ 'border-color': 'var(--c-border)' }}
+              data-testid="forge-kanban-column"
+              data-column={col.id}
             >
-              {col.title}
-              <span class="font-normal" style={{ color: 'var(--c-text-muted)' }}>
-                {cards().length}
-              </span>
+              <div
+                class="flex items-center gap-2 px-2 py-1 text-xs font-semibold max-sm:py-2 max-sm:text-sm"
+                style={{ color: 'var(--c-text)' }}
+              >
+                {col.title}
+                <span class="font-normal" style={{ color: 'var(--c-text-muted)' }}>
+                  {cards().length}
+                </span>
+              </div>
+              <div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-2 pb-2">
+                <For each={cards()}>
+                  {(c) => (
+                    <Card
+                      card={c}
+                      overlay={props.overlays().get(c.node.id)}
+                      selectedId={props.selectedId()}
+                      onSelect={props.onSelect}
+                      milestoneName={props.milestones?.find((m) => m.id === c.node.milestone?.id)?.name}
+                    />
+                  )}
+                </For>
+              </div>
             </div>
-            <div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-2 pb-2">
-              <For each={cards()}>
-                {(c) => (
-                  <Card
-                    card={c}
-                    overlay={props.overlays().get(c.node.id)}
-                    selectedId={props.selectedId()}
-                    onSelect={props.onSelect}
-                    milestoneName={props.milestones?.find((m) => m.id === c.node.milestone?.id)?.name}
-                  />
-                )}
-              </For>
-            </div>
-          </div>
-        )
-      }}
-    </For>
-  </div>
-)
+          )
+        }}
+      </For>
+    </div>
+  )
+}
 
 export default KanbanBoard

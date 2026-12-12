@@ -206,6 +206,12 @@ const NodeCard: Component<NodeCardProps> = (props) => {
           <div class="text-sm leading-snug font-semibold" data-testid="forge-card-title">
             {n().title}
           </div>
+          {/* The status line the agent working on it writes (its task's transientState). */}
+          <Show when={n().status}>
+            <div class="mt-0.5 text-xs leading-snug" data-testid="forge-card-status">
+              {n().status}
+            </div>
+          </Show>
         </div>
         <Show when={pausable(n())}>
           <button
@@ -454,12 +460,7 @@ const NodeCard: Component<NodeCardProps> = (props) => {
           when={n().taskId}
           fallback={<div style={muted}>No task yet — assigning or adding to a stream creates one.</div>}
         >
-          <div>
-            State: {stateText(nodeState(n()))}
-            <Show when={n().status}>
-              <span style={muted}> · {n().status}</span>
-            </Show>
-          </div>
+          <div>State: {stateText(nodeState(n()))}</div>
         </Show>
         <Show when={task().epic}>
           {(epic) => (
