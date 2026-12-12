@@ -1,6 +1,7 @@
 // Task sync — after each Loop 1 sync (and each tracked-item read), tasks
-// attached to forge nodes get the provider status, a state that follows the
-// work (forward only) and a one-line transientState. The notifier tells owner
+// attached to forge nodes get the provider status and a state that follows the
+// work (forward only). The transientState line is the agent's own: the sync
+// never writes it. The notifier tells owner
 // threads about CI red and green again, changes requested, approved, merged,
 // closed unmerged, new comments and closed issues.
 
@@ -52,47 +53,6 @@ export function nextTaskState(current: PortTaskState, node: WorkNode, ctx: State
     default:
       return undefined
   }
-}
-
-const names = (xs: string[]) => xs.join(', ')
-
-/** The live one-line status ("CI red: build · behind dev by 4"). */
-export function statusLine(
-  node: WorkNode,
-  extra: { failed?: string[]; issueReason?: 'completed' | 'not_planned'; openChange?: WorkNode } = {}
-): string | null {
-  if (node.kind === 'change') {
-    const base = node.branch?.base ?? 'base'
-    if (node.state === 'merged') return `merged into ${base}`
-    if (node.state === 'closed') return 'closed unmerged'
-    const parts: string[] = []
-    if (node.state === 'draft') parts.push('draft')
-    if (node.ci === 'failing') {
-      const f = extra.failed ?? []
-      parts.push(f.length ? `CI red: ${f[0]}${f.length > 1 ? ` +${f.length - 1}` : ''}` : 'CI red')
-    } else if (node.ci === 'pending') parts.push('CI running')
-    if (node.branch?.conflict) parts.push(`conflict with ${base}`)
-    if (node.branch?.behind) parts.push(`behind ${base} by ${node.branch.behind}`)
-    const changes = node.reviewers.filter((r) => r.state === 'changes_requested').map((r) => r.login)
-    const approved = node.reviewers.filter((r) => r.state === 'approved').map((r) => r.login)
-    const requested = node.reviewers.filter((r) => r.state === 'requested').map((r) => r.login)
-    if (changes.length) parts.push(`changes requested by ${names(changes)}`)
-    else if (approved.length) parts.push(`approved by ${names(approved)}`)
-    else if (requested.length) parts.push(`review requested from ${names(requested)}`)
-    if (!parts.length && node.ci === 'passing') parts.push('CI green')
-    return parts.length ? parts.join(' · ') : 'open'
-  }
-  if (node.kind === 'issue') {
-    if (node.state === 'closed')
-      return extra.issueReason === 'not_planned' ? 'closed as not planned' : 'closed as completed'
-    if (extra.openChange)
-      return `change #${extra.openChange.number} ${extra.openChange.state === 'draft' ? 'in draft' : 'open'}`
-    if (node.assignees.length) return `assigned to ${names(node.assignees)}`
-    return null
-  }
-  if (node.kind === 'plan')
-    return node.state === 'done' ? 'plan done' : node.state === 'in_progress' ? 'plan in progress' : null
-  return null
 }
 
 export function providerStatus(
@@ -194,18 +154,17 @@ export interface TaskSyncResult {
   }>
 }
 
-/** Write status, state and transientState onto every task attached to a node. */
+/** Write status and state onto every task attached to a node. */
 export async function syncTasks(port: TaskPort, input: TaskSyncInput): Promise<TaskSyncResult> {
   const reopened = new Set(input.events.filter((e) => e.type === 'reopened').map((e) => e.nodeId))
-  // Issue → the open change that closes or names it.
-  const openChangeFor = new Map<string, WorkNode>()
+  // Issues an open change closes or names.
+  const withOpenChange = new Set<string>()
   for (const e of input.edges) {
     if (e.kind !== 'closes' && e.kind !== 'references') continue
     const from = input.nodes.get(e.from)
     const to = input.nodes.get(e.to)
-    if (from?.kind === 'change' && (from.state === 'open' || from.state === 'draft') && to?.kind === 'issue') {
-      if (!openChangeFor.has(to.id) || e.kind === 'closes') openChangeFor.set(to.id, from)
-    }
+    if (from?.kind === 'change' && (from.state === 'open' || from.state === 'draft') && to?.kind === 'issue')
+      withOpenChange.add(to.id)
   }
   const result: TaskSyncResult = { updated: 0, notifications: [] }
   for (const t of input.tasks) {
@@ -227,20 +186,11 @@ export async function syncTasks(port: TaskPort, input: TaskSyncInput): Promise<T
       : nextTaskState(t.state, node, {
           owned: Boolean(t.threadId),
           reopened: reopened.has(node.id),
-          changeOpen: openChangeFor.has(node.id),
+          changeOpen: withOpenChange.has(node.id),
           ...(issueReason ? { issueReason } : {})
         })
     if (next) {
       await port.setState(t.id, next)
-      touched = true
-    }
-    const line = statusLine(node, {
-      failed: (item as CachedChange | undefined)?.checks?.failed,
-      ...(issueReason ? { issueReason } : {}),
-      ...(openChangeFor.get(node.id) ? { openChange: openChangeFor.get(node.id) } : {})
-    })
-    if ((line ?? null) !== (t.transientState ?? null)) {
-      await port.setTransientState(t.id, line)
       touched = true
     }
     if (touched) result.updated++

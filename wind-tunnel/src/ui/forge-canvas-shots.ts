@@ -24,6 +24,12 @@
 //   <prefix>-forge-canvas-plan.png            a node card's Overview with its Plan section
 //   <prefix>-forge-canvas-key.png             the Key legend
 //   <prefix>-forge-canvas-kanban.png          the Kanban (milestone chips); the log lists each PR's structure state
+//   <prefix>-forge-canvas-status-kanban.png   the status tip next to the mouse on a Kanban card
+//   <prefix>-forge-canvas-status-card.png     the node card: its status line under the title, above the tabs
+//   <prefix>-forge-canvas-status-canvas.png   the status tip next to the mouse on a canvas card
+//
+// Status lines: three items get an agent's status (their task's transientState,
+// through PATCH /api/tasks/:id); a forge sync after it must leave them as they are.
 //
 // --baseline (a checkout from before the canvas by milestone): the same seed minus
 // what the base has no route for (places, positions), then the canvas fitted, the
@@ -233,6 +239,13 @@ const DRAGGED = 22
 const UNTAGGED = [25, 26]
 const FOCUS_STREAM = 'Search'
 const CONCEPT = 'Search'
+/** The status lines agents wrote, by item; STATUS_ITEM is the one the shots hover and open. */
+const STATUS: Record<number, string> = {
+  10: 'Review fixes pushed: the hold now ends when payment fails. Waiting for CI.',
+  12: 'Card payments work in the sandbox; the receipt email is next.',
+  14: 'Reading the product table; the search index comes first.'
+}
+const STATUS_ITEM = 10
 
 async function mock(action: string, body: unknown): Promise<void> {
   const res = await fetch(`${MOCK}/mock/github/${action}`, {
@@ -257,6 +270,8 @@ interface Graph {
     state?: string
     milestone?: { id: string; source: string }
     structure?: { state: string; error?: string }
+    taskId?: string
+    status?: string
   }>
 }
 const graph = () => api<Graph>('GET', `/api/forge?membrane=${M}`)
@@ -341,6 +356,24 @@ async function seed(): Promise<void> {
   check(!(await storedOf()), 'a milestone change drops the stored position')
   await place(id(RETAGGED), { milestone: 'launch' })
   await checkSeed(streamIds)
+  if (!baseline) await seedStatus()
+}
+
+/** The agents' status lines: written on each item's task, kept through a forge sync. */
+async function seedStatus(): Promise<void> {
+  const gr = await graph()
+  for (const [n, text] of Object.entries(STATUS)) {
+    const taskId = gr.nodes.find((x) => x.id === id(Number(n)))?.taskId
+    check(!!taskId, `#${n} has a task`)
+    if (taskId) await api('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { transientState: text })
+  }
+  await api('POST', `/api/forge/sync?membrane=${M}`, {})
+  const after = await graph()
+  for (const [n, text] of Object.entries(STATUS))
+    check(
+      after.nodes.find((x) => x.id === id(Number(n)))?.status === text,
+      `#${n} keeps the agent's status line through a sync`
+    )
 }
 
 /** The served graph carries what the shots rely on. */
@@ -609,6 +642,42 @@ async function run(): Promise<void> {
         console.log(
           `  structure of ${n.id}: ${n.structure!.state}${n.structure!.error ? ` (${n.structure!.error})` : ''}`
         )
+
+      // (j) The status line: the tip on a Kanban card, the node card, the tip on a canvas card
+      const tip = page.getByTestId('forge-status-tip')
+      const statusCard = page.locator(`${UI.kanbanCard}[data-node="${id(STATUS_ITEM)}"]`).first()
+      await statusCard.hover()
+      if (await visible(tip, 'the status tip shows on a Kanban card')) {
+        check((await tip.first().textContent()) === STATUS[STATUS_ITEM], 'the Kanban tip reads the status line')
+        await shoot(page, 'status-kanban')
+      }
+      await statusCard.click()
+      const cardStatus = page.getByTestId('forge-card-status')
+      if (await visible(cardStatus, 'the node card shows the status line')) {
+        check((await cardStatus.first().textContent()) === STATUS[STATUS_ITEM], 'the card reads the status line')
+        await page.mouse.move(0, 0)
+        await shoot(page, 'status-card')
+      }
+      await page.locator(UI.mode('graph')).first().click()
+      await visible(page.locator(UI.canvas), 'the canvas is back')
+      await fit(page)
+      await selectOnCanvas(page, id(STATUS_ITEM))
+      const placed = await selectedRect(page)
+      check(!!placed, 'the status item is drawn')
+      await page.locator(UI.cardClose).first().click()
+      if (placed) {
+        const box = (await page.locator(UI.canvas).first().boundingBox())!
+        const at = { x: box.x + placed.x + placed.w / 2, y: box.y + placed.y + placed.h / 2 }
+        await page.mouse.move(at.x, at.y)
+        for (let i = 0; i < 2; i++) await page.mouse.wheel(0, -150)
+        await page.waitForTimeout(300)
+        // The wheel hides the tip; the next move brings it back.
+        await page.mouse.move(at.x + 2, at.y + 2)
+        if (await visible(tip, 'the status tip shows on a canvas card')) {
+          check((await tip.first().textContent()) === STATUS[STATUS_ITEM], 'the canvas tip reads the status line')
+          await shoot(page, 'status-canvas')
+        }
+      }
     } finally {
       await ctx.close()
     }

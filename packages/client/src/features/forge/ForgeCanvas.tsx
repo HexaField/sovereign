@@ -6,13 +6,14 @@
 // pixel ratio. A drag redraws only its cards and their lines over a base
 // drawn once without them.
 
-import { createEffect, onCleanup, onMount, type Component } from 'solid-js'
+import { createEffect, createSignal, onCleanup, onMount, type Component } from 'solid-js'
 import type { AgentOverlay, CanvasPosition } from '@sovereign/core'
 import { loadCamera, saveCamera } from './camera.js'
 import { applyPositions, cardsInBox, movable, moveCards } from './positions.js'
 import { drawFrame, HEADER_H, type FrameInput } from './render.js'
 import type { Ruler } from './ruler.js'
 import { bandIndexOf, focusBounds, hitAt as sceneHitAt, isLit, type Scene } from './scene.js'
+import StatusTip, { type StatusTipAt } from './StatusTip.js'
 import { DEFAULT_PALETTE, type Palette } from './style.js'
 import { currentTheme } from '../theme/store.js'
 import {
@@ -100,6 +101,7 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
   let placedFor: string | null = null
   let frame = 0
   let hover: string | null = null
+  const [tip, setTip] = createSignal<StatusTipAt | null>(null)
   let palette: Palette = DEFAULT_PALETTE
   let selection = new Set<string>()
   let drag: Drag | null = null
@@ -301,6 +303,7 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
 
   const onPointerDown = (e: PointerEvent): void => {
     if (e.button !== 0) return
+    setTip(null)
     canvas.setPointerCapture(e.pointerId)
     const p = local(e)
     const s = props.scene()
@@ -350,6 +353,8 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
     }
     if (e.pointerType !== 'mouse') return
     const id = hitAt(p.x, p.y)
+    const text = id ? s?.nodesById.get(id)?.status : undefined
+    setTip(text ? { text, x: e.clientX, y: e.clientY } : null)
     if (id !== hover) {
       hover = id
       canvas.style.cursor = id ? 'pointer' : 'grab'
@@ -441,6 +446,8 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
   }
   const onWheel = (e: WheelEvent): void => {
     e.preventDefault()
+    // The cards move under a still mouse: the tip comes back with the next move.
+    setTip(null)
     const p = local(e)
     // Trackpad pinch (ctrlKey) and mouse wheels zoom; a two-finger horizontal scroll pans.
     if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
@@ -456,6 +463,7 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
 
   return (
     <div ref={wrap} class="relative h-full w-full overflow-hidden" style={{ 'touch-action': 'none' }}>
+      <StatusTip tip={tip()} />
       <canvas
         ref={canvas}
         data-testid="forge-canvas"
@@ -467,6 +475,7 @@ const ForgeCanvas: Component<ForgeCanvasProps> = (props) => {
         onPointerCancel={onPointerCancel}
         onContextMenu={onContextMenu}
         onPointerLeave={() => {
+          setTip(null)
           if (hover) {
             hover = null
             schedule()

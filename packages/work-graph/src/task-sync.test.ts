@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createTestTaskPort } from './testing.js'
-import { nextTaskState, notificationFor, statusLine, syncTasks, type StateContext } from './task-sync.js'
+import { nextTaskState, notificationFor, syncTasks, type StateContext } from './task-sync.js'
 import type { CachedChange, ForgeEvent, PortTaskState } from './types.js'
 
 const node = (over: Partial<WorkNode> = {}): WorkNode => ({
@@ -71,28 +71,6 @@ describe('nextTaskState (plan §7.3, forward only)', () => {
   for (const [name, from, n, c, to] of cases) it(name, () => expect(nextTaskState(from, n, c)).toBe(to))
 })
 
-describe('statusLine', () => {
-  it('names the CI failure, the drift and the review state', () => {
-    const n = node({
-      ci: 'failing',
-      branch: { head: 'feat/1', base: 'dev', behind: 4, conflict: true },
-      reviewers: [{ login: 'data-bot', state: 'changes_requested' }]
-    })
-    expect(statusLine(n, { failed: ['integration-tests-mcp', 'lint'] })).toBe(
-      'CI red: integration-tests-mcp +1 · conflict with dev · behind dev by 4 · changes requested by data-bot'
-    )
-    expect(statusLine(node({ ci: 'pending', reviewers: [{ login: 'jo', state: 'requested' }] }))).toBe(
-      'CI running · review requested from jo'
-    )
-    expect(statusLine(node({ state: 'merged' }))).toBe('merged into dev')
-    expect(statusLine(node({ state: 'closed' }))).toBe('closed unmerged')
-    expect(statusLine(node())).toBe('CI green')
-    const issue = node({ kind: 'issue', branch: undefined, ci: undefined })
-    expect(statusLine(issue, { openChange: node({ number: 7 }) })).toBe('change #7 open')
-    expect(statusLine({ ...issue, state: 'closed' }, { issueReason: 'not_planned' })).toBe('closed as not planned')
-  })
-})
-
 describe('notifications (pr-poll parity)', () => {
   const e = (type: ForgeEvent['type'], detail: Record<string, unknown> = {}): ForgeEvent => ({
     at: '',
@@ -117,7 +95,7 @@ describe('notifications (pr-poll parity)', () => {
 })
 
 describe('syncTasks', () => {
-  it('writes status, state and transientState, emits task events, and tells the owner thread only what needs it', async () => {
+  it("writes status and state, keeps the agent's transientState, emits task events, and tells the owner thread only what needs it", async () => {
     const events: string[] = []
     const bus = {
       emit: (ev: { type: string }) => events.push(ev.type),
@@ -136,6 +114,7 @@ describe('syncTasks', () => {
     const t = await port.ensureTask(merged.id, { name: 'x', membrane: 'acme', kind: 'change' })
     await port.setThread(t.id, 'thread-1')
     await port.setState(t.id, 'in_progress')
+    await port.setTransientState(t.id, 'Fixing the flaky login test')
     const r = await syncTasks(port, {
       tasks: await port.listByMembrane('acme'),
       nodes: new Map([[merged.id, merged]]),
@@ -156,7 +135,7 @@ describe('syncTasks', () => {
     })
     const after = (await port.get(t.id))!
     expect(after.state).toBe('completed')
-    expect(after.transientState).toBe('merged into dev')
+    expect(after.transientState).toBe('Fixing the flaky login test')
     expect(after.status).toMatchObject({ kind: 'change', state: 'merged', checks: 'passing', review: 'none' })
     // The merge is recorded on the task; only the needs-agent event becomes a message
     expect(r.notifications).toEqual([
@@ -215,6 +194,6 @@ describe('syncTasks', () => {
     expect((await port.get(t.id))!.state).toBe('pending')
     await port.setState(t.id, 'paused')
     await sync({ ...plan, state: 'done' })
-    expect((await port.get(t.id))!).toMatchObject({ state: 'paused', transientState: 'plan done' })
+    expect((await port.get(t.id))!).toMatchObject({ state: 'paused', transientState: null })
   })
 })

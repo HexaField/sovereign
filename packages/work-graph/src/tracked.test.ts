@@ -72,7 +72,6 @@ describe('tracked items (pr-poll parity)', () => {
     await service.pollTracked()
     expect(await port.get(t.id)).toMatchObject({
       state: 'in_progress',
-      transientState: 'CI running',
       status: { kind: 'change', state: 'open', checks: 'pending', review: 'none', unresolvedComments: 0 }
     })
     expect(sent).toEqual([])
@@ -85,7 +84,6 @@ describe('tracked items (pr-poll parity)', () => {
       { threadId: 'th-1', text: '[PR #5] CI check failed: build. Run `gh pr checks 5 -R other-org/thing` for details.' }
     ])
     expect(await port.get(t.id)).toMatchObject({
-      transientState: 'CI red: build',
       status: { checks: 'failing', failedChecks: ['build'] }
     })
 
@@ -116,7 +114,7 @@ describe('tracked items (pr-poll parity)', () => {
     forge.put(change(THING, 5, { state: 'merged', closedAt: '2026-10-03T00:00:00Z' }))
     await service.pollTracked()
     expect(sent).toHaveLength(before)
-    expect(await port.get(t.id)).toMatchObject({ state: 'completed', transientState: 'merged into dev' })
+    expect(await port.get(t.id)).toMatchObject({ state: 'completed' })
     const reads = forge.calls.filter((c) => c.op === 'getChange').length
     await service.pollTracked()
     expect(forge.calls.filter((c) => c.op === 'getChange')).toHaveLength(reads)
@@ -187,7 +185,7 @@ describe('tracked items (pr-poll parity)', () => {
     forge.put(change(THING, 6, { state: 'closed', closedAt: '2026-10-03T00:00:00Z' }))
     await service.pollTracked()
     expect(sent).toEqual([])
-    expect(await port.get(t.id)).toMatchObject({ state: 'cancelled', transientState: 'closed unmerged' })
+    expect(await port.get(t.id)).toMatchObject({ state: 'cancelled' })
   })
 
   it('an unowned task gets state and status but no messages; a failed read skips the round', async () => {
