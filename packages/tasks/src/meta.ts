@@ -71,6 +71,8 @@ export interface StoredPlace {
   concept?: ConceptRef
   label?: string
   milestone?: string
+  /** A Monday, YYYY-MM-DD. */
+  sprint?: string
   reason: string
   createdAt: string
 }
@@ -224,10 +226,11 @@ function revivePlace(raw: any): StoredPlace | undefined {
     ...(concept ? { concept } : {}),
     ...(text(raw.label) ? { label: raw.label } : {}),
     ...(text(raw.milestone) ? { milestone: raw.milestone } : {}),
+    ...(text(raw.sprint) ? { sprint: raw.sprint } : {}),
     reason: String(raw.reason ?? ''),
     createdAt: String(raw.createdAt ?? new Date(0).toISOString())
   }
-  return place.concept || place.label || place.milestone ? place : undefined
+  return place.concept || place.label || place.milestone || place.sprint ? place : undefined
 }
 
 function reviveDecisionSource(raw: any): DecisionSource | undefined {
@@ -355,6 +358,7 @@ export function metaOpMutations(op: ForgeMetaOp): { add: LinkTriple[]; removeMat
       if (p.concept) add.push({ source: p.id, predicate: P.concept, target: toLiteral(JSON.stringify(p.concept)) })
       if (p.label) add.push({ source: p.id, predicate: P.label, target: toLiteral(p.label) })
       if (p.milestone) add.push({ source: p.id, predicate: P.milestone, target: toLiteral(p.milestone) })
+      if (p.sprint) add.push({ source: p.id, predicate: P.sprint, target: toLiteral(p.sprint) })
       return { add, removeMatching: [{ source: p.id }] }
     }
     case 'decision.put': {
@@ -455,6 +459,7 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
       else if (l.predicate === P.createdAt) pl.createdAt = value
       else if (l.predicate === P.label) pl.label = value
       else if (l.predicate === P.milestone) pl.milestone = value
+      else if (l.predicate === P.sprint) pl.sprint = value
       else if (l.predicate === P.concept) {
         try {
           pl.concept = JSON.parse(value)
@@ -569,6 +574,7 @@ export interface ForgeMetaStore {
     concept?: ConceptRef | null
     label?: string | null
     milestone?: string | null
+    sprint?: string | null
     reason?: string
   }): StoredPlace | null
   listCategories(membrane?: string): StoredCategory[]
@@ -779,12 +785,15 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       if (!CATEGORY_SOURCES.includes(input.source)) throw new Error(`Unknown place source: ${input.source}`)
       const id = placeId(input.membrane, input.source, input.nodeId)
       const before = state().places.get(id)
-      const field = <K extends 'concept' | 'label' | 'milestone'>(k: K, next: StoredPlace[K] | null | undefined) =>
-        next === undefined ? before?.[k] : (next ?? undefined)
+      const field = <K extends 'concept' | 'label' | 'milestone' | 'sprint'>(
+        k: K,
+        next: StoredPlace[K] | null | undefined
+      ) => (next === undefined ? before?.[k] : (next ?? undefined))
       const concept = field('concept', input.concept)
       const label = field('label', input.label)
       const milestone = field('milestone', input.milestone)
-      if (!concept && !label && !milestone) {
+      const sprint = field('sprint', input.sprint)
+      if (!concept && !label && !milestone && !sprint) {
         if (before) durable.write({ type: 'place.delete', id })
         return null
       }
@@ -796,6 +805,7 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
         ...(concept ? { concept } : {}),
         ...(label ? { label } : {}),
         ...(milestone ? { milestone } : {}),
+        ...(sprint ? { sprint } : {}),
         reason: input.reason ?? before?.reason ?? '',
         createdAt: new Date().toISOString()
       }

@@ -26,6 +26,8 @@ export interface PlacePatch {
   label?: string | null
   /** A milestone id of the membrane. */
   milestone?: string | null
+  /** A sprint: a Monday as YYYY-MM-DD. */
+  sprint?: string | null
   reason?: string
 }
 

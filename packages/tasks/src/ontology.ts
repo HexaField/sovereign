@@ -66,6 +66,7 @@ export const P = {
   concept: 'forge://concept',
   label: 'forge://label',
   milestone: 'forge://milestone',
+  sprint: 'forge://sprint',
   // Decision (also membrane, threadId, createdAt); options and origin are JSON
   question: 'forge://question',
   context: 'forge://context',
@@ -175,6 +176,7 @@ export const FORGE_SHACL_CLASSES: Record<string, object> = {
       scalar('concept', P.concept),
       scalar('label', P.label),
       scalar('milestone', P.milestone),
+      scalar('sprint', P.sprint),
       scalar('reason', P.reason),
       scalar('created', P.createdAt, true)
     ]
