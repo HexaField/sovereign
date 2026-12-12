@@ -24,6 +24,12 @@
 //   <prefix>-forge-canvas-plan.png            a node card's Overview with its Plan section
 //   <prefix>-forge-canvas-key.png             the Key legend
 //   <prefix>-forge-canvas-kanban.png          the Kanban (milestone chips); the log lists each PR's structure state
+//   <prefix>-forge-canvas-sprint-kanban.png   the Kanban with "This sprint" on: only the current sprint's cards
+//   <prefix>-forge-canvas-sprint-menu.png     the Sprint menu: This sprint, then the other sprints with counts
+//   <prefix>-forge-canvas-sprint-card.png     a node card's Plan section with its Sprint
+//
+// Sprints: four items get a sprint (PUT …/place `sprint`, a Monday). The browser's clock is Tuesday
+// 1 Dec 2026, so "this sprint" is Monday 30 Nov.
 //
 // --baseline (a checkout from before the canvas by milestone): the same seed minus
 // what the base has no route for (places, positions), then the canvas fitted, the
@@ -341,6 +347,27 @@ async function seed(): Promise<void> {
   check(!(await storedOf()), 'a milestone change drops the stored position')
   await place(id(RETAGGED), { milestone: 'launch' })
   await checkSeed(streamIds)
+  if (!baseline) await seedSprints()
+}
+
+/** The sprints, by item: three in this sprint (the frozen browser clock's week), one in the next. */
+const SPRINTS: Record<number, string> = { 10: '2026-11-30', 12: '2026-11-30', 22: '2026-11-30', 14: '2026-12-07' }
+const THIS_SPRINT = [10, 12, 22]
+
+async function seedSprints(): Promise<void> {
+  for (const [n, sprint] of Object.entries(SPRINTS))
+    await api('PUT', `/api/forge/nodes/${encodeURIComponent(id(Number(n)))}/place?membrane=${M}`, { sprint })
+  const gr = await graph()
+  check(
+    Object.entries(SPRINTS).every(([n, s]) => gr.nodes.find((x) => x.id === id(Number(n)))?.sprint === s),
+    'the graph serves each item its sprint'
+  )
+  const refused = await fetch(`${base}/api/forge/nodes/${encodeURIComponent(id(11))}/place?membrane=${M}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sprint: '2026-12-01' })
+  })
+  check(refused.status === 400, `a sprint that is not a Monday is refused (${refused.status})`)
 }
 
 /** The served graph carries what the shots rely on. */
@@ -609,6 +636,40 @@ async function run(): Promise<void> {
         console.log(
           `  structure of ${n.id}: ${n.structure!.state}${n.structure!.error ? ` (${n.structure!.error})` : ''}`
         )
+
+      // (j) Sprints: the This sprint chip, the Sprint menu, and a card's Sprint field
+      await page.getByTestId('forge-filter-this-sprint').first().click()
+      await page.waitForTimeout(300)
+      const shown = await page
+        .locator(UI.kanbanCard)
+        .evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.node ?? '').sort())
+      const want = THIS_SPRINT.map(id).sort()
+      check(
+        JSON.stringify(shown) === JSON.stringify(want),
+        `This sprint shows only its cards (${shown.map((s) => s.split('#')[1]).join(', ')})`
+      )
+      await shoot(page, 'sprint-kanban')
+      await page.getByTestId('forge-filter-sprints').first().click()
+      const menu = page.getByTestId('forge-filter-menu-sprints')
+      if (await visible(menu, 'the Sprint menu opens')) {
+        const rows = await menu.getByTestId('forge-filter-option-sprints').allTextContents()
+        check(
+          rows.length === 2 && rows[0].includes('This sprint') && rows[1].includes('Next sprint'),
+          `the Sprint menu lists This sprint, then Next sprint (${rows.join(' | ')})`
+        )
+        await shoot(page, 'sprint-menu')
+      }
+      await page.keyboard.press('Escape')
+      await page
+        .locator(`${UI.kanbanCard}[data-node="${id(10)}"]`)
+        .first()
+        .click()
+      const sprintField = page.getByTestId('forge-card-sprint')
+      if (await visible(sprintField, 'the node card shows the Sprint field')) {
+        check((await sprintField.first().inputValue()) === SPRINTS[10], 'the Sprint field shows the item sprint')
+        await sprintField.first().scrollIntoViewIfNeeded()
+        await shoot(page, 'sprint-card')
+      }
     } finally {
       await ctx.close()
     }

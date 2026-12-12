@@ -196,6 +196,8 @@ export interface WorkNode {
   placeSource?: 'rethink' | 'user'
   /** Its milestone, resolved by `resolveMilestones` (own tag, else its stream's). Absent: untagged, "Not scheduled". */
   milestone?: ResolvedMilestone
+  /** Its sprint: the Monday (YYYY-MM-DD, `isSprint`) of the week it is planned for. Absent: none. */
+  sprint?: string
 }
 
 /**
@@ -217,7 +219,28 @@ export interface NodeCategoryRecord {
   at: string
 }
 
-// ── Planning fields: concept, label, milestone, canvas position ───────────────────
+// ── Planning fields: concept, label, milestone, sprint, canvas position ───────────────────
+
+// A sprint is a week of work, named by its Monday as an ISO date ("2026-12-14").
+
+/** The filter value for the sprint of today: a saved view that holds it follows the calendar. */
+export const CURRENT_SPRINT = 'current'
+
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+
+/** True when `s` is an ISO date (YYYY-MM-DD) that falls on a Monday. */
+export function isSprint(s: unknown): s is string {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false
+  const d = new Date(`${s}T00:00:00Z`)
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s && d.getUTCDay() === 1
+}
+
+/** The sprint of the week that holds `at`, by the local calendar. */
+export function sprintOf(at: number | Date): string {
+  const d = new Date(at)
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7))
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
 
 /** A mental-model page of a repo, or "no page fits" (the record's reason says why). */
 export type ConceptRef = { repo: string; page: string } | { none: true }
@@ -273,6 +296,8 @@ export interface NodePlaceRecord {
   label?: string | null
   /** A milestone id of the membrane. */
   milestone?: string | null
+  /** A sprint: a Monday as YYYY-MM-DD (`isSprint`). Nodes only; a stream takes none. */
+  sprint?: string | null
   reason?: string
   at: string
 }
@@ -557,6 +582,8 @@ export interface ForgeFilters {
   showEmpty?: boolean
   /** Selected concept pages (`conceptKey`): the client focuses on the nodes placed under them. */
   concepts?: string[]
+  /** Sprints to show: Mondays (YYYY-MM-DD), or `CURRENT_SPRINT` for this week's. Client-side; a node with no sprint passes none. */
+  sprints?: string[]
 }
 
 /** Filter keys that saved views may still carry from older releases: ignored on load, dropped on save. */
@@ -732,7 +759,7 @@ export interface TaskPort {
     membrane: string,
     nodeId: string,
     source: NodePlaceRecord['source'],
-    patch: Pick<NodePlaceRecord, 'concept' | 'label' | 'milestone'>,
+    patch: Pick<NodePlaceRecord, 'concept' | 'label' | 'milestone' | 'sprint'>,
     reason?: string
   ): Promise<NodePlaceRecord | null>
   /** The membrane's decisions, open and resolved. */

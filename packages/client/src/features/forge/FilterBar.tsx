@@ -4,6 +4,7 @@
 
 import { createSignal, For, Show, type Component, type JSX } from 'solid-js'
 import type { ForgeFilters, WorkCategory } from '@sovereign/core'
+import { CURRENT_SPRINT } from '@sovereign/core/forge'
 import {
   clearFilters,
   hasActiveFilters,
@@ -146,6 +147,16 @@ const FilterBar: Component<FilterBarProps> = (props) => {
           searching history…
         </span>
       </Show>
+      <button
+        class={chip}
+        style={chipStyle(active('sprints').includes(CURRENT_SPRINT))}
+        aria-pressed={active('sprints').includes(CURRENT_SPRINT)}
+        title={`The items planned for this week's sprint (${props.options.sprints[0]?.count ?? 0} loaded)`}
+        onClick={() => props.onChange(toggleFilterValue(props.filters, 'sprints', CURRENT_SPRINT))}
+        data-testid="forge-filter-this-sprint"
+      >
+        This sprint
+      </button>
       <For each={PRIMARY_MENUS}>
         {(m) => (
           <>

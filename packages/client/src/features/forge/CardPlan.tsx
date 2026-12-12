@@ -1,5 +1,5 @@
 // The Plan section of a node card's Overview: where the node sits in the plan. Category, the node of the goal
-// tree it is in, milestone (with where it comes from), concept page, label, what it depends on (with an add box
+// tree it is in, milestone (with where it comes from), sprint, concept page, label, what it depends on (with an add box
 // that offers only what closes no loop) and what needs it.
 
 import { createMemo, createSignal, For, Show, type Component, type JSX } from 'solid-js'
@@ -11,6 +11,7 @@ import { dependencyCandidates, dependsOn, milestoneSource, neededBy, type Depend
 import { EpicStatusSelect } from './EpicStatusSelect.js'
 import { MilestoneField } from './MilestoneField.js'
 import { nodeState, stateText } from './state-words.js'
+import { sprintChoices } from './sprint-model.js'
 import { placeOptions } from './tree-model.js'
 
 export interface CardPlanProps {
@@ -230,6 +231,22 @@ export const CardPlan: Component<CardPlanProps> = (props) => {
             />
           )}
         </Show>
+        {row(
+          'Sprint',
+          <select
+            class="max-w-full min-w-0 rounded border px-1 py-0.5 text-xs"
+            style={field}
+            value={n().sprint ?? ''}
+            disabled={busy()}
+            onChange={(e) =>
+              void run(() => props.api.place(props.membrane, n().id, { sprint: e.currentTarget.value || null }))
+            }
+            data-testid="forge-card-sprint"
+          >
+            <option value="">No sprint</option>
+            <For each={sprintChoices(n().sprint, Date.now())}>{(s) => <option value={s.value}>{s.label}</option>}</For>
+          </select>
+        )}
         {row(
           'Concept',
           <div class="flex flex-wrap items-center gap-1.5">

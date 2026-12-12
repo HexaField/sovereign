@@ -247,18 +247,18 @@ describe.each(IMPLS)('TaskPort contract: $name', ({ make }) => {
       milestone: 'beta',
       reason: 'it is about teeth'
     })
-    await port.setPlace('acme', node, 'user', { concept: { none: true }, milestone: 'launch' })
+    await port.setPlace('acme', node, 'user', { concept: { none: true }, milestone: 'launch', sprint: '2026-12-14' })
     await port.setPlace('beta', node, 'user', { label: 'Other membrane' })
     const after = reopen ? await reopen() : port
     const of = async (m: string) =>
       (await after.listPlaces(m))
         .sort((a, b) => a.source.localeCompare(b.source))
-        .map((p) => [p.source, p.concept, p.label, p.milestone])
+        .map((p) => [p.source, p.concept, p.label, p.milestone, p.sprint])
     expect(await of('acme')).toEqual([
-      ['rethink', page, 'Teeth slip fix', 'beta'],
-      ['user', { none: true }, undefined, 'launch']
+      ['rethink', page, 'Teeth slip fix', 'beta', undefined],
+      ['user', { none: true }, undefined, 'launch', '2026-12-14']
     ])
-    expect(await of('beta')).toEqual([['user', undefined, 'Other membrane', undefined]])
+    expect(await of('beta')).toEqual([['user', undefined, 'Other membrane', undefined, undefined]])
     // null clears one field; the record goes with its last field.
     expect(await after.setPlace('acme', node, 'rethink', { concept: null, milestone: null })).toMatchObject({
       label: 'Teeth slip fix'

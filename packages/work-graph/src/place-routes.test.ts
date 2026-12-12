@@ -223,6 +223,20 @@ describe('forge planning data', () => {
       ).toBe(400)
     })
 
+    it('sets a sprint on a node, refuses a day that is not a Monday, and clears it with null', async () => {
+      await service.sync('acme')
+      const res = await place(nid(50), { sprint: '2026-12-14' })
+      expect(res.status).toBe(200)
+      expect(res.body.sprint).toBe('2026-12-14')
+      expect((await graph()).nodes.find((n) => n.id === nid(50))!.sprint).toBe('2026-12-14')
+      for (const bad of ['2026-12-15', '2026-02-30', 'next week', 20261214])
+        expect((await place(nid(50), { sprint: bad })).status).toBe(400)
+      // The other fields stay; null clears the sprint, and with it the record.
+      expect((await place(nid(50), { label: 'Teeth' })).body).toMatchObject({ label: 'Teeth', sprint: '2026-12-14' })
+      expect((await place(nid(50), { sprint: null, label: null })).body.sprint).toBeUndefined()
+      expect(await port.listPlaces('acme')).toEqual([])
+    })
+
     it('a stream takes a milestone only, and it shows as WorkStream.milestone', async () => {
       const goal = await service.createStream('acme', 'Gears')
       const res = await place(goal.id, { milestone: 'open' })
@@ -231,6 +245,7 @@ describe('forge planning data', () => {
       expect((await graph()).workstreams.find((w) => w.id === goal.id)!.milestone).toBe('open')
       expect((await place(goal.id, { label: 'x' })).status).toBe(400)
       expect((await place(goal.id, { concept: { none: true } })).status).toBe(400)
+      expect((await place(goal.id, { sprint: '2026-12-14' })).status).toBe(400)
       expect((await place(goal.id, { milestone: null })).body.milestone).toBeUndefined()
       expect((await graph()).workstreams.find((w) => w.id === goal.id)!.milestone).toBeUndefined()
     })

@@ -245,17 +245,17 @@ export function createForgeRouter(service: ForgeService, requireAuth: Auth): Rou
     })
   )
 
-  // The user's place of a node or stream (a URL-encoded id): concept, label, milestone. Absent stays, null clears.
+  // The user's place of a node or stream (a URL-encoded id): concept, label, milestone, sprint. Absent stays, null clears.
   router.put(
     '/api/forge/nodes/:id/place',
     requireAuth,
     json,
     handle((req) => {
-      const { concept, label, milestone, reason } = req.body ?? {}
+      const { concept, label, milestone, sprint, reason } = req.body ?? {}
       return service.setPlace(
         requireMembrane(req),
         String(req.params.id),
-        { concept, label, milestone },
+        { concept, label, milestone, sprint },
         'user',
         typeof reason === 'string' ? reason : undefined
       )

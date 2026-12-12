@@ -222,7 +222,9 @@ const ForgePanel: Component<ForgePanelProps> = (props) => {
   }
   // Option order holds across loads and picks (stableOptions).
   let lastOptions: FilterOptions | undefined
-  const options = createMemo(() => (lastOptions = stableOptions(lastOptions, filterOptions(nodes()), filters())))
+  const options = createMemo(
+    () => (lastOptions = stableOptions(lastOptions, filterOptions(nodes(), filterCtx().now), filters()))
+  )
   const highlight = createMemo(() => {
     const id = selected()
     return id ? new Set([id]) : undefined

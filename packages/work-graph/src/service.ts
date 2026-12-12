@@ -9,6 +9,7 @@ import path from 'node:path'
 import {
   canvasRegionIds,
   conceptKey,
+  isSprint,
   defaultWorkPrompt,
   EPIC_STATUSES,
   epicStatusOf,
@@ -240,8 +241,8 @@ export interface ForgeService {
     reason?: string
   ): Promise<WorkNode>
   /**
-   * Set (absent: unchanged, null: clear) the concept, label and milestone of a node or, for a milestone, of a work
-   * stream. Per field user > rethink: rethink is refused (409) on a field the user set, and cannot clear (400).
+   * Set (absent: unchanged, null: clear) the concept, label, milestone and sprint of a node or, for a milestone, of
+   * a work stream. Per field user > rethink: rethink is refused (409) on a field the user set, and cannot clear (400).
    * Answers the updated node or stream.
    */
   setPlace(
@@ -301,6 +302,8 @@ export interface PlacePatch {
   concept?: ConceptRef | null
   label?: string | null
   milestone?: string | null
+  /** A Monday, YYYY-MM-DD. */
+  sprint?: string | null
 }
 
 interface MembraneFile {
@@ -1713,14 +1716,15 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
 
     async setPlace(membrane, id, patch, source, reason) {
       scopeOf(membrane)
-      const fields = (['concept', 'label', 'milestone'] as const).filter((f) => patch[f] !== undefined)
-      if (!fields.length) throw new ForgeError('give a concept, a label or a milestone (null clears one)', 400)
+      const fields = (['concept', 'label', 'milestone', 'sprint'] as const).filter((f) => patch[f] !== undefined)
+      if (!fields.length)
+        throw new ForgeError('give a concept, a label, a milestone or a sprint (null clears one)', 400)
       if (source === 'rethink' && fields.some((f) => patch[f] === null))
         throw new ForgeError('rethink sets a place; only the user clears one', 400)
       const stream = (await deps.tasks.streamsOf(membrane)).find((w) => w.id === id)
       if (stream && fields.some((f) => f !== 'milestone'))
         throw new ForgeError(
-          'a work stream takes a milestone only; its items show the concept and label of their own',
+          'a work stream takes a milestone only; its items show the concept, label and sprint of their own',
           400
         )
       const before = stream ? undefined : (await nodeIn(membrane, id)).node.milestone?.id
@@ -1735,6 +1739,11 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
             400
           )
         clean.milestone = patch.milestone
+      }
+      if (patch.sprint !== undefined) {
+        if (patch.sprint !== null && !isSprint(patch.sprint))
+          throw new ForgeError('sprint must be a Monday as YYYY-MM-DD, or null', 400)
+        clean.sprint = patch.sprint
       }
       if (patch.label !== undefined) {
         const label = typeof patch.label === 'string' ? patch.label.trim() : patch.label

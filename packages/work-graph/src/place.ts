@@ -1,10 +1,10 @@
-// Place records — a node's concept, label and milestone. Pure. Two sources store one record per id each: the
+// Place records — a node's concept, label, milestone and sprint. Pure. Two sources store one record per id each: the
 // user's and rethink's. Per field the user's beats rethink's, so a rethink write never shows over a user choice.
 
 import type { ConceptRef, NodePlaceRecord, WorkNode } from '@sovereign/core'
 
-type Fields = Pick<NodePlaceRecord, 'concept' | 'label' | 'milestone'>
-const FIELDS = ['concept', 'label', 'milestone'] as const
+type Fields = Pick<NodePlaceRecord, 'concept' | 'label' | 'milestone' | 'sprint'>
+const FIELDS = ['concept', 'label', 'milestone', 'sprint'] as const
 
 /** The stored fields of each id, by source. */
 function bySource(records: NodePlaceRecord[]): Map<string, { user?: NodePlaceRecord; rethink?: NodePlaceRecord }> {
@@ -30,8 +30,8 @@ export function milestoneTags(records: NodePlaceRecord[]): Record<string, string
 }
 
 /**
- * Set `concept`, `label` and `placeSource` on every node (in place). `placeSource` is `user` when the user set
- * a field that shows, else `rethink`; a node with neither shown has none.
+ * Set `concept`, `label`, `placeSource` and `sprint` on every node (in place). `placeSource` is `user` when the
+ * user set the concept or label that shows, else `rethink`; a node with neither shown has none.
  */
 export function applyPlaces(nodes: WorkNode[], records: NodePlaceRecord[]): void {
   const stored = bySource(records)
@@ -45,5 +45,8 @@ export function applyPlaces(nodes: WorkNode[], records: NodePlaceRecord[]): void
     else delete n.label
     if (concept || label) n.placeSource = r?.user?.concept || r?.user?.label ? 'user' : 'rethink'
     else delete n.placeSource
+    const sprint = r?.user?.sprint ?? r?.rethink?.sprint ?? undefined
+    if (sprint) n.sprint = sprint
+    else delete n.sprint
   }
 }
