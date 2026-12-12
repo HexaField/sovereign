@@ -4,8 +4,9 @@
 // epics-model.ts), so their members' neighbours can show too.
 
 import type { AgentOverlay, ForgeFilters, WorkEdge, WorkNode } from '@sovereign/core'
-import { leafState, WORK_CATEGORIES } from '@sovereign/core/forge'
+import { CURRENT_SPRINT, leafState, sprintOf, WORK_CATEGORIES } from '@sovereign/core/forge'
 import { DAY_MS, isDone } from './layout.js'
+import { resolveSprint, sprintLabel } from './sprint-model.js'
 import { CATEGORY_LABELS } from './style.js'
 
 export interface FilterContext {
@@ -97,6 +98,8 @@ export function matchesFilters(n: WorkNode, f: ForgeFilters, ctx: FilterContext)
   if (f.requestedFromMe && !(ctx.me && n.reviewers.some((r) => r.login === ctx.me && r.state === 'requested')))
     return false
   if (!some(f.labels, n.labels)) return false
+  // A node with no sprint passes no sprint filter.
+  if (f.sprints?.length && !f.sprints.some((s) => resolveSprint(s, ctx.now) === n.sprint)) return false
   if (!agentMatches(f.agent, ctx.overlays?.get(n.id))) return false
   if (f.orphans && !isOrphan(n)) return false
   if (f.updatedWithinDays !== undefined && f.updatedWithinDays > 0) {
@@ -126,6 +129,7 @@ export function hasActiveFilters(f: ForgeFilters): boolean {
     !!f.reviewers?.length ||
     !!f.requestedFromMe ||
     !!f.labels?.length ||
+    !!f.sprints?.length ||
     !!f.workstreams?.length ||
     !!f.epicStatus?.length ||
     !!f.agent ||
@@ -143,6 +147,7 @@ export type ListFilterKey =
   | 'assignees'
   | 'reviewers'
   | 'labels'
+  | 'sprints'
   | 'workstreams'
   | 'epicStatus'
 
@@ -182,6 +187,8 @@ export interface FilterOptions {
   assignees: FilterOption[]
   reviewers: FilterOption[]
   labels: FilterOption[]
+  /** "This sprint" (`CURRENT_SPRINT`) first, always, then the other sprints of the loaded nodes in date order. */
+  sprints: FilterOption[]
 }
 
 export type OptionKey = keyof FilterOptions
@@ -196,8 +203,8 @@ export const KIND_LABELS: Record<WorkNode['kind'], string> = {
 }
 const KIND_ORDER = Object.keys(KIND_LABELS) as WorkNode['kind'][]
 
-/** The values present in the loaded graph, with counts, most common first. */
-export function filterOptions(nodes: WorkNode[]): FilterOptions {
+/** The values present in the loaded graph, with counts, most common first. `now` names the sprints. */
+export function filterOptions(nodes: WorkNode[], now: number): FilterOptions {
   const tally = () => new Map<string, number>()
   const t = {
     repos: tally(),
@@ -206,7 +213,8 @@ export function filterOptions(nodes: WorkNode[]): FilterOptions {
     authors: tally(),
     assignees: tally(),
     reviewers: tally(),
-    labels: tally()
+    labels: tally(),
+    sprints: tally()
   }
   const add = (m: Map<string, number>, v: string | undefined) => {
     if (v) m.set(v, (m.get(v) ?? 0) + 1)
@@ -219,7 +227,9 @@ export function filterOptions(nodes: WorkNode[]): FilterOptions {
     for (const a of new Set(n.assignees)) add(t.assignees, a)
     for (const r of new Set(n.reviewers.map((x) => x.login))) add(t.reviewers, r)
     for (const l of new Set(n.labels)) add(t.labels, l)
+    add(t.sprints, n.sprint)
   }
+  const current = sprintOf(now)
   const list = (m: Map<string, number>): FilterOption[] =>
     [...m.entries()]
       .map(([value, count]) => ({ value, label: value, count }))
@@ -240,11 +250,27 @@ export function filterOptions(nodes: WorkNode[]): FilterOptions {
     authors: list(t.authors),
     assignees: list(t.assignees),
     reviewers: list(t.reviewers),
-    labels: list(t.labels)
+    labels: list(t.labels),
+    sprints: [
+      { value: CURRENT_SPRINT, label: 'This sprint', count: t.sprints.get(current) ?? 0 },
+      ...[...t.sprints.keys()]
+        .filter((s) => s !== current)
+        .sort()
+        .map((s) => ({ value: s, label: sprintLabel(s, now), count: t.sprints.get(s)! }))
+    ]
   }
 }
 
-const OPTION_KEYS: OptionKey[] = ['repos', 'kinds', 'categories', 'authors', 'assignees', 'reviewers', 'labels']
+const OPTION_KEYS: OptionKey[] = [
+  'repos',
+  'kinds',
+  'categories',
+  'authors',
+  'assignees',
+  'reviewers',
+  'labels',
+  'sprints'
+]
 
 export interface FilterMenu {
   key: OptionKey
@@ -253,6 +279,7 @@ export interface FilterMenu {
 
 /** The menus always shown (beside the text box and the category chips); the rest wait behind "More". */
 export const PRIMARY_MENUS: FilterMenu[] = [
+  { key: 'sprints', label: 'Sprint' },
   { key: 'repos', label: 'Repo' },
   { key: 'assignees', label: 'Assignee' }
 ]
@@ -279,8 +306,17 @@ export function moreActiveCount(f: ForgeFilters): number {
   return n
 }
 
-/** The list filters a FilterBar sets (Repo … Label, and the category chips). */
-const BAR_LIST_KEYS: OptionKey[] = ['repos', 'kinds', 'categories', 'assignees', 'authors', 'reviewers', 'labels']
+/** The list filters a FilterBar sets (Sprint, Repo … Label, and the category chips). */
+const BAR_LIST_KEYS: OptionKey[] = [
+  'sprints',
+  'repos',
+  'kinds',
+  'categories',
+  'assignees',
+  'authors',
+  'reviewers',
+  'labels'
+]
 
 /**
  * The phone Filters button's badge: everything the FilterBar sets away from

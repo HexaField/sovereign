@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import type { AgentOverlay } from '@sovereign/core'
+import type { AgentOverlay, ForgeFilters } from '@sovereign/core'
+import { CURRENT_SPRINT } from '@sovereign/core/forge'
+import { DAY_MS } from './layout.js'
 import {
+  activeFilterCount,
   agentMatches,
   applyFilters,
   clearFilters,
@@ -146,7 +149,7 @@ describe('filter editing', () => {
   })
 
   it('lists options with counts', () => {
-    const o = filterOptions(all)
+    const o = filterOptions(all, NOW)
     expect(o.repos).toEqual([
       { value: R, label: R, count: 3 },
       { value: R2, label: R2, count: 1 }
@@ -180,15 +183,15 @@ describe('filter editing', () => {
     expect(toggleFilterValue(toggleFilterValue({}, 'categories', 'bug'), 'categories', 'bug')).toEqual({})
     expect(clearFilters({ categories: ['bug'], showEmpty: true })).toEqual({ showEmpty: true })
     // The chip group: all four, always, in one order, with counts.
-    expect(filterOptions(nodes).categories).toEqual([
+    expect(filterOptions(nodes, NOW).categories).toEqual([
       { value: 'feature', label: 'feature', count: 1 },
       { value: 'bug', label: 'bug', count: 1 },
       { value: 'design', label: 'design', count: 0 },
       { value: 'future', label: 'future', count: 1 }
     ])
-    expect(stableOptions(undefined, filterOptions([]), { categories: ['bug'] }).categories.map((o) => o.value)).toEqual(
-      ['feature', 'bug', 'design', 'future']
-    )
+    expect(
+      stableOptions(undefined, filterOptions([], NOW), { categories: ['bug'] }).categories.map((o) => o.value)
+    ).toEqual(['feature', 'bug', 'design', 'future'])
   })
 })
 
@@ -196,33 +199,63 @@ describe('stableOptions', () => {
   const values = (o: { value: string }[]) => o.map((x) => x.value)
 
   it('keeps the first order while picks reload a narrower window, and keeps filtered-out values', () => {
-    const first = stableOptions(undefined, filterOptions(all), {})
+    const first = stableOptions(undefined, filterOptions(all, NOW), {})
     expect(values(first.labels)).toEqual(['perf', 'bug', 'ui'])
     // The user picks "ui"; the server then serves only b, where "ui" is the only label.
     const picked = { labels: ['ui'] }
-    const next = stableOptions(first, filterOptions([b]), picked)
+    const next = stableOptions(first, filterOptions([b], NOW), picked)
     expect(values(next.labels)).toEqual(['perf', 'bug', 'ui'])
     expect(next.labels.map((x) => x.count)).toEqual([0, 0, 1])
     // A later load where "bug" outnumbers "perf" still does not move anything.
     const busy = [d, issue(R, 5, { labels: ['bug'] }), issue(R, 6, { labels: ['bug'] })]
-    expect(values(stableOptions(next, filterOptions(busy), picked).labels)).toEqual(['perf', 'bug', 'ui'])
+    expect(values(stableOptions(next, filterOptions(busy, NOW), picked).labels)).toEqual(['perf', 'bug', 'ui'])
   })
 
   it('appends values new to the panel, and a selected value it never saw', () => {
-    const first = stableOptions(undefined, filterOptions([a]), {})
-    const next = stableOptions(first, filterOptions(all), { authors: ['robin-ghost'] })
+    const first = stableOptions(undefined, filterOptions([a], NOW), {})
+    const next = stableOptions(first, filterOptions(all, NOW), { authors: ['robin-ghost'] })
     expect(values(next.repos)).toEqual([R, R2])
     expect(values(next.authors)).toEqual(['alex', 'sam', 'robin-ghost'])
     expect(next.authors[2].count).toBe(0)
   })
 
-  it('splits the menus: Repo and Assignee shown; Type, Author, Reviewer, Label and the toggles behind More', () => {
-    expect(PRIMARY_MENUS.map((m) => m.label)).toEqual(['Repo', 'Assignee'])
+  it('splits the menus: Sprint, Repo and Assignee shown; Type, Author, Reviewer, Label and the toggles behind More', () => {
+    expect(PRIMARY_MENUS.map((m) => m.label)).toEqual(['Sprint', 'Repo', 'Assignee'])
     expect(MORE_MENUS.map((m) => m.label)).toEqual(['Type', 'Author', 'Reviewer', 'Label'])
     expect(moreActiveCount({ repos: [R], kinds: ['issue'], labels: ['ui', 'perf'] })).toBe(3)
     expect(moreActiveCount({ orphans: true, agent: 'any', updatedWithinDays: 7, showPaused: true })).toBe(4)
     expect(moreActiveCount({ showClosed: true })).toBe(1)
     expect(moreActiveCount({ repos: [R], assignees: ['alex'], categories: ['bug'] })).toBe(0)
+  })
+})
+
+describe('sprints', () => {
+  // NOW is Friday 16 Oct 2026: its sprint is Monday 12 Oct.
+  const now = issue(R, 60, { sprint: '2026-10-12' })
+  const next = issue(R, 61, { sprint: '2026-10-19' })
+  const later = issue(R, 62, { sprint: '2026-11-02' })
+  const none = issue(R, 63)
+  const nodes = [now, next, later, none]
+  const shown = (f: ForgeFilters) => nodes.filter((n) => matchesFilters(n, f, ctx)).map((n) => n.number)
+
+  it('this sprint follows the calendar; dates OR together; a node with no sprint passes no sprint filter', () => {
+    expect(shown({ sprints: [CURRENT_SPRINT] })).toEqual([60])
+    expect(nodes.filter((n) => matchesFilters(n, { sprints: [CURRENT_SPRINT] }, { now: NOW + 7 * DAY_MS }))).toEqual([
+      next
+    ])
+    expect(shown({ sprints: [CURRENT_SPRINT, '2026-11-02'] })).toEqual([60, 62])
+    expect(shown({})).toEqual([60, 61, 62, 63])
+    expect(hasActiveFilters({ sprints: [CURRENT_SPRINT] })).toBe(true)
+    expect(activeFilterCount({ sprints: [CURRENT_SPRINT, '2026-11-02'] })).toBe(2)
+  })
+
+  it('the menu: This sprint first with its count, always, then the other sprints of the loaded nodes in date order', () => {
+    expect(filterOptions(nodes, NOW).sprints).toEqual([
+      { value: CURRENT_SPRINT, label: 'This sprint', count: 1 },
+      { value: '2026-10-19', label: 'Next sprint · 19 Oct', count: 1 },
+      { value: '2026-11-02', label: 'Sprint of 2 Nov', count: 1 }
+    ])
+    expect(filterOptions([], NOW).sprints).toEqual([{ value: CURRENT_SPRINT, label: 'This sprint', count: 0 }])
   })
 })
 

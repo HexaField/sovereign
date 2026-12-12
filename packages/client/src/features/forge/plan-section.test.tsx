@@ -125,6 +125,7 @@ describe('the Plan section of the Overview', () => {
       'Category',
       'In node',
       'Milestone',
+      'Sprint',
       'Concept',
       'Label',
       'Depends on',
@@ -164,6 +165,27 @@ describe('the Plan section of the Overview', () => {
     choose(id('forge-card-milestone'), '')
     await until(() => sent.length === 2)
     expect(sent[1].body).toEqual({ milestone: null })
+  })
+
+  it('sets the sprint to a Monday near today, or clears it with No sprint, by a PUT to place', async () => {
+    const t = task('a', { sprint: '2026-11-02' })
+    const { sent, changes } = mount(t)
+    const sprint = id('forge-card-sprint') as HTMLSelectElement
+    expect(sprint.value).toBe('2026-11-02')
+    const values = options(sprint).map((o) => (o as HTMLOptionElement).value)
+    // No sprint, then the Mondays in date order: the node's own, last sprint, this sprint and four ahead
+    expect(values[0]).toBe('')
+    expect(values).toHaveLength(8)
+    expect(values.slice(1)).toEqual(values.slice(1).sort())
+    expect(values).toContain('2026-11-02')
+    const ahead = values[values.length - 1]
+    choose(sprint, ahead)
+    await until(() => sent.length)
+    expect(sent[0]).toMatchObject({ method: 'PUT', body: { sprint: ahead } })
+    await until(() => changes() === 1)
+    choose(sprint, '')
+    await until(() => sent.length === 2)
+    expect(sent[1].body).toEqual({ sprint: null })
   })
 
   it('shows an untagged item as Not scheduled, with no source', () => {

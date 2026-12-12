@@ -177,6 +177,7 @@ function toPlaceRecord(p: StoredPlace): NodePlaceRecord {
     ...(p.concept ? { concept: p.concept } : {}),
     ...(p.label ? { label: p.label } : {}),
     ...(p.milestone ? { milestone: p.milestone } : {}),
+    ...(p.sprint ? { sprint: p.sprint } : {}),
     ...(p.reason ? { reason: p.reason } : {}),
     at: p.createdAt
   }
