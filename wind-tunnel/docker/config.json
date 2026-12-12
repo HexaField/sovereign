@@ -65,7 +65,8 @@
     "githubApiUrl": "http://mock-github:8910",
     "githubToken": "wind-tunnel",
     "pollOpenMs": 600000,
-    "pollAllMs": 600000
+    "pollAllMs": 600000,
+    "windowDays": 365
   },
   "graphcoder": {
     "enabled": true

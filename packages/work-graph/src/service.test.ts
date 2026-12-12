@@ -345,7 +345,6 @@ describe('forge service', () => {
     await service.sync('acme')
     const t = (await port.findByKey(nid(WIDGET, 50)))!
     expect(t.state).toBe('completed')
-    expect(t.transientState).toBe('merged into dev')
     // Info events land on the task only: no turn for the owner thread
     expect(sent).toEqual([])
     // The stacked change got base_merged; it is unowned, so info.
@@ -355,7 +354,7 @@ describe('forge service', () => {
     })
   })
 
-  it('CI red on an owned change: transientState, notification, needs-agent', async () => {
+  it('CI red on an owned change: failed checks, notification, needs-agent', async () => {
     await service.sync('acme')
     await service.assign({ nodeId: nid(WIDGET, 50), threadId: 'owner' })
     sent = []
@@ -364,7 +363,6 @@ describe('forge service', () => {
     now += 120_000
     await service.sync('acme', 'open')
     const t = (await port.findByKey(nid(WIDGET, 50)))!
-    expect(t.transientState).toMatch(/^CI red: integration-tests-mcp/)
     expect(t.status).toMatchObject({ checks: 'failing', failedChecks: ['integration-tests-mcp'] })
     expect(sent.map((s) => s.text)).toEqual([
       '[PR #50] CI check failed: integration-tests-mcp. Run `gh pr checks 50 -R acme-labs/widget` for details.'
@@ -398,7 +396,7 @@ describe('forge service', () => {
     forge.checkResults.set(`${WIDGET}#50`, { state: 'failing', failed: ['build'] })
     now += 120_000
     await service.sync('acme', 'open')
-    expect((await port.findByKey(nid(WIDGET, 50)))!.transientState).toMatch(/^CI red: build/)
+    expect((await port.findByKey(nid(WIDGET, 50)))!.status).toMatchObject({ failedChecks: ['build'] })
     expect(sent).toEqual([])
   })
 
