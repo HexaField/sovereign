@@ -1,7 +1,7 @@
 // Config Management — Types
 
 import type { RouteCatalogue } from '@sovereign/core/agent-route'
-import type { Ad4mWakeConfig, ForgeMilestone } from '@sovereign/core'
+import type { Ad4mRoutingConfig, Ad4mWakeConfig, ForgeMilestone } from '@sovereign/core'
 
 /** A model endpoint a harness profile can talk to. */
 export interface ModelEndpoint {
@@ -256,6 +256,8 @@ export interface SovereignConfig {
     mcpUrl: string
     /** The text of a mention wake and its preceding messages; read at every wake. */
     wake: Ad4mWakeConfig
+    /** Where a mention goes: the thread that wrote in the space, or presence-internal; read at every wake. */
+    routing: Ad4mRoutingConfig
   }
   /** Call threads (`toolProfile: 'call'`): how lines reach them and when Hex answers. */
   calls: {

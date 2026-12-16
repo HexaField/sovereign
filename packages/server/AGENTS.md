@@ -71,6 +71,10 @@ Every console line starts with an ISO time (`timestampConsole`, `src/observabili
 
 `[thread-open]` is the browser's own view (`packages/client/AGENTS.md`, Opening a thread), so it covers the network and rendering, which the server cannot see. A browser that never gets back online sends nothing.
 
+# Data stores
+
+- `<dataDir>/ad4m-authored.json` — the AD4M messages each thread wrote (`packages/ad4m/src/authored.ts`), read by the waker to route replies; pruned by age (`ad4m.routing.retainMs`).
+
 # Data stores without a live module
 
 Sovereign never deletes recorded data. These paths were written by modules that no longer exist; the files are kept on purpose and nothing reads them today.

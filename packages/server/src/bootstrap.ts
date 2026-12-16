@@ -114,7 +114,7 @@ import {
   type ScopeSource
 } from '@sovereign/work-graph'
 import { createTimelineRouter, createTimelineService, registerTimelineChannel } from '@sovereign/timeline'
-import { createAd4mService } from '@sovereign/ad4m'
+import { createAd4mService, createAuthoredStore, startAuthoredRecorder } from '@sovereign/ad4m'
 import { createPresenceModule, createAd4mPoster, createSimpleConversation } from '@sovereign/presence'
 import {
   createTaskService,
@@ -412,6 +412,13 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use(createExportRoutes(browserService))
 
   let teardownCallInput: () => void = () => {}
+  // Who wrote what in AD4M: the waker routes a reply, or a mention soon after a thread wrote in
+  // the space, to that thread. Read at each use, so a config change applies to the next wake.
+  const ad4mRouting = () => (configStore.get() as SovereignConfig).ad4m.routing
+  const ad4mAuthored = createAuthoredStore({
+    file: path.join(dataDir, 'ad4m-authored.json'),
+    retainMs: () => ad4mRouting().retainMs
+  })
   // AD4M integration (optional — only if host configured)
   const ad4mService = cfg.ad4m.host
     ? createAd4mService(
@@ -419,7 +426,14 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
           host: cfg.ad4m.host,
           tokenFile: path.join(dataDir, 'ad4m-token.json'),
           agentName: cfg.identity.agentName,
-          wake: () => (configStore.get() as SovereignConfig).ad4m.wake
+          wake: () => (configStore.get() as SovereignConfig).ad4m.wake,
+          routing: {
+            store: ad4mAuthored,
+            config: ad4mRouting,
+            threadExists: (threadId) => !!threadManager.get(threadId),
+            // presenceModule is created below; the waker asks at wake time.
+            presenceThread: () => presenceModule.internalThreadId() ?? undefined
+          }
         },
         bus,
         notificationsModule
@@ -428,6 +442,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
 
   if (ad4mService) {
     ad4mService.mountRoutes(app)
+    startAuthoredRecorder(bus, ad4mAuthored)
   }
 
   // Boot-time resume summary, populated after the resume sweep finishes.
@@ -1066,10 +1081,12 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // in `event.payload.context` for the origin envelope. See R7.
   if (ad4mService) {
     bus.on('ad4m.thread.message', async (event) => {
-      const { text, context } = event.payload as {
+      const { text, context, routed } = event.payload as {
         threadKey: string
         threadLabel: string
         text: string
+        /** Set when the waker found the thread that wrote in the space: its own wording of the wake. */
+        routed?: { kind: 'explicit' | 'probable'; threadId: string; text: string }
         context?: {
           perspectiveUuid: string
           channelAddress?: string
@@ -1078,10 +1095,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
         }
       }
       const internalId = presenceModule.internalThreadId()
-      if (!internalId) {
-        console.warn('[ad4m] no presence-internal thread configured — dropping mention')
-        return
-      }
       const origin: import('@sovereign/core').MessageOrigin = {
         modality: 'ad4m',
         ad4m: context
@@ -1091,6 +1104,24 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
               messageAddress: context.messageAddress
             }
           : { perspectiveUuid: '', channelAddress: '', messageAddress: '' }
+      }
+      // A reply, or a mention soon after a thread wrote in the space, goes to that thread. One that
+      // is gone, or a send that fails, falls back to presence-internal: the mention is not lost.
+      // (presence-internal itself wrote there: its plain wake below is the right one.)
+      if (routed && routed.threadId !== internalId && threadManager.get(routed.threadId)) {
+        try {
+          await chatModule.handleSend(routed.threadId, routed.text, undefined, { origin })
+          return
+        } catch (err: unknown) {
+          console.error(
+            `[ad4m] delivery to thread ${routed.threadId} failed, sending to presence-internal:`,
+            (err as Error)?.message
+          )
+        }
+      }
+      if (!internalId) {
+        console.warn('[ad4m] no presence-internal thread configured — dropping mention')
+        return
       }
       try {
         await chatModule.handleSend(internalId, text, undefined, { origin })

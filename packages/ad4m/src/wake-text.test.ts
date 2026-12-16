@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { DEFAULT_AD4M_WAKE } from '@sovereign/core'
-import { contextLines, renderTemplate, resolveWake, wakeText } from './wake-text.js'
+import { contextLines, renderTemplate, resolveWake, routedWakeText, wakeText } from './wake-text.js'
 
 const AT = '2026-11-23T12:05:03.406Z'
 const mention = {
@@ -125,5 +125,48 @@ describe('contextLines', () => {
     expect(lines.length).toBeLessThan(20)
     expect(lines[lines.length - 1]).toContain('m19 ')
     expect(lines.join('\n').length).toBeLessThanOrEqual(1200)
+  })
+})
+
+describe('routedWakeText', () => {
+  const wake = resolveWake(undefined)
+  const plain = wakeText(wake, mention, 'Hex, join?', [])
+  const extras = {
+    answered: 'we://ours/1',
+    postedAt: '2026-11-23T12:00:00.000Z',
+    presenceThread: 'presence-internal-1'
+  }
+
+  it('wraps the plain wake in the explicit-reply wording: names the answered message and where to hand a stray', () => {
+    const text = routedWakeText(wake, 'explicit', mention, 'Hex, join?', [], extras)
+    expect(text).toContain(plain)
+    expect(text).toContain('answers one you wrote')
+    expect(text).toContain('we://ours/1')
+    expect(text).toContain('sessions_send to presence-internal-1')
+    expect(text).not.toContain('{')
+  })
+
+  it('says a probable reply may be a coincidence and must continue the thread conversation', () => {
+    const text = routedWakeText(wake, 'probable', mention, 'Hex, join?', [], extras)
+    expect(text).toContain(plain)
+    expect(text).toContain('probable reply')
+    expect(text).toContain('2026-11-23T12:00:00.000Z')
+    expect(text).toContain('coincidence')
+    expect(text).toContain('continues your own conversation')
+    expect(text).toContain('do not act on it')
+    expect(text).not.toContain('Item: we://ours/1')
+  })
+
+  it('uses the configured wording', () => {
+    const custom = resolveWake({ routed: { explicit: 'E {answered}\n{wake}', probable: 'P {postedAt}\n{wake}' } })
+    expect(routedWakeText(custom, 'explicit', mention, 'x', [], extras).startsWith('E we://ours/1\n[AD4M]')).toBe(true)
+    expect(routedWakeText(custom, 'probable', mention, 'x', [], extras).startsWith('P 2026-11-23T12:00:00.000Z')).toBe(
+      true
+    )
+  })
+
+  it('keeps the default routed wording when a hand-edited config sets only one of the two', () => {
+    const partial = resolveWake({ routed: { explicit: 'E {wake}' } as never })
+    expect(partial.routed.probable).toContain('probable reply')
   })
 })

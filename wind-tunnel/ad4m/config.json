@@ -14,7 +14,8 @@
     "enabled": false
   },
   "ad4m": {
-    "host": "http://ad4m:12000"
+    "host": "http://ad4m:12000",
+    "mcpUrl": "http://ad4m:3001/mcp"
   },
   "seed": {
     "membraneId": "personal",

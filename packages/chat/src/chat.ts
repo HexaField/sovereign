@@ -699,7 +699,7 @@ export function createChatModule(
             type: 'chat.work',
             timestamp: new Date().toISOString(),
             source: 'chat',
-            payload: { sessionKey, work: data.work }
+            payload: { sessionKey, threadId, work: data.work }
           })
         } else if (eventName === 'chat.stream') {
           runCause.output(threadId)

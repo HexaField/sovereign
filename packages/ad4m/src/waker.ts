@@ -14,7 +14,10 @@ import {
   type CallSpec
 } from './call-feed.js'
 import { sdk } from './sdk.js'
-import { resolveWake, wakeText, type PreviousMessage } from './wake-text.js'
+import { resolveWake, routedWakeText, wakeText, type PreviousMessage } from './wake-text.js'
+import type { Ad4mRoutingConfig } from '@sovereign/core'
+import type { AuthoredStore } from './authored.js'
+import { decideRoute, replyTargets, type LinkRef } from './routing.js'
 
 // The mention waker: one SDK WakerSubscriptionManager per executor connection
 // (whole-word matching, own writes skipped, parents and ancestors through the
@@ -251,6 +254,28 @@ async function textsOf(client: Ad4mTypedClient, perspective: string, addresses: 
 }
 
 /**
+ * The addresses a message replies to, from its links (see `replyTargets`). A failed read
+ * means no explicit reply is known: the mention is then judged by the parent alone.
+ */
+async function answeredBy(client: Ad4mTypedClient, perspective: string, address: string): Promise<string[]> {
+  try {
+    const toRef = (l: any): LinkRef => ({
+      source: String(l?.data?.source ?? ''),
+      predicate: String(l?.data?.predicate ?? ''),
+      target: String(l?.data?.target ?? '')
+    })
+    const [outgoing, incoming] = await Promise.all([
+      client.perspective.queryLinks(perspective, new (sdk().LinkQuery)({ source: address })),
+      client.perspective.queryLinks(perspective, new (sdk().LinkQuery)({ target: address }))
+    ])
+    return replyTargets(address, { outgoing: outgoing.map(toRef), incoming: incoming.map(toRef) })
+  } catch (e) {
+    logger.warn(`waker: could not read the reply links of ${address}: ${(e as Error)?.message ?? e}`)
+    return []
+  }
+}
+
+/**
  * The messages before `address` under `parent`, oldest first. One query for the
  * newest records of the parent (the executor's `instance_transcript` query, as
  * the `where` filter has no string comparison: a mention is among the newest);
@@ -312,6 +337,18 @@ export function startWaker(
     discoveryRetryMs?: number
     /** The wake text config (`ad4m.wake`), read at each wake so a config change applies to the next one. */
     wake?: () => Parameters<typeof resolveWake>[0]
+    /**
+     * Routing of a mention to the thread that wrote in the space: who wrote what, the config
+     * (read at each wake), whether a thread still exists, and the presence-internal thread.
+     * Without it every mention goes to presence-internal.
+     */
+    routing?: {
+      store: AuthoredStore
+      config: () => Ad4mRoutingConfig
+      threadExists: (threadId: string) => boolean
+      presenceThread: () => string | undefined
+      now?: () => number
+    }
   } = {}
 ): WatcherController {
   const userWatches = new Map<string, WatchEntry>()
@@ -384,10 +421,26 @@ export function startWaker(
           const body = textOf(result, m.address) ?? textOf(fetched, m.address)
           const previous = await previousOf(lastClient!, sub.perspective, m.parents[0], m.address, wake.contextMessages)
           emitBusEvent(bus, 'ad4m.perspective.mention', { uuid: sub.perspective, ...m, body })
+          const route = await routeOf(m, sub.perspective)
+          const routed =
+            route.kind === 'presence'
+              ? undefined
+              : {
+                  kind: route.kind,
+                  threadId: route.threadId,
+                  text: routedWakeText(wake, route.kind, m, body, previous, {
+                    answered: route.kind === 'explicit' ? route.answered : undefined,
+                    postedAt: new Date(route.postedAt).toISOString(),
+                    presenceThread: opts.routing?.presenceThread() ?? ''
+                  })
+                }
+          if (routed) logger.info(`waker: ${m.address} routed to thread ${routed.threadId} as a ${routed.kind} reply`)
           emitBusEvent(bus, 'ad4m.thread.message', {
             threadKey: entry.threadKey,
             threadLabel: entry.label,
+            // Presence-internal's text; `routed.text` is the thread's own.
             text: wakeText(wake, m, body, previous),
+            ...(routed ? { routed } : {}),
             context: {
               perspectiveUuid: sub.perspective,
               channelAddress: m.parents[0],
@@ -398,6 +451,24 @@ export function startWaker(
         }
         return true
       }
+    })
+  }
+
+  /** Where one mention goes: the thread that wrote in the space, or presence-internal. */
+  async function routeOf(m: { address: string; parents: string[] }, perspective: string) {
+    const routing = opts.routing
+    const config = routing?.config()
+    if (!routing || !config?.enabled) return { kind: 'presence' as const }
+    const answered = await answeredBy(lastClient!, perspective, m.address)
+    return decideRoute({
+      store: routing.store,
+      perspective,
+      parents: m.parents,
+      answered,
+      windowMs: config.windowMs,
+      now: (routing.now ?? Date.now)(),
+      enabled: config.enabled,
+      threadExists: routing.threadExists
     })
   }
 

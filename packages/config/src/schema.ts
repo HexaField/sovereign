@@ -299,6 +299,11 @@ export const schema = {
             template: { type: 'string' },
             contextMessages: { type: 'integer', minimum: 0, maximum: 30 },
             contextLine: { type: 'string' },
+            routed: {
+              type: 'object',
+              properties: { explicit: { type: 'string' }, probable: { type: 'string' } },
+              additionalProperties: false
+            },
             labels: {
               type: 'object',
               properties: {
@@ -310,6 +315,15 @@ export const schema = {
               },
               additionalProperties: false
             }
+          },
+          additionalProperties: false
+        },
+        routing: {
+          type: 'object',
+          properties: {
+            enabled: { type: 'boolean' },
+            windowMs: { type: 'integer', minimum: 0 },
+            retainMs: { type: 'integer', minimum: 0 }
           },
           additionalProperties: false
         }

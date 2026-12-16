@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { DEFAULT_ROUTE_PROVIDERS } from '@sovereign/core/agent-route'
-import { DEFAULT_AD4M_WAKE } from '@sovereign/core'
+import { DEFAULT_AD4M_ROUTING, DEFAULT_AD4M_WAKE } from '@sovereign/core'
 import type { SovereignConfig } from './types.js'
 
 const home = process.env.HOME ?? ''
@@ -137,7 +137,8 @@ export const defaults: SovereignConfig = {
   ad4m: {
     host: '',
     mcpUrl: '',
-    wake: structuredClone(DEFAULT_AD4M_WAKE)
+    wake: structuredClone(DEFAULT_AD4M_WAKE),
+    routing: structuredClone(DEFAULT_AD4M_ROUTING)
   },
   calls: {
     defaultInput: 'stt',

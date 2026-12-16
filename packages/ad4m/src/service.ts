@@ -24,6 +24,13 @@ export interface Ad4mConfig {
   agentName?: string
   /** The wake text config (`ad4m.wake`); called at each wake so a config change needs no restart. */
   wake?: () => import('@sovereign/core').Ad4mWakeConfig
+  /** Routing of mentions to the thread that wrote in the space; absent = presence-internal only. */
+  routing?: {
+    store: import('./authored.js').AuthoredStore
+    config: () => import('@sovereign/core').Ad4mRoutingConfig
+    threadExists: (threadId: string) => boolean
+    presenceThread: () => string | undefined
+  }
 }
 
 export interface Ad4mService {
@@ -54,7 +61,8 @@ export function createAd4mService(
   // Watched-perspectives store lives next to the token file
   const watchedFile = path.join(path.dirname(config.tokenFile), 'ad4m-watched.json')
   const watcher: WatcherController = startWaker(clientManager, bus, watchedFile, config.agentName, {
-    wake: config.wake
+    wake: config.wake,
+    routing: config.routing
   })
 
   const stopNotificationBridge = notifications ? startNotificationBridge(bus, notifications) : () => {}

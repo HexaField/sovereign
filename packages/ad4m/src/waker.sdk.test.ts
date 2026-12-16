@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { EventBus } from '@sovereign/core'
 import { mentionSubscription, startWaker } from './waker.js'
+import { createAuthoredStore, type AuthoredStore } from './authored.js'
 
 const DID = 'did:key:z6MkHex'
 const ALEX = 'did:key:z6MkAlex'
@@ -95,6 +96,8 @@ let stored: Record<string, string> & { fail?: string } = {}
 /** The records under the parent as the transcript query returns them, newest first; `fail` rejects it. */
 let siblings: { rows: any[]; fail?: string } = { rows: [] }
 let wakeConfig: any
+/** Links the perspective holds, for the reply links of a mention. */
+let perspectiveLinks: Array<{ source: string; predicate: string; target: string }> = []
 /** One live query as the fake executor holds it. */
 class FakeProxy {
   /** Set once the executor accepted the subscribe. */
@@ -156,8 +159,13 @@ function fixture(
   perspectives: Array<{ uuid: string; sharedUrl?: string }>,
   watchedFile?: string,
   existing: unknown[] = [],
-  opts: { containsTimesOut?: boolean; connected?: boolean } = {}
+  opts: {
+    containsTimesOut?: boolean
+    connected?: boolean
+    routing?: NonNullable<Parameters<typeof startWaker>[4]>['routing']
+  } = {}
 ) {
+  perspectiveLinks = []
   siblings = { rows: [] }
   wakeConfig = undefined
   opening = { instances: existing }
@@ -183,7 +191,15 @@ function fixture(
     agent: {
       me: vi.fn().mockResolvedValue({ did: DID, perspective: { links: [] } })
     },
-    perspective: fakePerspectiveClient(perspectives, modelQuery),
+    perspective: {
+      ...fakePerspectiveClient(perspectives, modelQuery),
+      // The links of the item: by source or by target, as `LinkQuery` filters them.
+      queryLinks: vi.fn(async (_uuid: string, q: { source?: string; target?: string }) =>
+        perspectiveLinks
+          .filter((l) => (q.source ? l.source === q.source : true) && (q.target ? l.target === q.target : true))
+          .map((l) => ({ author: ALEX, timestamp: AT, data: l }))
+      )
+    },
     on: vi.fn(() => () => {})
   }
   // As createAd4mClientManager: the client exists before its first health check
@@ -209,7 +225,8 @@ function fixture(
   updateListeners.clear()
   const watcher = startWaker(manager as any, bus, watchedFile, 'Hex', {
     debounceMs: 0,
-    wake: () => wakeConfig
+    wake: () => wakeConfig,
+    routing: opts.routing
   })
   return { emitted, watcher, modelQuery, connect }
 }
@@ -579,5 +596,87 @@ describe('the history of a perspective first watched', () => {
     fixture(neighbourhood, file)
     await settle()
     expect(saved(file).watchedSince).toEqual({ 'n-1': since })
+  })
+})
+
+describe('routing a mention to the thread that wrote in the space', () => {
+  const neighbourhood = [{ uuid: 'n-1', sharedUrl: 'neighbourhood://a' }]
+  const config = { enabled: true, windowMs: 600_000, retainMs: 3_600_000 }
+  const makeRouting = (threads: string[] = ['t-1']) => {
+    const store = createAuthoredStore({
+      file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'route-')), 'authored.json'),
+      retainMs: config.retainMs
+    })
+    return {
+      store,
+      routing: {
+        store,
+        config: () => config,
+        threadExists: (id: string) => threads.includes(id),
+        presenceThread: () => 'presence-internal-1'
+      }
+    }
+  }
+  // channel://1 is the parent the fake executor reports for every mention.
+  const ours = (store: AuthoredStore, threadId: string, instance: string, parent = 'channel://1') =>
+    store.record({ threadId, perspective: 'n-1', instance, parent, at: Date.now() - 60_000 })
+
+  it('sends a reply that hangs off a message a thread wrote to that thread, as an explicit reply', async () => {
+    const { store, routing } = makeRouting()
+    ours(store, 't-1', 'we://ours/1')
+    const { emitted } = fixture(neighbourhood, undefined, [], { routing })
+    perspectiveLinks = [{ source: 'we://ours/1', predicate: 'we://response', target: 'msg://reply' }]
+    await settle()
+    textProxy().push({ instances: [row('msg://reply', 'Hex, thanks, one more thing')] })
+    await settle()
+    const [wake] = mentionsOf(emitted)
+    expect(wake.routed).toMatchObject({ kind: 'explicit', threadId: 't-1' })
+    expect(wake.routed.text).toContain('we://ours/1')
+    expect(wake.routed.text).toContain('sessions_send to presence-internal-1')
+    expect(wake.routed.text).toContain('Item: msg://reply')
+    // presence-internal's own text stays the plain wake.
+    expect(wake.text.startsWith('[AD4M] You were mentioned')).toBe(true)
+  })
+
+  it('sends a mention with no reply link, in a parent a thread just wrote in, as a probable reply', async () => {
+    const { store, routing } = makeRouting()
+    ours(store, 't-1', 'we://ours/1')
+    const { emitted } = fixture(neighbourhood, undefined, [], { routing })
+    await settle()
+    textProxy().push({ instances: [row('msg://next', 'Hex, what about the second one?')] })
+    await settle()
+    const [wake] = mentionsOf(emitted)
+    expect(wake.routed).toMatchObject({ kind: 'probable', threadId: 't-1' })
+    expect(wake.routed.text).toContain('probable reply')
+  })
+
+  it('leaves a mention in a parent no thread wrote in, and one whose thread is gone, for presence-internal', async () => {
+    const { store, routing } = makeRouting(['someone-else'])
+    ours(store, 'gone', 'we://ours/1')
+    ours(store, 't-1', 'we://ours/2', 'channel://other')
+    const { emitted } = fixture(neighbourhood, undefined, [], { routing })
+    await settle()
+    textProxy().push({ instances: [row('msg://next', 'Hex, hello')] })
+    await settle()
+    const [wake] = mentionsOf(emitted)
+    expect(wake.routed).toBeUndefined()
+    expect(wake.text).toContain('Hex, hello')
+  })
+
+  it('does not route when routing is off, nor when nothing was recorded', async () => {
+    const off = makeRouting()
+    ours(off.store, 't-1', 'we://ours/1')
+    off.routing.config = () => ({ ...config, enabled: false })
+    const a = fixture(neighbourhood, undefined, [], { routing: off.routing })
+    await settle()
+    textProxy().push({ instances: [row('msg://a', 'Hex, hi')] })
+    await settle()
+    expect(mentionsOf(a.emitted)[0].routed).toBeUndefined()
+
+    const b = fixture(neighbourhood, undefined, [], { routing: makeRouting().routing })
+    await settle()
+    textProxy().push({ instances: [row('msg://b', 'Hex, hi')] })
+    await settle()
+    expect(mentionsOf(b.emitted)[0].routed).toBeUndefined()
   })
 })

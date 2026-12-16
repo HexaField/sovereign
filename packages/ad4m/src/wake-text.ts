@@ -25,12 +25,18 @@ const CONTEXT_CAP = 1200
 
 /** Config as it stands (maybe partial, from a hand-edited file) over the defaults. */
 export function resolveWake(
-  raw: (Partial<Omit<Ad4mWakeConfig, 'labels'>> & { labels?: Partial<Ad4mWakeConfig['labels']> }) | undefined
+  raw:
+    | (Partial<Omit<Ad4mWakeConfig, 'labels' | 'routed'>> & {
+        labels?: Partial<Ad4mWakeConfig['labels']>
+        routed?: Partial<Ad4mWakeConfig['routed']>
+      })
+    | undefined
 ): Ad4mWakeConfig {
   return {
     ...DEFAULT_AD4M_WAKE,
     ...raw,
-    labels: { ...DEFAULT_AD4M_WAKE.labels, ...raw?.labels }
+    labels: { ...DEFAULT_AD4M_WAKE.labels, ...raw?.labels },
+    routed: { ...DEFAULT_AD4M_WAKE.routed, ...raw?.routed }
   }
 }
 
@@ -86,14 +92,14 @@ export function contextLines(wake: Ad4mWakeConfig, previous: PreviousMessage[]):
   return kept
 }
 
-export function wakeText(
+export function wakeValues(
   wake: Ad4mWakeConfig,
   m: WakeMention,
   body: string | undefined,
   previous: PreviousMessage[]
-): string {
+): Record<string, string> {
   const { labels } = wake
-  return renderTemplate(wake.template, {
+  return {
     body: body ?? '',
     address: m.address,
     author: m.author ?? '',
@@ -103,5 +109,47 @@ export function wakeText(
     parents: m.parents.length ? m.parents.join(', ') : labels.unknownParents,
     ancestors: m.ancestors?.join(', ') ?? '',
     context: contextLines(wake, previous).join('\n')
+  }
+}
+
+export function wakeText(
+  wake: Ad4mWakeConfig,
+  m: WakeMention,
+  body: string | undefined,
+  previous: PreviousMessage[]
+): string {
+  return renderTemplate(wake.template, wakeValues(wake, m, body, previous))
+}
+
+/** What the routed wording adds to the plain wake. */
+export interface RoutedExtras {
+  /** The message of ours that a mention replies to (explicit replies). */
+  answered?: string
+  /** When the thread last wrote in the parent (ISO). */
+  postedAt?: string
+  /** The presence-internal thread a stray message goes to. */
+  presenceThread?: string
+}
+
+/**
+ * The wake of a mention delivered to the thread that wrote in the space: the configured
+ * `routed.<kind>` wording around the plain wake. The wording tells the thread what kind of
+ * delivery this is and to check continuity before acting.
+ */
+export function routedWakeText(
+  wake: Ad4mWakeConfig,
+  kind: 'explicit' | 'probable',
+  m: WakeMention,
+  body: string | undefined,
+  previous: PreviousMessage[],
+  extras: RoutedExtras
+): string {
+  const values = wakeValues(wake, m, body, previous)
+  return renderTemplate(wake.routed[kind], {
+    ...values,
+    wake: renderTemplate(wake.template, values),
+    answered: extras.answered ?? '',
+    postedAt: extras.postedAt ?? '',
+    presenceThread: extras.presenceThread ?? ''
   })
 }
