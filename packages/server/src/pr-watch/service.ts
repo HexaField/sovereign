@@ -122,7 +122,7 @@ export type GithubGet = (apiPath: string, etag?: string) => Promise<GithubRespon
 export interface PrWatchServiceDeps {
   dataDir: string
   /** Deliver a message into a thread through the normal chat queue. */
-  notify(threadKey: string, text: string): Promise<void>
+  notify(threadKey: string, text: string, opts?: { replaceKey?: string }): Promise<void>
   /** The thread's trusted authors (its membrane's `forge.trustedAuthors`); undefined: everyone. */
   trustedAuthors?(threadKey: string): { has(login: string): boolean } | undefined
   github?: GithubGet
@@ -394,6 +394,76 @@ function migrate(w: PrWatch): PrWatch {
   return Array.isArray(w.events) && w.events.length ? w : { ...w, events: ['ci'] }
 }
 
+const sameTarget = (a: PrTarget, b: PrTarget): boolean =>
+  a.kind === 'pr'
+    ? b.kind === 'pr' && a.number === b.number
+    : a.kind === 'branch'
+      ? b.kind === 'branch' && a.name === b.name
+      : b.kind === 'sha' && a.sha.toLowerCase() === b.sha.toLowerCase()
+
+/** Events of two watches as one list. A watch stored before the fine kinds meant humans and bots by
+ *  `comments`; joined with a current one it keeps that meaning by naming `bot_comments`. */
+function unionEvents(
+  a: Pick<PrWatch, 'events' | 'eventsVersion'>,
+  b: Pick<PrWatch, 'events' | 'eventsVersion'>
+): { events: PrWatchEvent[]; eventsVersion?: number } {
+  if (a.eventsVersion === undefined && b.eventsVersion === undefined) {
+    return { events: [...new Set([...a.events, ...b.events])] }
+  }
+  const upgrade = (w: Pick<PrWatch, 'events' | 'eventsVersion'>): PrWatchEvent[] =>
+    w.eventsVersion === undefined && w.events.includes('comments') && !w.events.includes('bot_comments')
+      ? [...w.events, 'bot_comments']
+      : w.events
+  return { events: [...new Set([...upgrade(a), ...upgrade(b)])], eventsVersion: PR_WATCH_EVENTS_VERSION }
+}
+
+/** One watch from two on the same thread and target: `older` keeps its id, cursors and push count;
+ *  `newer` sets the label, follow, checks and the CI state; the events are joined, the later expiry wins. */
+function mergeWatches(older: PrWatch, newer: PrWatch, rearmCi: boolean): PrWatch {
+  const merged: PrWatch = {
+    ...newer,
+    ...older,
+    ...unionEvents(older, newer),
+    follow: newer.follow,
+    label: newer.label,
+    checks: newer.checks,
+    expiresAt: Math.max(older.expiresAt, newer.expiresAt),
+    sha: older.sha ?? newer.sha,
+    shaChanges: older.shaChanges,
+    issueComments: older.issueComments ?? newer.issueComments,
+    reviewComments: older.reviewComments ?? newer.reviewComments,
+    reviews: older.reviews ?? newer.reviews,
+    pr: older.pr ?? newer.pr,
+    ciDone: older.ciDone && newer.ciDone ? true : undefined,
+    ciSince: newer.ciSince ?? older.ciSince
+  }
+  if (merged.eventsVersion === undefined) delete merged.eventsVersion
+  if (!merged.checks) delete merged.checks
+  if (rearmCi) {
+    merged.ciDone = false
+    merged.ciSince = newer.createdAt
+  }
+  if (older.batch || newer.batch) {
+    merged.batch = {
+      entries: [...(older.batch?.entries ?? []), ...(newer.batch?.entries ?? [])],
+      firstAt: Math.min(older.batch?.firstAt ?? Infinity, newer.batch?.firstAt ?? Infinity),
+      lastAt: Math.max(older.batch?.lastAt ?? 0, newer.batch?.lastAt ?? 0)
+    }
+  } else delete merged.batch
+  return merged
+}
+
+/** Watches with one thread, repo and target become one (the oldest id stays). */
+function collapseDuplicates(all: PrWatch[]): PrWatch[] {
+  const kept: PrWatch[] = []
+  for (const w of [...all].sort((a, b) => a.createdAt - b.createdAt)) {
+    const i = kept.findIndex((k) => k.threadKey === w.threadKey && k.repo === w.repo && sameTarget(k.target, w.target))
+    if (i < 0) kept.push(w)
+    else kept[i] = mergeWatches(kept[i], w, false)
+  }
+  return kept
+}
+
 /** `30 minutes`, `5 hours`, `7 days`. */
 function span(ms: number): string {
   const minutes = Math.round(ms / 60_000)
@@ -443,13 +513,17 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
       console.warn(TAG, `could not set ${legacyFile} aside:`, (err as Error).message)
     }
   }
-  for (const w of loaded) {
+  const collapsed = collapseDuplicates(loaded)
+  for (const w of collapsed) {
     watches.set(w.id, w)
     runtime.set(w.id, newRuntime())
   }
-  if (migrated) {
+  const merged = loaded.length - collapsed.length
+  if (merged)
+    console.log(TAG, `merged ${merged} duplicate watch${merged === 1 ? '' : 'es'} (one per thread and target)`)
+  if (migrated || merged) {
+    if (migrated) console.log(TAG, `migrated ${migrated} CI watch${migrated === 1 ? '' : 'es'} from ${legacyFile}`)
     save()
-    console.log(TAG, `migrated ${migrated} CI watch${migrated === 1 ? '' : 'es'} from ${legacyFile}`)
   }
   const resumed = watches.size
 
@@ -543,16 +617,32 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
     deps.bus?.emit({ type, timestamp: new Date(now()).toISOString(), source: 'pr-watch', payload })
   }
 
+  /** The queue key of a CI report: a newer report for the same PR (or branch, or commit) replaces
+   *  one still queued. A sha watch on the head of a PR the thread also watches shares that PR's key. */
+  function ciKey(w: PrWatch): string {
+    const t = w.target
+    if (t.kind === 'pr') return `pr-watch:ci:${w.repo}#${t.number}`
+    if (t.kind === 'branch') return `pr-watch:ci:${w.repo}@${t.name}`
+    const sha = t.sha.toLowerCase()
+    for (const o of watches.values()) {
+      if (o.threadKey !== w.threadKey || o.repo !== w.repo || o.target.kind !== 'pr' || !o.sha) continue
+      const head = o.sha.toLowerCase()
+      if (head.startsWith(sha) || sha.startsWith(head)) return `pr-watch:ci:${o.repo}#${o.target.number}`
+    }
+    return `pr-watch:ci:${w.repo}:${sha}`
+  }
+
   /** Deliver the last message and end the watch. A failed delivery keeps the
    *  watch, so a later poll tries again. */
   async function finish(
     w: PrWatch,
     text: string | undefined,
-    outcome: Pick<PrWatchEnded, 'result' | 'sha' | 'failed' | 'message'>
+    outcome: Pick<PrWatchEnded, 'result' | 'sha' | 'failed' | 'message'>,
+    replaceKey?: string
   ) {
     if (!watches.has(w.id)) return // unwatched while this poll ran
     // No text: a CI result the watch did not ask for ends it quietly.
-    if (text !== undefined) await deps.notify(w.threadKey, text)
+    if (text !== undefined) await deps.notify(w.threadKey, text, replaceKey ? { replaceKey } : undefined)
     watches.delete(w.id)
     runtime.delete(w.id)
     save()
@@ -569,9 +659,9 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
     kind?: 'ci_failed' | 'ci_passed'
   ) {
     const said = kind === undefined || prWatchWants(w.events, kind) ? text : undefined
-    if (ciOnly(w)) return finish(w, said, outcome)
+    if (ciOnly(w)) return finish(w, said, outcome, ciKey(w))
     if (!watches.has(w.id)) return
-    if (said !== undefined) await deps.notify(w.threadKey, said)
+    if (said !== undefined) await deps.notify(w.threadKey, said, { replaceKey: ciKey(w) })
     w.ciDone = true
     save()
     emit('pr.watch.ci', w, outcome)
@@ -927,7 +1017,7 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
         )
       }
       const createdAt = now()
-      const w: PrWatch = {
+      const fresh: PrWatch = {
         id: randomUUID(),
         threadKey: opts.threadKey,
         repo: opts.repo,
@@ -941,24 +1031,42 @@ export function createPrWatchService(deps: PrWatchServiceDeps): PrWatchService {
         createdAt,
         expiresAt: createdAt + minutes * 60_000
       }
-      const rt = newRuntime()
+      // One watch per thread and target: a second call updates the watch the thread already has.
+      const existing = [...watches.values()].find(
+        (o) => o.threadKey === fresh.threadKey && o.repo === fresh.repo && sameTarget(o.target, fresh.target)
+      )
+      const w = existing ? mergeWatches(existing, fresh, prWatchWantsCi(events)) : fresh
+      const rt = existing ? (runtime.get(existing.id) ?? newRuntime()) : newRuntime()
       // Resolve the target now so a wrong repo, PR or branch fails the tool call.
       let snap: CiSnapshot | undefined
-      if (long) {
+      if (!ciOnly(w)) {
         const pr = await cachedGet(rt, prPath(w))
         if (!pr?.head?.sha) throw new Error(`pr_watch: GitHub returned no PR for ${targetText(w)}`)
-        w.pr = prState(pr)
-        if (w.pr.state !== 'open') throw new Error(`pr_watch: ${targetText(w)} is already ${w.pr.state}`)
+        const state = prState(pr)
+        if (state.state !== 'open') throw new Error(`pr_watch: ${targetText(w)} is already ${state.state}`)
+        w.pr ??= state
         rt.pr = { title: pr.title, author: pr.user?.login }
         const me = readsComments(w) || readsReviews(w) ? await self() : undefined
-        // Reviews already there are history, not news.
-        if (readsReviews(w)) await readReviews(w, rt, me, () => true, true)
-        if (prWatchWantsCi(events)) snap = await snapshot(w, rt, pr)
-        else w.sha = pr.head.sha
+        // Comments and reviews already there are history, not news.
+        if (readsComments(w) && !(existing && readsComments(existing))) {
+          w.issueComments = { since: floorSecond(createdAt), seen: [] }
+          w.reviewComments = { since: floorSecond(createdAt), seen: [] }
+        }
+        if (readsReviews(w) && !w.reviews) await readReviews(w, rt, me, () => true, true)
+        if (prWatchWantsCi(w.events)) snap = await snapshot(w, rt, pr)
+        else w.sha ??= pr.head.sha
       } else {
         snap = await snapshot(w, rt)
       }
-      if (snap) w.sha = snap.sha
+      if (snap) w.sha ??= snap.sha
+      if (existing) {
+        Object.assign(existing, w)
+        for (const k of Object.keys(existing) as Array<keyof PrWatch>) if (!(k in w)) delete existing[k]
+        rt.finishedSince = undefined
+        runtime.set(existing.id, rt)
+        save()
+        return { watch: existing, ...(snap ? { snapshot: snap } : {}) }
+      }
       watches.set(w.id, w)
       runtime.set(w.id, rt)
       save()

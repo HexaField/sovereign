@@ -784,13 +784,16 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const prWatch = createPrWatchService({
     dataDir,
     bus,
-    notify: async (threadKey, text) => {
+    notify: async (threadKey, text, notifyOpts) => {
       if (!threadManager.get(threadKey)) {
         console.warn(`[pr-watch] thread ${threadKey} no longer exists — dropping its PR watch notification`)
         return
       }
       // Same path as a cron fire: queued, never interrupting, shown as a system card.
-      await chatModule.handleSend(threadKey, text, undefined, { synthRole: 'system' })
+      await chatModule.handleSend(threadKey, text, undefined, {
+        synthRole: 'system',
+        ...(notifyOpts?.replaceKey ? { replaceKey: notifyOpts.replaceKey } : {})
+      })
     },
     // The thread's membrane decides whose text a message may carry; read live,
     // so a PATCH /api/config applies to the next poll.

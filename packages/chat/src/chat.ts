@@ -72,6 +72,8 @@ export interface SendOptions {
   /** Add the text to the thread's transcript as a user message without starting a turn
    *  (and without queueing): context for the next turn. The backend must support it. */
   contextOnly?: boolean
+  /** A still-queued message of this thread with the same key is replaced by this one, in place. */
+  replaceKey?: string
 }
 
 /** A send's turn origin, from its options. */
@@ -1099,7 +1101,11 @@ export function createChatModule(
     // Enqueue. The queue change listener will broadcast the new snapshot.
     // Then attempt to pump the queue — if the agent is idle this fires
     // immediately; if not, it'll fire when chat.status → 'idle' arrives.
-    const queued = messageQueue.enqueue(threadId, text, { origin: opts?.origin, synthRole: opts?.synthRole })
+    const queued = messageQueue.enqueue(threadId, text, {
+      origin: opts?.origin,
+      synthRole: opts?.synthRole,
+      replaceKey: opts?.replaceKey
+    })
 
     // Stash binary attachments in the transient sidecar keyed by the queue
     // item's id. pumpQueue retrieves them at dispatch time and passes them to
