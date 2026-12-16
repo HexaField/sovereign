@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -1295,5 +1295,165 @@ describe('pr-watch check folding', () => {
   it('selects checks by case-insensitive substring', () => {
     const all = toCheckStates([], [{ context: 'ci/circleci: Build', state: 'success' }])
     expect(selectChecks(all, ['build', 'lint'])).toEqual({ checks: all, missing: ['lint'] })
+  })
+})
+
+describe('pr-watch: one watch per thread and target, CI replace keys', () => {
+  let dataDir: string
+  let clock: number
+  let gh: ReturnType<typeof fakeGithub>
+  let sent: Array<{ threadKey: string; text: string; replaceKey?: string }>
+  const make = () =>
+    createPrWatchService({
+      dataDir,
+      github: gh.get,
+      now: () => clock,
+      notify: async (threadKey, text, opts) => {
+        sent.push({ threadKey, text, replaceKey: opts?.replaceKey })
+      }
+    })
+  const advance = async (svc: ReturnType<typeof make>, ms: number) => {
+    const end = clock + ms
+    while (clock < end) {
+      clock = Math.min(end, clock + PR_POLL.pollMs)
+      await svc.pollDue()
+    }
+  }
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'pr-watch-dedupe-'))
+    clock = 1_000_000
+    gh = fakeGithub()
+    sent = []
+  })
+  afterEach(() => rmSync(dataDir, { recursive: true, force: true }))
+
+  const pr = (events: PrWatchEvent[], extra: Record<string, unknown> = {}) => ({
+    threadKey: 't1',
+    repo: 'o/r',
+    target: { kind: 'pr' as const, number: 7 },
+    events,
+    ...extra
+  })
+
+  it('a second watch on the same target updates the first: same id, union events, new label', async () => {
+    gh.prHead.set(7, 'aaa')
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'pending' }])
+    const svc = make()
+    const first = await svc.watch(pr(['comments'], { label: 'answer review', timeoutMinutes: 60 }))
+    const firstExpiry = first.watch.expiresAt
+    clock += 5_000
+    const second = await svc.watch(pr(['ci_passed', 'state'], { label: 'merge after green', timeoutMinutes: 600 }))
+    expect(second.watch.id).toBe(first.watch.id)
+    expect([...second.watch.events].sort()).toEqual(['ci_passed', 'comments', 'state'])
+    expect(second.watch.label).toBe('merge after green')
+    expect(second.watch.expiresAt).toBe(clock + 600 * 60_000)
+    expect(second.watch.expiresAt).toBeGreaterThan(firstExpiry)
+    expect(second.snapshot?.sha).toBe('aaa')
+    expect(svc.list()).toHaveLength(1)
+    // Another thread or PR is a different watch.
+    await svc.watch({ ...pr(['comments']), threadKey: 't2' })
+    gh.prHead.set(8, 'bbb')
+    await svc.watch({ ...pr(['comments']), target: { kind: 'pr', number: 8 } })
+    expect(svc.list()).toHaveLength(3)
+  })
+
+  it('keeps the cursors and re-arms CI when the update asks for it', async () => {
+    gh.prHead.set(7, 'aaa')
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'success' }])
+    const svc = make()
+    const first = await svc.watch(pr(['ci_passed', 'comments']))
+    await advance(svc, 40_000)
+    expect(sent).toHaveLength(1)
+    expect(first.watch.ciDone).toBe(true)
+    const cursor = first.watch.issueComments
+    expect(cursor).toBeDefined()
+    const again = await svc.watch(pr(['ci_passed']))
+    expect(again.watch.id).toBe(first.watch.id)
+    expect(again.watch.ciDone).toBe(false)
+    expect(again.watch.issueComments).toEqual(cursor)
+    await advance(svc, 40_000)
+    expect(sent).toHaveLength(2)
+  })
+
+  it('collapses stored duplicates on load and saves the result', async () => {
+    const base = {
+      threadKey: 't1',
+      repo: 'o/r',
+      target: { kind: 'pr', number: 7 },
+      eventsVersion: 1,
+      follow: true,
+      shaChanges: 0
+    }
+    mkdirSync(join(dataDir, 'pr-watch'), { recursive: true })
+    writeFileSync(
+      join(dataDir, 'pr-watch', 'watches.json'),
+      JSON.stringify([
+        { ...base, id: 'b', events: ['ci_passed'], label: 'newer', createdAt: clock - 1000, expiresAt: clock + 9000 },
+        { ...base, id: 'a', events: ['comments'], label: 'older', createdAt: clock - 5000, expiresAt: clock + 5000 },
+        { ...base, id: 'c', repo: 'o/other', events: ['comments'], label: 'x', createdAt: clock, expiresAt: clock + 1 }
+      ])
+    )
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const svc = make()
+      const list = svc.list()
+      expect(list.map((w) => w.id).sort()).toEqual(['a', 'c'])
+      const kept = list.find((w) => w.id === 'a')!
+      expect([...kept.events].sort()).toEqual(['ci_passed', 'comments'])
+      expect(kept.label).toBe('newer')
+      expect(kept.expiresAt).toBe(clock + 9000)
+      const stored = JSON.parse(readFileSync(join(dataDir, 'pr-watch', 'watches.json'), 'utf8'))
+      expect(stored.map((w: { id: string }) => w.id).sort()).toEqual(['a', 'c'])
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('sends a CI report with the PR key; a branch has its own key', async () => {
+    gh.prHead.set(7, 'aaa')
+    gh.statuses.set('aaa', [{ context: 'ci', state: 'failure' }])
+    gh.statuses.set('sha-of-dev', [{ context: 'ci', state: 'failure' }])
+    const svc = make()
+    await svc.watch(pr(['ci']))
+    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'branch', name: 'dev' }, events: ['ci'] })
+    await advance(svc, 10_000)
+    expect(sent.map((s) => s.replaceKey).sort()).toEqual(['pr-watch:ci:o/r#7', 'pr-watch:ci:o/r@dev'])
+  })
+
+  it('gives a sha watch on a watched PR head the PR key, and another sha its own', async () => {
+    gh.prHead.set(7, 'abcdef1')
+    gh.statuses.set('abcdef1', [{ context: 'ci', state: 'failure' }])
+    gh.statuses.set('1234567', [{ context: 'ci', state: 'failure' }])
+    const svc = make()
+    await svc.watch(pr(['comments', 'ci']))
+    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'sha', sha: 'abcdef1' }, events: ['ci'] })
+    await svc.watch({ threadKey: 't1', repo: 'o/r', target: { kind: 'sha', sha: '1234567' }, events: ['ci'] })
+    await advance(svc, 10_000)
+    expect(sent.map((s) => s.replaceKey).sort()).toEqual([
+      'pr-watch:ci:o/r#7',
+      'pr-watch:ci:o/r#7',
+      'pr-watch:ci:o/r:1234567'
+    ])
+  })
+
+  it('does not key comment batches', async () => {
+    gh.prHead.set(7, 'aaa')
+    const svc = make()
+    await svc.watch(pr(['comments']))
+    clock += 5_000
+    gh.issueComments.set(7, [
+      {
+        id: 1,
+        user: { login: 'bob' },
+        body: 'hi',
+        created_at: new Date(clock).toISOString(),
+        updated_at: new Date(clock).toISOString(),
+        html_url: 'u'
+      }
+    ])
+    await advance(svc, 90_000)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].replaceKey).toBeUndefined()
   })
 })

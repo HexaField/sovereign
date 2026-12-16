@@ -142,6 +142,45 @@ describe('MessageQueue', () => {
     })
   })
 
+  describe('replaceKey', () => {
+    it('replaces a queued item with the same key in place, keeping its position and id', () => {
+      const first = queue.enqueue('t1', 'ci head a', { replaceKey: 'k1' })
+      queue.enqueue('t1', 'something else')
+      const second = queue.enqueue('t1', 'ci head b', { replaceKey: 'k1' })
+      expect(second.id).toBe(first.id)
+      expect(second.deduplicated).toBeUndefined()
+      expect(queue.getQueue('t1').map((m) => m.text)).toEqual(['ci head b', 'something else'])
+      expect(queue.getQueue('t1')[0].replaceKey).toBe('k1')
+    })
+
+    it('persists the replaced text', () => {
+      queue.enqueue('t1', 'old', { replaceKey: 'k1' })
+      queue.enqueue('t1', 'new', { replaceKey: 'k1' })
+      const again = createMessageQueue(tmpDir)
+      expect(again.getQueue('t1').map((m) => m.text)).toEqual(['new'])
+    })
+
+    it('leaves a sending item alone and queues the new one behind it', () => {
+      const first = queue.enqueue('t1', 'ci head a', { replaceKey: 'k1' })
+      queue.markSending(first.id)
+      const second = queue.enqueue('t1', 'ci head b', { replaceKey: 'k1' })
+      expect(second.id).not.toBe(first.id)
+      expect(queue.getQueue('t1').map((m) => [m.text, m.status])).toEqual([
+        ['ci head a', 'sending'],
+        ['ci head b', 'queued']
+      ])
+    })
+
+    it('does not touch another key or another thread', () => {
+      queue.enqueue('t1', 'a', { replaceKey: 'k1' })
+      queue.enqueue('t2', 'b', { replaceKey: 'k1' })
+      queue.enqueue('t1', 'c', { replaceKey: 'k2' })
+      queue.enqueue('t1', 'd')
+      expect(queue.getQueue('t1').map((m) => m.text)).toEqual(['a', 'c', 'd'])
+      expect(queue.getQueue('t2').map((m) => m.text)).toEqual(['b'])
+    })
+  })
+
   describe('persistence', () => {
     it('persists and reloads from disk', () => {
       queue.enqueue('t', 'persistent')

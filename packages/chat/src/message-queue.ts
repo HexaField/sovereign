@@ -26,7 +26,7 @@ export interface MessageQueue {
   enqueue(
     threadId: string,
     text: string,
-    opts?: { origin?: MessageOrigin; synthRole?: QueuedMessage['synthRole'] }
+    opts?: { origin?: MessageOrigin; synthRole?: QueuedMessage['synthRole']; replaceKey?: string }
   ): QueuedMessage & { deduplicated?: boolean }
   dequeue(threadId: string): QueuedMessage | undefined
   cancel(id: string): boolean
@@ -121,7 +121,7 @@ export function createMessageQueue(dataDir: string): MessageQueue {
     enqueue(
       threadId: string,
       text: string,
-      opts?: { origin?: MessageOrigin; synthRole?: QueuedMessage['synthRole'] }
+      opts?: { origin?: MessageOrigin; synthRole?: QueuedMessage['synthRole']; replaceKey?: string }
     ): QueuedMessage & { deduplicated?: boolean } {
       const items = queues.get(threadId) ?? []
 
@@ -129,6 +129,20 @@ export function createMessageQueue(dataDir: string): MessageQueue {
       for (const item of items) {
         if (item.text === text && (item.status === 'queued' || item.status === 'sending')) {
           return { ...item, deduplicated: true }
+        }
+      }
+
+      // Replace: a newer message with the same key supersedes a still-queued one, in place.
+      // A 'sending' item is already with the backend and stays; the new one queues behind it.
+      if (opts?.replaceKey) {
+        const old = items.find((m) => m.status === 'queued' && m.replaceKey === opts.replaceKey)
+        if (old) {
+          old.text = text
+          old.timestamp = Date.now()
+          if (opts.origin) old.origin = opts.origin
+          persist(threadId)
+          notify({ threadId, reason: 'requeued', item: { ...old } })
+          return old
         }
       }
 
@@ -154,7 +168,8 @@ export function createMessageQueue(dataDir: string): MessageQueue {
         status: 'queued',
         attempts: 0,
         ...(opts?.origin ? { origin: opts.origin } : {}),
-        ...(opts?.synthRole ? { synthRole: opts.synthRole } : {})
+        ...(opts?.synthRole ? { synthRole: opts.synthRole } : {}),
+        ...(opts?.replaceKey ? { replaceKey: opts.replaceKey } : {})
       }
       items.push(msg)
       queues.set(threadId, items)

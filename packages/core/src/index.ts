@@ -49,6 +49,10 @@ export interface QueuedMessage {
    *  restart continuation): its turn is a system turn, and the client shows no
    *  user bubble while it waits. */
   synthRole?: 'user' | 'system'
+  /** A newer message with the same key (same thread) replaces this one while it is still
+   *  `queued`, in place. Set on PR watch CI reports, so a push's newer result supersedes
+   *  an older head's report nobody has read yet. */
+  replaceKey?: string
 }
 
 /**
