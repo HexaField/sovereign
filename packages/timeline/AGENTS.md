@@ -7,8 +7,8 @@ The Overview tab's Timeline panel: one line per thing that happened inside Sover
 
 | Bus event (emit site) | Kind | Line |
 | --- | --- | --- |
-| `chat.turn.started { threadId, via, modality?, preview? }` (chat.ts) | agent | "<thread>: turn started[ by a cron job / Forge rethink / another thread / a subagent result / Sovereign][ (voice)]", the prompt's start as detail |
-| `chat.turn.ended { threadId, via, durationMs, reason? }` (chat.ts) | agent | "<thread>: turn ended", "took 2m 5s", plus "reset after 30 min without events" when the stuck watchdog ended it |
+| `chat.turn.started { threadId, via, modality?, preview?, queueId? }` (chat.ts) | agent | "<thread>: turn started[ by a cron job / Forge rethink / another thread / a subagent result / Sovereign][ (voice)]", the prompt's start as detail |
+| `chat.turn.ended { threadId, via, durationMs, queueId?, reason? }` (chat.ts) | agent | "<thread>: turn ended", "took 2m 5s", plus "reset after 30 min without events" when the stuck watchdog ended it |
 | `chat.compacted { threadId }` (chat.ts, on `chat.compacting` off) | agent | "context compacted" |
 | `chat.recycled { threadId, preTokens, postTokens, method }` (chat.ts, from the backend's `session.recycled`) | agent | "session recycled", "auto · 600k → 200k tokens" |
 | `subagent.spawned / completed / failed { threadId, parentKey, childKey, label?, task?, durationMs?, error?, ended? }` (chat.ts forwards the backend's, minus result text) | subagent | "Subagent started / done / failed / stopped / timed out: <label>" |

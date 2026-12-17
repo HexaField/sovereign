@@ -55,6 +55,7 @@ import { s55SessionMetaLargeTranscripts } from './s55-session-meta-large-transcr
 import { s56ForgeOverlay } from './s56-forge-overlay.js'
 import { s57TurnSyncLargeTranscripts } from './s57-turn-sync-large-transcripts.js'
 import { s58QueueOrder } from './s58-queue-order.js'
+import { s59AckAtArrival } from './s59-ack-at-arrival.js'
 
 export const ALL_SCENARIOS: Scenario[] = [
   s1ColdStart,
@@ -179,5 +180,6 @@ export const ALL_SCENARIOS: Scenario[] = [
   // Turns on large transcripts: the history log sync after each result never holds /health.
   s57TurnSyncLargeTranscripts,
   // Three queued messages run one at a time: message and reply alternate, on both backends.
-  s58QueueOrder
+  s58QueueOrder,
+  s59AckAtArrival
 ]
