@@ -24,10 +24,11 @@ COPY .stage/ad4m-executor /usr/local/bin/ad4m-executor
 COPY .stage/ad4m /usr/local/bin/ad4m
 COPY .stage/seed/docker_seed.json /opt/ad4m/docker_seed.json
 COPY .stage/seed/languages/ /opt/ad4m/bootstrap-languages/
-COPY .stage/seed/language-language-kv/ /opt/ad4m/language-language-kv/
+COPY .stage/seed/language-language-store/ /opt/ad4m/language-language-store/
 COPY .stage/server-link-language/bundle.js /opt/ad4m/server-link-language/bundle.js
 COPY --chmod=755 .stage/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY .stage/SOURCE /opt/ad4m/SOURCE
+COPY .stage/ai-env.sh /usr/local/lib/ad4m/ai-env.sh
 
 WORKDIR /data
 EXPOSE 12000 3001

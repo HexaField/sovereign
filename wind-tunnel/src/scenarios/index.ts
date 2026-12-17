@@ -11,6 +11,7 @@ import { s7WsEvents } from './s7-ws-events.js'
 import { s8ConfigMembranes } from './s8-config-membranes.js'
 import { s9SessionResume } from './s9-session-resume.js'
 import { s10Ad4mWaker } from './s10-ad4m-waker.js'
+import { s10bAd4mWakerRouting } from './s10b-ad4m-waker-routing.js'
 import { s11ContextFilter } from './s11-context-filter.js'
 import { s14LocalLlmBackend } from './s14-local-llm-backend.js'
 import { s15SummaryService } from './s15-summary-service.js'
@@ -67,6 +68,7 @@ export const ALL_SCENARIOS: Scenario[] = [
   s9SessionResume,
   // Self-skips unless the ad4m lane is active (docker-compose.ad4m.yml).
   s10Ad4mWaker,
+  s10bAd4mWakerRouting,
   // Context management (plans/archive/context-management.md) — self-skip when
   // feature endpoints return 404 (pre-implementation baseline).
   s11ContextFilter,

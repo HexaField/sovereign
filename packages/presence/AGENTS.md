@@ -5,7 +5,7 @@ Two long-lived threads form the presence system (`packages/presence/`). They pai
 ## Thread roles
 
 - **`presence`** (`ThreadInfo.presence = 'gateway'`) — the user's primary interface. Voice input, text conversations, and direct work happen here (or in subagents spawned from here). A normal Claude Code thread. Carries PRESENCE_GATEWAY.md in its session prompt.
-- **`presence-internal`** (`ThreadInfo.presence = 'internal'`) — the agent's peripheral awareness. Processes **external and ambient signals only**: AD4M mentions, webhook events, task digests, and context forwarded from the gateway. The agent speaks externally only via `presence_reply_*` tool calls; silence counts as valid. Carries PRESENCE_INTERNAL.md + PRESENCE_MEMORY.md in its session prompt.
+- **`presence-internal`** (`ThreadInfo.presence = 'internal'`) — the agent's peripheral awareness. Processes **external and ambient signals only**: AD4M mentions (except a reply, or a mention soon after a thread wrote in the same space, which goes to that thread and comes back here through `sessions_send` when the thread finds it is not its conversation: `packages/ad4m/AGENTS.md`), webhook events, task digests, and context forwarded from the gateway. The agent speaks externally only via `presence_reply_*` tool calls; silence counts as valid. Carries PRESENCE_INTERNAL.md + PRESENCE_MEMORY.md in its session prompt.
 
 The internal thread does NOT handle direct work. It observes the periphery — things that happen outside Sovereign (external integrations) and task activity across other threads (task digest). It surfaces noteworthy items to the gateway via `presence_reply_text`.
 

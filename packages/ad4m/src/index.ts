@@ -7,3 +7,8 @@ export type { CallHandlers } from './waker.js'
 export type { CallLine, CallSpec } from './call-feed.js'
 export { addressesAgent, formatCallLine, gateLine } from './call-gate.js'
 export type { CallGateConfig, CallGateState, CallGateVerdict } from './call-gate.js'
+
+export { createAuthoredStore, parseAd4mCreate } from './authored.js'
+export type { AuthoredRecord, AuthoredStore, Ad4mCreate } from './authored.js'
+
+export { startAuthoredRecorder } from './authored-recorder.js'
