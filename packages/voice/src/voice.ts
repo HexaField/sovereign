@@ -31,9 +31,10 @@ export interface VoiceModule {
     voice?: string,
     options?: { signal?: AbortSignal }
   ): Promise<{ audio: Buffer; durationMs: number }>
-  /** Stream TTS as sentence-level audio chunks. Each chunk carries WAV
-   *  audio for one sentence. The caller receives first audio after a
-   *  single sentence synthesizes, not after the full text completes. */
+  /** Stream TTS as audio chunks. Each chunk carries WAV audio. The caller
+   *  sends a job's whole text in ONE call, so the tone holds from sentence to
+   *  sentence, and receives first audio after the first chunk, not after the
+   *  full text completes. */
   synthesizeStream(text: string, onChunk: (chunk: TtsChunk) => void, options?: { signal?: AbortSignal }): Promise<void>
   updateConfig(config: Partial<VoiceModuleConfig>): void
 }

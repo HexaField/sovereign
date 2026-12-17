@@ -398,7 +398,7 @@ describe('voice response — streaming pipeline', () => {
     expect(second).toMatchObject({ utterance: first.utterance, chunk: { index: 1, done: true } })
   })
 
-  it('speaks the first sentence while the LLM still writes, one TTS request per sentence', async () => {
+  it('speaks a reply as one TTS request once the LLM has written it', async () => {
     const { deps, bus, sendToDeviceName, synthesize } = createDeps()
     const llm = manualStream()
     const synthesizeStream = ttsStream()
@@ -410,15 +410,15 @@ describe('voice response — streaming pipeline', () => {
     llm.push('The build passed. Two warn')
     await flush()
 
-    expect(synthesizeStream.mock.calls.map(([text]) => text)).toEqual(['The build passed.'])
-    expect(messagesOf(sendToDeviceName).map((m) => [m.text, m.chunk.done])).toEqual([['The build passed.', false]])
+    expect(synthesizeStream).not.toHaveBeenCalled()
+    expect(messagesOf(sendToDeviceName)).toEqual([])
     expect(sentOf(sendToDeviceName, 'voice.summary.pending')).toHaveLength(0)
 
     llm.push('ings remain. ')
     await flush()
     llm.end()
     await flush()
-    expect(synthesizeStream.mock.calls.map(([text]) => text)).toEqual(['The build passed.', 'Two warnings remain.'])
+    expect(synthesizeStream.mock.calls.map(([text]) => text)).toEqual(['The build passed. Two warnings remain.'])
     expect(sentOf(sendToDeviceName, 'voice.summary.pending')[0]?.[1]).toMatchObject({
       text: 'The build passed. Two warnings remain.'
     })
@@ -506,9 +506,11 @@ describe('voice response — streaming pipeline', () => {
     assistantTurn(bus, 't1', 'First reply here.')
     assistantTurn(bus, 't2', 'Second reply here.')
     await flush()
-    llm.push('One. Two')
+    llm.push('One. Two.')
+    llm.end()
     await flush()
     expect(llm.stream).toHaveBeenCalledTimes(1)
+    expect(ttsSignals).toHaveLength(1)
 
     vr.stop('Alex Phone')
     await flush()
@@ -1167,10 +1169,9 @@ describe('voice response — spoken notifications', () => {
     emitNotificationSent(bus, { entityType: 'thread', entityId: 't1' })
     await flush()
 
-    expect(synthesize.mock.calls.map(([text]) => text)).toEqual(['Build finished.', 'All checks pass.'])
+    expect(synthesize.mock.calls.map(([text]) => text)).toEqual(['Build finished. All checks pass.'])
     expect(complete).not.toHaveBeenCalled()
     expect(audioOf(sendToDeviceName).map(([name, msg]) => [name, msg.kind, msg.threadId])).toEqual([
-      ['Alex Desktop', 'notify', 't1'],
       ['Alex Desktop', 'notify', 't1']
     ])
     // A notification is no reply: the simple view gets no entry.
