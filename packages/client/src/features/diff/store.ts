@@ -132,15 +132,15 @@ export function contextsFor(
  */
 export function createThreadGitContext(threadId: () => string | null | undefined): {
   contexts: () => ThreadGitContext[] | null
-  loading: () => boolean
 } {
   const [res] = createResource(
     () => [threadId() ?? '', gitContextVersion()] as const,
     async ([tid]) => ({ tid, ctxs: tid ? await loadGitContext(tid) : null })
   )
   return {
-    contexts: () => contextsFor(res.latest, threadId()),
-    loading: () => res.loading && res.latest?.tid !== (threadId() ?? '')
+    // `res.latest` suspends the reader's <Suspense> until the first answer: the header reads this, and a slow git run
+    // must not blank it. Read it only once it holds an answer (`ready`, or `refreshing` on a later fetch).
+    contexts: () => (res.state === 'ready' || res.state === 'refreshing' ? contextsFor(res.latest, threadId()) : null)
   }
 }
 
