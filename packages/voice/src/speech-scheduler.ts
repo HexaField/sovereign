@@ -4,11 +4,12 @@
 // A job is one thing to be spoken (an acknowledgment, a turn summary, "Play
 // aloud", or a notification). One job runs at a time per device, and its text
 // is asked for only when it reaches the front. The active job streams that
-// text (an LLM's reply, or a notification as written), cuts it
-// into sentences, synthesises one sentence after another and sends every TTS
-// chunk at once. How far synthesis runs ahead follows the seconds of audio the
-// player holds, learned from its `voice.tts.played` reports. The job ends when
-// its last clip is reported played, or when it is interrupted.
+// text (an LLM's reply, or a notification as written), and once the text is
+// whole sends it to the TTS as ONE request, whose chunks go out as they
+// arrive. One request per sentence let every sentence pick its own tone, so
+// the delivery drifted; the first chunk of the one request still comes in
+// about a second. The job ends when its last clip is reported played, or when
+// it is interrupted.
 //
 // Pure and dependency-injected: no I/O, and every timer goes through `clock`.
 
@@ -22,11 +23,6 @@ const waitsItsTurn = (kind: SpeechKind): boolean => kind === 'summary' || kind =
 
 /** Every timing and limit of the scheduler. */
 export const SPEECH_TIMING = {
-  /** Synthesise the next sentence while the audio buffered behind the clip
-   *  now playing is shorter than this. */
-  targetAheadMs: 4000,
-  /** Complete sentences waiting for synthesis at which the LLM stream is held. */
-  maxWaitingSentences: 2,
   /** A clip with no report counts as played this long after it should have
    *  played out. */
   reportGraceMs: 5000,
@@ -62,7 +58,7 @@ export interface SpeechJob extends Readonly<SpeechJobRequest> {
   readonly id: string
 }
 
-/** One chunk of synthesised audio. `done` marks the last chunk of a sentence. */
+/** One chunk of synthesised audio. `done` marks the last chunk of a request. */
 export interface SpeechClip {
   /** Base64 WAV. */
   audio: string
@@ -127,8 +123,9 @@ export interface SpeechSchedulerDeps {
   /** What a job says, as text deltas: the LLM's reply, or for `notify` the
    *  source text. */
   text(job: SpeechJob, signal: AbortSignal): AsyncIterable<string>
-  /** Synthesise one sentence, handing over each chunk as it arrives. */
-  synthesize(sentence: string, onChunk: (clip: SpeechClip) => void, signal: AbortSignal): Promise<void>
+  /** Synthesise a job's whole text as one request, handing over each chunk as
+   *  it arrives. */
+  synthesize(text: string, onChunk: (clip: SpeechClip) => void, signal: AbortSignal): Promise<void>
   /** Send a clip to one connection under the device name, which the transport
    *  elects: `current` spoke the job's last clip, `origin` asked for the job.
    *  Returns the connection that got it, or undefined when there is none. */
@@ -264,15 +261,13 @@ function createGate() {
 interface Run extends Waiting {
   abort: AbortController
   gate: ReturnType<typeof createGate>
-  /** Complete sentences waiting for synthesis. */
+  /** Complete sentences of the text so far. */
   sentences: string[]
   /** Sentences accepted so far. */
   accepted: number
   /** LLM text that is not yet a complete sentence. */
   partial: string
   textDone: boolean
-  /** A sentence's last chunk, kept until it is known whether more follows. */
-  held?: Clip
   /** Clips sent and not yet reported, oldest (the one playing) first. */
   unplayed: Array<{ index: number; durationMs: number }>
   delivered: number
@@ -361,7 +356,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
       deps.onError(run.job, stage, err)
       finish(device, run, 'silent')
     }
-    write(device, run).catch(fail('text'))
+    write(run).catch(fail('text'))
     voice(device, run).catch(fail('tts'))
   }
 
@@ -416,7 +411,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
   }
 
   /** LLM side: stream text and cut it into sentences. */
-  async function write(device: Device, run: Run): Promise<void> {
+  async function write(run: Run): Promise<void> {
     const { job, abort, gate } = run
     const llm = childOf(run)
     let whole = ''
@@ -437,7 +432,6 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
     try {
       const iterator = deps.text(job, llm.signal)[Symbol.asyncIterator]()
       while (!skipped) {
-        await gate.until(() => abort.signal.aborted || run.sentences.length < SPEECH_TIMING.maxWaitingSentences)
         if (abort.signal.aborted) return
         const next = await watched(() => iterator.next(), SPEECH_TIMING.textIdleMs, llm.signal)
         if (next.done) break
@@ -452,8 +446,6 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
         const { sentences, rest } = cutSentences(run.partial)
         run.partial = rest
         sentences.forEach(accept)
-        flushHeld(device, run)
-        gate.notify()
       }
       if (!skipped) accept(run.partial.trim())
       if (skipped) {
@@ -478,28 +470,15 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
     }
     run.textReadyAt = Date.now()
     run.textDone = true
-    flushHeld(device, run)
     gate.notify()
   }
 
-  /** Seconds of audio buffered behind the clip now playing. */
-  const aheadMs = (run: Run): number => run.unplayed.slice(1).reduce((sum, clip) => sum + clip.durationMs, 0)
-
-  /** TTS side: one sentence after another, as far ahead as the target. */
+  /** TTS side: once the text is whole, all of it as one request. */
   async function voice(device: Device, run: Run): Promise<void> {
     const { abort, gate } = run
-    for (;;) {
-      await gate.until(
-        () =>
-          abort.signal.aborted ||
-          (run.sentences.length === 0 ? run.textDone : aheadMs(run) < SPEECH_TIMING.targetAheadMs)
-      )
-      if (abort.signal.aborted) return
-      const sentence = run.sentences.shift()
-      if (sentence === undefined) break
-      gate.notify()
-      await synthesizeSentence(device, run, sentence)
-    }
+    await gate.until(() => abort.signal.aborted || run.textDone)
+    if (abort.signal.aborted) return
+    if (run.sentences.length > 0) await synthesizeText(device, run, run.sentences.join(' '))
     if (run.delivered > 0 && !run.closed) {
       emit(device, run, { text: '', audio: SILENCE, durationMs: SILENCE_MS }, true)
     }
@@ -507,7 +486,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
     endIfPlayed(device, run)
   }
 
-  async function synthesizeSentence(device: Device, run: Run, sentence: string): Promise<void> {
+  async function synthesizeText(device: Device, run: Run, text: string): Promise<void> {
     const tts = childOf(run)
     let complete = false
     const intake = (clip: SpeechClip): void => {
@@ -516,19 +495,13 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
       const measured = wavDurationMs(clip.audio)
       // A chunk without samples carries nothing to play.
       if (!clip.audio || measured === 0) return
-      const out = { text: sentence, audio: clip.audio, durationMs: measured ?? clip.durationMs }
-      if (clip.done) {
-        run.held = out
-        flushHeld(device, run)
-      } else {
-        emit(device, run, out, false)
-      }
+      emit(device, run, { text, audio: clip.audio, durationMs: measured ?? clip.durationMs }, clip.done)
     }
     try {
       await watched(
         (touch) =>
           deps.synthesize(
-            sentence,
+            text,
             (clip) => {
               touch()
               intake(clip)
@@ -543,16 +516,6 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
       tts.abort()
       deps.onError(run.job, 'tts', err)
     }
-  }
-
-  /** Send the held chunk once it is known whether it is the job's last. */
-  function flushHeld(device: Device, run: Run): void {
-    const clip = run.held
-    if (!clip) return
-    const more = run.sentences.length > 0 || hasWord(run.partial)
-    if (!more && !run.textDone) return
-    run.held = undefined
-    emit(device, run, clip, !more)
   }
 
   function emit(device: Device, run: Run, clip: Clip, done: boolean): void {

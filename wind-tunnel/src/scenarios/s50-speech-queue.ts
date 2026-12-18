@@ -17,8 +17,12 @@ import type { Scenario, ScenarioContext, ScenarioResult } from '../scenario.js'
 const NAME = 'WT-Speech'
 const NODE_UA = 'Python/3.14 websockets/15.0'
 const BROWSER_UA = 'Mozilla/5.0 (X11) WindTunnel'
-/** First summary audio after the turn ends: the target is about 2 s. */
-const FIRST_AUDIO_LIMIT_MS = 2_500
+/** First summary audio after the turn ends. A job is one TTS request for its
+ *  whole text (one tone from sentence to sentence), so speech starts after the
+ *  LLM has written the text: this six-sentence summary takes about 3.2 s to
+ *  decode at the measured speed, then the first chunk of audio about 0.7 s.
+ *  An acknowledgment (one sentence) and a notification start within about 1 s. */
+const FIRST_AUDIO_LIMIT_MS = 5_000
 /** After a silent device's audio has played out, its next reply may take this
  *  long: the server's 5 s grace, once, plus that reply's own first audio. */
 const SILENT_LIMIT_MS = 9_000

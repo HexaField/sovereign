@@ -53,8 +53,9 @@ export interface LlmCompleter {
   ): Promise<{
     choices: Array<{ message: { content: string | null } }>
   }>
-  /** Optional streaming variant. When present, a job's first sentence is
-   *  synthesised while the LLM still writes the rest. */
+  /** Optional streaming variant. When present, the scheduler reads the reply
+   *  as it is written (a SKIP shows in its first line); the speech starts once
+   *  the text is whole. */
   stream?(
     messages: LlmMessage[],
     opts?: { signal?: AbortSignal }
@@ -63,7 +64,7 @@ export interface LlmCompleter {
   }>
 }
 
-/** A single audio chunk from sentence-level TTS streaming. */
+/** A single audio chunk from TTS streaming. */
 export interface TtsStreamChunk {
   index: number
   total: number
@@ -76,8 +77,9 @@ export interface TtsStreamChunk {
 export interface VoiceResponseDeps {
   bus: EventBus
   synthesize: (text: string) => Promise<{ audio: Buffer; durationMs: number }>
-  /** Stream one sentence's TTS as audio chunks. When provided, each chunk
-   *  goes to the player as it arrives. Falls back to single synthesize()
+  /** Stream the TTS of a job's whole text as audio chunks, from ONE engine
+   *  request, so the tone holds from sentence to sentence. When provided, each
+   *  chunk goes to the player as it arrives. Falls back to single synthesize()
    *  when absent. */
   synthesizeStream?: (
     text: string,
@@ -291,7 +293,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
 
   // ── TTS side of a job ─────────────────────────────────────────────
 
-  async function synthesizeSentence(
+  async function synthesizeText(
     sentence: string,
     onChunk: (clip: SpeechClip) => void,
     signal: AbortSignal
@@ -398,7 +400,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
 
   const scheduler = createSpeechScheduler({
     text: jobText,
-    synthesize: synthesizeSentence,
+    synthesize: synthesizeText,
     send: (deviceName, msg, hints) => {
       const speaker = sendToDeviceName(deviceName, { ...msg }, hints)
       return typeof speaker === 'string' ? speaker : undefined

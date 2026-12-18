@@ -173,6 +173,13 @@ function harness() {
     await settle()
   }
 
+  /** Answer the one TTS call with a clip per duration: the last one is the request's end. */
+  async function speakClips(index: number, ...durations: number[]): Promise<void> {
+    durations.forEach((ms, i) => tts[index].chunk(ms, i === durations.length - 1))
+    tts[index].finish()
+    await settle()
+  }
+
   async function played(device: string, utterance: string, index: number, outcome: 'ended' | 'stopped' = 'ended') {
     scheduler.played(device, { utterance, index, outcome })
     await settle()
@@ -181,7 +188,23 @@ function harness() {
   const ends = () => settled.map((s) => `${s.job.id}:${s.outcome.end}`)
   const wire = () => sent.map((m) => `${m.utterance}#${m.chunk.index}${m.chunk.done ? '!' : ''}`)
 
-  return { ...time, scheduler, feeds, tts, sent, ready, settled, errors, connected, job, speakCall, played, ends, wire }
+  return {
+    ...time,
+    scheduler,
+    feeds,
+    tts,
+    sent,
+    ready,
+    settled,
+    errors,
+    connected,
+    job,
+    speakCall,
+    speakClips,
+    played,
+    ends,
+    wire
+  }
 }
 
 describe('speech scheduler: one job at a time', () => {
@@ -218,12 +241,11 @@ describe('speech scheduler: one job at a time', () => {
     h.feeds[0].push('One. Two.')
     h.feeds[0].end()
     await settle()
-    await h.speakCall(0, 1500)
-    await h.speakCall(1, 700)
+    await h.speakClips(0, 1500, 700)
     expect(h.sent[0]).toEqual({
       type: 'voice.tts.audio',
       threadId: 't1',
-      text: 'One.',
+      text: 'One. Two.',
       audio: 'clip-1',
       kind: 'summary',
       utterance: id,
@@ -233,7 +255,7 @@ describe('speech scheduler: one job at a time', () => {
       hints: { origin: 'conn-origin' }
     })
     expect(h.sent[1]).toMatchObject({
-      text: 'Two.',
+      text: 'One. Two.',
       chunk: { index: 1, done: true },
       durationMs: 700,
       hints: { current: 'conn-laptop', origin: 'conn-origin' }
@@ -260,16 +282,21 @@ describe('speech scheduler: one job at a time', () => {
 })
 
 describe('speech scheduler: sentence pipeline', () => {
-  it('sends the first sentence while the LLM is still writing', async () => {
+  it('waits for the whole text, then sends it as one request', async () => {
     const h = harness()
     h.scheduler.enqueue(h.job())
     await settle()
     h.feeds[0].push('The build ', 'passed.', ' Now')
     await settle()
-    expect(h.tts.map((c) => c.sentence)).toEqual(['The build passed.'])
+    expect(h.tts).toHaveLength(0)
+    expect(h.ready).toEqual([])
+    h.feeds[0].push(' it ships.')
+    h.feeds[0].end()
+    await settle()
+    expect(h.tts.map((c) => c.sentence)).toEqual(['The build passed. Now it ships.'])
+    expect(h.ready.map((r) => r.text)).toEqual(['The build passed. Now it ships.'])
     h.tts[0].chunk(900, false)
     expect(h.wire()).toEqual(['u1#0'])
-    expect(h.ready).toEqual([])
   })
 
   it('does not split a number whose point ends a delta', async () => {
@@ -292,25 +319,20 @@ describe('speech scheduler: sentence pipeline', () => {
     h.feeds[0].push('Done! ... Is it? Yes')
     h.feeds[0].end()
     await settle()
-    await h.speakCall(0)
-    await h.speakCall(1)
-    await h.speakCall(2)
-    expect(h.tts.map((c) => c.sentence)).toEqual(['Done!', 'Is it?', 'Yes'])
+    expect(h.tts.map((c) => c.sentence)).toEqual(['Done! Is it? Yes'])
   })
 
-  it('synthesises strictly one sentence after another', async () => {
+  it('sends every sentence of a job in one request, never one request per sentence', async () => {
     const h = harness()
     h.scheduler.enqueue(h.job())
     await settle()
     h.feeds[0].push('One. Two. Three.')
     h.feeds[0].end()
     await settle()
-    expect(h.tts).toHaveLength(1)
     h.tts[0].chunk(500, false)
     await settle()
-    expect(h.tts).toHaveLength(1)
     await h.speakCall(0, 500)
-    expect(h.tts.map((c) => c.sentence)).toEqual(['One.', 'Two.'])
+    expect(h.tts.map((c) => c.sentence)).toEqual(['One. Two. Three.'])
   })
 
   it('reports the full text once the LLM finishes', async () => {
@@ -323,42 +345,26 @@ describe('speech scheduler: sentence pipeline', () => {
     expect(h.ready.map((r) => r.text)).toEqual(['One. Two.'])
   })
 
-  it('stops pulling the LLM while two complete sentences wait', async () => {
+  it('reads the whole LLM stream before it speaks', async () => {
     const h = harness()
     h.scheduler.enqueue(h.job())
     await settle()
     h.feeds[0].push('One. ', 'Two. ', 'Three. ', 'Four. ', 'Five. ')
     await settle()
-    // One is with the TTS; Two and Three wait, so the pull stops there.
-    expect(h.feeds[0].pulled).toBe(3)
-    await h.speakCall(0, 500)
-    expect(h.feeds[0].pulled).toBe(4)
+    expect(h.feeds[0].pulled).toBe(5)
+    expect(h.tts).toHaveLength(0)
   })
 })
 
 describe('speech scheduler: done flag', () => {
-  it('holds a final chunk until the LLM shows whether more follows', async () => {
+  it('sends the last chunk of the request as the last one, as it arrives', async () => {
     const h = harness()
     h.scheduler.enqueue(h.job())
     await settle()
     h.feeds[0].push('One. ')
-    await settle()
-    await h.speakCall(0)
-    expect(h.sent).toHaveLength(0)
-    h.feeds[0].push('Two')
-    await settle()
-    expect(h.wire()).toEqual(['u1#0'])
-  })
-
-  it('marks the held chunk as the last one when the LLM ends there', async () => {
-    const h = harness()
-    h.scheduler.enqueue(h.job())
-    await settle()
-    h.feeds[0].push('One. ')
-    await settle()
-    await h.speakCall(0)
     h.feeds[0].end()
     await settle()
+    h.tts[0].chunk(900, true)
     expect(h.wire()).toEqual(['u1#0!'])
   })
 
@@ -369,14 +375,7 @@ describe('speech scheduler: done flag', () => {
     h.feeds[0].push('One. Two.')
     h.feeds[0].end()
     await settle()
-    h.tts[0].chunk(600, false)
-    h.tts[0].chunk(1200, true)
-    h.tts[0].finish()
-    await settle()
-    h.tts[1].chunk(600, false)
-    h.tts[1].chunk(1200, true)
-    h.tts[1].finish()
-    await settle()
+    await h.speakClips(0, 600, 700, 800, 1200)
     expect(h.wire()).toEqual(['u1#0', 'u1#1', 'u1#2', 'u1#3!'])
   })
 
@@ -396,21 +395,21 @@ describe('speech scheduler: done flag', () => {
     expect(wavDurationMs(h.sent[1].audio)).toBe(10)
   })
 
-  it('closes the utterance when the last sentence fails to synthesise', async () => {
+  it('closes the utterance when the request fails after some audio went out', async () => {
     const h = harness()
     h.scheduler.enqueue(h.job())
     await settle()
     h.feeds[0].push('One. Two.')
     h.feeds[0].end()
     await settle()
-    await h.speakCall(0)
-    h.tts[1].fail('engine down')
+    h.tts[0].chunk(1000, false)
+    h.tts[0].fail('engine down')
     await settle()
     expect(h.errors).toEqual([{ stage: 'tts', message: 'engine down' }])
     expect(h.wire()).toEqual(['u1#0', 'u1#1!'])
   })
 
-  it('goes on to the next sentence after a TTS failure', async () => {
+  it('ends the job after a TTS failure without sending a second request', async () => {
     const h = harness()
     h.scheduler.enqueue(h.job())
     await settle()
@@ -419,9 +418,9 @@ describe('speech scheduler: done flag', () => {
     await settle()
     h.tts[0].fail('engine busy')
     await settle()
-    await h.speakCall(1)
-    expect(h.wire()).toEqual(['u1#0!'])
-    expect(h.sent[0].text).toBe('Two.')
+    expect(h.tts).toHaveLength(1)
+    expect(h.wire()).toEqual([])
+    expect(h.settled[0].outcome).toMatchObject({ end: 'silent', delivered: 0 })
   })
 
   it('settles a job silently when nothing could be synthesised', async () => {
@@ -500,15 +499,14 @@ describe('speech scheduler: SKIP', () => {
       await settle()
       act(h.feeds[0])
       await settle()
-      await h.speakCall(0)
-      await h.speakCall(1)
-      expect(h.tts.map((c) => c.sentence)).toEqual(['The original words.', 'And more.'])
+      await h.speakClips(0, 1000, 800)
+      expect(h.tts.map((c) => c.sentence)).toEqual(['The original words. And more.'])
       expect(h.wire()).toEqual(['u1#0', 'u1#1!'])
     })
   }
 })
 
-describe('speech scheduler: lookahead by audio seconds', () => {
+describe('speech scheduler: playback reports', () => {
   async function loaded() {
     const h = harness()
     h.scheduler.enqueue(h.job())
@@ -516,49 +514,24 @@ describe('speech scheduler: lookahead by audio seconds', () => {
     h.feeds[0].push('One. Two. Three. Four. Five.')
     h.feeds[0].end()
     await settle()
+    await h.speakClips(0, 2500, 2500, 2500, 2500, 2500)
     return h
   }
 
-  it('synthesises ahead until the target is buffered, then waits for a report', async () => {
-    const h = await loaded()
-    await h.speakCall(0, 2500) // playing
-    await h.speakCall(1, 2500) // 2.5 s ahead
-    await h.speakCall(2, 2500) // 5 s ahead: over the target
-    expect(h.tts).toHaveLength(3)
-    await h.played('laptop', 'u1', 0) // 2.5 s ahead again
-    expect(h.tts).toHaveLength(4)
-  })
-
-  it('does not wait for a long clip to finish before preparing the next one', async () => {
-    const h = await loaded()
-    await h.speakCall(0, 6000)
-    expect(SPEECH_TIMING.targetAheadMs).toBe(4000)
-    expect(h.tts).toHaveLength(2)
-    await h.speakCall(1, 6000)
-    expect(h.tts).toHaveLength(2)
-  })
-
   it('takes a later report as covering the clips before it', async () => {
     const h = await loaded()
-    await h.speakCall(0, 2500)
-    await h.speakCall(1, 2500)
-    await h.speakCall(2, 2500)
     await h.played('laptop', 'u1', 2)
-    await h.speakCall(3, 2500)
-    await h.speakCall(4, 2500)
+    expect(h.settled).toHaveLength(0)
     await h.played('laptop', 'u1', 4)
     expect(h.ends()).toEqual(['u1:played'])
   })
 
   it('ignores reports from another device, another utterance, or an unsent clip', async () => {
     const h = await loaded()
-    await h.speakCall(0, 2500)
-    await h.speakCall(1, 2500)
-    await h.speakCall(2, 2500)
     await h.played('hub', 'u1', 0)
     await h.played('laptop', 'nope', 0)
     await h.played('laptop', 'u1', 40)
-    expect(h.tts).toHaveLength(3)
+    expect(h.settled).toHaveLength(0)
   })
 })
 
@@ -591,7 +564,7 @@ describe('speech scheduler: missing reports', () => {
     h.feeds[0].push('One. Two. Three.')
     h.feeds[0].end()
     await settle()
-    for (const i of [0, 1, 2]) await h.speakCall(i, 2000)
+    await h.speakClips(0, 2000, 2000, 2000)
     // 6 s of audio, sent at once: counted 5 s after it would have played out.
     await h.advance(10_999)
     expect(h.settled).toHaveLength(0)
@@ -606,9 +579,9 @@ describe('speech scheduler: missing reports', () => {
     h.feeds[0].push('One. Two.')
     h.feeds[0].end()
     await settle()
-    await h.speakCall(0, 2000)
-    await h.advance(30_000) // clip 0 counted long ago; the second sentence is still in synthesis
-    await h.speakCall(1, 2000)
+    h.tts[0].chunk(2000, false)
+    await h.advance(30_000) // clip 0 counted long ago; the rest is still in synthesis
+    await h.speakClips(0, 2000)
     await h.advance(6999)
     expect(h.settled).toHaveLength(0)
     await h.advance(1)
@@ -622,8 +595,7 @@ describe('speech scheduler: missing reports', () => {
     h.feeds[0].push('One. Two.')
     h.feeds[0].end()
     await settle()
-    await h.speakCall(0, 2000)
-    await h.speakCall(1, 2000)
+    await h.speakClips(0, 2000, 2000)
     await h.advance(6000)
     await h.played('laptop', 'u1', 0)
     await h.advance(6999)
@@ -639,7 +611,7 @@ describe('speech scheduler: missing reports', () => {
     h.feeds[0].push('One. Two. Three.')
     h.feeds[0].end()
     await settle()
-    for (const i of [0, 1, 2]) await h.speakCall(i, 2000)
+    await h.speakClips(0, 2000, 2000, 2000)
 
     await h.advance(1500) // before the clip's audio can have finished
     await h.played('laptop', 'u1', 0)
@@ -658,8 +630,7 @@ describe('speech scheduler: missing reports', () => {
     h.feeds[0].push('One. Two.')
     h.feeds[0].end()
     await settle()
-    await h.speakCall(0, 2000)
-    await h.speakCall(1, 2000)
+    await h.speakClips(0, 2000, 2000)
     await h.advance(7000) // clip 0 counted
     await h.advance(1000)
     await h.played('laptop', 'u1', 0)
@@ -734,18 +705,6 @@ describe('speech scheduler: missing reports', () => {
     expect(h.feeds).toHaveLength(2)
   })
 
-  it('does not count the time the LLM stream is held back as silence', async () => {
-    const h = harness()
-    h.scheduler.enqueue(h.job())
-    await settle()
-    h.feeds[0].push('One. ', 'Two. ', 'Three. ')
-    await settle()
-    // Synthesis outlasts the LLM idle limit while the pull is paused.
-    await h.advance(SPEECH_TIMING.textIdleMs * 2)
-    expect(h.errors).toEqual([])
-    expect(h.feeds[0].signal.aborted).toBe(false)
-  })
-
   it('gives up on a TTS request that stays silent', async () => {
     const h = harness()
     h.scheduler.enqueue(h.job())
@@ -768,6 +727,7 @@ describe('speech scheduler: stop', () => {
     h.scheduler.enqueue(h.job({ threadId: 't3' }))
     await settle()
     h.feeds[0].push('One. ', 'Two. ')
+    h.feeds[0].end()
     await settle()
     h.tts[0].chunk(1000, false)
     return h
@@ -894,8 +854,7 @@ describe('speech scheduler: priority, stale acks, thread drop', () => {
     h.feeds[0].push('Skip.\nThe flaky test is off.')
     h.feeds[0].end()
     await settle()
-    await h.speakCall(0)
-    expect(h.tts.map((call) => call.sentence)).toEqual(['Skip.', 'The flaky test is off.'])
+    expect(h.tts.map((call) => call.sentence)).toEqual(['Skip. The flaky test is off.'])
   })
 
   it('keeps a thread’s waiting notification when the thread’s jobs drop', async () => {
