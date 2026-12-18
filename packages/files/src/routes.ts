@@ -9,6 +9,58 @@ import { createFileListCache, searchFiles, type FileList } from './file-search.j
 
 type ProjectResolver = (project: string) => string
 
+/** Extensions of files that are never read as text. */
+const BINARY_EXTS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.ico',
+  '.bmp',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.pdf',
+  '.zip',
+  '.gz',
+  '.mp3',
+  '.mp4',
+  '.m4v',
+  '.m4a',
+  '.mov',
+  '.webm',
+  '.ogg',
+  '.ogv',
+  '.wav',
+  '.flac',
+  '.wasm'
+])
+
+/**
+ * The one byte range of a `Range: bytes=a-b` header, clamped to the file; `null` when there is
+ * no usable single range (the whole file is sent), `'unsatisfiable'` when it starts past the end.
+ */
+export function parseByteRange(
+  header: string | undefined,
+  size: number
+): { start: number; end: number } | 'unsatisfiable' | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '')
+  if (!m || (m[1] === '' && m[2] === '')) return null
+  let start: number
+  let end: number
+  if (m[1] === '') {
+    // Suffix range: the last n bytes.
+    start = Math.max(0, size - Number(m[2]))
+    end = size - 1
+  } else {
+    start = Number(m[1])
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1)
+  }
+  if (start >= size || start > end) return 'unsatisfiable'
+  return { start, end }
+}
+
 export interface FileRoot {
   id: string
   name: string
@@ -288,6 +340,27 @@ export function createFileRouter(
     }
   }) as RequestHandler)
 
+  /**
+   * Content for a preview. A binary file (known extension, or a NUL byte in its first 8 KB)
+   * is never read: `content` is empty and `binary` is true, so no client holds a video or
+   * archive as text. Images, video and audio load from /view instead.
+   */
+  const readForPreview = async (resolved: string, ext: string): Promise<{ content: string; binary: boolean }> => {
+    let binary = BINARY_EXTS.has(ext)
+    if (!binary) {
+      const handle = await fs.open(resolved, 'r')
+      try {
+        const head = Buffer.alloc(8192)
+        const { bytesRead } = await handle.read(head, 0, head.length, 0)
+        binary = head.subarray(0, bytesRead).includes(0)
+      } finally {
+        await handle.close()
+      }
+    }
+    if (binary) return { content: '', binary: true }
+    return { content: await fs.readFile(resolved, 'utf-8'), binary: false }
+  }
+
   // GET /api/files/read?path=... — read an absolute path under the home dir or an org root
   router.get('/read', (async (req, res) => {
     const filePath = req.query.path as string
@@ -303,33 +376,13 @@ export function createFileRouter(
         return
       }
       const ext = nodePath.extname(resolved).toLowerCase()
-      const BINARY_EXTS = new Set([
-        '.png',
-        '.jpg',
-        '.jpeg',
-        '.gif',
-        '.webp',
-        '.ico',
-        '.bmp',
-        '.woff',
-        '.woff2',
-        '.ttf',
-        '.pdf',
-        '.zip',
-        '.gz',
-        '.mp3',
-        '.mp4',
-        '.webm'
-      ])
-      const binary = BINARY_EXTS.has(ext)
-      const buffer = await fs.readFile(resolved)
-      const content = binary ? buffer.toString('base64') : buffer.toString('utf-8')
+      const { content, binary } = await readForPreview(resolved, ext)
       res.json({
         content,
         path: resolved,
         extension: ext.slice(1),
         size: stat.size,
-        encoding: binary ? 'base64' : 'utf-8'
+        binary
       })
     } catch (err: any) {
       if (err instanceof PathTraversalError) res.status(403).json({ error: err.message })
@@ -359,9 +412,10 @@ export function createFileRouter(
       return
     }
     try {
-      const content = await fs.readFile(resolved, 'utf-8')
-      const ext = nodePath.extname(resolved).slice(1).toLowerCase()
-      res.json({ content, path: resolved, extension: ext })
+      const stat = await fs.stat(resolved)
+      const ext = nodePath.extname(resolved).toLowerCase()
+      const { content, binary } = await readForPreview(resolved, ext)
+      res.json({ content, path: resolved, extension: ext.slice(1), size: stat.size, binary })
     } catch (err: any) {
       res.status(404).json({ error: err.message })
     }
@@ -408,8 +462,16 @@ export function createFileRouter(
     '.tar': 'application/x-tar',
     '.mp3': 'audio/mpeg',
     '.wav': 'audio/wav',
+    '.ogg': 'audio/ogg',
+    '.oga': 'audio/ogg',
+    '.opus': 'audio/ogg',
+    '.m4a': 'audio/mp4',
+    '.flac': 'audio/flac',
     '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.mov': 'video/quicktime',
     '.webm': 'video/webm',
+    '.ogv': 'video/ogg',
     '.woff': 'font/woff',
     '.woff2': 'font/woff2',
     '.ttf': 'font/ttf',
@@ -472,9 +534,24 @@ export function createFileRouter(
       const ext = nodePath.extname(resolved).toLowerCase()
       const contentType = CONTENT_TYPE_MAP[ext] || 'application/octet-stream'
       res.setHeader('Content-Type', contentType.startsWith('text/') ? `${contentType}; charset=utf-8` : contentType)
-      res.setHeader('Content-Length', stat.size)
+      res.setHeader('Accept-Ranges', 'bytes')
       setContentGuard(res, ext)
+      // A <video> or <audio> seeks and streams with Range requests: one byte range, answered 206.
+      const range = parseByteRange(req.headers.range, stat.size)
+      if (range === 'unsatisfiable') {
+        res.status(416).setHeader('Content-Range', `bytes */${stat.size}`)
+        res.end()
+        return
+      }
       const { createReadStream } = await import('node:fs')
+      if (range) {
+        res.status(206)
+        res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${stat.size}`)
+        res.setHeader('Content-Length', range.end - range.start + 1)
+        createReadStream(resolved, { start: range.start, end: range.end }).pipe(res)
+        return
+      }
+      res.setHeader('Content-Length', stat.size)
       createReadStream(resolved).pipe(res)
     } catch (err: any) {
       res.status(err.code === 'ENOENT' ? 404 : 500).json({ error: err.message })

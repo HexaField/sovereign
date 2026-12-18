@@ -1,5 +1,6 @@
 // What kind of file a path names, and how to label it.
 import { formatBytes as sharedFormatBytes } from '../../../../lib/format.js'
+import { fileRenderKind } from '../../../../lib/file-view.js'
 
 const IMAGE_EXTENSIONS = new Set(['svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico'])
 
@@ -36,6 +37,10 @@ export function getExt(p: string): string {
 }
 
 export const isImage = (ext: string): boolean => IMAGE_EXTENSIONS.has(ext)
+
+export const isVideo = (ext: string): boolean => fileRenderKind(`x.${ext}`) === 'video'
+
+export const isAudio = (ext: string): boolean => fileRenderKind(`x.${ext}`) === 'audio'
 
 export const isHtml = (ext: string): boolean => ext === 'html' || ext === 'htm'
 

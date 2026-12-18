@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { createFileSession, type FileSessionDeps } from './session.js'
 import type { FileData } from './api.js'
 
-const file = (path: string, content: string): FileData => ({ path, content, encoding: 'utf-8', size: content.length })
+const file = (path: string, content: string): FileData => ({ path, content, size: content.length, binary: false })
 
 /** A read whose responses the test releases by hand, in any order. */
 function manualReads() {

@@ -13,8 +13,9 @@ export interface FileNode {
 export interface FileData {
   path: string
   content: string
-  encoding: 'utf-8' | 'base64'
   size: number
+  /** The server sent no content: the file is binary (video, archive…) and loads from /api/files/view. */
+  binary: boolean
   language?: string
 }
 
