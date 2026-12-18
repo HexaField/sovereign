@@ -221,10 +221,13 @@ export function createChatModule(
   // (sessions_send) waiting for the session, else system (a resume). Only
   // threads count: a subagent's session has its own lifecycle events. ──
   const viaById = new Map<string, TurnOrigin>() // queue id -> origin
-  const openTurns = new Map<string, { startedAt: number; via: TurnOrigin }>()
+  const openTurns = new Map<string, { startedAt: number; via: TurnOrigin; queueId?: string }>()
   const injectedVia = new Map<string, { via: TurnOrigin; preview?: string }>()
   /** A queued message being handed to the backend: its turn, should the backend go busy first. */
-  const dispatching = new Map<string, { via: TurnOrigin; modality?: string; preview?: string; opened?: boolean }>()
+  const dispatching = new Map<
+    string,
+    { via: TurnOrigin; modality?: string; preview?: string; queueId?: string; opened?: boolean }
+  >()
 
   /** Whether the user caused each thread's run: `chat.turn.completed` carries it. */
   const runCause = createRunCauseTracker()
@@ -258,10 +261,14 @@ export function createChatModule(
     openTurn(threadId, start?.via ?? 'system', start ?? {})
   }
 
-  function openTurn(threadId: string, via: TurnOrigin, extra: { modality?: string; preview?: string } = {}): void {
+  function openTurn(
+    threadId: string,
+    via: TurnOrigin,
+    extra: { modality?: string; preview?: string; queueId?: string } = {}
+  ): void {
     if (openTurns.has(threadId) || !threadManager.get(threadId)) return
     injectedVia.delete(threadId)
-    openTurns.set(threadId, { startedAt: Date.now(), via })
+    openTurns.set(threadId, { startedAt: Date.now(), via, ...(extra.queueId ? { queueId: extra.queueId } : {}) })
     bus.emit({
       type: 'chat.turn.started',
       timestamp: new Date().toISOString(),
@@ -270,7 +277,8 @@ export function createChatModule(
         threadId,
         via,
         ...(extra.modality ? { modality: extra.modality } : {}),
-        ...(extra.preview ? { preview: extra.preview } : {})
+        ...(extra.preview ? { preview: extra.preview } : {}),
+        ...(extra.queueId ? { queueId: extra.queueId } : {})
       }
     })
   }
@@ -283,7 +291,13 @@ export function createChatModule(
       type: 'chat.turn.ended',
       timestamp: new Date().toISOString(),
       source: 'chat',
-      payload: { threadId, via: turn.via, durationMs: Date.now() - turn.startedAt, ...(reason ? { reason } : {}) }
+      payload: {
+        threadId,
+        via: turn.via,
+        durationMs: Date.now() - turn.startedAt,
+        ...(turn.queueId ? { queueId: turn.queueId } : {}),
+        ...(reason ? { reason } : {})
+      }
     })
   }
 
@@ -413,10 +427,11 @@ export function createChatModule(
     // The turn this send starts: the backend may report busy before sendMessage resolves.
     const via = viaById.get(head.id) ?? viaOf(head.origin ? { origin: head.origin } : undefined)
     viaById.delete(head.id)
-    const turnStart: { via: TurnOrigin; modality?: string; preview?: string; opened?: boolean } = {
+    const turnStart: { via: TurnOrigin; modality?: string; preview?: string; queueId?: string; opened?: boolean } = {
       via,
       modality: head.origin?.modality,
-      preview: previewOf(head.text)
+      preview: previewOf(head.text),
+      queueId: head.id
     }
     dispatching.set(threadId, turnStart)
     const unsent = runCause.sent(threadId, isClientOrigin(head.origin))
@@ -1124,7 +1139,7 @@ export function createChatModule(
         type: 'chat.message.origin',
         timestamp: new Date().toISOString(),
         source: 'chat',
-        payload: { threadId, origin: opts.origin, queueId: queued.id }
+        payload: { threadId, origin: opts.origin, queueId: queued.id, text }
       })
     }
 

@@ -1304,3 +1304,157 @@ describe('voice response — speaker', () => {
     expect(new Set(messagesOf(sendToDeviceName).map((m) => m.utterance)).size).toBe(1)
   })
 })
+
+// ── Acknowledgment at arrival ─────────────────────────────────────
+
+function emitArrival(bus: EventBus, payload: Record<string, unknown>): void {
+  bus.emit({ type: 'chat.message.origin', timestamp: new Date().toISOString(), source: 'chat', payload })
+}
+
+const voiceOrigin = (deviceName: string) => ({ modality: 'voice', deviceId: `dev-${deviceName}`, deviceName })
+
+describe('voice response — acknowledgment at arrival', () => {
+  it('an idle thread: one ack at arrival, none again at dispatch, the reply on the same device', async () => {
+    const { deps, bus, sendToDeviceName } = createDeps()
+    listen(deps)
+
+    emitArrival(bus, { threadId: 't1', queueId: 'q1', text: 'status', origin: voiceOrigin('Phone') })
+    emitMessageSent(bus, { threadId: 't1', queueId: 'q1', text: 'status', origin: voiceOrigin('Phone') })
+    await flush()
+    assistantTurn(bus, 't1', 'All services healthy.')
+    await flush()
+
+    expect(messagesOf(sendToDeviceName).map((m) => [m.kind, m.threadId])).toEqual([
+      ['ack', 't1'],
+      ['summary', 't1']
+    ])
+    expect(audioOf(sendToDeviceName).map(([name]) => name)).toEqual(['Phone', 'Phone'])
+  })
+
+  it('a message queued behind a running turn gets its ack at arrival, once', async () => {
+    const { deps, bus, sendToDeviceName } = createDeps()
+    listen(deps)
+
+    // The thread is busy: the message arrives, and is not dispatched yet.
+    emitArrival(bus, { threadId: 't1', queueId: 'q2', text: 'and the lights?', origin: voiceOrigin('Phone') })
+    await flush()
+    expect(messagesOf(sendToDeviceName).map((m) => m.kind)).toEqual(['ack'])
+
+    // The turn ahead finishes and the message is dispatched: no second ack.
+    emitMessageSent(bus, { threadId: 't1', queueId: 'q2', text: 'and the lights?', origin: voiceOrigin('Phone') })
+    await flush()
+    expect(messagesOf(sendToDeviceName).map((m) => m.kind)).toEqual(['ack'])
+  })
+
+  it('a dispatch whose arrival was never seen still gets its ack', async () => {
+    const { deps, bus, sendToDeviceName } = createDeps()
+    listen(deps)
+
+    emitMessageSent(bus, { threadId: 't1', queueId: 'q9', text: 'hello', origin: voiceOrigin('Phone') })
+    await flush()
+
+    expect(messagesOf(sendToDeviceName).map((m) => m.kind)).toEqual(['ack'])
+  })
+
+  it('the earlier turn’s reply neither kills the queued message’s ack nor takes its record', async () => {
+    const { deps, bus, sendToDeviceName } = createDeps()
+    const vr = silent(deps)
+
+    // Turn A is a voice message from the phone; its ack is playing (never reported).
+    emitArrival(bus, { threadId: 't1', queueId: 'qA', text: 'first', origin: voiceOrigin('Phone') })
+    emitMessageSent(bus, { threadId: 't1', queueId: 'qA', text: 'first', origin: voiceOrigin('Phone') })
+    await flush()
+    // Message B, from the laptop, arrives while A runs: its ack waits behind A's.
+    emitArrival(bus, { threadId: 't1', queueId: 'qB', text: 'second', origin: voiceOrigin('Laptop') })
+    await flush()
+    // A's reply arrives. It answers A, on the phone; B's ack is not stale.
+    assistantTurn(bus, 't1', 'The first answer.')
+    await flush()
+    vr.stop('Phone')
+    await flush()
+
+    const byDevice = (name: string) =>
+      audioOf(sendToDeviceName)
+        .filter(([device]) => device === name)
+        .map(([, msg]) => (msg as any).kind)
+    expect(byDevice('Phone')).toEqual(['ack', 'summary'])
+    expect(byDevice('Laptop')).toEqual(['ack'])
+
+    // B is dispatched, and its reply goes to the laptop, once.
+    vr.stop('Laptop')
+    emitMessageSent(bus, { threadId: 't1', queueId: 'qB', text: 'second', origin: voiceOrigin('Laptop') })
+    assistantTurn(bus, 't1', 'The second answer.')
+    await flush()
+    expect(byDevice('Laptop')).toEqual(['ack', 'summary'])
+    assistantTurn(bus, 't1', 'A stray turn.')
+    await flush()
+    expect(byDevice('Laptop')).toEqual(['ack', 'summary'])
+  })
+
+  it('a turn that finishes while the message still waits does not take its record', async () => {
+    const { deps, bus, sendToDeviceName } = createDeps()
+    listen(deps)
+
+    emitArrival(bus, { threadId: 't1', queueId: 'qB', text: 'second', origin: voiceOrigin('Phone') })
+    await flush()
+    sendToDeviceName.mockClear()
+    // A typed message's turn completes first.
+    assistantTurn(bus, 't1', 'Answer to the typed message.')
+    await flush()
+    expect(sendToDeviceName).not.toHaveBeenCalled()
+
+    emitMessageSent(bus, { threadId: 't1', queueId: 'qB', text: 'second', origin: voiceOrigin('Phone') })
+    assistantTurn(bus, 't1', 'Answer to the spoken message.')
+    await flush()
+    expect(messagesOf(sendToDeviceName).map((m) => m.kind)).toEqual(['summary'])
+  })
+
+  it('a reply to a message makes only that message’s unplayed ack stale', async () => {
+    const { deps, bus, sendToDeviceName } = createDeps()
+
+    // The phone is busy with a "Play aloud", so both acks wait.
+    const vr = silent(deps)
+    vr.speak({ deviceName: 'Phone', text: 'Reading something long.', threadId: 'other' })
+    await flush()
+    emitArrival(bus, { threadId: 't1', queueId: 'qA', text: 'first', origin: voiceOrigin('Phone') })
+    emitMessageSent(bus, { threadId: 't1', queueId: 'qA', text: 'first', origin: voiceOrigin('Phone') })
+    emitArrival(bus, { threadId: 't1', queueId: 'qB', text: 'second', origin: voiceOrigin('Phone') })
+    assistantTurn(bus, 't1', 'The first answer.')
+    await flush()
+    vr.stop('Phone')
+    await flush()
+    vr.stop('Phone')
+    await flush()
+    vr.stop('Phone')
+    await flush()
+
+    const kinds = messagesOf(sendToDeviceName).map((m) => `${m.kind}:${m.threadId}`)
+    // A's ack was overtaken by A's reply; B's ack was not.
+    expect(kinds).toEqual(['speak:other', 'ack:t1', 'summary:t1'])
+  })
+})
+
+describe('voice response — voice.speech.settled', () => {
+  it('records how each job ended and when', async () => {
+    const { deps, bus } = createDeps()
+    listen(deps)
+
+    emitArrival(bus, { threadId: 't1', queueId: 'q1', text: 'status', origin: voiceOrigin('Phone') })
+    await flush()
+
+    const [settled] = eventsOf(bus, 'voice.speech.settled')
+    expect(settled?.payload).toMatchObject({
+      kind: 'ack',
+      threadId: 't1',
+      queueId: 'q1',
+      end: 'played',
+      delivered: 1
+    })
+    const p = settled!.payload as Record<string, unknown>
+    expect(typeof p.jobId).toBe('string')
+    for (const key of ['enqueuedAt', 'textReadyAt', 'firstClipSentAt', 'settledAt']) {
+      expect(typeof p[key]).toBe('number')
+    }
+    expect(p.settledAt as number).toBeGreaterThanOrEqual(p.firstClipSentAt as number)
+  })
+})
