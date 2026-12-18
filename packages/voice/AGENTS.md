@@ -6,15 +6,20 @@ Speech answers the user. A run the system started is never spoken: it reaches th
 
 | Event | Spoken when | Job |
 | --- | --- | --- |
-| `chat.message.sent` with `origin.modality: 'voice'` | `autoTts` is on | `ack`; marks the thread pending for 5 min |
-| `chat.turn.completed`, thread pending | always: the user asked by voice | `summary` |
+| `chat.message.origin` with `origin.modality: 'voice'` (a message's arrival, also when it queues behind a running turn) | `autoTts` is on | `ack`; records the message pending, by its `queueId` |
+| `chat.message.sent` (the dispatch) | always | marks that record dispatched; acks only a message whose arrival was never seen (a restart in between) |
+| `chat.turn.completed`, a dispatched voice message pending on the thread | always: the user asked by voice | `summary` for the oldest dispatched message, to its device |
 | `chat.turn.completed`, "Speak every reply" on | `userCaused` is true | `summary` |
 | `notification.sent` (`notifications_send`; never a rule's) | the device last active is connected | `notify` |
 | `POST /api/voice/speak` | the user pressed "Play aloud" | `speak` |
 
-**`userCaused`** comes from the chat module (`chat/src/run-cause.ts`). A run is user-caused when any message handed to the backend for it came from a client connection: an `origin` with a `deviceId` and modality `text` or `voice`. A client message sent into a running run makes that run user-caused. These carry no such origin, so their runs stay silent: crons, subagent reports, wakers, PR watch, hazards, decision resolutions, voice errors, restart continuations, `sessions_send` and a backend waking itself. A message replayed after a restart keeps its origin. A reply an agent delivers itself (`presence_reply_text`) carries no `userCaused`: it is pushed, not spoken under the override. A new client send path must set the origin, or its replies are not spoken. A pending voice thread takes the next assistant turn, whichever run it closes.
+**`userCaused`** comes from the chat module (`chat/src/run-cause.ts`). A run is user-caused when any message handed to the backend for it came from a client connection: an `origin` with a `deviceId` and modality `text` or `voice`. A client message sent into a running run makes that run user-caused. These carry no such origin, so their runs stay silent: crons, subagent reports, wakers, PR watch, hazards, decision resolutions, voice errors, restart continuations, `sessions_send` and a backend waking itself. A message replayed after a restart keeps its origin. A reply an agent delivers itself (`presence_reply_text`) carries no `userCaused`: it is pushed, not spoken under the override. A new client send path must set the origin, or its replies are not spoken. A dispatched voice message takes the next assistant turn on its thread, whichever run it closes.
 
 **Spoken notifications.** A `notify` job reads the title, then the body, as written (`notificationSpeech`: no LLM, at most 400 characters). It goes to `getLastActiveDeviceName`, so with no `ws.active` since the server started, or that device disconnected or muted, nothing is spoken. It does not depend on `autoTts`. A failed `notify` job logs and emits no `voice.error`: the self-heal run that event starts may send a notification, which would fail the same way.
+
+**An ack is per message.** One ack per voice message, at arrival: a message queued behind a running turn is acknowledged then, not when the turn ahead ends (`chat.message.origin` carries `queueId` and `text`). The pending record is keyed by `queueId` with `dispatched: false` until `chat.message.sent`; `chat.turn.completed` takes only a dispatched record, so a turn that ends while the message still waits does not take it or route its reply. An undispatched record expires after 1 h, a dispatched one after 5 min. Jobs carry the `queueId` of their message; a summary makes stale only the unplayed ack with its own `queueId` (a job with none matches by thread, as before), so the earlier turn's summary leaves a queued message's ack alone.
+
+**Speech logging.** Events on the bus go to the event log (`data/events/*.jsonl`) with no allow-list. `voice.speech.settled` ends every job `enqueue` accepted: `{jobId, kind, threadId, queueId?, end, delivered, enqueuedAt, textReadyAt?, firstClipSentAt?, settledAt}` (epoch ms; `end` is a `SpeechEnd`: played, silent, stale, dropped, stopped, muted, unreachable, shutdown). A message's arrival is its `chat.message.origin`, its dispatch its `chat.message.sent`, joined by `queueId`; `chat.turn.started` and `chat.turn.ended` carry the `queueId` of the message that opened the turn.
 
 ## Voice replies: one speaker per device name
 

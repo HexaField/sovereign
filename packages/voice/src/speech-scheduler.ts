@@ -47,6 +47,10 @@ export interface SpeechJobRequest {
   /** Spoken instead when the LLM yields nothing to say: SKIP, no text, or a
    *  failure before the first sentence. */
   fallbackText?: string
+  /** The chat queue message the job belongs to: the message an ack
+   *  acknowledges, the message a summary answers. A summary makes only the ack
+   *  of its own message stale; without it, any summary of the thread does. */
+  queueId?: string
 }
 
 export interface SpeechJob extends Readonly<SpeechJobRequest> {
@@ -101,6 +105,13 @@ export interface SpeechOutcome {
   end: SpeechEnd
   /** Clips a connection received. */
   delivered: number
+  /** Epoch ms: the job was accepted by `enqueue`. */
+  enqueuedAt: number
+  /** Epoch ms: the job's whole text was known. Absent when it never ran. */
+  textReadyAt?: number
+  /** Epoch ms: the first clip reached a connection. */
+  firstClipSentAt?: number
+  settledAt: number
 }
 
 export interface SpeechClock {
@@ -221,6 +232,9 @@ interface Waiting {
   job: SpeechJob
   /** Enqueue order across all devices. */
   order: number
+  enqueuedAt: number
+  textReadyAt?: number
+  firstClipSentAt?: number
 }
 
 interface Clip {
@@ -280,8 +294,11 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
   }
   const newId = deps.newId ?? randomUUID
   const devices = new Map<string, Device>()
-  /** The newest summary's enqueue order, per thread. */
+  /** The newest summary's enqueue order, per message it answers (its queue id),
+   *  or per thread for a summary that names none. */
   const lastSummary = new Map<string, number>()
+  const MAX_SUMMARY_KEYS = 1000
+  const summaryKey = (job: SpeechJob): string => job.queueId ?? `thread:${job.threadId}`
   let order = 0
   let shut = false
 
@@ -294,9 +311,10 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
     return device
   }
 
-  function settled(job: SpeechJob, end: SpeechEnd, delivered = 0): void {
+  function settled(waiting: Waiting, end: SpeechEnd, delivered = 0): void {
+    const { job, enqueuedAt, textReadyAt, firstClipSentAt } = waiting
     try {
-      deps.onSettled(job, { end, delivered })
+      deps.onSettled(job, { end, delivered, enqueuedAt, textReadyAt, firstClipSentAt, settledAt: Date.now() })
     } catch (err) {
       console.error('[speech] onSettled failed:', err)
     }
@@ -311,8 +329,8 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
         const next = device.queue.shift()
         if (!next) return
         const { job } = next
-        if (job.kind === 'ack' && (lastSummary.get(job.threadId) ?? 0) > next.order) settled(job, 'stale')
-        else if (!deps.isConnected(device.name)) settled(job, 'unreachable')
+        if (job.kind === 'ack' && (lastSummary.get(summaryKey(job)) ?? 0) > next.order) settled(next, 'stale')
+        else if (!deps.isConnected(device.name)) settled(next, 'unreachable')
         else start(device, next)
       }
     })
@@ -349,7 +367,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
     clock.clearTimeout(run.reportTimer)
     run.abort.abort()
     run.gate.notify()
-    settled(run.job, end, run.delivered)
+    settled(run, end, run.delivered)
     pump(device)
   }
 
@@ -450,6 +468,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
     } else if (whole) {
       deps.onTextReady(job, whole.trim())
     }
+    run.textReadyAt = Date.now()
     run.textDone = true
     gate.notify()
   }
@@ -518,6 +537,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
     )
     if (!speaker) return finish(device, run, 'unreachable')
     run.speaker = speaker
+    run.firstClipSentAt ??= Date.now()
     run.delivered++
     if (done) run.closed = true
     run.unplayed.push({ index, durationMs: clip.durationMs })
@@ -559,14 +579,22 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
   return {
     enqueue(request) {
       if (shut) return undefined
-      const waiting: Waiting = { job: { ...request, id: newId() }, order: ++order }
+      const waiting: Waiting = { job: { ...request, id: newId() }, order: ++order, enqueuedAt: Date.now() }
       const { job } = waiting
       if (job.kind === 'summary') {
-        lastSummary.set(job.threadId, waiting.order)
-        // An ack that has not spoken yet has nothing left to announce.
+        lastSummary.set(summaryKey(job), waiting.order)
+        if (lastSummary.size > MAX_SUMMARY_KEYS) lastSummary.delete(lastSummary.keys().next().value!)
+        // An ack that has not spoken yet has nothing left to announce: the one
+        // of the message this summary answers, not one of a later message.
         for (const other of devices.values()) {
           const run = other.active
-          if (run && run.job.kind === 'ack' && run.job.threadId === job.threadId && run.delivered === 0) {
+          if (
+            run &&
+            run.job.kind === 'ack' &&
+            run.job.threadId === job.threadId &&
+            summaryKey(run.job) === summaryKey(job) &&
+            run.delivered === 0
+          ) {
             finish(other, run, 'stale')
           }
         }
@@ -604,7 +632,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
       if (!muted) return pump(device)
       const waiting = device.queue.splice(0)
       if (device.active) finish(device, device.active, 'muted')
-      for (const { job } of waiting) settled(job, 'muted')
+      for (const item of waiting) settled(item, 'muted')
     },
 
     isMuted: (deviceName) => devices.get(deviceName)?.muted ?? false,
@@ -614,7 +642,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
       for (const device of devices.values()) {
         const dropped = device.queue.filter(ofThread)
         device.queue = device.queue.filter((w) => !ofThread(w))
-        for (const { job } of dropped) settled(job, 'dropped')
+        for (const item of dropped) settled(item, 'dropped')
       }
     },
 
@@ -630,7 +658,7 @@ export function createSpeechScheduler(deps: SpeechSchedulerDeps): SpeechSchedule
       for (const device of devices.values()) {
         const waiting = device.queue.splice(0)
         if (device.active) finish(device, device.active, 'shutdown')
-        for (const { job } of waiting) settled(job, 'shutdown')
+        for (const item of waiting) settled(item, 'shutdown')
       }
     }
   }

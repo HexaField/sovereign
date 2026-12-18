@@ -185,6 +185,12 @@ interface VoiceOrigin {
   /** The connection the voice request came from, when known: the reply's origin. */
   deviceId?: string
   threadId: string
+  /** The chat queue message, when its events name it. A record without one is
+   *  keyed by its thread and counts as dispatched. */
+  queueId?: string
+  /** False while the message waits in the chat queue behind a running turn:
+   *  the turn that finishes then is not the one that answers it. */
+  dispatched?: boolean
   timestamp: number
 }
 
@@ -360,8 +366,27 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
 
   // ── The queue ─────────────────────────────────────────────────────
 
-  function onSettled(job: SpeechJob, { end, delivered }: SpeechOutcome): void {
+  function onSettled(job: SpeechJob, outcome: SpeechOutcome): void {
+    const { end, delivered } = outcome
     console.log(`[voice-response] ${job.kind} for ${job.deviceName} ${end} after ${delivered} clip(s)`)
+    // The record a gate can learn from: how each job ended and when.
+    bus.emit({
+      type: 'voice.speech.settled',
+      timestamp: new Date(outcome.settledAt).toISOString(),
+      source: 'voice-response',
+      payload: {
+        jobId: job.id,
+        kind: job.kind,
+        threadId: job.threadId,
+        ...(job.queueId ? { queueId: job.queueId } : {}),
+        end,
+        delivered,
+        enqueuedAt: outcome.enqueuedAt,
+        ...(outcome.textReadyAt !== undefined ? { textReadyAt: outcome.textReadyAt } : {}),
+        ...(outcome.firstClipSentAt !== undefined ? { firstClipSentAt: outcome.firstClipSentAt } : {}),
+        settledAt: outcome.settledAt
+      }
+    })
     if (job.kind !== 'summary') return
     const text = readyText.get(job.id)
     readyText.delete(job.id)
@@ -406,11 +431,19 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     responseText: string,
     turnAt: string,
     deviceName: string,
-    origin?: string
+    origin?: string,
+    queueId?: string
   ): void {
     // Skip very short responses
     if (!config().ttsUrl || responseText.trim().length < 5) return
-    const replyId = scheduler.enqueue({ kind: 'summary', threadId, sourceText: responseText, deviceName, origin })
+    const replyId = scheduler.enqueue({
+      kind: 'summary',
+      threadId,
+      sourceText: responseText,
+      deviceName,
+      origin,
+      queueId
+    })
     if (!replyId) return
     // The job starts in a later microtask, so this precedes its reply.
     bus.emit({
@@ -458,13 +491,21 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     })
   })
 
-  // Listen for voice-originated messages entering the chat pipeline
-  bus.on('chat.message.sent', (event) => {
-    const payload = event.payload as {
-      threadId?: string
-      text?: string
-      origin?: { modality?: string; deviceId?: string; deviceName?: string }
-    }
+  // A voice message gets its acknowledgment once, when it arrives
+  // (`chat.message.origin`): a message queued behind a running turn is
+  // acknowledged then, not when the turn ahead has finished. `chat.message.sent`
+  // (the dispatch) marks its record dispatched, and acknowledges only a message
+  // whose arrival was never seen (a restart in between, or an event without a
+  // queue id).
+  interface VoiceMessage {
+    threadId?: string
+    text?: string
+    queueId?: string
+    origin?: { modality?: string; deviceId?: string; deviceName?: string }
+  }
+
+  /** Record a voice message as pending and acknowledge it. */
+  function admit(payload: VoiceMessage, dispatched: boolean): void {
     if (!payload?.threadId || !payload?.text) return
     if (payload.origin?.modality !== 'voice') return
 
@@ -478,15 +519,37 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     const cfg = config()
     if (!cfg.autoTts || !cfg.ttsUrl) return
 
-    const { threadId, text } = payload
+    const { threadId, text, queueId } = payload
 
     const deviceId = payload.origin?.deviceId
     pendingFile.updateSync((prev) => ({
       ...prev,
-      [threadId]: { deviceName, ...(deviceId ? { deviceId } : {}), threadId, timestamp: Date.now() }
+      [queueId ?? threadId]: {
+        deviceName,
+        ...(deviceId ? { deviceId } : {}),
+        threadId,
+        ...(queueId ? { queueId, dispatched } : {}),
+        timestamp: Date.now()
+      }
     }))
 
-    scheduler.enqueue({ kind: 'ack', threadId, sourceText: text, deviceName, origin: deviceId })
+    scheduler.enqueue({ kind: 'ack', threadId, sourceText: text, deviceName, origin: deviceId, queueId })
+  }
+
+  bus.on('chat.message.origin', (event) => {
+    const payload = event.payload as VoiceMessage
+    if (!payload?.queueId) return
+    admit(payload, false)
+  })
+
+  bus.on('chat.message.sent', (event) => {
+    const payload = event.payload as VoiceMessage
+    const known = payload?.queueId ? pendingFile.read()[payload.queueId] : undefined
+    if (!known) return admit(payload, true)
+    pendingFile.updateSync((prev) => ({
+      ...prev,
+      [payload.queueId!]: { ...known, dispatched: true, timestamp: Date.now() }
+    }))
   })
 
   // Listen for assistant turns completing
@@ -502,20 +565,25 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     const responseText = payload.turn?.content ?? ''
     if (!responseText) return
 
-    const pending = pendingFile.read()
-    const origin = pending[payload.threadId]
+    // The turn that answers a voice message is the one its dispatch opened: the
+    // oldest dispatched record of the thread. A message still queued behind this
+    // turn waits for its own.
+    const [originKey, origin] =
+      Object.entries(pendingFile.read())
+        .filter(([, record]) => record.threadId === payload.threadId && record.dispatched !== false)
+        .sort(([, a], [, b]) => a.timestamp - b.timestamp)[0] ?? []
     const override = overrideFile.read()[payload.threadId]
     console.log(
       `[voice-response] chat.turn.completed: thread=${payload.threadId} pending=${!!origin} override=${!!override} userCaused=${!!payload.userCaused} contentLen=${responseText.length}`
     )
 
-    if (origin) {
+    if (origin && originKey) {
       pendingFile.updateSync((prev) => {
         const next = { ...prev }
-        delete next[payload.threadId!]
+        delete next[originKey]
         return next
       })
-      queueSummary(payload.threadId, responseText, event.timestamp, origin.deviceName, origin.deviceId)
+      queueSummary(payload.threadId, responseText, event.timestamp, origin.deviceName, origin.deviceId, origin.queueId)
       return
     }
 
@@ -549,15 +617,18 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
 
   // Expire stale voice origins (safety valve — 5 minutes)
   const EXPIRE_MS = 5 * 60 * 1000
+  /** A message waiting in the chat queue may wait out a long turn; one that is
+   *  never dispatched (cancelled) leaves its record this long. */
+  const EXPIRE_QUEUED_MS = 60 * 60 * 1000
 
   function expireStale(): void {
     const now = Date.now()
     const current = pendingFile.read()
     let changed = false
     const next = { ...current }
-    for (const [threadId, origin] of Object.entries(next)) {
-      if (now - origin.timestamp > EXPIRE_MS) {
-        delete next[threadId]
+    for (const [key, origin] of Object.entries(next)) {
+      if (now - origin.timestamp > (origin.dispatched === false ? EXPIRE_QUEUED_MS : EXPIRE_MS)) {
+        delete next[key]
         changed = true
       }
     }

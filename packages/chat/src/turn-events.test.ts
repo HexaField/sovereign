@@ -107,8 +107,10 @@ describe('chat → timeline bus events', () => {
     await chat.handleSend(T, 'Fix the gear ratio', undefined, { origin: { modality: 'voice' } })
     await flush()
     expect(of('chat.message.sent')[0]).toMatchObject({ threadId: T, via: 'user' })
+    const queueId = of('chat.message.sent')[0]!.queueId
+    expect(typeof queueId).toBe('string')
     expect(of('chat.turn.started')).toEqual([
-      { threadId: T, via: 'user', modality: 'voice', preview: 'Fix the gear ratio' }
+      { threadId: T, via: 'user', modality: 'voice', preview: 'Fix the gear ratio', queueId }
     ])
     fire('chat.status', { sessionKey: key, status: 'working' })
     fire('chat.status', { sessionKey: key, status: 'thinking' })
@@ -117,8 +119,32 @@ describe('chat → timeline bus events', () => {
     fire('chat.status', { sessionKey: key, status: 'idle' })
     const ended = of('chat.turn.ended')
     expect(ended).toHaveLength(1)
-    expect(ended[0]).toMatchObject({ threadId: T, via: 'user' })
+    expect(ended[0]).toMatchObject({ threadId: T, via: 'user', queueId })
     expect(typeof ended[0]!.durationMs).toBe('number')
+  })
+
+  it('chat.message.origin carries the text and the queueId that chat.message.sent repeats', async () => {
+    start()
+    await chat.handleSend(T, 'Fix the gear ratio', undefined, { origin: { modality: 'voice' } })
+    await flush()
+    const sent = of('chat.message.sent')[0]!
+    expect(of('chat.message.origin')[0]).toMatchObject({ queueId: sent.queueId, text: 'Fix the gear ratio' })
+  })
+
+  it('a message queued behind a running turn opens its own turn with its own queueId', async () => {
+    start()
+    await chat.handleSend(T, 'first', undefined, { origin: { modality: 'text' } })
+    await flush()
+    await chat.handleSend(T, 'second', undefined, { origin: { modality: 'voice' } })
+    await flush()
+    expect(of('chat.message.sent')).toHaveLength(1)
+    expect(of('chat.message.origin')).toHaveLength(2)
+    fire('chat.status', { sessionKey: key, status: 'idle' })
+    await flush()
+    const sent = of('chat.message.sent')
+    expect(sent).toHaveLength(2)
+    expect(of('chat.turn.started').map((p) => p.queueId)).toEqual(sent.map((p) => p.queueId))
+    expect(of('chat.turn.ended')[0]!.queueId).toBe(sent[0]!.queueId)
   })
 
   it.each([

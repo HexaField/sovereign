@@ -420,7 +420,7 @@ describe('speech scheduler: done flag', () => {
     await settle()
     expect(h.tts).toHaveLength(1)
     expect(h.wire()).toEqual([])
-    expect(h.settled[0].outcome).toEqual({ end: 'silent', delivered: 0 })
+    expect(h.settled[0].outcome).toMatchObject({ end: 'silent', delivered: 0 })
   })
 
   it('settles a job silently when nothing could be synthesised', async () => {
@@ -433,7 +433,7 @@ describe('speech scheduler: done flag', () => {
     h.tts[0].fail('engine down')
     await settle()
     expect(h.sent).toHaveLength(0)
-    expect(h.settled[0].outcome).toEqual({ end: 'silent', delivered: 0 })
+    expect(h.settled[0].outcome).toMatchObject({ end: 'silent', delivered: 0 })
   })
 
   it('speaks the complete sentences when the LLM fails mid-way', async () => {
@@ -464,7 +464,7 @@ describe('speech scheduler: SKIP', () => {
       expect(h.tts).toHaveLength(0)
       expect(h.sent).toHaveLength(0)
       expect(h.ready).toEqual([])
-      expect(h.settled[0].outcome).toEqual({ end: 'silent', delivered: 0 })
+      expect(h.settled[0].outcome).toMatchObject({ end: 'silent', delivered: 0 })
     })
   }
 
@@ -671,7 +671,7 @@ describe('speech scheduler: missing reports', () => {
     h.scheduler.enqueue(h.job({ deviceName: 'gone' }))
     await settle()
     expect(h.feeds).toHaveLength(0)
-    expect(h.settled[0].outcome).toEqual({ end: 'unreachable', delivered: 0 })
+    expect(h.settled[0].outcome).toMatchObject({ end: 'unreachable', delivered: 0 })
   })
 
   it('drops a job when the device disappears before a clip goes out', async () => {
@@ -683,7 +683,7 @@ describe('speech scheduler: missing reports', () => {
     await settle()
     h.connected.delete('laptop')
     await h.speakCall(0)
-    expect(h.settled[0].outcome).toEqual({ end: 'unreachable', delivered: 0 })
+    expect(h.settled[0].outcome).toMatchObject({ end: 'unreachable', delivered: 0 })
     expect(h.tts[0].signal.aborted).toBe(true)
   })
 
@@ -691,7 +691,7 @@ describe('speech scheduler: missing reports', () => {
     const h = await oneClip(2000)
     h.connected.delete('laptop')
     await h.advance(7000)
-    expect(h.settled[0].outcome).toEqual({ end: 'unreachable', delivered: 1 })
+    expect(h.settled[0].outcome).toMatchObject({ end: 'unreachable', delivered: 1 })
   })
 
   it('gives up on a silent LLM and runs the next job', async () => {
