@@ -3,21 +3,21 @@
 import { Show, createSignal, type Component, type JSX } from 'solid-js'
 import { FilesIcon } from '../../../../ui/icons.js'
 import { FileTabs } from './FileTabs.js'
+import { fileViewUrl } from '../../../../lib/file-view.js'
 import { fileName } from './file-kind.js'
 import type { FileData } from './api.js'
 import type { FileSession } from './session.js'
 
+/** A binary file downloads from the server; a text file downloads the draft on screen. */
 function download(path: string, fd: FileData): void {
-  const mime = fd.encoding === 'base64' ? 'application/octet-stream' : 'text/plain'
-  const content = fd.encoding === 'base64' ? Uint8Array.from(atob(fd.content), (c) => c.charCodeAt(0)) : fd.content
-  const url = URL.createObjectURL(new Blob([content], { type: mime }))
+  const url = fd.binary ? fileViewUrl(path) : URL.createObjectURL(new Blob([fd.content], { type: 'text/plain' }))
   const a = document.createElement('a')
   a.href = url
   a.download = fileName(path)
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
-  URL.revokeObjectURL(url)
+  if (!fd.binary) URL.revokeObjectURL(url)
 }
 
 /** What can be done with the file on screen, shared by the desktop buttons and the phone's menu. */

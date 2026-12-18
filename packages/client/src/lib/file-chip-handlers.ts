@@ -2,6 +2,7 @@ import { renderMarkdown, escapeHtml } from './markdown.js'
 import { apiFetch } from './api.js'
 import { fileRenderKind, fileViewUrl, HTML_SANDBOX } from './file-view.js'
 import { renderMermaidIn } from './mermaid.js'
+import { formatBytes } from './format.js'
 
 function openFileInWorkspace(filePath: string): void {
   window.dispatchEvent(new CustomEvent('sovereign:open-file', { detail: { path: filePath } }))
@@ -78,16 +79,21 @@ export function registerFileChipHandlers(): void {
 
     panel.querySelector('.file-chip-expanded-close')!.addEventListener('click', () => panel.remove())
 
-    // HTML renders as a page and images as images, straight from the file.
+    // HTML renders as a page, images as images, video and audio in a player: straight from the file.
     const kind = fileRenderKind(filePath)
-    if (kind === 'html' || kind === 'image') {
+    if (kind === 'html' || kind === 'image' || kind === 'video' || kind === 'audio') {
       const src = fileViewUrl(filePath)
       const body = panel.querySelector('.file-chip-expanded-body')!
       body.classList.add('file-chip-expanded-body--media')
+      const tag = escapeHtml(src)
       body.innerHTML =
         kind === 'html'
-          ? `<div class="file-chip-html"><iframe sandbox="${HTML_SANDBOX}" src="${escapeHtml(src)}" title="${escapeHtml(filePath)}"></iframe></div>`
-          : `<img class="file-chip-image" src="${escapeHtml(src)}" alt="${escapeHtml(filePath)}">`
+          ? `<div class="file-chip-html"><iframe sandbox="${HTML_SANDBOX}" src="${tag}" title="${escapeHtml(filePath)}"></iframe></div>`
+          : kind === 'video'
+            ? `<video class="file-chip-video" controls preload="metadata" src="${tag}"></video>`
+            : kind === 'audio'
+              ? `<audio class="file-chip-audio" controls preload="metadata" src="${tag}"></audio>`
+              : `<img class="file-chip-image" src="${tag}" alt="${escapeHtml(filePath)}">`
       panel
         .querySelector('.file-chip-expanded-header div')!
         .insertAdjacentHTML(
@@ -99,9 +105,15 @@ export function registerFileChipHandlers(): void {
 
     apiFetch(`/api/files/workspace/read?path=${encodeURIComponent(filePath)}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
-      .then((data: { content: string; extension: string }) => {
+      .then((data: { content: string; extension: string; binary?: boolean; size?: number }) => {
         const body = panel.querySelector('.file-chip-expanded-body')!
         const ext = data.extension || filePath.split('.').pop()?.toLowerCase() || ''
+
+        // The server sends no content for a binary file: say so, with the size.
+        if (data.binary) {
+          body.innerHTML = `<span style="color:var(--c-text-muted)">Can't preview this file${data.size === undefined ? '' : ` (${formatBytes(data.size)})`}.</span>`
+          return
+        }
 
         if (ext === 'md' || ext === 'markdown') {
           body.innerHTML = `<div class="file-chip-markdown">${renderMarkdown(data.content)}</div>`

@@ -1,11 +1,14 @@
 // How chips and the file viewer show a file: HTML as a page, images as
-// images, markdown rendered, anything else as text. HTML and images load from
-// /api/files/view/<absolute path>, so a page's relative links resolve to the
-// files beside it and the server's CSP sandbox applies.
+// images, video and audio in a player, markdown rendered, anything else as
+// text. HTML, images, video and audio load from /api/files/view/<absolute
+// path>, so a page's relative links resolve to the files beside it, the
+// server's CSP sandbox applies, and a player can seek with Range requests.
 
-export type FileRenderKind = 'html' | 'image' | 'markdown' | 'text'
+export type FileRenderKind = 'html' | 'image' | 'video' | 'audio' | 'markdown' | 'text'
 
 const IMAGE_EXTENSIONS = new Set(['svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico'])
+const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv'])
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'flac'])
 
 export function fileExtension(path: string): string {
   const name = path.split('/').pop() ?? ''
@@ -17,6 +20,8 @@ export function fileRenderKind(path: string): FileRenderKind {
   const ext = fileExtension(path)
   if (ext === 'html' || ext === 'htm') return 'html'
   if (IMAGE_EXTENSIONS.has(ext)) return 'image'
+  if (VIDEO_EXTENSIONS.has(ext)) return 'video'
+  if (AUDIO_EXTENSIONS.has(ext)) return 'audio'
   if (ext === 'md' || ext === 'markdown') return 'markdown'
   return 'text'
 }

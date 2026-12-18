@@ -599,6 +599,14 @@ pre:hover .code-copy-btn {
   height: 100%;
   border: 0;
 }
+.file-chip-video,
+.file-chip-audio {
+  display: block;
+  width: 100%;
+  max-height: 480px;
+  margin: 8px auto;
+}
+
 .file-chip-image {
   display: block;
   max-width: 100%;

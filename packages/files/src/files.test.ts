@@ -474,6 +474,66 @@ describe('File Routes: confinement to org roots', () => {
     expect(res.headers['x-content-type-options']).toBe('nosniff')
   })
 
+  it('GET /api/files/view serves a video with its type and answers Range requests with 206', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    const bytes = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256))
+    await fs.writeFile(path.join(home, 'clip.mp4'), bytes)
+    const url = `/api/files/view${home}/clip.mp4`
+    const binary = (r: any, cb: (err: Error | null, body: Buffer) => void) => {
+      const chunks: Buffer[] = []
+      r.on('data', (c: Buffer) => chunks.push(c))
+      r.on('end', () => cb(null, Buffer.concat(chunks)))
+    }
+
+    const full = await request(app).get(url).buffer(true).parse(binary)
+    expect(full.status).toBe(200)
+    expect(full.headers['content-type']).toBe('video/mp4')
+    expect(full.headers['accept-ranges']).toBe('bytes')
+    expect(full.headers['content-length']).toBe('1000')
+
+    const part = await request(app).get(url).set('Range', 'bytes=100-199').buffer(true).parse(binary)
+    expect(part.status).toBe(206)
+    expect(part.headers['content-range']).toBe('bytes 100-199/1000')
+    expect(part.headers['content-length']).toBe('100')
+    expect(part.body.equals(bytes.subarray(100, 200))).toBe(true)
+
+    const open = await request(app).get(url).set('Range', 'bytes=900-').buffer(true).parse(binary)
+    expect(open.status).toBe(206)
+    expect(open.headers['content-range']).toBe('bytes 900-999/1000')
+    expect(open.body.equals(bytes.subarray(900))).toBe(true)
+
+    const tail = await request(app).get(url).set('Range', 'bytes=-50').buffer(true).parse(binary)
+    expect(tail.headers['content-range']).toBe('bytes 950-999/1000')
+
+    const past = await request(app).get(url).set('Range', 'bytes=2000-')
+    expect(past.status).toBe(416)
+    expect(past.headers['content-range']).toBe('bytes */1000')
+  })
+
+  it('GET /read and /workspace/read never send a binary file as content', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    await fs.writeFile(path.join(home, 'clip.mp4'), Buffer.alloc(4096, 7))
+    await fs.writeFile(path.join(home, 'blob.bin'), Buffer.from([1, 2, 0, 3]))
+    await fs.writeFile(path.join(home, 'plain.txt'), 'hello')
+    for (const route of ['/api/files/read', '/api/files/workspace/read']) {
+      for (const name of ['clip.mp4', 'blob.bin']) {
+        const res = await request(app)
+          .get(route)
+          .query({ path: path.join(home, name) })
+        expect(res.status).toBe(200)
+        expect(res.body.binary).toBe(true)
+        expect(res.body.content).toBe('')
+        expect(res.body.size).toBeGreaterThan(0)
+      }
+      const text = await request(app)
+        .get(route)
+        .query({ path: path.join(home, 'plain.txt') })
+      expect(text.body).toMatchObject({ binary: false, content: 'hello', size: 5 })
+    }
+  })
+
   it('refuses a project outside the org roots on every route', async () => {
     const request = (await import('supertest')).default
     const app = await makeApp()

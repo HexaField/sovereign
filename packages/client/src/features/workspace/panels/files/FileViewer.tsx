@@ -1,10 +1,11 @@
-// Read-only views of the open file: image, HTML page (sandboxed), markdown with mermaid, or plain text.
+// Read-only views of the open file: image, video or audio player, HTML page (sandboxed), markdown with mermaid,
+// plain text, or a note that a binary file has no preview.
 import { Show, createEffect, createMemo, createSignal, type Component } from 'solid-js'
 import { fileViewUrl, HTML_SANDBOX } from '../../../../lib/file-view.js'
 import { renderMermaidIn } from '../../../../lib/mermaid.js'
 import { processMarkdown } from '../../../../lib/markdown.js'
 import { currentTheme } from '../../../theme/store.js'
-import { fileName, formatBytes, getExt, isHtml, isImage } from './file-kind.js'
+import { fileName, formatBytes, getExt, isAudio, isHtml, isImage, isVideo } from './file-kind.js'
 import type { FileSession } from './session.js'
 
 const PROSE =
@@ -33,6 +34,8 @@ export const FileViewer: Component<{ session: FileSession }> = (props) => {
   const ext = () => getExt(s.path() ?? '')
   // Changes whenever the file is (re)loaded, so a rendered page or image reloads after a save.
   const viewVersion = createMemo(() => (s.data(), Date.now()))
+  // Content comes as text only for what the viewer draws from it; the rest is served by /view or not previewed.
+  const isMedia = () => isImage(ext()) || isVideo(ext()) || isAudio(ext()) || isHtml(ext())
 
   return (
     <Show when={s.data()}>
@@ -58,6 +61,38 @@ export const FileViewer: Component<{ session: FileSession }> = (props) => {
             </div>
           </Show>
 
+          {/* Video and audio: streamed from the file itself with Range requests; the content is never read */}
+          <Show when={isVideo(ext()) || isAudio(ext())}>
+            <div
+              class="flex h-full items-center justify-center overflow-auto p-6"
+              style={{ background: 'var(--c-bg-raised, var(--c-bg))' }}
+            >
+              <div class="flex w-full flex-col items-center gap-3">
+                <Show
+                  when={isVideo(ext())}
+                  fallback={
+                    <audio
+                      src={fileViewUrl(path(), viewVersion())}
+                      controls
+                      preload="metadata"
+                      class="w-full max-w-xl"
+                    />
+                  }
+                >
+                  <video
+                    src={fileViewUrl(path(), viewVersion())}
+                    controls
+                    preload="metadata"
+                    class="max-h-[70vh] max-w-full rounded shadow-lg"
+                  />
+                </Show>
+                <span class="text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
+                  {fileName(path())} — {formatBytes(fd().size)}
+                </span>
+              </div>
+            </div>
+          </Show>
+
           {/* HTML rendered as a page in a sandboxed frame; Edit shows the source */}
           <Show when={isHtml(ext())}>
             <iframe
@@ -74,7 +109,13 @@ export const FileViewer: Component<{ session: FileSession }> = (props) => {
           </Show>
 
           {/* Plain text / code */}
-          <Show when={!isImage(ext()) && ext() !== 'md' && !isHtml(ext())}>
+          <Show when={!isMedia() && ext() !== 'md' && fd().binary}>
+            <div class="flex h-full items-center justify-center p-6 text-xs" style={{ color: 'var(--c-text-muted)' }}>
+              Can't preview this file ({formatBytes(fd().size)}).
+            </div>
+          </Show>
+
+          <Show when={!isMedia() && ext() !== 'md' && !fd().binary}>
             <pre
               class="h-full overflow-auto p-4 text-xs leading-relaxed"
               style={{ 'font-family': 'var(--font-mono, monospace)', color: 'var(--c-text)' }}

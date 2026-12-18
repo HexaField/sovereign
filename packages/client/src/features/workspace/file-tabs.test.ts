@@ -223,7 +223,7 @@ function panel(initial: Record<string, OpenFiles> = {}) {
   const confirmDiscard = vi.fn(() => true)
   const read = vi.fn(async (path: string) => {
     if (path.endsWith('gone.ts')) throw new Error('Failed to load file: Not Found')
-    return { path, content: `content of ${path}`, encoding: 'utf-8' as const, size: 1 }
+    return { path, content: `content of ${path}`, size: 1, binary: false }
   })
   const session = createFileSession({ read, write: async () => {}, confirmDiscard })
   const tabs = createOpenTabs(session, {
