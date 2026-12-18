@@ -9,9 +9,9 @@ import {
 } from '../connection/HealthPopover.js'
 import { activeView, toggleMode, activeAgentTab, setActiveAgentTab, type AgentTab } from '../nav/store.js'
 import { threadKey } from '../threads/store.js'
-const WorkspaceHeaderContent = lazy(() =>
-  import('../workspace/WorkspaceHeaderContent.js').then((m) => ({ default: m.WorkspaceHeaderContent }))
-)
+// Not lazy: it is the org name and the thread picker, which must show from the first paint. A lazy chunk left them
+// blank while it and its four dependency chunks downloaded in turn (about 20 KB of its own).
+import { WorkspaceHeaderContent } from '../workspace/WorkspaceHeaderContent.js'
 import { SummaryBubble } from '../chat/SummaryBubble.js'
 import { TtsToggle } from '../chat/TtsToggle.js'
 const ThreadDecisions = lazy(() => import('../forge/ThreadDecisions.js'))

@@ -1,5 +1,12 @@
 # Client (`packages/client/`)
 
+## The header while a thread loads
+
+The workspace header (`nav/Header.tsx` → `workspace/WorkspaceHeaderContent.tsx`: org name, thread picker) must show from the first paint, whatever the conversation does. Two rules keep it so:
+
+- **Do not make `WorkspaceHeaderContent` lazy.** Its chunk pulled four more chunks in turn, and the header was blank until the last arrived.
+- **Never read `resource.latest` before the first answer in a view that has to stay visible.** It suspends the nearest `<Suspense>` (Solid's `latest` calls the resource's read until it resolved). `createThreadGitContext` (`diff/store.ts`) reads it only in the `ready`/`refreshing` state, so the header's `<Suspense>` no longer waits for the thread's slow git context. Pinned by `diff/thread-git-context.test.tsx`; wind-tunnel UI script `header-while-loading`.
+
 ## Dictation: the draft bubble
 
 While speech-to-text streams, the transcript shows in the thread as an outlined user bubble with a recording dot (`chat/VoiceDraftBubble.tsx`), not in the input bar, so the chat area is room to read it. `InputArea` publishes the draft through `chat/voice-draft-store.ts`; `ChatView` renders it for its own thread and routes edits back. Tap the bubble to pause the mic and edit in place; blur resumes; Enter sends.
