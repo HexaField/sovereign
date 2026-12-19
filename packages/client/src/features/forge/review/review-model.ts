@@ -31,8 +31,27 @@ export const hasReviewTabs = (node: { kind: string }): boolean => node.kind === 
 export const shownTab = (node: { kind: string }, chosen: CardTab): CardTab =>
   hasReviewTabs(node) && CARD_TABS.some((t) => t.id === chosen) ? chosen : 'overview'
 
-/** Review and Graph diff need the room: the card covers the panel. The Overview stays a side card. */
-export const isWideTab = (tab: CardTab): boolean => tab === 'review' || tab === 'graph'
+/** Review and Graph diff are the tabs that need room; the Overview does not. The card's size does not depend on it. */
+export const isReviewTab = (tab: CardTab): boolean => tab === 'review' || tab === 'graph'
+
+const EXPANDED_KEY = 'sovereign:forge:card-expanded'
+
+/** Whether the card is expanded (covers the panel; a phone sheet fills the screen). Collapsed is the default. */
+export function loadCardExpanded(): boolean {
+  try {
+    return localStorage.getItem(EXPANDED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function saveCardExpanded(expanded: boolean): void {
+  try {
+    localStorage.setItem(EXPANDED_KEY, expanded ? '1' : '0')
+  } catch {
+    /* storage is full or blocked: the size lasts until the page reloads */
+  }
+}
 
 const COMPUTING = 'Computing the graph. It shows here when it is ready.'
 
@@ -48,6 +67,23 @@ export function graphNotice(
   const s = node.state === 'ready' ? cached : node
   if (!s || s.state === 'ready') return ''
   return s.state === 'failed' ? `Could not compute the graph: ${s.error}` : COMPUTING
+}
+
+const short = (sha: string): string => sha.slice(0, 8)
+
+/**
+ * A note for the graph on screen (the structure at head `shown`) when the node has moved on to another head: the new
+ * head is computing, or its structure failed. The old graph stays until the new one is ready. Empty when the graph on
+ * screen is the node's own.
+ */
+export function newerHeadNote(
+  node: { state: string; head: string; error?: string } | undefined,
+  shown: string
+): string {
+  if (!node || !node.head || node.head === shown) return ''
+  if (node.state === 'failed')
+    return `Could not compute the graph of the newer head ${short(node.head)}: ${node.error}. Showing ${short(shown)}.`
+  return `A newer head ${short(node.head)} is being computed. Showing ${short(shown)} until it is ready.`
 }
 
 export function loadCardTab(): CardTab {

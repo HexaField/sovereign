@@ -11,6 +11,7 @@ import {
   Match,
   Show,
   Switch,
+  untrack,
   type Component
 } from 'solid-js'
 import type { ChangeStructure } from '@sovereign/graphcoder-core/contract'
@@ -28,6 +29,7 @@ import {
   stepBlocks,
   visibleGraph,
   graphNotice,
+  newerHeadNote,
   type PaneTarget,
   type ReviewStep,
   type VisibleGraph
@@ -49,11 +51,24 @@ export interface GraphDiffProps {
 }
 
 export const GraphDiff: Component<GraphDiffProps> = (props) => {
-  const structure = createMemo<ChangeStructure | undefined>(() => {
+  // The last ready structure of this PR stays on screen while a newer head computes, fails, or its cache read loads.
+  // The card is reused for another PR, and its review data keeps the last answer, so each answer is tied to the PR
+  // that was open when it arrived and shows only on that PR's card.
+  const kept = createMemo<{ url: string | undefined; structure: ChangeStructure } | undefined>((was) => {
     const s = props.data.structure()
-    return s?.state === 'ready' ? s.structure : undefined
+    // A resource whose source turns off re-reports its old value as ready: that is not a new answer.
+    if (s?.state !== 'ready' || s.structure === was?.structure) return was
+    return { url: untrack(() => props.url), structure: s.structure }
   })
+  const structure = (): ChangeStructure | undefined => {
+    const k = kept()
+    return k && k.url === props.url ? k.structure : undefined
+  }
   const unavailable = (): string => graphNotice(props.node, props.data.structure())
+  const newer = (): string => {
+    const shown = structure()
+    return shown ? newerHeadNote(props.node, shown.head) : ''
+  }
 
   return (
     <Switch
@@ -63,6 +78,25 @@ export const GraphDiff: Component<GraphDiffProps> = (props) => {
         </div>
       }
     >
+      <Match when={structure()}>
+        {(s) => (
+          <div class="flex min-h-0 flex-1 flex-col">
+            <Show when={newer()}>
+              {(text) => (
+                <div
+                  class="gx-newer shrink-0 border-b px-3 py-1"
+                  style={muted}
+                  role="status"
+                  data-testid="graph-diff-newer"
+                >
+                  {text()}
+                </div>
+              )}
+            </Show>
+            <Loaded {...props} structure={s()} />
+          </div>
+        )}
+      </Match>
       <Match when={unavailable()}>
         {(text) => (
           <div class="p-4 text-xs" style={muted}>
@@ -70,7 +104,6 @@ export const GraphDiff: Component<GraphDiffProps> = (props) => {
           </div>
         )}
       </Match>
-      <Match when={structure()}>{(s) => <Loaded {...props} structure={s()} />}</Match>
     </Switch>
   )
 }

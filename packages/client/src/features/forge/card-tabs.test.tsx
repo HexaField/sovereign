@@ -2,7 +2,7 @@
 // A change node's card in a DOM (Solid's browser build): its tabs, the wide box,
 // the review sections, and the graph diff with its steps and diff pane.
 
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
 import { createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import type { WorkNode } from '@sovereign/core/forge'
@@ -65,7 +65,10 @@ function mount(node: WorkNode = change, server: Server = {}, narrow = false) {
     '/api/forge/body': server.body ?? { status: 200, json: { body } },
     '/api/graphcoder/structure/cached': {
       status: 200,
-      json: { state: 'ready', structure: server.structure ?? structure }
+      // Read at each request, so a test can move the server to a newer head.
+      get json() {
+        return { state: 'ready', structure: server.structure ?? structure }
+      }
     },
     '/api/graphcoder/change-map': server.changeMap ?? { status: 200, json: review },
     '/api/graphcoder/patch': {
@@ -176,31 +179,62 @@ describe('change card tabs', () => {
     expect(root.textContent).toContain('Computing the graph')
   })
 
-  it('widen the box over the panel for Review and Graph diff, and remember the tab', async () => {
+  it('keep the size when the tab changes; the expand button alone changes it, and it is remembered', async () => {
     const { keys } = mount()
     expect(id('forge-card-box')!.className).toContain('right-2')
     const press = () =>
       id('forge-card-title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    // Collapsed: every tab keeps the side box.
+    for (const t of ['review', 'graph', 'overview']) {
+      tab(t)
+      expect(id('forge-card-box')!.className).toContain('right-2')
+      expect(id('forge-card-box')!.className).not.toContain('inset-0')
+    }
+    expect(localStorage.getItem('sovereign:forge:card-tab')).toBe('overview')
     press()
-    tab('graph')
-    expect(id('forge-card-box')!.className).toContain('inset-0')
-    expect(localStorage.getItem('sovereign:forge:card-tab')).toBe('graph')
-    press()
+    expect(keys).toEqual(['ArrowRight'])
+    // Expanded: every tab covers the panel.
+    click(id('forge-card-expand'))
+    expect(localStorage.getItem('sovereign:forge:card-expanded')).toBe('1')
+    for (const t of ['overview', 'review', 'graph']) {
+      tab(t)
+      expect(id('forge-card-box')!.className).toContain('inset-0')
+    }
     // Over the covered canvas, arrows stay in the card.
+    press()
     expect(keys).toEqual(['ArrowRight'])
     dispose!()
     document.body.innerHTML = ''
     mount()
     expect(id('forge-card-tab-graph')!.getAttribute('aria-selected')).toBe('true')
-    tab('overview')
-    expect(id('forge-card-box')!.className).not.toContain('inset-0')
+    expect(id('forge-card-box')!.className).toContain('inset-0')
+    click(id('forge-card-expand'))
+    expect(id('forge-card-box')!.className).toContain('right-2')
+    expect(localStorage.getItem('sovereign:forge:card-expanded')).toBe('0')
   })
 
-  it('keep the bottom sheet on a phone', () => {
+  it('draw the graph in the collapsed card too', async () => {
+    mount()
+    tab('graph')
+    await until(() => drawn().length)
+    expect(id('forge-card-box')!.className).toContain('right-2')
+  })
+
+  it('keep one bottom sheet size on a phone per state: collapsed on every tab, the full screen when expanded', () => {
     mount(change, {}, true)
     tab('graph')
     expect(id('forge-card-box')!.className).toContain('top-[18%]')
     expect(id('forge-card-box')!.className).not.toContain('inset-0')
+    click(id('forge-card-expand'))
+    for (const t of ['overview', 'review', 'graph']) {
+      tab(t)
+      expect(id('forge-card-box')!.className).toContain('inset-0')
+    }
+  })
+
+  it('has no expand button on a node without tabs', () => {
+    mount({ ...change, kind: 'issue', structure: undefined } as WorkNode)
+    expect(id('forge-card-expand')).toBeNull()
   })
 
   it('show What, Why and How as markdown, loading the description once', async () => {
@@ -241,7 +275,82 @@ describe('change card tabs', () => {
   })
 })
 
+describe('a push while the graph diff is open', () => {
+  const newer = 'f'.repeat(40)
+  const withHead = (state: 'computing' | 'ready' | 'failed', error?: string): WorkNode =>
+    ({
+      ...change,
+      structure: { state, path: '/work/app', base: structure.base, head: newer, ...(error ? { error } : {}) }
+    }) as WorkNode
+
+  it('keeps the last graph and its step, notes the newer head, then swaps the new graph in place', async () => {
+    const server: Server = {}
+    const { setShown } = mount(change, server)
+    tab('graph')
+    await until(() => q('[data-step="g0"]') && drawn().length)
+    click(q('[data-step="g0"]'))
+    expect(q('[data-step="g0"]')!.getAttribute('aria-selected')).toBe('true')
+    const before = drawn()
+    expect(id('graph-diff-newer')).toBeNull()
+
+    // The push: the node's structure is computing for the new head.
+    setShown(withHead('computing'))
+    await until(() => id('graph-diff-newer'))
+    expect(id('graph-diff-newer')!.textContent).toContain(newer.slice(0, 8))
+    expect(id('graph-diff-newer')!.textContent).toContain(structure.head.slice(0, 8))
+    expect(root.textContent).not.toContain('Computing the graph')
+    expect(drawn()).toEqual(before)
+    expect(q('[data-step="g0"]')!.getAttribute('aria-selected')).toBe('true')
+
+    // It failed: the old graph stays, the note holds the error.
+    setShown(withHead('failed', 'no checkout'))
+    await until(() => id('graph-diff-newer')?.textContent?.includes('no checkout'))
+    expect(drawn()).toEqual(before)
+
+    // The new head is ready: the cache read answers with it and the note goes.
+    server.structure = { ...structure, head: newer }
+    setShown(withHead('ready'))
+    await until(() => !id('graph-diff-newer'))
+    expect(drawn()).toEqual(before)
+    expect(q('[data-step="g0"]')!.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('keeps the diff pane on the last loaded patch while a newer head computes or fails', async () => {
+    localStorage.setItem('sovereign:forge:card-expanded', '1')
+    const { setShown, calls } = mount(change)
+    tab('graph')
+    await until(() => q('[data-step="g0.1"]') && drawn().length)
+    click(q('[data-step="g0.1"]'))
+    await until(() => pane()?.textContent?.includes('export function trim'))
+
+    for (const next of [withHead('computing'), withHead('failed', 'no checkout')]) {
+      setShown(next)
+      await until(() => id('graph-diff-newer'))
+      // Let any wrongly started patch read settle before looking at the pane.
+      await new Promise((r) => setTimeout(r, 50))
+      expect(pane()!.textContent).not.toContain('Could not load the diff')
+      expect(pane()!.textContent).toContain('export function trim')
+    }
+    expect(calls.filter((c) => c === '/api/graphcoder/patch')).toHaveLength(1)
+  })
+
+  it("does not show one PR's graph on another PR's card while that one computes", async () => {
+    const { setShown } = mount(change)
+    tab('graph')
+    await until(() => drawn().length)
+    setShown({
+      ...withHead('computing'),
+      id: `${change.id}-other`,
+      url: 'https://github.com/o/r/pull/999'
+    } as WorkNode)
+    await until(() => root.textContent?.includes('Computing the graph'))
+    expect(id('graph-diff-newer')).toBeNull()
+  })
+})
+
 describe('graph diff', () => {
+  // The panels and dividers belong to the expanded card; the collapsed one uses the narrow layout.
+  beforeEach(() => localStorage.setItem('sovereign:forge:card-expanded', '1'))
   const step = (name: string) => q(`[data-step="${name}"]`)
   const open = async (server: Server = {}) => {
     const m = mount(change, server)

@@ -1,10 +1,18 @@
 // Where a node's card sits: a side box on the canvas (a bottom sheet on a
-// phone). A change card's Review and Graph diff tabs widen the box over the
-// whole panel area. The chosen tab is remembered for the next card.
+// phone). A change card is collapsed (the side box) or expanded (over the whole
+// panel area; the full phone screen). The size is its own choice and does not
+// follow the tab. The chosen tab and the size are remembered for the next card.
 
 import { createSignal, splitProps, type Component } from 'solid-js'
 import NodeCard, { type NodeCardProps } from './NodeCard.js'
-import { isWideTab, loadCardTab, saveCardTab, shownTab, type CardTab } from './review/review-model.js'
+import {
+  hasReviewTabs,
+  loadCardExpanded,
+  loadCardTab,
+  saveCardExpanded,
+  saveCardTab,
+  type CardTab
+} from './review/review-model.js'
 
 export interface NodeCardBoxProps extends Omit<NodeCardProps, 'tab' | 'onTab' | 'sheet'> {
   /** Phone layout: a bottom sheet */
@@ -27,8 +35,18 @@ export const NodeCardBox: Component<NodeCardBoxProps> = (props) => {
     setTab(next)
     saveCardTab(next)
   }
-  const wide = () => isWideTab(shownTab(props.node, tab()))
-  const box = (): string => (wide() && !own.narrow ? 'absolute inset-0 z-20 flex flex-col' : sideBoxClass(own.narrow))
+  const [open, setOpen] = createSignal(loadCardExpanded())
+  const expand = (next: boolean): void => {
+    setOpen(next)
+    saveCardExpanded(next)
+  }
+  const wide = () => open() && hasReviewTabs(props.node)
+  const box = (): string => {
+    if (!wide()) return sideBoxClass(own.narrow)
+    return own.narrow
+      ? 'absolute inset-0 z-20 flex flex-col overflow-hidden border-t'
+      : 'absolute inset-0 z-20 flex flex-col'
+  }
   return (
     <div
       class={box()}
@@ -37,7 +55,7 @@ export const NodeCardBox: Component<NodeCardBoxProps> = (props) => {
       onKeyDown={(e) => wide() && e.key !== 'Escape' && e.stopPropagation()}
       data-testid="forge-card-box"
     >
-      <NodeCard {...card} sheet={own.narrow} tab={tab()} onTab={choose} />
+      <NodeCard {...card} sheet={own.narrow} tab={tab()} onTab={choose} expanded={wide()} onExpanded={expand} />
     </div>
   )
 }

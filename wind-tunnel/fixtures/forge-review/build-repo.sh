@@ -37,4 +37,18 @@ cp -R "$here/head/." "$repo/"
 cp -R "$here/mental-models" "$repo/mental-models"
 commit '2026-11-30T16:00:00Z' 'Reserve stock while an order is placed'
 
+# A later push to the same pull request: one more file on top of the head. The
+# UI script moves the mock's head to it to see the graph survive a push.
+g checkout -qb feat/reservation-ledger-push
+cat > "$repo/src/stock/expiry.ts" <<'TS'
+import { ReservationLedger } from './ledger.js'
+
+/** Release the reservations of orders that were never completed. */
+export function expireStale(ledger: ReservationLedger, stale: string[]): number {
+  for (const orderId of stale) ledger.release(orderId)
+  return stale.length
+}
+TS
+commit '2026-12-01T09:00:00Z' 'Expire reservations of abandoned orders'
+
 g checkout -q main

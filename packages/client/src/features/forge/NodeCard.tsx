@@ -26,7 +26,7 @@ import { ReviewTab } from './review/ReviewTab.js'
 import { GraphDiff } from './review/GraphDiff.js'
 import { createGraphcoderApi, type GraphcoderApi } from '../graphcoder/api.js'
 import { createReviewData } from './review/review-data.js'
-import { CARD_TABS, hasReviewTabs, isWideTab, shownTab, type CardTab } from './review/review-model.js'
+import { CARD_TABS, hasReviewTabs, isReviewTab, shownTab, type CardTab } from './review/review-model.js'
 import { CardPlan } from './CardPlan.js'
 import { processMarkdown } from '../chat/MarkdownContent.js'
 import { EpicStatusSelect } from './EpicStatusSelect.js'
@@ -64,6 +64,9 @@ export interface NodeCardProps {
   /** The chosen tab of a change card; nodes without tabs show their card whatever it is. */
   tab?: CardTab
   onTab?: (tab: CardTab) => void
+  /** A change card's size: expanded covers the panel (a phone sheet fills the screen), collapsed is the side card. */
+  expanded?: boolean
+  onExpanded?: (expanded: boolean) => void
   graphcoder?: GraphcoderApi
   /** The membrane's milestones and concept trees, for the Plan section. */
   milestones?: ForgeMilestone[]
@@ -164,9 +167,11 @@ const NodeCard: Component<NodeCardProps> = (props) => {
   })
   /** The selected review step; it stays across tabs while the card is open */
   const [step, setStep] = createSignal('')
+  /** The card's size is its own state, whatever the tab; only a change card can expand. */
+  const expanded = (): boolean => !!props.expanded && hasReviewTabs(n())
   const size = (): string => {
     if (props.sheet) return 'min-h-0 w-full flex-1'
-    return isWideTab(tab()) ? 'h-full w-full' : 'w-[360px] rounded-lg border shadow-xl'
+    return expanded() ? 'h-full w-full' : 'w-[360px] rounded-lg border shadow-xl'
   }
 
   return (
@@ -225,6 +230,23 @@ const NodeCard: Component<NodeCardProps> = (props) => {
             {n().paused ? 'Resume' : 'Pause'}
           </button>
         </Show>
+        <Show when={hasReviewTabs(n())}>
+          <button
+            class={
+              props.sheet
+                ? "-my-2 flex h-11 w-11 shrink-0 items-center justify-center text-xl"
+                : "shrink-0 px-1 text-base leading-none"
+            }
+            style={muted}
+            onClick={() => props.onExpanded?.(!expanded())}
+            title={expanded() ? 'Collapse the card' : 'Expand the card'}
+            aria-label={expanded() ? 'Collapse' : 'Expand'}
+            aria-pressed={expanded()}
+            data-testid="forge-card-expand"
+          >
+            {expanded() ? '⤡' : '⤢'}
+          </button>
+        </Show>
         <button
           class={
             props.sheet
@@ -265,7 +287,7 @@ const NodeCard: Component<NodeCardProps> = (props) => {
         </div>
       </Show>
 
-      <Show when={isWideTab(tab())}>
+      <Show when={isReviewTab(tab())}>
         <Show when={error()}>
           <div class="px-3 py-1 text-xs" style={{ color: 'var(--c-error, #ef4444)' }}>
             {error()}
@@ -274,14 +296,17 @@ const NodeCard: Component<NodeCardProps> = (props) => {
         <Show
           when={tab() === 'review'}
           fallback={
-            <div class="flex min-h-0 flex-1 flex-col text-xs">
+            <div
+              class="flex min-h-0 flex-1 flex-col text-xs"
+              classList={{ 'min-h-[420px]': !expanded() && !props.sheet }}
+            >
               <GraphDiff
                 data={review}
                 node={n().structure}
                 step={step()}
                 onStep={setStep}
                 url={n().url}
-                narrow={props.sheet}
+                narrow={props.sheet || !expanded()}
               />
             </div>
           }

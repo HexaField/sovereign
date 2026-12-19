@@ -66,6 +66,9 @@ const UI = {
   kanbanCard: '[data-testid="forge-kanban-card"]', // + [data-node="<node id>"]
   card: '[data-testid="forge-card"]',
   tab: { overview: 'forge-card-tab-overview', review: 'forge-card-tab-review', graph: 'forge-card-tab-graph' },
+  expand: 'forge-card-expand',
+  cardBox: '[data-testid="forge-card-box"]',
+  newer: '[data-testid="graph-diff-newer"]',
   overviewRoot: '[data-testid="forge-card-overview"]',
   reviewRoot: '[data-testid="forge-review"]',
   graphRoot: '[data-testid="graph-diff"]',
@@ -89,11 +92,19 @@ const SYMBOL = 'placeOrder' // the changed function whose diff the last graph sh
 const LEFT_OUT = ['README.md', 'src/index.ts']
 
 /** localStorage keys the Forge view reads (membrane, board mode) */
-const STORE = { membrane: 'sovereign:forge:membrane', mode: 'sovereign:forge:mode' }
+const STORE = {
+  membrane: 'sovereign:forge:membrane',
+  mode: 'sovereign:forge:mode',
+  expanded: 'sovereign:forge:card-expanded'
+}
 
 // ── The fixture ─────────────────────────────────────────────────────────
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../fixtures/forge-review')
 const BRANCH = 'feat/reservation-ledger'
+/** A later commit on top of the head (build-repo.sh): the pull request after a push */
+const PUSH_BRANCH = 'feat/reservation-ledger-push'
+/** A head that no checkout has: the structure of this push fails */
+const MISSING_HEAD = 'deadbeef'.repeat(5)
 const REPO = 'acme-labs/pantry'
 const M = 'forge-review'
 /** Where the image keeps the checkout; the org is its parent folder (sovereign.Dockerfile) */
@@ -110,13 +121,13 @@ const TITLE = 'Reserve stock while an order is placed'
 const MOCK = 'http://localhost:8910'
 
 /** Build the fixture on the host to learn its shas: the same script gives the image's. */
-async function fixtureShas(): Promise<{ base: string; head: string }> {
+async function fixtureShas(): Promise<{ base: string; head: string; push: string }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-review-'))
   const repo = path.join(dir, 'pantry')
   try {
     await exec('bash', [path.join(FIXTURE, 'build-repo.sh'), repo])
     const sha = async (ref: string) => (await exec('git', ['-C', repo, 'rev-parse', ref])).stdout.trim()
-    return { base: await sha('main'), head: await sha(BRANCH) }
+    return { base: await sha('main'), head: await sha(BRANCH), push: await sha(PUSH_BRANCH) }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -140,7 +151,7 @@ interface ForgeNode {
 const forgeNode = async (): Promise<ForgeNode | undefined> =>
   (await api<{ nodes: ForgeNode[] }>('GET', `/api/forge?membrane=${M}`)).nodes.find((n) => n.id === NODE)
 
-async function seed(shas: { base: string; head: string }): Promise<void> {
+async function seed(shas: { base: string; head: string; push: string }): Promise<void> {
   const org = await api<{ id: string }>('POST', '/api/orgs', { name: 'Pantry', path: ORG_PATH })
   // Graphcoder must serve the checkout before the first sync: the work graph asks for a
   // change's structure once per head, and a refusal is not retried.
@@ -309,14 +320,16 @@ async function visible(loc: Locator, what: string, timeout = 20_000): Promise<bo
 }
 
 /** A fresh page on the Forge view (kanban board, the seeded membrane) with the card of the pull request open. */
-async function openCard(page: Page): Promise<boolean> {
+async function openCard(page: Page, expanded = true): Promise<boolean> {
   await page.addInitScript(
-    ([store, membrane]) => {
+    ([store, membrane, open]) => {
       localStorage.setItem('sovereign:deviceName', 'wind-tunnel')
       localStorage.setItem(store.membrane, membrane!)
       localStorage.setItem(store.mode, 'kanban')
+      // Only the first load: a reload keeps what the card stored since.
+      if (localStorage.getItem(store.expanded) === null) localStorage.setItem(store.expanded, open!)
     },
-    [STORE, M] as const
+    [STORE, M, expanded ? '1' : '0'] as const
   )
   await page.goto(`${base}/?view=agent&tab=forge`, { waitUntil: 'load' })
   await page.addStyleTag({ content: STYLE })
@@ -349,22 +362,31 @@ async function run(): Promise<void> {
   try {
     // A fixed moment after the pull request's last update, so its ages read the same on every run.
     const now = new Date('2026-12-01T10:00:00Z')
-    const withPage = async (kind: 'desktop' | 'mobile', use: (page: Page) => Promise<void>): Promise<void> => {
+    const withPage = async (
+      kind: 'desktop' | 'mobile' | 'phone',
+      use: (page: Page) => Promise<void>,
+      expanded = true
+    ): Promise<void> => {
       const ctx = await browser.newContext({
-        viewport: kind === 'desktop' ? { width: 1440, height: 900 } : { width: 390, height: 844 },
+        viewport:
+          kind === 'desktop'
+            ? { width: 1440, height: 900 }
+            : kind === 'phone'
+              ? { width: 412, height: 915 }
+              : { width: 390, height: 844 },
         deviceScaleFactor: 1,
         locale: 'en-US',
         timezoneId: 'UTC',
         colorScheme: 'light',
         reducedMotion: 'reduce',
-        isMobile: kind === 'mobile',
-        hasTouch: kind === 'mobile'
+        isMobile: kind !== 'desktop',
+        hasTouch: kind !== 'desktop'
       })
       const page = await ctx.newPage()
       await page.clock.install({ time: now })
       await page.clock.setFixedTime(now)
       try {
-        if (await openCard(page)) await use(page)
+        if (await openCard(page, expanded)) await use(page)
       } finally {
         await ctx.close()
       }
@@ -384,6 +406,9 @@ async function run(): Promise<void> {
       if (await openTab(page, UI.tab.graph, UI.graphRoot)) await mobileGraph(page)
     })
 
+    // The card's size is its own state: every tab in the collapsed card, then in the expanded one.
+    for (const kind of ['desktop', 'phone'] as const) await withPage(kind, (page) => sizeShots(page, kind), false)
+
     // Last: this changes the description that the checks above read.
     await mock('pr', { repo: REPO, number: 7, body: PARTIAL })
     for (const [kind, name] of [
@@ -394,9 +419,176 @@ async function run(): Promise<void> {
         if (await openTab(page, UI.tab.graph, UI.graphRoot)) await otherShot(page, name)
       })
     }
+
+    // Then pushes to the pull request, with the graph diff open.
+    await withPage('desktop', (page) => pushShots(page, shas))
   } finally {
     await browser.close()
   }
+}
+
+/**
+ * The card's size belongs to the card, not to its tab: every tab in the collapsed card (desktop: the 360 px side card;
+ * phone: the bottom sheet), then, after the expand button, every tab in the expanded one (desktop: the panel; phone:
+ * the whole screen). `--baseline` shoots the base's tab-driven sizes, with no checks.
+ */
+async function sizeShots(page: Page, kind: 'desktop' | 'phone'): Promise<void> {
+  const tabs = [
+    ['overview', UI.overviewRoot],
+    ['review', UI.reviewRoot],
+    ['graph', UI.graphRoot]
+  ] as const
+  const view = page.viewportSize()!
+  /** The sheet's top and height per state: the panel sits under the header, so only the two states compare */
+  const sheet: Record<string, { y: number; height: number }> = {}
+  for (const state of baseline ? (['collapsed'] as const) : (['collapsed', 'expanded'] as const)) {
+    if (state === 'expanded') await page.getByTestId(UI.expand).click()
+    const seen: string[] = []
+    for (const [tab, root] of tabs) {
+      if (!(await openTab(page, UI.tab[tab], root))) continue
+      const b = await boxOf(page, kind === 'desktop' && state === 'collapsed' ? UI.card : UI.cardBox)
+      // The collapsed side card is as tall as its tab needs; only its width is fixed.
+      seen.push(
+        kind === 'desktop' && state === 'collapsed'
+          ? `${Math.round(b.width)}`
+          : `${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)}x${Math.round(b.height)}`
+      )
+      if (!baseline) {
+        if (state === 'collapsed' && kind === 'desktop')
+          near(b.width, 360, `collapsed ${tab}: the side card is 360 wide`)
+        if (state === 'expanded') near(b.width, view.width, `expanded ${tab}: the card covers the width`)
+        sheet[state] = b
+      }
+      await shoot(page, `size-${kind}-${state}-${tab}`)
+    }
+    if (!baseline)
+      check(new Set(seen).size === 1, `${kind} ${state}: the size is the same on every tab (${seen.join(' | ')})`)
+  }
+  if (!baseline && kind === 'phone')
+    check(
+      sheet.expanded.y < sheet.collapsed.y && sheet.expanded.height > sheet.collapsed.height,
+      `the expanded sheet is taller than the collapsed one (${Math.round(sheet.expanded.height)} > ${Math.round(sheet.collapsed.height)})`
+    )
+}
+
+/**
+ * A push to the pull request while its Graph diff is open: first a head no checkout has (the structure fails), then a
+ * real later commit (one file more). The old graph and the selected step must stay on screen with a note, and the new
+ * graph swaps in. The cache read of the new head is held back at the browser so the computing note can be looked at.
+ */
+async function pushShots(page: Page, shas: { head: string; push: string }): Promise<void> {
+  if (!(await openTab(page, UI.tab.graph, UI.graphRoot))) return
+  await visible(page.locator(UI.graphSvg), 'the graph is laid out')
+  const symbols = (): Promise<number> => page.locator(`${UI.graphSvg} g[data-symbol]`).count()
+  const selected = (): Promise<string | null> => page.locator(UI.step(STEP_1_1)).first().getAttribute('aria-selected')
+  const note = page.locator(UI.newer)
+  const push = async (sha: string): Promise<void> => {
+    await mock('pr', { repo: REPO, number: 7, headSha: sha })
+    await api('POST', `/api/forge/sync?membrane=${M}`, {})
+  }
+  // A patch that fails to load would show in the pane: say what the server answered.
+  page.on('response', async (res) => {
+    if (!res.url().includes('/api/graphcoder/')) return
+    const text = await res.text().catch((e) => `unreadable: ${e}`)
+    console.log(`  ${res.url().split('?')[0].slice(-30)} ${res.status()} (${text.length} bytes) ${text.slice(0, 50)}`)
+  })
+  page.on('requestfailed', (req) => console.log(`  failed ${req.url().slice(-70)}: ${req.failure()?.errorText}`))
+  /** The diff pane keeps the last loaded patch: no error, the same text as before the first push */
+  let paneBefore = ''
+  const paneKeepsDiff = async (when: string): Promise<void> => {
+    const text = await page.locator(UI.diffPane).innerText()
+    check(!text.includes('Could not load the diff'), `the diff pane has no error when ${when} (${text.slice(0, 80)})`)
+    check(text === paneBefore, `the diff pane still shows the diff from before the push when ${when}`)
+  }
+  const allBefore = await symbols()
+  await page.locator(UI.step(STEP_1_1)).first().click()
+  await visible(page.locator(UI.diffPane), 'a step opens the diff pane')
+  await settle(page)
+  await sleep(1000)
+  const stepBefore = await symbols()
+  paneBefore = await page.locator(UI.diffPane).innerText()
+  console.log(
+    `  pane before the push: ${(await page.locator(UI.diffPane).innerText()).slice(0, 120).replace(/\n/g, ' ')}`
+  )
+  check(
+    allBefore > 0 && stepBefore > 0,
+    `the graph draws before the push (${allBefore} symbols, ${stepBefore} in the step)`
+  )
+
+  // 1. A push whose structure fails.
+  await push(MISSING_HEAD)
+  check(
+    await until(async () => (await forgeNode())?.structure?.state === 'failed', 60_000),
+    'the structure of a head no checkout has fails'
+  )
+  if (baseline) {
+    await page
+      .getByText('Could not compute the graph')
+      .first()
+      .waitFor({ timeout: 20_000 })
+      .catch(() => undefined)
+    await shoot(page, 'push-failed')
+  } else {
+    if (await visible(note, 'a note says the newer head failed')) {
+      const text = await note.innerText()
+      check(
+        text.includes('Could not compute') && text.includes(MISSING_HEAD.slice(0, 8)),
+        `the note names the head and the error (${text})`
+      )
+      check(text.includes(shas.head.slice(0, 8)), 'the note names the head on screen')
+    }
+    check((await symbols()) === stepBefore, 'the old graph is still drawn')
+    await paneKeepsDiff('the structure failed')
+    check((await selected()) === 'true', 'the step is still selected')
+    await shoot(page, 'push-failed')
+  }
+
+  // 2. A real push, its cache read held.
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  await page.route('**/api/graphcoder/structure/cached**', async (route) => {
+    if (route.request().url().includes(`head=${shas.push}`)) await held
+    await route.continue()
+  })
+  await push(shas.push)
+  check(
+    await until(async () => (await forgeNode())?.structure?.head === shas.push, 20_000),
+    'the node moves to the new head'
+  )
+  if (baseline) {
+    await sleep(1500)
+    await shoot(page, 'push-computing')
+    release()
+    await sleep(1500)
+    await shoot(page, 'push-ready')
+    return
+  }
+  if (await visible(note, 'a note says the newer head is being computed')) {
+    const text = await note.innerText()
+    check(
+      text.includes('is being computed') && text.includes(shas.push.slice(0, 8)),
+      `the note names the new head (${text})`
+    )
+  }
+  check(
+    (await page.getByText('Computing the graph').count()) === 0,
+    'the graph is not replaced by "Computing the graph"'
+  )
+  check((await symbols()) === stepBefore, 'the old graph is still drawn while the new head loads')
+  await paneKeepsDiff('the new head computes')
+  check((await selected()) === 'true', 'the step is still selected')
+  await shoot(page, 'push-computing')
+
+  // 3. The new graph is ready: it swaps in place, the note goes, the step stays.
+  release()
+  check(await until(async () => (await note.count()) === 0, 20_000), 'the note goes when the new graph is ready')
+  check((await selected()) === 'true', 'the step is still selected after the swap')
+  await page.locator(UI.step(STEP_ALL)).first().click()
+  check(
+    await until(async () => (await symbols()) > allBefore, 15_000),
+    `the new graph has more symbols (${await symbols()} > ${allBefore})`
+  )
+  await shoot(page, 'push-ready')
 }
 
 /** The description without bullet 3.2: "Other changes" holds what it named, and opens that diff. */
