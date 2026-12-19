@@ -493,12 +493,20 @@ async function pushShots(page: Page, shas: { head: string; push: string }): Prom
     console.log(`  ${res.url().split('?')[0].slice(-30)} ${res.status()} (${text.length} bytes) ${text.slice(0, 50)}`)
   })
   page.on('requestfailed', (req) => console.log(`  failed ${req.url().slice(-70)}: ${req.failure()?.errorText}`))
+  /** The diff pane keeps the last loaded patch: no error, the same text as before the first push */
+  let paneBefore = ''
+  const paneKeepsDiff = async (when: string): Promise<void> => {
+    const text = await page.locator(UI.diffPane).innerText()
+    check(!text.includes('Could not load the diff'), `the diff pane has no error when ${when} (${text.slice(0, 80)})`)
+    check(text === paneBefore, `the diff pane still shows the diff from before the push when ${when}`)
+  }
   const allBefore = await symbols()
   await page.locator(UI.step(STEP_1_1)).first().click()
   await visible(page.locator(UI.diffPane), 'a step opens the diff pane')
   await settle(page)
   await sleep(1000)
   const stepBefore = await symbols()
+  paneBefore = await page.locator(UI.diffPane).innerText()
   console.log(
     `  pane before the push: ${(await page.locator(UI.diffPane).innerText()).slice(0, 120).replace(/\n/g, ' ')}`
   )
@@ -530,6 +538,7 @@ async function pushShots(page: Page, shas: { head: string; push: string }): Prom
       check(text.includes(shas.head.slice(0, 8)), 'the note names the head on screen')
     }
     check((await symbols()) === stepBefore, 'the old graph is still drawn')
+    await paneKeepsDiff('the structure failed')
     check((await selected()) === 'true', 'the step is still selected')
     await shoot(page, 'push-failed')
   }
@@ -566,6 +575,7 @@ async function pushShots(page: Page, shas: { head: string; push: string }): Prom
     'the graph is not replaced by "Computing the graph"'
   )
   check((await symbols()) === stepBefore, 'the old graph is still drawn while the new head loads')
+  await paneKeepsDiff('the new head computes')
   check((await selected()) === 'true', 'the step is still selected')
   await shoot(page, 'push-computing')
 

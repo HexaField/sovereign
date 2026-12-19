@@ -315,6 +315,25 @@ describe('a push while the graph diff is open', () => {
     expect(q('[data-step="g0"]')!.getAttribute('aria-selected')).toBe('true')
   })
 
+  it('keeps the diff pane on the last loaded patch while a newer head computes or fails', async () => {
+    localStorage.setItem('sovereign:forge:card-expanded', '1')
+    const { setShown, calls } = mount(change)
+    tab('graph')
+    await until(() => q('[data-step="g0.1"]') && drawn().length)
+    click(q('[data-step="g0.1"]'))
+    await until(() => pane()?.textContent?.includes('export function trim'))
+
+    for (const next of [withHead('computing'), withHead('failed', 'no checkout')]) {
+      setShown(next)
+      await until(() => id('graph-diff-newer'))
+      // Let any wrongly started patch read settle before looking at the pane.
+      await new Promise((r) => setTimeout(r, 50))
+      expect(pane()!.textContent).not.toContain('Could not load the diff')
+      expect(pane()!.textContent).toContain('export function trim')
+    }
+    expect(calls.filter((c) => c === '/api/graphcoder/patch')).toHaveLength(1)
+  })
+
   it("does not show one PR's graph on another PR's card while that one computes", async () => {
     const { setShown } = mount(change)
     tab('graph')

@@ -59,7 +59,8 @@ export function createReviewData(opts: {
     }
   )
   const [structure] = createResource(
-    () => graphOpened() && change(),
+    // '' (no ready structure on the node) is not a key: a resource only skips its fetcher for false or null
+    () => graphOpened() && (change() || false),
     async (key): Promise<CachedStructure> => {
       try {
         return await opts.graphcoder().cachedStructure(changeKey(key))
@@ -83,8 +84,9 @@ export function createReviewData(opts: {
       }
     }
   )
+  // While a newer head computes or fails the source is false: the resource keeps the last patch on screen.
   const [patch] = createResource(
-    () => patchNeeded() && change(),
+    () => patchNeeded() && (change() || false),
     async (key): Promise<PatchResult> => {
       try {
         return await opts.graphcoder().patch(changeKey(key))
