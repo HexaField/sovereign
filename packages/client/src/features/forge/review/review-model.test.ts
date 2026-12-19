@@ -4,7 +4,10 @@ import {
   graphNotice,
   CARD_TABS,
   hasReviewTabs,
-  isWideTab,
+  isReviewTab,
+  loadCardExpanded,
+  saveCardExpanded,
+  newerHeadNote,
   hunkHits,
   parsePatch,
   patchOf,
@@ -32,8 +35,44 @@ describe('card tabs', () => {
     expect(shownTab({ kind: 'change' }, 'graph')).toBe('graph')
     // A tab stored before the Details tab went away shows the Overview.
     expect(shownTab({ kind: 'change' }, 'details' as never)).toBe('overview')
-    expect(isWideTab('graph') && isWideTab('review')).toBe(true)
-    expect(isWideTab('overview')).toBe(false)
+    expect(isReviewTab('graph') && isReviewTab('review')).toBe(true)
+    expect(isReviewTab('overview')).toBe(false)
+  })
+
+  it('keeps the card size apart from the tab: collapsed by default, stored on its own', () => {
+    const stored = new Map<string, string>()
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => stored.get(k) ?? null,
+        setItem: (k: string, v: string) => void stored.set(k, v)
+      },
+      writable: true,
+      configurable: true
+    })
+    expect(loadCardExpanded()).toBe(false)
+    saveCardExpanded(true)
+    expect(loadCardExpanded()).toBe(true)
+    expect(stored.get('sovereign:forge:card-tab')).toBeUndefined()
+    saveCardExpanded(false)
+    expect(loadCardExpanded()).toBe(false)
+  })
+})
+
+describe('newer head note', () => {
+  const at = (state: string, head: string, error?: string) => ({ state, head, error })
+  it('is empty while the graph shown is the node’s own, or there is no node', () => {
+    expect(newerHeadNote(at('ready', 'aaaaaaaa11'), 'aaaaaaaa11')).toBe('')
+    expect(newerHeadNote(at('computing', 'aaaaaaaa11'), 'aaaaaaaa11')).toBe('')
+    expect(newerHeadNote(undefined, 'aaaaaaaa11')).toBe('')
+  })
+  it('names both shas while a newer head computes or loads, and the error when it failed', () => {
+    expect(newerHeadNote(at('computing', 'bbbbbbbb22'), 'aaaaaaaa11')).toBe(
+      'A newer head bbbbbbbb is being computed. Showing aaaaaaaa until it is ready.'
+    )
+    expect(newerHeadNote(at('ready', 'bbbbbbbb22'), 'aaaaaaaa11')).toContain('bbbbbbbb')
+    expect(newerHeadNote(at('failed', 'bbbbbbbb22', 'no checkout'), 'aaaaaaaa11')).toBe(
+      'Could not compute the graph of the newer head bbbbbbbb: no checkout. Showing aaaaaaaa.'
+    )
   })
 })
 
