@@ -16,6 +16,15 @@ export interface OpenList {
 
 type Session = Pick<FileSession, 'path' | 'dirty' | 'error' | 'load' | 'clear' | 'confirmLeave'>
 
+/**
+ * Whether the file drawer is open after a file was opened from it (or from a chip, quick open, a tab). On a
+ * desktop it stays as it was, so several files can be opened one after the other. On a phone it lies over the
+ * whole panel, tabs and file included, so it closes to show the file.
+ */
+export function drawerAfterOpen(desktop: boolean, wasOpen: boolean): boolean {
+  return desktop ? wasOpen : false
+}
+
 export function createOpenTabs(session: Session, list: OpenList) {
   /** Show the list's active file. Call it when that changes (a switch here, elsewhere, or of thread). */
   function follow(): void {

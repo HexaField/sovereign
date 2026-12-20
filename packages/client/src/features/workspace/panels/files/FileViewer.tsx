@@ -1,9 +1,10 @@
 // Read-only views of the open file: image, video or audio player, HTML page (sandboxed), markdown with mermaid,
 // plain text, or a note that a binary file has no preview.
-import { Show, createEffect, createMemo, createSignal, type Component } from 'solid-js'
+import { Show, createEffect, createMemo, createSignal, onCleanup, onMount, type Component } from 'solid-js'
 import { fileViewUrl, HTML_SANDBOX } from '../../../../lib/file-view.js'
 import { renderMermaidIn } from '../../../../lib/mermaid.js'
 import { processMarkdown } from '../../../../lib/markdown.js'
+import { canFullscreen, onFullscreenChange, toggleFullscreen } from '../../../../lib/fullscreen.js'
 import { currentTheme } from '../../../theme/store.js'
 import { fileName, formatBytes, getExt, isAudio, isHtml, isImage, isVideo } from './file-kind.js'
 import type { FileSession } from './session.js'
@@ -28,6 +29,28 @@ const MarkdownView: Component<{ source: string }> = (props) => {
   return <div class={PROSE} ref={setEl} />
 }
 
+/** The "Full screen" button of an image or a video: puts `target` (the element holding the media) in full screen. */
+const FullscreenButton: Component<{ target: () => HTMLElement | undefined }> = (props) => {
+  const [on, setOn] = createSignal(false)
+  onMount(() => {
+    const sync = () => setOn(!!props.target() && document.fullscreenElement === props.target())
+    onCleanup(onFullscreenChange(sync))
+  })
+  return (
+    <Show when={props.target() && canFullscreen(props.target()!)}>
+      <button
+        class="media-fs-button"
+        data-testid="fullscreen-toggle"
+        aria-pressed={on()}
+        title={on() ? 'Exit full screen (Esc)' : 'Full screen'}
+        onClick={() => void toggleFullscreen(props.target()!)}
+      >
+        {on() ? '⤡ Exit full screen' : '⤢ Full screen'}
+      </button>
+    </Show>
+  )
+}
+
 export const FileViewer: Component<{ session: FileSession }> = (props) => {
   const s = props.session
   const path = () => s.path()!
@@ -35,6 +58,9 @@ export const FileViewer: Component<{ session: FileSession }> = (props) => {
   // Changes whenever the file is (re)loaded, so a rendered page or image reloads after a save.
   const viewVersion = createMemo(() => (s.data(), Date.now()))
   // Content comes as text only for what the viewer draws from it; the rest is served by /view or not previewed.
+  // The elements full screen is asked of: the image's and the video's frame.
+  const [imageFrame, setImageFrame] = createSignal<HTMLElement>()
+  const [videoFrame, setVideoFrame] = createSignal<HTMLElement>()
   const isMedia = () => isImage(ext()) || isVideo(ext()) || isAudio(ext()) || isHtml(ext())
 
   return (
@@ -44,7 +70,8 @@ export const FileViewer: Component<{ session: FileSession }> = (props) => {
           {/* Image preview: loaded from the file itself (an SVG runs in the server's CSP sandbox) */}
           <Show when={isImage(ext())}>
             <div
-              class="flex h-full items-center justify-center overflow-auto p-6"
+              ref={setImageFrame}
+              class="media-fs flex h-full items-center justify-center overflow-auto p-6"
               style={{ background: 'var(--c-bg-raised, var(--c-bg))' }}
             >
               <div class="flex flex-col items-center gap-3">
@@ -54,9 +81,12 @@ export const FileViewer: Component<{ session: FileSession }> = (props) => {
                   class="max-h-[70vh] max-w-full rounded object-contain shadow-lg"
                   style={{ background: 'repeating-conic-gradient(#808080 0% 25%, transparent 0% 50%) 50% / 16px 16px' }}
                 />
-                <span class="text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
-                  {fileName(path())} — {formatBytes(fd().size)}
-                </span>
+                <div class="flex items-center gap-3">
+                  <span class="media-fs-hide text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
+                    {fileName(path())} — {formatBytes(fd().size)}
+                  </span>
+                  <FullscreenButton target={imageFrame} />
+                </div>
               </div>
             </div>
           </Show>
@@ -64,7 +94,8 @@ export const FileViewer: Component<{ session: FileSession }> = (props) => {
           {/* Video and audio: streamed from the file itself with Range requests; the content is never read */}
           <Show when={isVideo(ext()) || isAudio(ext())}>
             <div
-              class="flex h-full items-center justify-center overflow-auto p-6"
+              ref={setVideoFrame}
+              class="media-fs flex h-full items-center justify-center overflow-auto p-6"
               style={{ background: 'var(--c-bg-raised, var(--c-bg))' }}
             >
               <div class="flex w-full flex-col items-center gap-3">
@@ -86,9 +117,14 @@ export const FileViewer: Component<{ session: FileSession }> = (props) => {
                     class="max-h-[70vh] max-w-full rounded shadow-lg"
                   />
                 </Show>
-                <span class="text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
-                  {fileName(path())} — {formatBytes(fd().size)}
-                </span>
+                <div class="flex items-center gap-3">
+                  <span class="media-fs-hide text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
+                    {fileName(path())} — {formatBytes(fd().size)}
+                  </span>
+                  <Show when={isVideo(ext())}>
+                    <FullscreenButton target={videoFrame} />
+                  </Show>
+                </div>
               </div>
             </div>
           </Show>

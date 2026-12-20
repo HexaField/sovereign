@@ -2,7 +2,7 @@
 // Opening a file chip: video and audio get a player on the view URL and no content read; a binary
 // file reported by the server gets a "can't preview" note instead of its bytes.
 
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 
 const apiFetch = vi.fn()
 vi.mock('./api.js', () => ({ apiFetch: (...a: unknown[]) => apiFetch(...a) }))
@@ -26,6 +26,38 @@ beforeAll(async () => {
 beforeEach(() => {
   apiFetch.mockReset()
   document.body.innerHTML = ''
+})
+
+describe('file chip panel: full screen', () => {
+  const requestFullscreen = vi.fn(() => Promise.resolve())
+  beforeEach(() => {
+    requestFullscreen.mockClear()
+    ;(HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen = requestFullscreen
+  })
+  afterEach(() => {
+    delete (HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen
+  })
+
+  it('puts a video panel body in full screen from its button', () => {
+    chip('/home/u/a.mp4').click()
+    const button = document.querySelector<HTMLElement>('.file-chip-expanded [data-testid=fullscreen-toggle]')!
+    button.click()
+    expect(requestFullscreen).toHaveBeenCalledTimes(1)
+    const body = (requestFullscreen.mock.contexts as HTMLElement[])[0]!
+    expect(body.classList.contains('file-chip-expanded-body')).toBe(true)
+    expect(body.querySelector('video')).not.toBeNull()
+  })
+
+  it('has the button for an image, and none for audio or HTML', () => {
+    chip('/home/u/a.png').click()
+    expect(document.querySelector('.file-chip-expanded [data-testid=fullscreen-toggle]')).not.toBeNull()
+    document.body.innerHTML = ''
+    chip('/home/u/a.mp3').click()
+    expect(document.querySelector('[data-testid=fullscreen-toggle]')).toBeNull()
+    document.body.innerHTML = ''
+    chip('/home/u/a.html').click()
+    expect(document.querySelector('[data-testid=fullscreen-toggle]')).toBeNull()
+  })
 })
 
 describe('file chip panel', () => {

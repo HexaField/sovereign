@@ -15,7 +15,7 @@
 import { Component, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js'
 import { createDesktopLayout } from '../../../lib/media-query.js'
 import { setActiveMobileTab, type MobileTab } from '../store.js'
-import { closeFile, openFile, openFiles, takeOpens } from '../open-files.js'
+import { closeFile, moveFile, openFile, openFiles, takeOpens } from '../open-files.js'
 import { threadKey } from '../../threads/store.js'
 import { ViewPicker } from '../ViewPicker.js'
 import { wsStore } from '../../../ws/index.js'
@@ -23,7 +23,7 @@ import { activeFileEffect } from './file-events.js'
 import { readFile, saveFile, type FileNode } from './files/api.js'
 import { fileName, getExt, getLanguage } from './files/file-kind.js'
 import { createFileSession } from './files/session.js'
-import { createOpenTabs } from './files/open-tabs.js'
+import { createOpenTabs, drawerAfterOpen } from './files/open-tabs.js'
 import { createFileTreeState } from './files/tree-state.js'
 import { FileTree } from './files/FileTree.js'
 import { FileToolbar } from './files/FileToolbar.js'
@@ -46,7 +46,7 @@ const FilePanel: Component = () => {
 
   /** A file picked in the tree, or asked for elsewhere (a file chip, quick open). Absolute paths. */
   const showFile = (filePath: string) => {
-    if (tabs.show(filePath)) setDrawerOpen(false)
+    if (tabs.show(filePath)) setDrawerOpen(drawerAfterOpen(desktop(), drawerOpen()))
   }
   onCleanup(takeOpens(showFile))
 
@@ -113,6 +113,7 @@ const FilePanel: Component = () => {
           onToggleDrawer={() => setDrawerOpen(!drawerOpen())}
           onSelect={showFile}
           onClose={tabs.close}
+          onMove={moveFile}
         />
 
         {/* Error, loading, then the file in View or Edit mode. */}

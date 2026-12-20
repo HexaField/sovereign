@@ -16,6 +16,8 @@ export const SOLID_RENDER_TEST_FILES = [
   here('./src/features/workspace/panels/git/') + '**/*.tsx',
   here('./src/features/workspace/panels/files/FileViewer.tsx'),
   here('./src/features/workspace/panels/files/FileViewer.render.test.tsx'),
+  here('./src/features/workspace/panels/files/FileTabs.tsx'),
+  here('./src/features/workspace/panels/files/FileTabs.render.test.tsx'),
   here('./src/features/chat/VoiceDraftBubble.tsx'),
   here('./src/features/chat/VoiceDraftBubble.test.tsx'),
   here('./src/features/chat/GitHubItemsSection.tsx'),

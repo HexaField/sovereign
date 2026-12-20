@@ -26,6 +26,18 @@ export function withClosed(files: OpenFiles, path: string): OpenFiles {
   return { paths, active: files.active === path ? (paths[paths.length - 1] ?? null) : files.active }
 }
 
+/**
+ * `files` with `path` moved to just before `before` (to the end when `before` is null). The shown file stays.
+ * Unchanged when either path is not in the list, or the move changes nothing.
+ */
+export function withMoved(files: OpenFiles, path: string, before: string | null): OpenFiles {
+  if (path === before || !files.paths.includes(path)) return files
+  if (before !== null && !files.paths.includes(before)) return files
+  const rest = files.paths.filter((p) => p !== path)
+  const at = before === null ? rest.length : rest.indexOf(before)
+  return { ...files, paths: [...rest.slice(0, at), path, ...rest.slice(at)] }
+}
+
 const sameFiles = (a: OpenFiles, b: OpenFiles): boolean =>
   a.active === b.active && a.paths.length === b.paths.length && a.paths.every((p, i) => p === b.paths[i])
 
@@ -213,6 +225,9 @@ export const threadFiles = createThreadFiles(httpOpenFilesApi)
 export const openFiles = (): OpenFiles => threadFiles.view(threadKey())
 export const openFile = (path: string): void => threadFiles.change(threadKey(), (f) => withOpened(f, path))
 export const closeFile = (path: string): void => threadFiles.change(threadKey(), (f) => withClosed(f, path))
+/** Drag a tab: `path` goes just before `before`, or to the end when `before` is null. */
+export const moveFile = (path: string, before: string | null): void =>
+  threadFiles.change(threadKey(), (f) => withMoved(f, path, before))
 
 /**
  * `path` as a thread stores it: absolute. A `~/…` path (as agents write them) is under the server's home
