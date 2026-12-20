@@ -330,6 +330,29 @@ export const schema = {
       },
       additionalProperties: false
     },
+    imageGen: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean' },
+        endpoint: { type: 'string' },
+        apiKey: { type: 'string' },
+        model: { type: 'string' },
+        outputDir: { type: 'string' },
+        extraArgs: { type: 'object' },
+        defaults: {
+          type: 'object',
+          properties: {
+            steps: { type: 'integer', minimum: 1 },
+            cfgScale: { type: 'number', minimum: 0 },
+            sampler: { type: 'string' }
+          },
+          additionalProperties: false
+        },
+        maxPixels: { type: 'integer', minimum: 1024 },
+        timeoutMs: { type: 'integer', minimum: 1000 }
+      },
+      additionalProperties: false
+    },
     calls: {
       type: 'object',
       properties: {

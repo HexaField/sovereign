@@ -333,6 +333,11 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   })
 }
 
+/** A real 1x1 PNG: what the image stub returns. */
+const STUB_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+/** Requests the image stub got, newest last. */
+const imageRequests: Array<{ route: string; contentType: string; authorization: string; body: string }> = []
+
 const server = http.createServer(async (req, res) => {
   // Guard against prematurely-aborted requests (ECONNRESET from SDK
   // interrupt/abort). Track whether the *response* socket has gone away
@@ -874,6 +879,46 @@ const server = http.createServer(async (req, res) => {
           { id: 'claude-opus-4-20250514', display_name: 'Claude Opus 4', created_at: '2025-05-14' },
           { id: 'default', display_name: 'Mock Local Model', created_at: '2025-01-01' }
         ]
+      })
+    )
+    return
+  }
+
+  // Image generation stub (OpenAI images API shape, as stable-diffusion.cpp's sd-server serves it): the
+  // `image_generate` tool posts here. The prompt picks the behaviour: `[wait=ms]` answers late, `[fail]` is
+  // an HTTP 500 with an error text. GET /mock/images lists what arrived; DELETE clears it.
+  if (url.pathname === '/mock/images' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(imageRequests))
+    return
+  }
+  if (url.pathname === '/mock/images' && req.method === 'DELETE') {
+    imageRequests.length = 0
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end('{"ok":true}')
+    return
+  }
+  if ((url.pathname === '/v1/images/generations' || url.pathname === '/v1/images/edits') && req.method === 'POST') {
+    const bodyStr = await readBody(req)
+    const wait = /\[wait=(\d+)\]/.exec(bodyStr)
+    imageRequests.push({
+      route: url.pathname,
+      contentType: String(req.headers['content-type'] ?? ''),
+      authorization: String(req.headers.authorization ?? ''),
+      body: bodyStr.slice(0, 4000)
+    })
+    if (wait) await new Promise((r) => setTimeout(r, Number(wait[1])))
+    if (bodyStr.includes('[fail]')) {
+      res.writeHead(500, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'stub image server: out of memory' } }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        created: Math.floor(Date.now() / 1000),
+        data: [{ b64_json: STUB_PNG_B64 }],
+        output_format: 'png'
       })
     )
     return

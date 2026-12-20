@@ -56,6 +56,7 @@ import { s56ForgeOverlay } from './s56-forge-overlay.js'
 import { s57TurnSyncLargeTranscripts } from './s57-turn-sync-large-transcripts.js'
 import { s58QueueOrder } from './s58-queue-order.js'
 import { s59AckAtArrival } from './s59-ack-at-arrival.js'
+import { s60ImageGenerate } from './s60-image-generate.js'
 
 export const ALL_SCENARIOS: Scenario[] = [
   s1ColdStart,
@@ -181,5 +182,7 @@ export const ALL_SCENARIOS: Scenario[] = [
   s57TurnSyncLargeTranscripts,
   // Three queued messages run one at a time: message and reply alternate, on both backends.
   s58QueueOrder,
-  s59AckAtArrival
+  s59AckAtArrival,
+  // image_generate: a job returns at once, done and failed messages reach the thread, jobs queue. Fake sd-cli, no GPU.
+  s60ImageGenerate
 ]
