@@ -6,7 +6,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createEventBus, type BusEvent, type Decision } from '@sovereign/core'
+import { createEventBus, STALE_RESOLUTION, type BusEvent, type Decision } from '@sovereign/core'
 import express from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -171,6 +171,27 @@ describe('decisions', () => {
     expect((await group({ ids: [], group: 'x' })).status).toBe(400)
     expect((await group({ ids: [a.id, 'forge-decision://acme/none'], group: 'x' })).status).toBe(404)
     expect(byId.get(a.id)?.group).toBe('Launch')
+  })
+
+  it('a stale resolution tells the thread to double-check; with no thread it sends nothing', async () => {
+    const a = await open({ question: 'Keep the old API?', threadId: 'thread-a' })
+    const loose = await open({ question: 'Paint the shed?' })
+    const res = await request(app)
+      .post('/api/forge/decisions/resolve')
+      .send({
+        membrane: 'acme',
+        items: [
+          { id: a.id, resolution: STALE_RESOLUTION },
+          { id: loose.id, resolution: STALE_RESOLUTION }
+        ]
+      })
+    expect(res.status).toBe(200)
+    expect(res.body.resolved.map((d: Decision) => d.resolution)).toEqual([STALE_RESOLUTION, STALE_RESOLUTION])
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.threadId).toBe('thread-a')
+    expect(sent[0]!.text).toContain('[Decisions resolved]')
+    expect(sent[0]!.text).toContain('→ Stale: the user marked this no longer valid or needed. Check it:')
+    expect(sent[0]!.text).toContain('open it again with current facts.')
   })
 
   it('resolves many in one call: one message per thread, in the exact format, none for unthreaded', async () => {

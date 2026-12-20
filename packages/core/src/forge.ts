@@ -776,6 +776,13 @@ export const DECISION_STATUSES: readonly DecisionStatus[] = ['open', 'resolved']
 export type DecisionSourceKind = 'plan' | 'thread' | 'node' | 'other'
 export const DECISION_SOURCE_KINDS: readonly DecisionSourceKind[] = ['plan', 'thread', 'node', 'other']
 
+/**
+ * The resolution of a decision marked stale: what its thread reads after the arrow. Stale is a resolution, not a
+ * status: the decision resolves through the usual path, and this text tells the thread to double-check.
+ */
+export const STALE_RESOLUTION =
+  'Stale: the user marked this no longer valid or needed. Check it: if the work it was for is done or dropped, say so; if it still matters, open it again with current facts.'
+
 /** Where a decision came up: a plan path, a thread id, a work-graph node id, or free text. */
 export interface DecisionSource {
   kind: DecisionSourceKind

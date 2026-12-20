@@ -2,6 +2,7 @@
 // payload, the delivery summary and where a source link goes. Filter state is
 // the browser's own (localStorage), never a server-saved Forge view.
 
+import { STALE_RESOLUTION } from '@sovereign/core/forge'
 import type { Decision, DecisionDelivery, DecisionSource, DecisionSourceKind } from '@sovereign/core'
 
 export type DecisionStatusFilter = 'open' | 'resolved' | 'all'
@@ -267,13 +268,30 @@ export const openCount = (list: Decision[]): number => list.filter((d) => d.stat
 export interface Draft {
   choice?: string
   note: string
+  /** Marked stale: the answer is STALE_RESOLUTION whatever the option and note. */
+  stale?: boolean
 }
 
 /** The resolution a draft sends: the option, the note, or the option with the note on the next line. */
 export function draftResolution(d: Draft | undefined): string {
+  if (d?.stale) return STALE_RESOLUTION
   const note = d?.note.trim() ?? ''
   return [d?.choice, note].filter(Boolean).join('\n')
 }
+
+/** Mark the decision stale, or take the mark off (the option and note stay). */
+export function toggleStale(d: Draft | undefined): Draft {
+  const { stale, ...rest } = d ?? { note: '' }
+  return stale ? rest : { ...rest, stale: true }
+}
+
+/** Writing an answer takes the stale mark off. */
+export function writeNote(d: Draft | undefined, note: string): Draft {
+  const { stale: _stale, ...rest } = d ?? { note: '' }
+  return { ...rest, note }
+}
+
+export const isStaleResolution = (resolution: string | undefined): boolean => resolution === STALE_RESOLUTION
 
 /** Pick an option (the note stays); picking the picked one again unpicks it. */
 export function pickOption(d: Draft | undefined, option: string): Draft {

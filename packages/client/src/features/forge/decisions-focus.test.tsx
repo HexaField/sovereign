@@ -6,6 +6,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import type { Decision } from '@sovereign/core'
+import { STALE_RESOLUTION } from '@sovereign/core/forge'
 import DecisionsView from './DecisionsView.js'
 import type { ForgeApi } from './api.js'
 import type { ThreadChoice } from './NodeCard.js'
@@ -45,7 +46,7 @@ afterEach(() => {
   localStorage.clear()
 })
 
-function mount(list: Decision[], groupBy: 'thread' | 'group' = 'thread') {
+function mount(list: Decision[], groupBy: 'thread' | 'group' = 'thread', api: ForgeApi = {} as ForgeApi) {
   localStorage.setItem('sovereign:forge:decisions:filters', JSON.stringify({ status: 'open', groupBy }))
   const [decisions, setDecisions] = createSignal(list)
   const [threads, setThreads] = createSignal<ThreadChoice[]>([{ id: 't1', label: 'Indexer' }])
@@ -56,7 +57,7 @@ function mount(list: Decision[], groupBy: 'thread' | 'group' = 'thread') {
       <DecisionsView
         all={false}
         membranes={[{ id: 'acme', name: 'Acme', workspaceIds: [] }]}
-        api={{} as ForgeApi}
+        api={api}
         decisions={decisions()}
         loading={false}
         error={null}
@@ -139,5 +140,34 @@ describe('DecisionsView: answering while the list refreshes', () => {
 
     expect(answerBox(root, 'Question a, reworded?')).toBe(box)
     expect(document.activeElement).toBe(box)
+  })
+})
+
+describe('DecisionsView: Stale', () => {
+  it('marks a decision stale and sends the stale answer with the batch', async () => {
+    const bodies: Array<{ membrane: string; items: Array<{ id: string; resolution: string }> }> = []
+    const api = {
+      resolveDecisions: async (body: (typeof bodies)[number]) => {
+        bodies.push(body)
+        return { resolved: [], deliveries: [] }
+      }
+    } as unknown as ForgeApi
+    const { root } = mount([decision('a'), decision('b')], 'thread', api)
+    const rowA = [...root.querySelectorAll<HTMLElement>('[data-testid="decision-row"]')].find((r) =>
+      r.textContent?.includes('Question a?')
+    )!
+    const stale = rowA.querySelector<HTMLButtonElement>('[data-testid="decision-stale"]')!
+    expect(stale.textContent?.trim()).toBe('Stale')
+    expect(stale.title).toBe('No longer valid or needed. The thread checks it.')
+    const send = root.querySelector<HTMLButtonElement>('[data-testid="decisions-resolve-send"]')!
+    expect(send.disabled).toBe(true)
+
+    stale.click()
+    expect(stale.getAttribute('aria-pressed')).toBe('true')
+    expect(send.textContent).toContain('Resolve 1')
+    send.click()
+    await new Promise((r) => setTimeout(r, 0))
+
+    expect(bodies).toEqual([{ membrane: 'acme', items: [{ id: decision('a').id, resolution: STALE_RESOLUTION }] }])
   })
 })

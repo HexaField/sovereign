@@ -1,4 +1,5 @@
 import type { Decision } from '@sovereign/core'
+import { STALE_RESOLUTION } from '@sovereign/core/forge'
 import { describe, expect, it } from 'vitest'
 import {
   ageLabel,
@@ -18,6 +19,9 @@ import {
   sectionDecisions,
   DECISION_GROUP_BYS,
   draftResolution,
+  isStaleResolution,
+  toggleStale,
+  writeNote,
   pickOption,
   answeredDecisions,
   sortDecisions,
@@ -324,6 +328,29 @@ describe('decisions model', () => {
     expect(draftResolution({ choice: 'Postgres', note: ' but keep SQLite for tests ' })).toBe(
       'Postgres\nbut keep SQLite for tests'
     )
+  })
+
+  it('marks a decision stale: the stale answer replaces the option and note, writing takes the mark off', () => {
+    const stale = toggleStale({ choice: 'Yes', note: 'maybe' })
+    expect(stale.stale).toBe(true)
+    expect(draftResolution(stale)).toBe(STALE_RESOLUTION)
+    expect(draftResolution(toggleStale(undefined))).toBe(STALE_RESOLUTION)
+    // A second press unmarks, the option and note come back.
+    expect(draftResolution(toggleStale(stale))).toBe('Yes\nmaybe')
+    // Typing an answer replaces the stale mark.
+    expect(draftResolution(writeNote(stale, 'still needed'))).toBe('Yes\nstill needed')
+    expect(isStaleResolution(STALE_RESOLUTION)).toBe(true)
+    expect(isStaleResolution('Yes')).toBe(false)
+    // A stale draft counts as answered and goes out with the batch.
+    const bodies = resolveBodies([d(1)], { [d(1).id]: stale })
+    expect(bodies[0]!.items).toEqual([{ id: d(1).id, resolution: STALE_RESOLUTION }])
+    expect(
+      filterDecisions([d(1, { status: 'resolved', resolution: STALE_RESOLUTION })], {
+        ...DEFAULT_DECISION_FILTERS,
+        status: 'all',
+        q: 'stale'
+      })
+    ).toHaveLength(1)
   })
 
   it('lists the open decisions that have an answer, in list order, whatever is selected or shown', () => {
