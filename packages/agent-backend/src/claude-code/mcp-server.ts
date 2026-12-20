@@ -10,6 +10,7 @@ import { CALL_TILE, TILE_ACTIONS, callTile } from '../call-tile.js'
 import { CALL_TOOL_SCHEMAS, SAY, createCallToolExecutor, type CallToolsDeps } from '../local-llm/tools/call.js'
 import type { ToolResult } from '../local-llm/tools/index.js'
 import { forgeTools, type ForgeMcpDeps } from './forge-tools.js'
+import { IMAGE_GENERATE_DESCRIPTION, type ImageGenToolDeps } from '../image-gen/image-gen.js'
 import { FORGE_TOOLS, PR_WATCH_EVENTS, prWatchCiOnly, type PrWatchEvent } from '@sovereign/core'
 
 /** @sovereign/tasks TASK_STATES (this package does not depend on it). `paused` = set aside: an epic's paused status. */
@@ -134,6 +135,8 @@ export interface SovereignToolDeps {
   decisions?: DecisionMcpDeps
   /** Video tiles of call threads. When bound, registers `call_tile`. */
   callTiles?: { tileOf(threadId: string): string | undefined }
+  /** Local image generation. `image_generate` is registered when bound and `enabled()` (config `imageGen.enabled`) is true as the MCP server starts. */
+  imageGen?: ImageGenToolDeps
 }
 
 /** What a PR watch can tell a thread about: the fine kinds, plus the `ci` and `reviews` aliases (@sovereign/core). */
@@ -1129,6 +1132,44 @@ export function createSovereignMcpServer(
           const tile = callTiles.tileOf(threadId)
           if (!tile) return fromToolResult({ content: '', error: `Thread ${threadId} has no video tile` })
           return fromToolResult(await callTile(tile, input))
+        }
+      )
+    )
+  }
+
+  // ── Image generation (every thread, when config imageGen.enabled) ─────
+  const imageGen = deps.imageGen
+  if (imageGen?.enabled()) {
+    tools.push(
+      tool(
+        'image_generate',
+        IMAGE_GENERATE_DESCRIPTION,
+        {
+          prompt: z.string().describe('What the image shows, or for an edit what to change.'),
+          reference: z
+            .string()
+            .optional()
+            .describe('Absolute path of a PNG, JPEG or WebP image to edit. Without it the call makes a new image.'),
+          width: z
+            .number()
+            .int()
+            .optional()
+            .describe('Pixels, a multiple of 32. Default 1024 (an edit: from the reference).'),
+          height: z
+            .number()
+            .int()
+            .optional()
+            .describe('Pixels, a multiple of 32. Default 1024 (an edit: from the reference).'),
+          seed: z.number().int().optional().describe('Random if absent. The same seed and settings repeat a picture.'),
+          steps: z.number().int().optional().describe('Sampling steps; config default 20. More is slower.'),
+          cfgScale: z.number().optional().describe('Prompt strength; config default 6.')
+        },
+        async (args) => {
+          const result = imageGen.submit({ threadKey: getCallingThreadKey(deps), ...args })
+          return okJson({
+            ...result,
+            note: 'The result arrives as a message in this thread ([Image done: …] or [Image failed: …]); end your turn and wait for it.'
+          })
         }
       )
     )

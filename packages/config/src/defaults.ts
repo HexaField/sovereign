@@ -140,6 +140,17 @@ export const defaults: SovereignConfig = {
     wake: structuredClone(DEFAULT_AD4M_WAKE),
     routing: structuredClone(DEFAULT_AD4M_ROUTING)
   },
+  imageGen: {
+    enabled: false,
+    binary: '',
+    libraryPath: '',
+    wrapper: ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=24G', '-p', 'MemorySwapMax=0'],
+    models: { diffusion: '', textEncoder: '', visionEncoder: '', vae: '' },
+    outputDir: '',
+    defaults: { steps: 20, cfgScale: 6, sampler: 'euler' },
+    maxPixels: 2_097_152,
+    timeoutMs: 20 * 60_000
+  },
   calls: {
     defaultInput: 'stt',
     addressNames: ['Hex'],

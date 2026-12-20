@@ -12,6 +12,7 @@ import type {
 } from './claude-code/mcp-server.js'
 import type { DecisionMcpDeps } from './claude-code/decision-tools.js'
 import type { ForgeMcpDeps } from './claude-code/forge-tools.js'
+import type { ImageGenToolDeps } from './image-gen/image-gen.js'
 import type { RoutingBackend } from './factory.js'
 import type { CronService } from '@sovereign/scheduler'
 import type { OrgManager } from '@sovereign/orgs'
@@ -73,6 +74,8 @@ export interface SovereignMcpDepsInput {
   forge?: ForgeMcpDeps
   /** decision_open / decision_close, in every thread once bound. */
   decisions?: DecisionMcpDeps
+  /** image_generate, in every thread while config imageGen.enabled. */
+  imageGen?: ImageGenToolDeps
   /** Harness profiles (config `agentBackend.harnesses`) and the runner for the
    *  non-claude ones. Unset: only claude runs. */
   harnesses?: {
@@ -400,6 +403,7 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
     ...(input.tasks ? { tasks: input.tasks } : {}),
     ...(input.prWatch ? { prWatch: input.prWatch } : {}),
     ...(input.forge ? { forge: input.forge } : {}),
-    ...(input.decisions ? { decisions: input.decisions } : {})
+    ...(input.decisions ? { decisions: input.decisions } : {}),
+    ...(input.imageGen ? { imageGen: input.imageGen } : {})
   }
 }

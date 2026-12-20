@@ -59,7 +59,7 @@ import { createPersonalityCompiler } from '@sovereign/agent-backend'
 import { resumeActiveSessions } from '@sovereign/agent-backend'
 import { createVoiceLlmClients } from './voice-llm.js'
 import type { TaskMcpDeps, PrWatchMcpDeps, DecisionMcpDeps, ForgeMcpDeps } from '@sovereign/agent-backend'
-import { usageSinceFromFile } from '@sovereign/agent-backend'
+import { usageSinceFromFile, createImageQueue } from '@sovereign/agent-backend'
 import { createThreadManager } from '@sovereign/threads'
 import { createChatModule } from '@sovereign/chat'
 import { createChatRoutes } from '@sovereign/chat'
@@ -542,6 +542,24 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const forgeMcpDeps: ForgeMcpDeps = {}
   // decision_open / decision_close: bound once the forge service exists.
   const decisionMcpDeps: DecisionMcpDeps = {}
+  // image_generate: one queue, one job at a time. The result enters the asking thread like a PR watch
+  // message: queued, never interrupting a turn, shown as a system card. Config is read at each submit.
+  const imageGenConfig = () => configStore.get<SovereignConfig['imageGen']>('imageGen')
+  const imageQueue = createImageQueue({
+    config: imageGenConfig,
+    dataDir,
+    notify: async (threadKey, text) => {
+      if (!threadManager.get(threadKey)) {
+        console.warn(`[image-gen] thread ${threadKey} no longer exists — dropping its image result`)
+        return
+      }
+      await chatModule.handleSend(threadKey, text, undefined, { synthRole: 'system' })
+    }
+  })
+  const imageGenMcpDeps = {
+    enabled: () => imageGenConfig().enabled,
+    submit: (req: Parameters<typeof imageQueue.submit>[0]) => imageQueue.submit(req)
+  }
 
   const taskMcpDeps: TaskMcpDeps = {
     create: (opts) =>
@@ -593,6 +611,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     prWatch: prWatchMcpDeps,
     forge: forgeMcpDeps,
     decisions: decisionMcpDeps,
+    imageGen: imageGenMcpDeps,
     presenceInternalFile,
     presenceGatewayFile,
     presenceMemoryFile

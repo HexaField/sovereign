@@ -103,6 +103,22 @@ describe('Config Schema', () => {
       expect(check({ other: 1 })).toBe(false)
     })
 
+    it('accepts imageGen: off by default, a full block validates, junk is rejected', () => {
+      expect(defaults.imageGen.enabled).toBe(false)
+      expect(defaults.imageGen.timeoutMs).toBe(20 * 60_000)
+      expect(defaults.imageGen.wrapper[0]).toBe('systemd-run')
+      const check = (imageGen: unknown) => validate({ ...structuredClone(defaults), imageGen }).valid
+      const on = { ...defaults.imageGen, enabled: true, binary: '/opt/sd/sd-cli', wrapper: [] }
+      expect(check(on)).toBe(true)
+      expect(check({ ...on, defaults: { steps: 8, cfgScale: 4, sampler: 'euler' } })).toBe(true)
+      expect(check({ ...on, enabled: 'yes' })).toBe(false)
+      expect(check({ ...on, wrapper: 'systemd-run' })).toBe(false)
+      expect(check({ ...on, models: { ...on.models, extra: 'x' } })).toBe(false)
+      expect(check({ ...on, defaults: { ...on.defaults, steps: 0 } })).toBe(false)
+      expect(check({ ...on, timeoutMs: 0 })).toBe(false)
+      expect(check({ ...on, other: 1 })).toBe(false)
+    })
+
     it('accepts localLlm tool profiles: the call profile is the default, junk is rejected', () => {
       const ll = defaults.agentBackend.localLlm
       expect(ll.toolProfiles).toEqual({

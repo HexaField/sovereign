@@ -92,6 +92,8 @@ export interface AgentBackendWiringInput {
   forge?: import('./claude-code/forge-tools.js').ForgeMcpDeps
   /** Forge decisions. Bound later; decision_open / decision_close appear in every thread from then on. */
   decisions?: import('./claude-code/decision-tools.js').DecisionMcpDeps
+  /** Local image generation (image_generate); the tool appears in every thread while config imageGen.enabled. */
+  imageGen?: import('./image-gen/image-gen.js').ImageGenToolDeps
   /** Path to PRESENCE_INTERNAL.md — appended to the session prompt for the
    *  internal presence thread only. */
   presenceInternalFile?: string
@@ -488,7 +490,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     ...(input.tasks ? { tasks: input.tasks } : {}),
     ...(input.prWatch ? { prWatch: input.prWatch } : {}),
     ...(input.forge ? { forge: input.forge } : {}),
-    ...(input.decisions ? { decisions: input.decisions } : {})
+    ...(input.decisions ? { decisions: input.decisions } : {}),
+    ...(input.imageGen ? { imageGen: input.imageGen } : {})
   })
   const sovereignMcpServer = createSovereignMcpServer(sharedMcpDeps)
 

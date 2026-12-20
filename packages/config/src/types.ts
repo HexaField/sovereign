@@ -259,6 +259,38 @@ export interface SovereignConfig {
     /** Where a mention goes: the thread that wrote in the space, or presence-internal; read at every wake. */
     routing: Ad4mRoutingConfig
   }
+  /**
+   * Local image generation (`image_generate`): stable-diffusion.cpp's `sd-cli`, one job at a time, each in its
+   * own process. Off by default. Paths and policy are config; nothing here names a machine.
+   */
+  imageGen: {
+    /** The tool is offered to threads only when true. Read when a thread's MCP server starts. */
+    enabled: boolean
+    /** Absolute path of the `sd-cli` binary. */
+    binary: string
+    /** Value of LD_LIBRARY_PATH for the job (e.g. the ROCm lib dir). Empty: not set. */
+    libraryPath: string
+    /** Command prefix the job runs behind, e.g. `systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0` so an OOM kills the job, not the server. Empty: run directly. */
+    wrapper: string[]
+    models: {
+      /** `--diffusion-model` */
+      diffusion: string
+      /** `--llm` (text encoder) */
+      textEncoder: string
+      /** `--llm_vision`; needed only for edits with a reference image. */
+      visionEncoder: string
+      /** `--vae` */
+      vae: string
+    }
+    /** Where results go: `<outputDir>/<yyyy-mm-dd>/<job id>.png`. Empty: `<data dir>/images`. */
+    outputDir: string
+    /** Used when a call gives no value. */
+    defaults: { steps: number; cfgScale: number; sampler: string }
+    /** Largest width x height a call may ask for. */
+    maxPixels: number
+    /** A job running longer is killed (the whole scope), in milliseconds. */
+    timeoutMs: number
+  }
   /** Call threads (`toolProfile: 'call'`): how lines reach them and when Hex answers. */
   calls: {
     /** Input mode of a call thread created without `listen.mode`: `stt` (a participant posts every line) or `waker` (Sovereign reads the call record in AD4M). Default `stt`. */

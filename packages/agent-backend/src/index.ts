@@ -65,6 +65,14 @@ export {
   type AskUserQuestionStore
 } from './claude-code/index.js'
 
+// Local image generation (image_generate): the queue the server binds to the tool.
+export {
+  createImageQueue,
+  type ImageGenToolDeps,
+  type ImageQueue,
+  type ImageSubmitResult
+} from './image-gen/image-gen.js'
+
 // ACP harness thread backend (devin and future ACP adapters) + the shared
 // harness spawn machinery the server wires the threads routes' cwd check to.
 export { createAcpThreadBackend } from './harness/thread.js'

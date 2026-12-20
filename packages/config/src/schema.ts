@@ -330,6 +330,38 @@ export const schema = {
       },
       additionalProperties: false
     },
+    imageGen: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean' },
+        binary: { type: 'string' },
+        libraryPath: { type: 'string' },
+        wrapper: { type: 'array', items: { type: 'string' } },
+        models: {
+          type: 'object',
+          properties: {
+            diffusion: { type: 'string' },
+            textEncoder: { type: 'string' },
+            visionEncoder: { type: 'string' },
+            vae: { type: 'string' }
+          },
+          additionalProperties: false
+        },
+        outputDir: { type: 'string' },
+        defaults: {
+          type: 'object',
+          properties: {
+            steps: { type: 'integer', minimum: 1 },
+            cfgScale: { type: 'number', minimum: 0 },
+            sampler: { type: 'string' }
+          },
+          additionalProperties: false
+        },
+        maxPixels: { type: 'integer', minimum: 1024 },
+        timeoutMs: { type: 'integer', minimum: 1000 }
+      },
+      additionalProperties: false
+    },
     calls: {
       type: 'object',
       properties: {

@@ -33,6 +33,19 @@
     "ackDelayMs": 0,
     "conversationSummary": true
   },
+  "imageGen": {
+    "enabled": true,
+    "binary": "/app/packages/agent-backend/src/image-gen/fixtures/fake-sd-cli.mjs",
+    "wrapper": ["node"],
+    "libraryPath": "",
+    "models": {
+      "diffusion": "/models/diffusion.gguf",
+      "textEncoder": "/models/encoder.gguf",
+      "visionEncoder": "/models/vision.gguf",
+      "vae": "/models/vae.safetensors"
+    },
+    "outputDir": "/root/swt-images"
+  },
   "summary": {
     "enabled": true,
     "baseUrl": "http://mock-llm:8900",
