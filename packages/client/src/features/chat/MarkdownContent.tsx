@@ -1,4 +1,5 @@
 import { sanitizeHtml } from '../../lib/markdown.js'
+import { copyText } from '../../lib/copy-text.js'
 export { sanitizeHtml, processMarkdown } from '../../lib/markdown.js'
 
 export interface MarkdownContentProps {
@@ -14,15 +15,7 @@ export function detectLanguage(className: string): string {
 
 /** Copy text to clipboard - returns true on success */
 export async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-    return false
-  } catch {
-    return false
-  }
+  return copyText(text)
 }
 
 export function MarkdownContent(props: MarkdownContentProps) {

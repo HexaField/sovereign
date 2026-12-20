@@ -1,5 +1,26 @@
 import { describe, it, expect } from 'vitest'
-import { dropBefore, keyMove, movesTab, type TabBox } from './tab-drag.js'
+import { dropBefore, keyMove, movedPast, movesTab, releaseAction, type TabBox } from './tab-drag.js'
+
+describe('releaseAction', () => {
+  it('a finger held and released without moving copies the path', () => {
+    expect(releaseAction({ touch: true, held: true, dragging: false })).toBe('copy')
+  })
+  it('a hold followed by movement is a drag, not a copy', () => {
+    expect(releaseAction({ touch: true, held: true, dragging: true })).toBe('drag')
+  })
+  it('a quick tap, or a mouse press, is a click', () => {
+    expect(releaseAction({ touch: true, held: false, dragging: false })).toBe('click')
+    expect(releaseAction({ touch: false, held: true, dragging: false })).toBe('click')
+  })
+})
+
+describe('movedPast', () => {
+  it('is true from the drag threshold on, in any direction', () => {
+    expect(movedPast(10, 10, 12, 12)).toBe(false)
+    expect(movedPast(10, 10, 15, 10)).toBe(true)
+    expect(movedPast(10, 10, 10, 4)).toBe(true)
+  })
+})
 
 // Three tabs, each 100 wide: a 0–100, b 100–200, c 200–300.
 const boxes: TabBox[] = [

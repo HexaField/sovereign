@@ -150,3 +150,78 @@ describe('FileTabs: the rest still works', () => {
     expect(calls.close).toEqual(['/r/a.ts', '/r/c.ts'])
   })
 })
+
+const flush = () => new Promise((r) => setTimeout(r, 0))
+
+describe('FileTabs: copy path', () => {
+  let writeText: ReturnType<typeof vi.fn>
+  beforeEach(() => {
+    writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+  })
+  const menuItems = () =>
+    [...document.querySelectorAll('[data-testid=tree-context-menu] button')].map((b) => b.textContent)
+
+  it('a right click on a tab opens a menu with only "Copy path", which copies the absolute path', async () => {
+    const { tab, calls } = mount()
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 30 })
+    tab('/r/b.ts').dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(true)
+    expect(menuItems()).toEqual(['Copy path'])
+    ;(document.querySelector('[data-testid=tree-context-menu] button') as HTMLElement).click()
+    await flush()
+    expect(writeText).toHaveBeenCalledWith('/r/b.ts')
+    expect(document.querySelector('[data-testid=tree-context-menu]')).toBeNull()
+    expect(calls.select).toEqual([])
+  })
+
+  it('the menu closes on Escape', () => {
+    const { tab } = mount()
+    tab('/r/a.ts').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    expect(menuItems()).toEqual(['Copy path'])
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(document.querySelector('[data-testid=tree-context-menu]')).toBeNull()
+  })
+
+  it('a finger that holds and lets go without moving copies the path, and neither drags nor selects', async () => {
+    vi.useFakeTimers()
+    try {
+      const { calls, tab, button } = mount()
+      pointer('pointerdown', 250, tab('/r/c.ts'), { pointerType: 'touch', button: 0 })
+      vi.advanceTimersByTime(400)
+      pointer('pointermove', 252)
+      pointer('pointerup', 252)
+      // The browser's own long-press menu is suppressed, and ours does not open for a finger.
+      const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+      tab('/r/c.ts').dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(true)
+      expect(document.querySelector('[data-testid=tree-context-menu]')).toBeNull()
+      button('/r/c.ts').click()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(writeText).toHaveBeenCalledWith('/r/c.ts')
+      expect(calls.move).toEqual([])
+      expect(calls.select).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a quick tap, and a hold that moves into a drag, do not copy', async () => {
+    vi.useFakeTimers()
+    try {
+      const { calls, tab } = mount()
+      pointer('pointerdown', 250, tab('/r/c.ts'), { pointerType: 'touch', button: 0 })
+      vi.advanceTimersByTime(100)
+      pointer('pointerup', 250)
+      pointer('pointerdown', 250, tab('/r/c.ts'), { pointerType: 'touch', button: 0 })
+      vi.advanceTimersByTime(400)
+      pointer('pointermove', 20)
+      pointer('pointerup', 20)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(writeText).not.toHaveBeenCalled()
+      expect(calls.move).toEqual([['/r/c.ts', '/r/a.ts']])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

@@ -14,6 +14,21 @@ export interface TabBox {
   right: number
 }
 
+/** Whether a pointer that went down at (`x0`, `y0`) and is now at (`x`, `y`) has travelled far enough to count as moving. */
+export function movedPast(x0: number, y0: number, x: number, y: number): boolean {
+  return Math.hypot(x - x0, y - y0) >= DRAG_THRESHOLD
+}
+
+/**
+ * What releasing a press on a tab does. A finger that rested for the hold time and let go without moving past the
+ * drag threshold copies the path (the hold that would have started a drag was a long press); a press that moved
+ * past it was a drag; anything else is a click.
+ */
+export function releaseAction(press: { touch: boolean; held: boolean; dragging: boolean }): 'drag' | 'copy' | 'click' {
+  if (press.dragging) return 'drag'
+  return press.touch && press.held ? 'copy' : 'click'
+}
+
 /** The tab a dragged tab would go before when dropped with the pointer at `x`: the first other tab whose middle is right of `x`. */
 export function dropBefore(boxes: TabBox[], dragged: string, x: number): string | null {
   for (const box of boxes) {

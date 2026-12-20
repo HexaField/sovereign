@@ -1,9 +1,13 @@
 // The open files, side by side in a strip that scrolls sideways; the one on screen stays in view.
 // A tab can be dragged to a new place (a mouse or pen at once, a finger after a short hold, so a swipe still
-// scrolls the strip), or moved with Alt+Shift+Left / Right.
+// scrolls the strip), or moved with Alt+Shift+Left / Right. A right click opens the file panel's menu (Copy path);
+// a finger that holds and lets go without moving copies the path.
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type Component } from 'solid-js'
+import { Portal } from 'solid-js/web'
+import { copyPath } from './copy-path.js'
 import { fileName } from './file-kind.js'
-import { DRAG_THRESHOLD, TOUCH_HOLD_MS, dropBefore, keyMove, movesTab, type TabBox } from './tab-drag.js'
+import { TOUCH_HOLD_MS, dropBefore, keyMove, movedPast, movesTab, releaseAction, type TabBox } from './tab-drag.js'
+import { TreeContextMenu } from './TreeContextMenu.js'
 
 /** Where a dragged tab would land: a line of no width, so the tabs do not shift while it moves. */
 const DropMark: Component = () => (
@@ -30,6 +34,9 @@ export const FileTabs: Component<{
   const [drag, setDrag] = createSignal<{ path: string; before: string | null } | null>(null)
   /** A drag ends with a click on the tab; that click must not select it. */
   let dragEnded = false
+  /** The right-click menu, and the kind of pointer that pressed last (a touch long press also fires `contextmenu`). */
+  const [menu, setMenu] = createSignal<{ x: number; y: number; path: string } | null>(null)
+  let lastTouch = false
 
   const boxes = (): TabBox[] =>
     [...strip.querySelectorAll<HTMLElement>('[data-file-tab]')].map((el) => {
@@ -40,6 +47,7 @@ export const FileTabs: Component<{
   const press = (e: PointerEvent, path: string) => {
     if (e.button !== 0 || e.isPrimary === false) return
     const touch = e.pointerType === 'touch'
+    lastTouch = touch
     const tab = e.currentTarget as HTMLElement
     const { pointerId, clientX: startX, clientY: startY } = e
     let ready = !touch
@@ -60,7 +68,7 @@ export const FileTabs: Component<{
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return
       if (!dragging) {
-        const far = Math.hypot(ev.clientX - startX, ev.clientY - startY) >= DRAG_THRESHOLD
+        const far = movedPast(startX, startY, ev.clientX, ev.clientY)
         // A finger that moves before the hold is a swipe: the strip scrolls, no drag.
         if (touch && !ready) return far ? stop() : undefined
         if (!far) return
@@ -75,11 +83,14 @@ export const FileTabs: Component<{
     const up = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return
       const target = drag()
-      if (dragging && target) {
+      const action = releaseAction({ touch, held: ready, dragging })
+      if (action !== 'click') {
+        // The click that ends a drag or a long press must not select the tab.
         dragEnded = true
         setTimeout(() => (dragEnded = false), 0)
-        if (movesTab(props.paths, path, target.before)) props.onMove(path, target.before)
       }
+      if (action === 'drag' && target && movesTab(props.paths, path, target.before)) props.onMove(path, target.before)
+      if (action === 'copy') void copyPath(path)
       stop()
     }
     const cancel = (ev: PointerEvent) => {
@@ -118,6 +129,22 @@ export const FileTabs: Component<{
 
   createEffect(() => {
     if (props.shown) requestAnimationFrame(reveal)
+  })
+
+  // The menu closes on a press outside it, on Escape and when the strip scrolls.
+  onMount(() => {
+    const away = (e: Event) => {
+      if (!(e.target as Element | null)?.closest?.('[data-testid=tree-context-menu]')) setMenu(null)
+    }
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenu(null)
+    }
+    document.addEventListener('pointerdown', away, true)
+    document.addEventListener('keydown', esc)
+    onCleanup(() => {
+      document.removeEventListener('pointerdown', away, true)
+      document.removeEventListener('keydown', esc)
+    })
   })
 
   // The tab also moves when the strip or the row of tabs changes size after that: a tab added or marked
@@ -161,9 +188,13 @@ export const FileTabs: Component<{
                   class="group flex shrink-0 items-center select-none"
                   onPointerDown={(e) => press(e, path)}
                   onContextMenu={(e) => {
-                    if (drag()) e.preventDefault()
+                    // Never the browser's own menu. A touch long press is handled on release; a mouse opens ours.
+                    e.preventDefault()
+                    if (lastTouch || drag()) return
+                    setMenu({ x: e.clientX, y: e.clientY, path })
                   }}
                   style={{
+                    '-webkit-touch-callout': 'none',
                     opacity: drag()?.path === path ? '0.5' : '1',
                     background: active() ? 'var(--c-bg)' : 'transparent',
                     'border-right': '1px solid var(--c-border)',
@@ -222,6 +253,22 @@ export const FileTabs: Component<{
           <DropMark />
         </Show>
       </div>
+      <Show when={menu()}>
+        {(m) => (
+          <Portal>
+            <TreeContextMenu
+              x={m().x}
+              y={m().y}
+              node={null}
+              rootPath=""
+              copyPath={m().path}
+              only="copy"
+              onClose={() => setMenu(null)}
+              onRefresh={() => {}}
+            />
+          </Portal>
+        )}
+      </Show>
     </div>
   )
 }

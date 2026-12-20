@@ -29,6 +29,7 @@ import { FileTree } from './files/FileTree.js'
 import { FileToolbar } from './files/FileToolbar.js'
 import { FileViewer } from './files/FileViewer.js'
 import { MonacoEditor } from './files/MonacoEditor.js'
+import { PathNote } from './files/copy-path.js'
 import { TreeContextMenu, type TreeMenuTarget } from './files/TreeContextMenu.js'
 
 const FilePanel: Component = () => {
@@ -70,7 +71,8 @@ const FilePanel: Component = () => {
 
   const openCtxMenu = (e: MouseEvent, node: FileNode, rootPath: string) => {
     e.preventDefault()
-    setCtxMenu({ x: e.clientX, y: e.clientY, node, rootPath })
+    const absolute = node.type === 'file' ? `${rootPath}/${node.path}` : undefined
+    setCtxMenu({ x: e.clientX, y: e.clientY, node, rootPath, copyPath: absolute })
   }
   const closeCtxMenu = () => setCtxMenu(null)
 
@@ -217,6 +219,8 @@ const FilePanel: Component = () => {
           />
         </div>
       </div>
+
+      <PathNote />
 
       <Show when={ctxMenu()}>
         {(menu) => (

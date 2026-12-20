@@ -5,7 +5,10 @@
 //   2. A tab dragged before another changes the order of the open files: in the strip, on the server
 //      (the thread's openFiles) and after a reload. The desktop drags with the mouse, the phone with a
 //      finger that holds first (touch events through CDP).
-//   3. An image and a video show a "Full screen" button that puts their frame in full screen
+//   3. Copy path: a right click on a tab or a tree file (desktop) opens a menu (tabs: only "Copy path"); a long
+//      press on a tab or a tree file (phone) copies the absolute path. A recorder stands in for the clipboard.
+//      "Path copied" shows. A long press on a tab does not reorder or select it.
+//   4. An image and a video show a "Full screen" button that puts their frame in full screen
 //      (document.fullscreenElement); the button turns into "Exit full screen". A file chip's image has
 //      the button too.
 //
@@ -171,6 +174,105 @@ async function dragTab(d: Device, name: string, toX: number): Promise<void> {
 const fullscreenTag = (page: Page): Promise<string | null> =>
   page.evaluate(() => (document.fullscreenElement ? document.fullscreenElement.className : null))
 
+/** Replace the clipboard with a recorder: the wind tunnel serves http, where the real one does not exist. */
+async function recordClipboard(page: Page): Promise<void> {
+  // A string, not a function: the bundler's name helper does not exist in the page.
+  await page.evaluate(`(() => {
+    window.__copied = []
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve() } }
+    })
+  })()`)
+}
+const copied = (page: Page): Promise<string[]> => page.evaluate(() => (window as any).__copied)
+const menuItems = (page: Page): Promise<string[]> =>
+  page.locator('[data-testid=tree-context-menu] button').allTextContents()
+
+/** A finger held on `target` for longer than the hold time, then lifted (touch events through CDP). */
+async function longPress(d: Device, target: Locator): Promise<void> {
+  const b = (await target.boundingBox())!
+  const cdp = await d.page.context().newCDPSession(d.page)
+  const point = { x: b.x + Math.min(b.width / 2, 60), y: b.y + b.height / 2 }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+  await d.page.waitForTimeout(600)
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+}
+
+async function showTreeRow(d: Device, name: string): Promise<void> {
+  const { page } = d
+  if (!(await drawerVisible(page))) await press(d, page.getByTestId('file-drawer-toggle'))
+  await page.waitForTimeout(300)
+  if (!(await treeRow(page, name).isVisible()))
+    await press(d, page.locator('button').filter({ hasText: ORG_NAME }).last())
+  await treeRow(page, name).waitFor({ timeout: 10_000 })
+}
+
+async function copyPathScene(d: Device): Promise<void> {
+  const { page, kind } = d
+  await recordClipboard(page)
+  const tab = page.locator(`[data-file-tab="${file('notes-a.md')}"]`)
+  const note = page.getByTestId('path-note')
+  const menu = page.getByTestId('tree-context-menu')
+  const tabsBefore = (await tabNames(page)).join()
+  const activeTab = (): Promise<string | null> =>
+    page.locator('[data-file-tab][data-active="true"]').getAttribute('data-file-tab')
+  // Select the other tab first, so a copy that also selected the pressed tab would show.
+  await page.locator(`[data-file-tab="${file('notes-b.md')}"] [role=tab]`).click()
+  await page.waitForTimeout(300)
+  const activeBefore = await activeTab()
+
+  if (await drawerVisible(page)) await press(d, page.getByRole('button', { name: 'Close drawer' }).last())
+  await page.waitForTimeout(300)
+  if (kind === 'desktop') {
+    await tab.click({ button: 'right' })
+    await menu.waitFor({ timeout: 5_000 })
+    check(
+      (await menuItems(page)).join() === 'Copy path',
+      `${kind}: a right click on a tab opens a menu with only Copy path`
+    )
+    await shoot(d, 'tab-menu')
+    await page.getByRole('button', { name: 'Copy path' }).click()
+  } else {
+    await longPress(d, tab.locator('[role=tab]'))
+  }
+  check(
+    await until(async () => (await copied(page)).join() === file('notes-a.md')),
+    `${kind}: the tab's absolute path is on the clipboard (${(await copied(page)).join()})`
+  )
+  check(await until(async () => (await note.textContent()) === 'Path copied'), `${kind}: the tab shows "Path copied"`)
+  await shoot(d, 'tab-copied')
+  check((await tabNames(page)).join() === tabsBefore, `${kind}: copying from a tab leaves the order alone`)
+  check((await activeTab()) === activeBefore, `${kind}: copying from a tab does not select it`)
+
+  await showTreeRow(d, 'notes-b.md')
+  await recordClipboard(page)
+  await page.waitForTimeout(1600)
+  if (kind === 'desktop') {
+    await treeRow(page, 'notes-b.md').click({ button: 'right' })
+    await menu.waitFor({ timeout: 5_000 })
+    const items = await menuItems(page)
+    check(
+      items[0] === 'Copy path' && items.includes('Rename'),
+      `${kind}: a right click on a tree file lists Copy path first (${items.join()})`
+    )
+    await shoot(d, 'tree-menu')
+    await page.getByRole('button', { name: 'Copy path' }).click()
+  } else {
+    await longPress(d, treeRow(page, 'notes-b.md'))
+  }
+  check(
+    await until(async () => (await copied(page)).join() === file('notes-b.md')),
+    `${kind}: the tree file's absolute path is on the clipboard (${(await copied(page)).join()})`
+  )
+  check(await until(async () => (await note.textContent()) === 'Path copied'), `${kind}: the tree shows "Path copied"`)
+  await shoot(d, 'tree-copied')
+  if (kind === 'phone')
+    check(await drawerVisible(page), `${kind}: a long press on a tree file does not open it (the drawer stays)`)
+  if (await drawerVisible(page)) await press(d, page.getByRole('button', { name: 'Close drawer' }).last())
+  await page.waitForTimeout(300)
+}
+
 async function scene(browser: Browser, kind: Kind): Promise<void> {
   console.log(`\n── ${kind} ──`)
   const thread = (await api('POST', '/api/threads', { label: THREAD })).thread.id
@@ -225,7 +327,10 @@ async function scene(browser: Browser, kind: Kind): Promise<void> {
     )
   }
 
-  // 3. Image and video: Full screen.
+  // 3. Copy path: a right click (desktop) or a long press (phone) on a tab and on a tree row.
+  if (!baseline) await copyPathScene(d)
+
+  // 4. Image and video: Full screen.
   for (const [name, selector] of [
     ['pic.png', 'img'],
     ['clip.mp4', 'video']
