@@ -339,7 +339,8 @@ export const IMAGE_GENERATE_DESCRIPTION =
   'a size over the configured pixel cap is refused, and a job past the configured time limit fails. ' +
   'If image generation is switched off in the config the call answers with an error saying so. ' +
   'The prompt, settings, seed and timing are saved next to the image as <job id>.json. ' +
-  'Describe the picture in plain concrete words; for an edit, say what to change and what to keep.'
+  'Describe the picture in plain concrete words; for an edit, say what to change and what to keep. ' +
+  'Look at the image before you use it: a server can return a broken render (noise, or flat wrong colours) as done; if so, run the job again with another seed.'
 
 interface Job {
   id: string
