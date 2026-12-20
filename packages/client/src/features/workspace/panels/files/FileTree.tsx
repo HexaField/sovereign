@@ -1,6 +1,8 @@
 // The file tree: every workspace root, each with its lazily loaded folders.
 import { For, Show, onCleanup, type Component } from 'solid-js'
 import type { FileNode } from './api.js'
+import { copyPath } from './copy-path.js'
+import { TOUCH_HOLD_MS, movedPast } from './tab-drag.js'
 import { formatBytes } from './file-kind.js'
 import type { FileTreeState } from './tree-state.js'
 
@@ -39,23 +41,63 @@ const TreeNodeItem: Component<TreeActions & { node: FileNode; depth: number; roo
   const isActive = () => props.activeFilePath === fullPath()
   const indent = () => props.depth * 14 + 6
 
+  // A finger that rests on a file for the hold time copies its path. A move past the drag threshold (a scroll) or
+  // a lifted finger before then is no long press; the click that follows a long press opens nothing.
+  let touching = false
+  let longPressed = false
+  let hold: ReturnType<typeof setTimeout> | undefined
+  const endPress = () => {
+    clearTimeout(hold)
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', endPress)
+    window.removeEventListener('pointercancel', endPress)
+  }
+  let startX = 0
+  let startY = 0
+  const onMove = (ev: PointerEvent) => {
+    if (movedPast(startX, startY, ev.clientX, ev.clientY)) endPress()
+  }
+  const press = (e: PointerEvent) => {
+    touching = e.pointerType === 'touch'
+    longPressed = false
+    if (!touching || isDir() || e.button !== 0) return
+    startX = e.clientX
+    startY = e.clientY
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', endPress)
+    window.addEventListener('pointercancel', endPress)
+    hold = setTimeout(() => {
+      longPressed = true
+      void copyPath(fullPath())
+      endPress()
+    }, TOUCH_HOLD_MS)
+  }
+  onCleanup(endPress)
+
   return (
     <>
       <button
-        class="flex w-full items-center gap-1 rounded px-1 py-[3px] text-left text-[11px] transition-colors"
+        class="flex w-full items-center gap-1 rounded px-1 py-[3px] text-left text-[11px] transition-colors select-none"
         style={{
+          '-webkit-touch-callout': 'none',
           'padding-left': `${indent()}px`,
           color: isActive() ? 'var(--c-accent)' : 'var(--c-text)',
           background: isActive() ? 'var(--c-hover-bg, rgba(255,255,255,0.06))' : 'transparent'
         }}
         data-tree-path={fullPath()}
+        onPointerDown={press}
         onClick={() => {
+          if (longPressed) {
+            longPressed = false
+            return
+          }
           if (isDir()) props.tree.toggleDir(props.node.path, props.rootPath)
           else props.onSelectFile(fullPath())
         }}
         onContextMenu={(e) => {
           e.preventDefault()
-          props.onContextMenu(e, props.node, props.rootPath)
+          // A touch long press (Android fires `contextmenu` for it) copies; it does not open the menu.
+          if (!touching) props.onContextMenu(e, props.node, props.rootPath)
         }}
       >
         <Show when={isDir()} fallback={<span class="w-3 shrink-0" />}>

@@ -2,7 +2,7 @@
 // The file viewer for video, audio and binary files: a player that streams from the view URL, or a
 // "can't preview" note. Neither reads the file's content.
 
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render } from 'solid-js/web'
 import { FileViewer } from './FileViewer.js'
 import type { FileData } from './api.js'
@@ -22,6 +22,62 @@ function mount(data: FileData): HTMLElement {
   dispose = render(() => <FileViewer session={session} />, root)
   return root
 }
+
+describe('FileViewer: full screen', () => {
+  const requestFullscreen = vi.fn(() => Promise.resolve())
+  beforeEach(() => {
+    requestFullscreen.mockClear()
+    ;(HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen = requestFullscreen
+  })
+  afterEach(() => {
+    delete (HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen
+  })
+
+  it('puts the frame of an image in full screen from its button', () => {
+    const root = mount({ path: '/home/u/a.png', content: '', size: 10, binary: true })
+    const button = root.querySelector<HTMLElement>('[data-testid=fullscreen-toggle]')!
+    expect(button.textContent).toContain('Full screen')
+    button.click()
+    expect(requestFullscreen).toHaveBeenCalledTimes(1)
+    const frame = (requestFullscreen.mock.contexts as HTMLElement[])[0]!
+    expect(frame.classList.contains('media-fs')).toBe(true)
+    expect(frame.querySelector('img')).not.toBeNull()
+  })
+
+  it('puts the frame of a video in full screen from its button', () => {
+    const root = mount({ path: '/home/u/a.mp4', content: '', size: 10, binary: true })
+    root.querySelector<HTMLElement>('[data-testid=fullscreen-toggle]')!.click()
+    expect(requestFullscreen).toHaveBeenCalledTimes(1)
+    expect((requestFullscreen.mock.contexts as HTMLElement[])[0]!.querySelector('video')).not.toBeNull()
+  })
+
+  it('toggles its label while the frame is the full screen element', () => {
+    const root = mount({ path: '/home/u/a.png', content: '', size: 10, binary: true })
+    const button = root.querySelector<HTMLElement>('[data-testid=fullscreen-toggle]')!
+    const frame = root.querySelector<HTMLElement>('.media-fs')!
+    Object.defineProperty(document, 'fullscreenElement', { value: frame, configurable: true })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    expect(button.textContent).toContain('Exit full screen')
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    expect(button.textContent).not.toContain('Exit')
+  })
+
+  it('has no button for text, audio or a binary file', () => {
+    expect(
+      mount({ path: '/home/u/a.txt', content: 'hi', size: 2, binary: false }).querySelector(
+        '[data-testid=fullscreen-toggle]'
+      )
+    ).toBeNull()
+    dispose?.()
+    expect(
+      mount({ path: '/home/u/a.mp3', content: '', size: 2, binary: true }).querySelector(
+        '[data-testid=fullscreen-toggle]'
+      )
+    ).toBeNull()
+  })
+})
 
 describe('FileViewer', () => {
   it('plays a video from the view URL and shows no text', () => {

@@ -3,6 +3,7 @@ import { apiFetch } from './api.js'
 import { fileRenderKind, fileViewUrl, HTML_SANDBOX } from './file-view.js'
 import { renderMermaidIn } from './mermaid.js'
 import { formatBytes } from './format.js'
+import { canFullscreen, onFullscreenChange, toggleFullscreen } from './fullscreen.js'
 
 function openFileInWorkspace(filePath: string): void {
   window.dispatchEvent(new CustomEvent('sovereign:open-file', { detail: { path: filePath } }))
@@ -13,6 +14,32 @@ function openFileInNewTab(filePath: string): void {
   url.searchParams.set('view', 'workspace')
   url.searchParams.set('file', filePath)
   window.open(url.toString(), '_blank')
+}
+
+/** An image or video in a chip's panel: a "Full screen" button under it, which puts the panel body on screen. */
+function addFullscreenButton(body: HTMLElement): void {
+  if (!canFullscreen(body)) return
+  body.classList.add('media-fs')
+  const button = document.createElement('button')
+  button.className = 'media-fs-button'
+  button.dataset.testid = 'fullscreen-toggle'
+  const sync = () => {
+    const on = document.fullscreenElement === body
+    button.textContent = on ? '⤡ Exit full screen' : '⤢ Full screen'
+    button.title = on ? 'Exit full screen (Esc)' : 'Full screen'
+    button.setAttribute('aria-pressed', String(on))
+  }
+  sync()
+  button.addEventListener('click', (e) => {
+    e.stopPropagation()
+    void toggleFullscreen(body)
+  })
+  const row = document.createElement('div')
+  row.style.cssText = 'display:flex;justify-content:center;padding:0 0 8px'
+  row.append(button)
+  body.append(row)
+  // The button is gone with its panel; its listener goes at the next change after that.
+  const off = onFullscreenChange(() => (body.isConnected ? sync() : off()))
 }
 
 export function registerFileChipHandlers(): void {
@@ -94,6 +121,7 @@ export function registerFileChipHandlers(): void {
             : kind === 'audio'
               ? `<audio class="file-chip-audio" controls preload="metadata" src="${tag}"></audio>`
               : `<img class="file-chip-image" src="${tag}" alt="${escapeHtml(filePath)}">`
+      if (kind === 'image' || kind === 'video') addFullscreenButton(body as HTMLElement)
       panel
         .querySelector('.file-chip-expanded-header div')!
         .insertAdjacentHTML(

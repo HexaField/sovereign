@@ -175,6 +175,7 @@ export const FileToolbar: Component<{
   onToggleDrawer: () => void
   onSelect: (path: string) => void
   onClose: (path: string) => void
+  onMove: (path: string, before: string | null) => void
 }> = (props) => (
   <div
     class="flex h-10 shrink-0 items-stretch border-b"
@@ -199,6 +200,7 @@ export const FileToolbar: Component<{
       dirty={props.session.dirty()}
       onSelect={props.onSelect}
       onClose={props.onClose}
+      onMove={props.onMove}
     />
 
     <Show when={props.session.path()}>

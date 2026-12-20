@@ -614,6 +614,57 @@ pre:hover .code-copy-btn {
   margin: 8px auto;
   background: repeating-conic-gradient(#8080801a 0% 25%, transparent 0% 50%) 50% / 16px 16px;
 }
+/* Full screen (lib/fullscreen.ts): a dark page, the media fitted to the screen. */
+.media-fs:fullscreen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100vw;
+  height: 100vh;
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  /* !important: the viewer's frame sets its background inline. */
+  background: #000 !important;
+}
+.media-fs:fullscreen img,
+.media-fs:fullscreen video {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  object-fit: contain;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent !important;
+}
+.media-fs:fullscreen .media-fs-hide {
+  display: none;
+}
+.media-fs-button {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--c-text-muted);
+  border: 1px solid var(--c-border);
+  background: transparent;
+}
+.media-fs-button:hover {
+  color: var(--c-accent);
+}
+.media-fs:fullscreen .media-fs-button {
+  position: fixed;
+  z-index: 1;
+  top: 12px;
+  right: 12px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  border-color: rgba(255, 255, 255, 0.4);
+}
 .file-chip-expanded-body pre {
   margin: 0;
   white-space: pre-wrap;

@@ -3,9 +3,17 @@
  * thread's list without ever dropping unsaved edits (`panels/files/open-tabs.ts`).
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { NO_FILES, createThreadFiles, withClosed, withOpened, type OpenFiles, type OpenFilesApi } from './open-files.js'
+import {
+  NO_FILES,
+  createThreadFiles,
+  withClosed,
+  withMoved,
+  withOpened,
+  type OpenFiles,
+  type OpenFilesApi
+} from './open-files.js'
 import { createFileSession } from './panels/files/session.js'
-import { createOpenTabs } from './panels/files/open-tabs.js'
+import { createOpenTabs, drawerAfterOpen } from './panels/files/open-tabs.js'
 
 const files = (active: string | null, ...paths: string[]): OpenFiles => ({ paths, active })
 
@@ -64,6 +72,43 @@ describe('open files: the changes to a list', () => {
     expect(withClosed(three, '/r/a.ts')).toEqual(files('/r/b.ts', '/r/b.ts', '/r/c.ts'))
     expect(withClosed(files('/r/a.ts', '/r/a.ts'), '/r/a.ts')).toEqual(NO_FILES)
     expect(withClosed(three, '/r/none.ts')).toBe(three)
+  })
+})
+
+describe('open files: moving a tab', () => {
+  const abc = files('/r/b.ts', '/r/a.ts', '/r/b.ts', '/r/c.ts')
+
+  it('puts a file before another, or at the end, and keeps the shown file', () => {
+    expect(withMoved(abc, '/r/c.ts', '/r/a.ts')).toEqual(files('/r/b.ts', '/r/c.ts', '/r/a.ts', '/r/b.ts'))
+    expect(withMoved(abc, '/r/a.ts', null)).toEqual(files('/r/b.ts', '/r/b.ts', '/r/c.ts', '/r/a.ts'))
+    expect(withMoved(abc, '/r/b.ts', '/r/a.ts').paths).toEqual(['/r/b.ts', '/r/a.ts', '/r/c.ts'])
+  })
+
+  it('changes nothing for a path or a target the list lacks, or a move onto itself', () => {
+    expect(withMoved(abc, '/r/x.ts', '/r/a.ts')).toBe(abc)
+    expect(withMoved(abc, '/r/a.ts', '/r/x.ts')).toBe(abc)
+    expect(withMoved(abc, '/r/a.ts', '/r/a.ts')).toBe(abc)
+  })
+
+  it('is saved on the thread in the new order', async () => {
+    const server = fakeServer({ t1: abc })
+    const store = createThreadFiles(server.api)
+    await store.load('t1')
+    store.change('t1', (f) => withMoved(f, '/r/c.ts', '/r/a.ts'))
+    expect(store.view('t1').paths).toEqual(['/r/c.ts', '/r/a.ts', '/r/b.ts'])
+    await settle()
+    expect(server.stored.get('t1')).toEqual(files('/r/b.ts', '/r/c.ts', '/r/a.ts', '/r/b.ts'))
+  })
+})
+
+describe('file drawer: after a file opens', () => {
+  it('stays as it was on a desktop, so several files can be opened', () => {
+    expect(drawerAfterOpen(true, true)).toBe(true)
+    expect(drawerAfterOpen(true, false)).toBe(false)
+  })
+
+  it('closes on a phone, where it covers the tabs and the file', () => {
+    expect(drawerAfterOpen(false, true)).toBe(false)
   })
 })
 
