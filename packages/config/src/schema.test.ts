@@ -106,14 +106,17 @@ describe('Config Schema', () => {
     it('accepts imageGen: off by default, a full block validates, junk is rejected', () => {
       expect(defaults.imageGen.enabled).toBe(false)
       expect(defaults.imageGen.timeoutMs).toBe(20 * 60_000)
-      expect(defaults.imageGen.wrapper[0]).toBe('systemd-run')
+      expect(defaults.imageGen.endpoint).toBe('')
+      expect(defaults.imageGen.extraArgs).toEqual({})
       const check = (imageGen: unknown) => validate({ ...structuredClone(defaults), imageGen }).valid
-      const on = { ...defaults.imageGen, enabled: true, binary: '/opt/sd/sd-cli', wrapper: [] }
+      const on = { ...defaults.imageGen, enabled: true, endpoint: 'http://127.0.0.1:8790', apiKey: 'k', model: 'm' }
       expect(check(on)).toBe(true)
-      expect(check({ ...on, defaults: { steps: 8, cfgScale: 4, sampler: 'euler' } })).toBe(true)
+      expect(check({ ...on, defaults: { steps: 8, cfgScale: 1, sampler: 'euler' } })).toBe(true)
+      expect(check({ ...on, extraArgs: { sample_params: { custom_sigmas: [1, 0.5, 0] } } })).toBe(true)
       expect(check({ ...on, enabled: 'yes' })).toBe(false)
-      expect(check({ ...on, wrapper: 'systemd-run' })).toBe(false)
-      expect(check({ ...on, models: { ...on.models, extra: 'x' } })).toBe(false)
+      expect(check({ ...on, endpoint: 5 })).toBe(false)
+      expect(check({ ...on, extraArgs: [1] })).toBe(false)
+      expect(check({ ...on, binary: '/opt/sd/sd-cli' })).toBe(false)
       expect(check({ ...on, defaults: { ...on.defaults, steps: 0 } })).toBe(false)
       expect(check({ ...on, timeoutMs: 0 })).toBe(false)
       expect(check({ ...on, other: 1 })).toBe(false)

@@ -1,21 +1,23 @@
 import fs from 'node:fs'
+import http from 'node:http'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defaults, type SovereignConfig } from '@sovereign/config'
+import { defaults } from '@sovereign/config'
 import {
-  buildImageCommand,
+  buildExtraArgs,
+  buildRequestPrompt,
   createImageQueue,
+  deepMerge,
   deriveEditSize,
   formatImageDone,
   formatImageFailed,
+  imageEndpointUrl,
   resolveImageParams,
   type ImageGenConfig
 } from './image-gen.js'
 import { parseImageSize } from './image-size.js'
-
-const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-sd-cli.mjs')
 
 /** A PNG header with a size: all the reference check reads. */
 function pngHeader(width: number, height: number): Buffer {
@@ -28,28 +30,66 @@ function pngHeader(width: number, height: number): Buffer {
   return b
 }
 
+/** What the stub returns as the generated image. */
+const RESULT = Buffer.concat([pngHeader(1024, 1024), Buffer.from('stub image data')])
+
+interface Seen {
+  method: string
+  url: string
+  headers: http.IncomingHttpHeaders
+  body: Buffer
+}
+
 let dir: string
-beforeEach(() => {
+let server: http.Server
+let endpoint: string
+let seen: Seen[]
+/** Decides the answer; the default is a PNG. The prompt picks `[500]`, `[slow]`, `[wait=ms]`. */
+let respond: (req: Seen, res: http.ServerResponse) => void
+
+beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'image-gen-'))
+  seen = []
+  respond = (req, res) => {
+    const text = req.body.toString('latin1')
+    const wait = /\[wait=(\d+)\]/.exec(text)
+    const reply = () => {
+      if (text.includes('[500]')) {
+        res.writeHead(500, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'out of memory in the sampler' } }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ created: 1, data: [{ b64_json: RESULT.toString('base64') }] }))
+    }
+    if (text.includes('[slow]')) return // never answers: the client's timeout must fire
+    if (wait) setTimeout(reply, Number(wait[1]))
+    else reply()
+  }
+  server = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      const s = { method: req.method!, url: req.url!, headers: req.headers, body: Buffer.concat(chunks) }
+      seen.push(s)
+      respond(s, res)
+    })
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  endpoint = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`
 })
-afterEach(() => {
+afterEach(async () => {
+  server.closeAllConnections()
+  await new Promise((r) => server.close(r))
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
-/** Real config shape: the fake sd-cli run by node, no scope wrapper beyond that. */
+/** Real config shape, pointed at the stub. */
 function cfg(over: Partial<ImageGenConfig> = {}): ImageGenConfig {
   return {
     ...structuredClone(defaults.imageGen),
     enabled: true,
-    binary: FAKE,
-    wrapper: [process.execPath],
-    libraryPath: '/opt/lib',
-    models: {
-      diffusion: '/m/diffusion.gguf',
-      textEncoder: '/m/enc.gguf',
-      visionEncoder: '/m/vision.gguf',
-      vae: '/m/vae.st'
-    },
+    endpoint,
     outputDir: path.join(dir, 'out'),
     ...over
   }
@@ -61,20 +101,21 @@ function reference(w: number, h: number, name = 'ref.png'): string {
   return file
 }
 
+/** The `<sd_cpp_extra_args>` JSON of a request body (JSON or multipart). */
+function extraArgsOf(s: Seen): any {
+  const m = /<sd_cpp_extra_args>(.*?)<\/sd_cpp_extra_args>/s.exec(s.body.toString('latin1'))
+  expect(m).not.toBeNull()
+  return JSON.parse(m![1].replace(/\\"/g, '"').replace(/\\\\/g, '\\'))
+}
+
 describe('config defaults', () => {
-  it('imageGen is off, with the systemd scope wrapper and a 20 minute limit', () => {
-    const d: SovereignConfig['imageGen'] = defaults.imageGen
+  it('imageGen is off with no endpoint, and names no machine, binary or path', () => {
+    const d = defaults.imageGen
     expect(d.enabled).toBe(false)
-    expect(d.wrapper).toEqual([
-      'systemd-run',
-      '--user',
-      '--scope',
-      '-q',
-      '-p',
-      'MemoryMax=24G',
-      '-p',
-      'MemorySwapMax=0'
-    ])
+    expect(d.endpoint).toBe('')
+    expect(d.apiKey).toBe('')
+    expect(d.model).toBe('')
+    expect(d.extraArgs).toEqual({})
     expect(d.timeoutMs).toBe(1_200_000)
     expect(d.defaults).toEqual({ steps: 20, cfgScale: 6, sampler: 'euler' })
   })
@@ -131,6 +172,15 @@ describe('resolveImageParams', () => {
     })
   })
 
+  it('takes steps, cfg and sampler defaults from the config it is given', () => {
+    const p = resolveImageParams(
+      { prompt: 'x' },
+      cfg({ defaults: { steps: 8, cfgScale: 1, sampler: 'euler_a' } }),
+      () => 1
+    )
+    expect([p.steps, p.cfgScale, p.sampler]).toEqual([8, 1, 'euler_a'])
+  })
+
   it('an edit takes the reference aspect ratio when no size is given, or completes one side', () => {
     const ref = reference(1824, 1024)
     const p = resolveImageParams({ prompt: 'x', reference: ref }, cfg())
@@ -166,67 +216,39 @@ describe('resolveImageParams', () => {
     expect(() => resolveImageParams({ prompt: 'x', reference: text }, cfg())).toThrow(/not a PNG, JPEG or WebP/)
   })
 
-  it('refuses when disabled or when a path the job needs is unset; an edit also needs the vision encoder', () => {
-    expect(() => resolveImageParams({ prompt: 'x' }, cfg({ enabled: false }))).toThrow(/disabled/)
-    expect(() => resolveImageParams({ prompt: 'x' }, cfg({ binary: '' }))).toThrow(/imageGen\.binary/)
-    const noVision = cfg({ models: { ...cfg().models, visionEncoder: '' } })
-    expect(() => resolveImageParams({ prompt: 'x' }, noVision)).not.toThrow()
-    expect(() => resolveImageParams({ prompt: 'x', reference: reference(64, 64) }, noVision)).toThrow(/visionEncoder/)
+  it('answers a clear error when disabled, and when no endpoint is set', () => {
+    expect(() => resolveImageParams({ prompt: 'x' }, cfg({ enabled: false }))).toThrow(
+      'image_generate: image generation is disabled (config imageGen.enabled)'
+    )
+    expect(() => resolveImageParams({ prompt: 'x' }, cfg({ endpoint: '  ' }))).toThrow(/imageGen\.endpoint/)
   })
 })
 
-describe('buildImageCommand', () => {
-  const base = { prompt: 'a fox', width: 512, height: 256, seed: 5, steps: 8, cfgScale: 4.5, sampler: 'euler' }
+describe('request building', () => {
+  const p = { prompt: 'a fox', width: 512, height: 256, seed: 5, steps: 8, cfgScale: 1, sampler: 'euler' }
 
-  it('text-to-image: no -r, no --llm_vision; LD_LIBRARY_PATH from config', () => {
-    const c = buildImageCommand(cfg({ wrapper: [], binary: '/bin/sd-cli' }), base, '/out/a.png', { PATH: '/usr/bin' })
-    expect(c.command).toBe('/bin/sd-cli')
-    expect(c.args).toEqual([
-      '--diffusion-model',
-      '/m/diffusion.gguf',
-      '--vae',
-      '/m/vae.st',
-      '--llm',
-      '/m/enc.gguf',
-      '-p',
-      'a fox',
-      '--cfg-scale',
-      '4.5',
-      '--sampling-method',
-      'euler',
-      '--steps',
-      '8',
-      '-W',
-      '512',
-      '-H',
-      '256',
-      '--seed',
-      '5',
-      '-o',
-      '/out/a.png'
-    ])
-    expect(c.args).not.toContain('-r')
-    expect(c.args).not.toContain('--llm_vision')
-    expect(c.env).toEqual({ PATH: '/usr/bin', LD_LIBRARY_PATH: '/opt/lib' })
+  it('the endpoint is a base URL; a trailing slash or /v1 is not doubled', () => {
+    expect(imageEndpointUrl('http://h:1', 'generations')).toBe('http://h:1/v1/images/generations')
+    expect(imageEndpointUrl('http://h:1/', 'edits')).toBe('http://h:1/v1/images/edits')
+    expect(imageEndpointUrl('http://h:1/v1/', 'generations')).toBe('http://h:1/v1/images/generations')
   })
 
-  it('an edit adds --llm_vision and -r', () => {
-    const c = buildImageCommand(cfg({ wrapper: [] }), { ...base, reference: '/in/ref.png' }, '/out/a.png', {})
-    const i = c.args.indexOf('--llm_vision')
-    expect(c.args.slice(i, i + 4)).toEqual(['--llm_vision', '/m/vision.gguf', '-r', '/in/ref.png'])
-  })
-
-  it('the wrapper comes first, as the command and its arguments', () => {
-    const wrapper = ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=24G', '-p', 'MemorySwapMax=0']
-    const c = buildImageCommand(cfg({ wrapper, binary: '/bin/sd-cli' }), base, '/out/a.png', {})
-    expect(c.command).toBe('systemd-run')
-    expect(c.args.slice(0, 7)).toEqual(wrapper.slice(1))
-    expect(c.args[7]).toBe('/bin/sd-cli')
-  })
-
-  it('leaves LD_LIBRARY_PATH alone when config sets none', () => {
-    const c = buildImageCommand(cfg({ libraryPath: '', wrapper: [] }), base, '/o.png', { LD_LIBRARY_PATH: '/x' })
-    expect(c.env.LD_LIBRARY_PATH).toBe('/x')
+  it('extraArgs is the base; the job seed, sampler, steps and cfg go over it; other keys survive', () => {
+    const c = cfg({
+      extraArgs: { sample_params: { custom_sigmas: [1, 0.5, 0], guidance: { txt_cfg: 9, img_cfg: 2 } }, vae_tiling: 1 }
+    })
+    expect(buildExtraArgs(c, p)).toEqual({
+      seed: 5,
+      vae_tiling: 1,
+      sample_params: {
+        custom_sigmas: [1, 0.5, 0],
+        sample_method: 'euler',
+        sample_steps: 8,
+        guidance: { txt_cfg: 1, img_cfg: 2 }
+      }
+    })
+    expect(buildRequestPrompt(c, p)).toMatch(/^a fox <sd_cpp_extra_args>\{.*\}<\/sd_cpp_extra_args>$/)
+    expect(deepMerge({ a: { b: 1, c: [1] } }, { a: { c: [2] } })).toEqual({ a: { b: 1, c: [2] } })
   })
 })
 
@@ -236,69 +258,95 @@ describe('messages', () => {
     expect(formatImageDone('img-1', '/data/images/2026-12-20/img-1.png', p, 181)).toBe(
       '[Image done: img-1] /data/images/2026-12-20/img-1.png (512x512, 181 s, seed 42)'
     )
-    expect(formatImageFailed('img-2', 'sd-cli exited with code 3', 'out of memory\n')).toBe(
-      '[Image failed: img-2] sd-cli exited with code 3\n\nstderr (tail):\n\n```\nout of memory\n```'
+    expect(formatImageFailed('img-2', 'HTTP 500 from http://h: boom')).toBe(
+      '[Image failed: img-2] HTTP 500 from http://h: boom'
     )
-    expect(formatImageFailed('img-3', 'timed out')).toBe('[Image failed: img-3] timed out')
   })
 })
 
 describe('image queue', () => {
-  function setup(over: Partial<ImageGenConfig> = {}) {
-    const log = path.join(dir, 'fake.log')
-    process.env.FAKE_SD_LOG = log
+  function setup(get: () => ImageGenConfig = () => cfg()) {
     const sent: Array<[string, string]> = []
     let n = 0
     const queue = createImageQueue({
-      config: () => cfg(over),
+      config: get,
       dataDir: path.join(dir, 'data'),
       notify: (thread, text) => {
         sent.push([thread, text])
       },
-      newId: () => `img-${++n}`,
-      now: () => Date.now()
+      newId: () => `img-${++n}`
     })
-    const events = () =>
-      fs.existsSync(log)
-        ? fs
-            .readFileSync(log, 'utf8')
-            .trim()
-            .split('\n')
-            .map((l) => JSON.parse(l))
-        : []
     /** Waits until `n` end messages arrived: the queue's only output. */
-    const delivered = (n: number) => vi.waitFor(() => expect(sent).toHaveLength(n), { timeout: 25_000, interval: 20 })
-    return { queue, sent, events, delivered }
+    const delivered = (n: number) => vi.waitFor(() => expect(sent).toHaveLength(n), { timeout: 15_000, interval: 20 })
+    return { queue, sent, delivered }
   }
-  afterEach(() => {
-    delete process.env.FAKE_SD_LOG
-  })
 
-  it('runs a job, writes <id>.png and <id>.json next to it, and tells the thread', async () => {
-    const { queue, sent, events, delivered } = setup()
-    const r = queue.submit({ threadKey: 'thread-a', prompt: 'a fox', seed: 9, steps: 4 })
-    expect(r).toMatchObject({ jobId: 'img-1', queuePosition: 0, width: 1024, height: 1024, seed: 9, steps: 4 })
+  it('text-to-image: one JSON POST to /v1/images/generations, writes <id>.png and <id>.json, tells the thread', async () => {
+    const { queue, sent, delivered } = setup(() =>
+      cfg({
+        apiKey: 'secret-key',
+        model: 'sd-local',
+        defaults: { steps: 8, cfgScale: 1, sampler: 'euler' },
+        extraArgs: { sample_params: { custom_sigmas: [1, 0.5, 0] } }
+      })
+    )
+    const r = queue.submit({ threadKey: 'thread-a', prompt: 'a fox', seed: 9, width: 640, height: 384 })
+    expect(r).toMatchObject({ jobId: 'img-1', queuePosition: 0, width: 640, height: 384, seed: 9, steps: 8 })
     const day = new Date().toISOString().slice(0, 10)
     expect(r.outputPath).toBe(path.join(dir, 'out', day, 'img-1.png'))
     await delivered(1)
     expect(sent[0][0]).toBe('thread-a')
-    expect(sent[0][1]).toMatch(/^\[Image done: img-1\] .*img-1\.png \(1024x1024, \d+ s, seed 9\)$/)
-    expect(fs.readFileSync(r.outputPath).subarray(1, 4).toString()).toBe('PNG')
+    expect(sent[0][1]).toMatch(/^\[Image done: img-1\] .*img-1\.png \(640x384, \d+ s, seed 9\)$/)
+    expect(fs.readFileSync(r.outputPath)).toEqual(RESULT)
     const side = JSON.parse(fs.readFileSync(r.outputPath.replace('.png', '.json'), 'utf8'))
     expect(side).toMatchObject({
       id: 'img-1',
       status: 'done',
       thread: 'thread-a',
-      params: { prompt: 'a fox', seed: 9, steps: 4 }
+      model: 'sd-local',
+      params: { prompt: 'a fox', seed: 9, steps: 8 }
     })
-    // The process got the flags and the library path from config.
-    const start = events()[0]
-    expect(start.ld).toBe('/opt/lib')
-    expect(start.args).toContain('--diffusion-model')
+
+    expect(seen).toHaveLength(1)
+    const req = seen[0]
+    expect([req.method, req.url]).toEqual(['POST', '/v1/images/generations'])
+    expect(req.headers.authorization).toBe('Bearer secret-key')
+    expect(req.headers['content-type']).toBe('application/json')
+    const body = JSON.parse(req.body.toString())
+    expect(body).toMatchObject({ model: 'sd-local', size: '640x384', n: 1, output_format: 'png' })
+    expect(body.prompt.startsWith('a fox <sd_cpp_extra_args>')).toBe(true)
+    expect(JSON.parse(/<sd_cpp_extra_args>(.*)<\/sd_cpp_extra_args>/.exec(body.prompt)![1])).toEqual({
+      seed: 9,
+      sample_params: {
+        custom_sigmas: [1, 0.5, 0],
+        sample_method: 'euler',
+        sample_steps: 8,
+        guidance: { txt_cfg: 1 }
+      }
+    })
+  })
+
+  it('an edit: multipart POST to /v1/images/edits with the reference as image[]; no auth header without apiKey', async () => {
+    const { queue, delivered, sent } = setup()
+    const ref = reference(1824, 1024)
+    queue.submit({ threadKey: 't', prompt: 'make it night', reference: ref, seed: 4 })
+    await delivered(1)
+    expect(sent[0][1]).toMatch(/^\[Image done: img-1\] .*\(1376x768, \d+ s, seed 4\)$/)
+    const req = seen[0]
+    expect([req.method, req.url]).toEqual(['POST', '/v1/images/edits'])
+    expect(req.headers['content-type']).toMatch(/^multipart\/form-data; boundary=/)
+    expect(req.headers.authorization).toBeUndefined()
+    const text = req.body.toString('latin1')
+    expect(text).toContain('name="prompt"')
+    expect(text).toContain('make it night <sd_cpp_extra_args>')
+    expect(text).toContain('name="size"\r\n\r\n1376x768')
+    expect(text).toMatch(/name="image\[\]"; filename="ref\.png"\r\nContent-Type: image\/png/)
+    expect(req.body.includes(pngHeader(1824, 1024))).toBe(true)
+    expect(extraArgsOf(req).seed).toBe(4)
   })
 
   it('with no outputDir it writes under <dataDir>/images/<date>', async () => {
-    const { queue, delivered } = setup({ outputDir: '' })
+    const { queue, delivered } = setup(() => cfg({ outputDir: '' }))
     const r = queue.submit({ threadKey: 't', prompt: 'x' })
     expect(r.outputPath.startsWith(path.join(dir, 'data', 'images') + path.sep)).toBe(true)
     await delivered(1)
@@ -306,22 +354,27 @@ describe('image queue', () => {
   })
 
   it('runs one job at a time, in submit order, and reports the queue position', async () => {
-    const { queue, sent, events, delivered } = setup()
-    const a = queue.submit({ threadKey: 't1', prompt: 'one [wait=300]' })
-    const b = queue.submit({ threadKey: 't2', prompt: 'two [wait=50]' })
-    const c = queue.submit({ threadKey: 't1', prompt: 'three [wait=50]' })
+    let active = 0
+    let maxActive = 0
+    const order: string[] = []
+    respond = (req, res) => {
+      active++
+      maxActive = Math.max(maxActive, active)
+      order.push(/(one|two|three)/.exec(req.body.toString())![1])
+      setTimeout(() => {
+        active--
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ data: [{ b64_json: RESULT.toString('base64') }] }))
+      }, 80)
+    }
+    const { queue, sent, delivered } = setup()
+    const a = queue.submit({ threadKey: 't1', prompt: 'one' })
+    const b = queue.submit({ threadKey: 't2', prompt: 'two' })
+    const c = queue.submit({ threadKey: 't1', prompt: 'three' })
     expect([a.queuePosition, b.queuePosition, c.queuePosition]).toEqual([0, 1, 2])
     await delivered(3)
-    const ev = events().map((e) => `${e.event}:${path.basename(e.out)}`)
-    // Never two starts in a row: each job ends before the next starts.
-    expect(ev).toEqual([
-      'start:img-1.png',
-      'end:img-1.png',
-      'start:img-2.png',
-      'end:img-2.png',
-      'start:img-3.png',
-      'end:img-3.png'
-    ])
+    expect(maxActive).toBe(1)
+    expect(order).toEqual(['one', 'two', 'three'])
     expect(sent.map(([t, s]) => `${t} ${s.slice(0, 19)}`)).toEqual([
       't1 [Image done: img-1]',
       't2 [Image done: img-2]',
@@ -329,51 +382,115 @@ describe('image queue', () => {
     ])
   })
 
-  it('a failing job reports its stderr and does not block the next', async () => {
+  it('an HTTP 500 reports the status and the server error text, and does not block the next job', async () => {
     const { queue, sent, delivered } = setup()
-    const bad = queue.submit({ threadKey: 't', prompt: 'boom [fail]' })
+    const bad = queue.submit({ threadKey: 't', prompt: 'boom [500]' })
     queue.submit({ threadKey: 't', prompt: 'fine' })
     await delivered(2)
     expect(sent[0][1]).toMatch(
-      /^\[Image failed: img-1\] sd-cli exited with code 3\n\nstderr \(tail\):\n\n```\n\[ERROR\] fake sd-cli: out of memory\n```$/
+      /^\[Image failed: img-1\] HTTP 500 .*from http:\/\/127\.0\.0\.1:\d+: out of memory in the sampler$/
     )
     expect(sent[1][1]).toMatch(/^\[Image done: img-2\]/)
     expect(fs.existsSync(bad.outputPath)).toBe(false)
     expect(JSON.parse(fs.readFileSync(bad.outputPath.replace('.png', '.json'), 'utf8'))).toMatchObject({
-      status: 'failed'
+      status: 'failed',
+      error: expect.stringContaining('out of memory in the sampler')
     })
   })
 
-  it('a clean exit that wrote no file is a failure', async () => {
+  it('a plain-text error body is quoted too; an answer without an image is a failure', async () => {
+    respond = (_req, res) => {
+      res.writeHead(503, 'Busy')
+      res.end('model is loading')
+    }
     const { queue, sent, delivered } = setup()
-    queue.submit({ threadKey: 't', prompt: 'x [nowrite]' })
-    await delivered(1)
-    expect(sent[0][1]).toBe('[Image failed: img-1] sd-cli exited without writing the image')
-  })
-
-  it('a binary that cannot start is a failure, not a crash', async () => {
-    const { queue, sent, delivered } = setup({ wrapper: [], binary: path.join(dir, 'missing-sd-cli') })
     queue.submit({ threadKey: 't', prompt: 'x' })
     await delivered(1)
-    expect(sent[0][1]).toMatch(/^\[Image failed: img-1\] could not start: /)
+    expect(sent[0][1]).toMatch(
+      /^\[Image failed: img-1\] HTTP 503 Busy from http:\/\/127\.0\.0\.1:\d+: model is loading$/
+    )
+    respond = (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ data: [] }))
+    }
+    queue.submit({ threadKey: 't', prompt: 'y' })
+    await delivered(2)
+    expect(sent[1][1]).toMatch(/^\[Image failed: img-2\] .* answered HTTP 200 without an image/)
   })
 
-  it('kills a job past the timeout and moves on', async () => {
-    const { queue, sent, delivered } = setup({ timeoutMs: 1000 })
+  it('a refused connection is a failure that names the endpoint, not a crash', async () => {
+    const probe = net.createServer()
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r))
+    const dead = `http://127.0.0.1:${(probe.address() as net.AddressInfo).port}`
+    await new Promise((r) => probe.close(r))
+    const { queue, sent, delivered } = setup(() => cfg({ endpoint: dead }))
+    queue.submit({ threadKey: 't', prompt: 'x' })
+    await delivered(1)
+    expect(sent[0][1]).toBe(`[Image failed: img-1] could not reach ${dead}: ECONNREFUSED`)
+  })
+
+  it('aborts a request past timeoutMs and moves on to the next job', async () => {
+    const { queue, sent, delivered } = setup(() => cfg({ timeoutMs: 300 }))
     const t0 = Date.now()
     queue.submit({ threadKey: 't', prompt: 'forever [slow]' })
     queue.submit({ threadKey: 't', prompt: 'after' })
     await delivered(2)
-    expect(Date.now() - t0).toBeLessThan(20_000)
-    expect(sent[0][1]).toBe('[Image failed: img-1] timed out after 1 s and was killed')
+    expect(Date.now() - t0).toBeLessThan(10_000)
+    expect(sent[0][1]).toMatch(/^\[Image failed: img-1\] timed out after 0.3 s waiting for http:\/\/127\.0\.0\.1:\d+$/)
     expect(sent[1][1]).toMatch(/^\[Image done: img-2\]/)
-  }, 30_000)
+  })
 
   it('rejects an invalid call at once and queues nothing', () => {
     const { queue } = setup()
     expect(() => queue.submit({ threadKey: 't', prompt: 'x', width: 100, height: 100 })).toThrow(/multiple of 32/)
     // Nothing was queued: the next job starts at once.
     expect(queue.submit({ threadKey: 't', prompt: 'x' }).queuePosition).toBe(0)
+  })
+
+  it('disabled: the call throws the clear error and nothing is sent', () => {
+    const { queue } = setup(() => cfg({ enabled: false }))
+    expect(() => queue.submit({ threadKey: 't', prompt: 'x' })).toThrow(
+      'image_generate: image generation is disabled (config imageGen.enabled)'
+    )
+    expect(seen).toHaveLength(0)
+  })
+
+  it('reads config at use: a change between two calls applies to the second with no new queue', async () => {
+    let live = cfg({ enabled: false })
+    const { queue, delivered } = setup(() => live)
+    expect(() => queue.submit({ threadKey: 't', prompt: 'x' })).toThrow(/disabled/)
+    live = cfg({ model: 'first', apiKey: 'k1' })
+    queue.submit({ threadKey: 't', prompt: 'a' })
+    await delivered(1)
+    live = cfg({ model: 'second', apiKey: 'k2', defaults: { steps: 4, cfgScale: 2, sampler: 'euler_a' } })
+    queue.submit({ threadKey: 't', prompt: 'b' })
+    await delivered(2)
+    expect(JSON.parse(seen[0].body.toString()).model).toBe('first')
+    expect(seen[0].headers.authorization).toBe('Bearer k1')
+    expect(JSON.parse(seen[1].body.toString()).model).toBe('second')
+    expect(seen[1].headers.authorization).toBe('Bearer k2')
+    expect(extraArgsOf(seen[1]).sample_params).toMatchObject({ sample_steps: 4, sample_method: 'euler_a' })
+  })
+
+  it('a queued job takes the endpoint and the enabled flag as they are when it starts', async () => {
+    let live = cfg()
+    respond = (req, res) => {
+      const wait = req.body.toString().includes('first') ? 150 : 0
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ data: [{ b64_json: RESULT.toString('base64') }] }))
+      }, wait)
+    }
+    const { queue, sent, delivered } = setup(() => live)
+    queue.submit({ threadKey: 't', prompt: 'first' })
+    queue.submit({ threadKey: 't', prompt: 'second' })
+    live = cfg({ enabled: false }) // switched off while the second waits
+    await delivered(2)
+    expect(sent[0][1]).toMatch(/^\[Image done: img-1\]/)
+    expect(sent[1][1]).toBe(
+      '[Image failed: img-2] image_generate: image generation is disabled (config imageGen.enabled)'
+    )
+    expect(seen).toHaveLength(1)
   })
 
   it('a delivery error does not stop the queue', async () => {
@@ -388,6 +505,6 @@ describe('image queue', () => {
     })
     queue.submit({ threadKey: 't', prompt: 'a' })
     queue.submit({ threadKey: 't', prompt: 'b' })
-    await vi.waitFor(() => expect(calls).toBe(2), { timeout: 25_000, interval: 20 })
+    await vi.waitFor(() => expect(calls).toBe(2), { timeout: 15_000, interval: 20 })
   })
 })

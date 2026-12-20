@@ -334,20 +334,11 @@ export const schema = {
       type: 'object',
       properties: {
         enabled: { type: 'boolean' },
-        binary: { type: 'string' },
-        libraryPath: { type: 'string' },
-        wrapper: { type: 'array', items: { type: 'string' } },
-        models: {
-          type: 'object',
-          properties: {
-            diffusion: { type: 'string' },
-            textEncoder: { type: 'string' },
-            visionEncoder: { type: 'string' },
-            vae: { type: 'string' }
-          },
-          additionalProperties: false
-        },
+        endpoint: { type: 'string' },
+        apiKey: { type: 'string' },
+        model: { type: 'string' },
         outputDir: { type: 'string' },
+        extraArgs: { type: 'object' },
         defaults: {
           type: 'object',
           properties: {

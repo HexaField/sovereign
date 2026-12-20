@@ -142,12 +142,12 @@ export const defaults: SovereignConfig = {
   },
   imageGen: {
     enabled: false,
-    binary: '',
-    libraryPath: '',
-    wrapper: ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=24G', '-p', 'MemorySwapMax=0'],
-    models: { diffusion: '', textEncoder: '', visionEncoder: '', vae: '' },
+    endpoint: '',
+    apiKey: '',
+    model: '',
     outputDir: '',
     defaults: { steps: 20, cfgScale: 6, sampler: 'euler' },
+    extraArgs: {},
     maxPixels: 2_097_152,
     timeoutMs: 20 * 60_000
   },

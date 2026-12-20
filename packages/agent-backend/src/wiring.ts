@@ -92,7 +92,7 @@ export interface AgentBackendWiringInput {
   forge?: import('./claude-code/forge-tools.js').ForgeMcpDeps
   /** Forge decisions. Bound later; decision_open / decision_close appear in every thread from then on. */
   decisions?: import('./claude-code/decision-tools.js').DecisionMcpDeps
-  /** Local image generation (image_generate); the tool appears in every thread while config imageGen.enabled. */
+  /** Local image generation (image_generate); the tool is in every thread and each call checks config imageGen.enabled. */
   imageGen?: import('./image-gen/image-gen.js').ImageGenToolDeps
   /** Path to PRESENCE_INTERNAL.md — appended to the session prompt for the
    *  internal presence thread only. */

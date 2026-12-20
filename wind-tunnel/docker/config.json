@@ -35,23 +35,11 @@
   },
   "imageGen": {
     "enabled": true,
-    "binary": "/app/packages/agent-backend/src/image-gen/fixtures/fake-sd-cli.mjs",
-    "wrapper": ["node"],
-    "libraryPath": "",
-    "models": {
-      "diffusion": "/models/diffusion.gguf",
-      "textEncoder": "/models/encoder.gguf",
-      "visionEncoder": "/models/vision.gguf",
-      "vae": "/models/vae.safetensors"
-    },
+    "endpoint": "http://mock-llm:8900",
+    "apiKey": "swt-image-key",
+    "model": "swt-image-model",
+    "extraArgs": { "sample_params": { "custom_sigmas": [1, 0.5, 0] } },
     "outputDir": "/root/swt-images"
-  },
-  "summary": {
-    "enabled": true,
-    "baseUrl": "http://mock-llm:8900",
-    "model": "default",
-    "debounceMs": 500,
-    "maxSummaryWords": 100
   },
   "forge": {
     "enabled": true,

@@ -74,7 +74,7 @@ export interface SovereignMcpDepsInput {
   forge?: ForgeMcpDeps
   /** decision_open / decision_close, in every thread once bound. */
   decisions?: DecisionMcpDeps
-  /** image_generate, in every thread while config imageGen.enabled. */
+  /** image_generate, in every thread; each call checks config imageGen.enabled. */
   imageGen?: ImageGenToolDeps
   /** Harness profiles (config `agentBackend.harnesses`) and the runner for the
    *  non-claude ones. Unset: only claude runs. */

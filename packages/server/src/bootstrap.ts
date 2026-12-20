@@ -543,7 +543,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   // decision_open / decision_close: bound once the forge service exists.
   const decisionMcpDeps: DecisionMcpDeps = {}
   // image_generate: one queue, one job at a time. The result enters the asking thread like a PR watch
-  // message: queued, never interrupting a turn, shown as a system card. Config is read at each submit.
+  // message: queued, never interrupting a turn, shown as a system card. Config is read at each call and again when a job starts.
   const imageGenConfig = () => configStore.get<SovereignConfig['imageGen']>('imageGen')
   const imageQueue = createImageQueue({
     config: imageGenConfig,
@@ -557,7 +557,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     }
   })
   const imageGenMcpDeps = {
-    enabled: () => imageGenConfig().enabled,
     submit: (req: Parameters<typeof imageQueue.submit>[0]) => imageQueue.submit(req)
   }
 

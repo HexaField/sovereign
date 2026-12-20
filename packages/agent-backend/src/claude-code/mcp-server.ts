@@ -135,7 +135,7 @@ export interface SovereignToolDeps {
   decisions?: DecisionMcpDeps
   /** Video tiles of call threads. When bound, registers `call_tile`. */
   callTiles?: { tileOf(threadId: string): string | undefined }
-  /** Local image generation. `image_generate` is registered when bound and `enabled()` (config `imageGen.enabled`) is true as the MCP server starts. */
+  /** Local image generation. `image_generate` is always registered when bound; each call reads config `imageGen` and answers that it is disabled when it is off. */
   imageGen?: ImageGenToolDeps
 }
 
@@ -1137,9 +1137,9 @@ export function createSovereignMcpServer(
     )
   }
 
-  // ── Image generation (every thread, when config imageGen.enabled) ─────
+  // ── Image generation (every thread; each call checks config imageGen.enabled) ─────
   const imageGen = deps.imageGen
-  if (imageGen?.enabled()) {
+  if (imageGen) {
     tools.push(
       tool(
         'image_generate',
@@ -1161,15 +1161,20 @@ export function createSovereignMcpServer(
             .optional()
             .describe('Pixels, a multiple of 32. Default 1024 (an edit: from the reference).'),
           seed: z.number().int().optional().describe('Random if absent. The same seed and settings repeat a picture.'),
-          steps: z.number().int().optional().describe('Sampling steps; config default 20. More is slower.'),
-          cfgScale: z.number().optional().describe('Prompt strength; config default 6.')
+          steps: z.number().int().optional().describe('Sampling steps; the config default if absent. More is slower.'),
+          cfgScale: z.number().optional().describe('Prompt strength; the config default if absent.')
         },
         async (args) => {
-          const result = imageGen.submit({ threadKey: getCallingThreadKey(deps), ...args })
-          return okJson({
-            ...result,
-            note: 'The result arrives as a message in this thread ([Image done: …] or [Image failed: …]); end your turn and wait for it.'
-          })
+          // submit reads config now: a disabled tool or an unset endpoint comes back as this call's error.
+          try {
+            const result = imageGen.submit({ threadKey: getCallingThreadKey(deps), ...args })
+            return okJson({
+              ...result,
+              note: 'The result arrives as a message in this thread ([Image done: …] or [Image failed: …]); end your turn and wait for it.'
+            })
+          } catch (err) {
+            return { ...okText((err as Error).message), isError: true }
+          }
         }
       )
     )

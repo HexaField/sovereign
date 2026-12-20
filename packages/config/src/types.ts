@@ -260,35 +260,32 @@ export interface SovereignConfig {
     routing: Ad4mRoutingConfig
   }
   /**
-   * Local image generation (`image_generate`): stable-diffusion.cpp's `sd-cli`, one job at a time, each in its
-   * own process. Off by default. Paths and policy are config; nothing here names a machine.
+   * Image generation (`image_generate`): one HTTP request per job, one job at a time, to an OpenAI-compatible
+   * images endpoint (stable-diffusion.cpp's `sd-server` is the reference). Off by default. The tool is always
+   * registered; every call and every job reads this block when it uses it. Nothing here names a machine.
    */
   imageGen: {
-    /** The tool is offered to threads only when true. Read when a thread's MCP server starts. */
+    /** A call answers "disabled" when false. Read at each call. */
     enabled: boolean
-    /** Absolute path of the `sd-cli` binary. */
-    binary: string
-    /** Value of LD_LIBRARY_PATH for the job (e.g. the ROCm lib dir). Empty: not set. */
-    libraryPath: string
-    /** Command prefix the job runs behind, e.g. `systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0` so an OOM kills the job, not the server. Empty: run directly. */
-    wrapper: string[]
-    models: {
-      /** `--diffusion-model` */
-      diffusion: string
-      /** `--llm` (text encoder) */
-      textEncoder: string
-      /** `--llm_vision`; needed only for edits with a reference image. */
-      visionEncoder: string
-      /** `--vae` */
-      vae: string
-    }
+    /** Base URL of the images server, e.g. `http://127.0.0.1:8790` (a trailing `/v1` is fine). Empty: calls answer that it is unset. */
+    endpoint: string
+    /** Sent as `Authorization: Bearer <apiKey>` when not empty. */
+    apiKey: string
+    /** Sent as the request's `model` when not empty. */
+    model: string
     /** Where results go: `<outputDir>/<yyyy-mm-dd>/<job id>.png`. Empty: `<data dir>/images`. */
     outputDir: string
-    /** Used when a call gives no value. */
+    /** Used when a call gives no value: sent as `sample_steps`, `txt_cfg` and `sample_method`. */
     defaults: { steps: number; cfgScale: number; sampler: string }
+    /**
+     * Free-form stable-diffusion.cpp request fields (`sd_cpp_extra_args`), embedded in the prompt of every job
+     * and merged under the job's own seed, steps, cfg scale and sampler. E.g. a Turbo model's fixed schedule:
+     * `{"sample_params": {"custom_sigmas": [1, 0.978453, ..., 0]}}`.
+     */
+    extraArgs: Record<string, unknown>
     /** Largest width x height a call may ask for. */
     maxPixels: number
-    /** A job running longer is killed (the whole scope), in milliseconds. */
+    /** A job's request is aborted after this long, in milliseconds. */
     timeoutMs: number
   }
   /** Call threads (`toolProfile: 'call'`): how lines reach them and when Hex answers. */

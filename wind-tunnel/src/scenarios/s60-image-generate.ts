@@ -1,13 +1,16 @@
 // S60: the image_generate tool. The tunnel's config (docker/config.json, imageGen)
-// points sd-cli at a fake (packages/agent-backend/src/image-gen/fixtures/fake-sd-cli.mjs,
-// run by node, no scope wrapper), so no GPU runs. The scenario checks that:
+// points the endpoint at the mock service's image stub (mock-llm/server.ts,
+// /v1/images/generations and /edits), so no GPU runs. The scenario checks that:
 //   - a claude-code thread is offered mcp__sovereign__image_generate;
 //   - a call returns at once with a job id, the output path and the queue position,
 //     before the job ends;
 //   - "[Image done: <id>] <path> (<w>x<h>, <s> s, seed <n>)" reaches the thread, and the
 //     path serves a PNG (the file chip's route, /api/files/view);
 //   - a second job submitted while the first runs waits (queue position 1) and finishes after it;
-//   - a failing fake gives "[Image failed: <id>] …" with the end of its stderr.
+//   - the request reached the stub as an OpenAI images call with the config's key, model and extraArgs;
+//   - a failing stub (HTTP 500) gives "[Image failed: <id>] HTTP 500 …: <its error text>";
+//   - PATCH /api/config imageGen.enabled=false makes the next call answer the disabled error with no
+//     restart, and switching it back on makes the call work again.
 
 import type { Scenario, ScenarioContext, ScenarioResult } from '../scenario.js'
 import { waitForThreadIdle } from '../wait.js'
@@ -64,7 +67,7 @@ export const s60ImageGenerate: Scenario = {
         passed: problems.length === 0,
         summary: problems.length
           ? problems.join('; ')
-          : 'tool offered, job queued at once, done/failed messages delivered',
+          : 'tool offered, job queued at once, done/failed messages delivered, disable via PATCH /api/config applied at once',
         metrics,
         samples: client.samples
       }
@@ -159,12 +162,53 @@ export const s60ImageGenerate: Scenario = {
     const resC = safeJson((await toolResult(mockLlmUrl, 'toolu_s60_c', 30000)) ?? '')
     const failed = resC?.jobId
       ? await waitTurn(
-          new RegExp(`^\\[Image failed: ${resC.jobId}\\] sd-cli exited with code 3[\\s\\S]*out of memory`),
+          new RegExp(`^\\[Image failed: ${resC.jobId}\\] HTTP 500 .*: stub image server: out of memory$`),
           30000
         )
       : undefined
     metrics.failed = failed?.content ?? null
-    if (!failed) problems.push('no [Image failed] message with the fake sd-cli stderr')
+    if (!failed) problems.push('no [Image failed] message with the stub HTTP 500 and its error text')
+    await waitForThreadIdle(client, thread.id, 30000).catch(() => false)
+
+    // 5. What the stub received: OpenAI images route, the config's key and model, extraArgs in the prompt.
+    const got: any[] = (await (await fetch(`${mockLlmUrl}/mock/images`)).json()) as any[]
+    const first = got.find((g) => g.body.includes('a lighthouse'))
+    metrics.imageRequests = got.length
+    if (!first) problems.push('the stub never received job A')
+    else {
+      if (first.route !== '/v1/images/generations') problems.push(`job A went to ${first.route}`)
+      if (first.authorization !== 'Bearer swt-image-key')
+        problems.push(`job A sent authorization ${first.authorization}`)
+      if (!first.body.includes('swt-image-model')) problems.push('job A did not send the configured model')
+      if (!first.body.includes('custom_sigmas')) problems.push('job A did not carry config extraArgs')
+    }
+
+    // 6. Policy is read per call: switch the tool off over the API; the next call answers the disabled
+    // error with no restart, and nothing reaches the stub. Then switch it back on.
+    await fetch(`${mockLlmUrl}/mock/images`, { method: 'DELETE' })
+    await client.patch('/api/config', { imageGen: { enabled: false } })
+    try {
+      await script(mockLlmUrl, 's60-off', 'toolu_s60_d', { prompt: 'a bridge' })
+      await client.sendMessage(thread.id, 'please run s60-off')
+      const resD = await toolResult(mockLlmUrl, 'toolu_s60_d', 30000)
+      metrics.disabledResult = resD?.slice(0, 200) ?? null
+      if (!resD || !/image generation is disabled \(config imageGen\.enabled\)/.test(resD)) {
+        problems.push(`disabled call should answer the disabled error: ${resD ?? 'none'}`)
+      }
+      await waitForThreadIdle(client, thread.id, 30000).catch(() => false)
+      const afterOff: any[] = (await (await fetch(`${mockLlmUrl}/mock/images`)).json()) as any[]
+      if (afterOff.length) problems.push('a disabled call still reached the image server')
+    } finally {
+      await client.patch('/api/config', { imageGen: { enabled: true } })
+    }
+    await script(mockLlmUrl, 's60-on', 'toolu_s60_e', { prompt: 'a bridge [wait=100]' })
+    await client.sendMessage(thread.id, 'please run s60-on')
+    const resE = safeJson((await toolResult(mockLlmUrl, 'toolu_s60_e', 30000)) ?? '')
+    metrics.reenabledResult = resE?.jobId ?? null
+    if (!resE?.jobId) problems.push('after re-enabling, the call did not return a job')
+    else if (!(await waitTurn(new RegExp(`^\\[Image done: ${resE.jobId}\\]`), 30000))) {
+      problems.push('after re-enabling, no [Image done] message')
+    }
 
     await waitForThreadIdle(client, thread.id, 30000).catch(() => false)
     return finish()

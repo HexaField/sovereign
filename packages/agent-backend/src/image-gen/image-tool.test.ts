@@ -25,23 +25,25 @@ function deps(session: string | undefined, imageGen?: ImageGenToolDeps): Soverei
 const tools = (d: SovereignToolDeps): Record<string, any> =>
   (createSovereignMcpServer(d) as any).instance?._registeredTools ?? {}
 
-const bound = (enabled = true): ImageGenToolDeps => ({
-  enabled: () => enabled,
-  submit: vi.fn((req) => ({
-    jobId: 'img-1',
-    outputPath: '/data/images/2026-12-20/img-1.png',
-    queuePosition: 0,
-    width: req.width ?? 1024,
-    height: req.height ?? 1024,
-    seed: req.seed ?? 5,
-    steps: req.steps ?? 20
-  }))
+const bound = (disabledError?: string): ImageGenToolDeps => ({
+  submit: vi.fn((req) => {
+    if (disabledError) throw new Error(disabledError)
+    return {
+      jobId: 'img-1',
+      outputPath: '/data/images/2026-12-20/img-1.png',
+      queuePosition: 0,
+      width: req.width ?? 1024,
+      height: req.height ?? 1024,
+      seed: req.seed ?? 5,
+      steps: req.steps ?? 20
+    }
+  })
 })
 
 describe('image_generate tool', () => {
-  it('is offered in a thread only while imageGen is bound and enabled, and never to subagents', () => {
+  it('is always offered once imageGen is bound (policy is read per call), and never to subagents', () => {
     expect(Object.keys(tools(deps('thread-a', bound())))).toContain('image_generate')
-    expect(Object.keys(tools(deps('thread-a', bound(false))))).not.toContain('image_generate')
+    expect(Object.keys(tools(deps('thread-a', bound('image generation is disabled'))))).toContain('image_generate')
     expect(Object.keys(tools(deps('thread-a')))).not.toContain('image_generate')
     expect(SUBAGENT_SOVEREIGN_TOOLS).not.toContain('image_generate')
   })
@@ -74,7 +76,16 @@ describe('image_generate tool', () => {
     expect(description).toContain('[Image failed: <job id>]')
     expect(description).toMatch(/one at a time/)
     expect(description).toMatch(/restart loses queued/)
+    expect(description).toMatch(/switched off in the config/)
     expect(description).toContain('<job id>.json')
+  })
+
+  it('answers a disabled or unconfigured server as an error result, not a thrown call', async () => {
+    const msg = 'image_generate: image generation is disabled (config imageGen.enabled)'
+    const tool = tools(deps('thread-a', bound(msg))).image_generate
+    const res = await (tool.handler ?? tool.callback)(tool.inputSchema.parse({ prompt: 'a fox' }), {})
+    expect(res.isError).toBe(true)
+    expect(res.content[0].text).toBe(msg)
   })
 
   it('needs a prompt', () => {
