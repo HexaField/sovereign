@@ -156,7 +156,7 @@ function UserText(props: { text: string }) {
       <Show when={parts().files.length}>
         <div
           class="user-upload-chips"
-          style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '6px', 'margin-top': parts().text ? '8px' : '0' }}
+          style={{ 'margin-top': parts().text ? '8px' : '0' }}
           innerHTML={parts()
             .files.map((f) => renderFileChip(f.path, f.name))
             .join('')}
