@@ -11,6 +11,7 @@ import { CALL_TOOL_SCHEMAS, SAY, createCallToolExecutor, type CallToolsDeps } fr
 import type { ToolResult } from '../local-llm/tools/index.js'
 import { forgeTools, type ForgeMcpDeps } from './forge-tools.js'
 import { IMAGE_GENERATE_DESCRIPTION, type ImageGenToolDeps } from '../image-gen/image-gen.js'
+import { imageCanvasTools } from '../image-canvas/tools.js'
 import { FORGE_TOOLS, PR_WATCH_EVENTS, prWatchCiOnly, type PrWatchEvent } from '@sovereign/core'
 
 /** @sovereign/tasks TASK_STATES (this package does not depend on it). `paused` = set aside: an epic's paused status. */
@@ -1179,6 +1180,9 @@ export function createSovereignMcpServer(
       )
     )
   }
+
+  // ── Image canvas (every thread; local pixel work, no deps and no config) ─────
+  tools.push(...imageCanvasTools())
 
   // ── Forge rethink (only in a membrane's forge-rethink thread) ─────────
   const caller = deps.currentSessionKey?.()
