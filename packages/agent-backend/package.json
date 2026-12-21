@@ -43,6 +43,7 @@
     "@sovereign/threads": "workspace:*",
     "ai": "^7.0.68",
     "express": "^5.2.1",
+    "sharp": "0.34.5",
     "shell-quote": "^1.8.3",
     "ws": "^8.19.0",
     "zod": "^4.3.5"
