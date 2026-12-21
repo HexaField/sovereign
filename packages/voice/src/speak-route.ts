@@ -9,7 +9,7 @@
 import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { skipsSpeech } from './speech-scheduler.js'
-import { SPEAK_FALLBACK_CHARS } from './voice-response.js'
+import { cutText, SPEAK_FALLBACK_CHARS } from './voice-response.js'
 
 export interface SpeakRouteDeps {
   /** The speech queue (createVoiceResponse). */
@@ -60,7 +60,7 @@ export function createSpeakRoute(deps: SpeakRouteDeps): Router {
       }
 
       const summary = (await deps.summarize(text)).trim()
-      const spokenText = summary && !skipsSpeech(summary) ? summary : text.slice(0, SPEAK_FALLBACK_CHARS)
+      const spokenText = summary && !skipsSpeech(summary) ? summary : cutText(text, SPEAK_FALLBACK_CHARS)
       const { audio, durationMs } = await deps.synthesize(spokenText)
       res.json({ audio: audio.toString('base64'), spokenText, durationMs })
     } catch (err) {

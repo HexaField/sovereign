@@ -2,7 +2,13 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createVoiceResponse, DEFAULT_SUMMARY_SYSTEM, NOTIFY_MAX_CHARS, notificationSpeech } from './voice-response.js'
+import {
+  createVoiceResponse,
+  cutText,
+  DEFAULT_SUMMARY_SYSTEM,
+  NOTIFY_MAX_CHARS,
+  notificationSpeech
+} from './voice-response.js'
 import type { VoiceResponseDeps, LlmCompleter, VoiceResponseConfig, TtsStreamChunk } from './voice-response.js'
 import type { EventBus, BusEvent } from '@sovereign/core'
 import type { SpeakerHints } from '@sovereign/primitives'
@@ -43,6 +49,18 @@ async function flush(times = 6): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
 }
+
+/** Half of a surrogate pair without its other half: invalid UTF-16 that a JSON parser rejects. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+describe('cutText', () => {
+  it('keeps the first max units, and drops a half emoji at the cut', () => {
+    expect(cutText('abcdef', 3)).toBe('abc')
+    expect(cutText('ab', 5)).toBe('ab')
+    expect(cutText('ab📎cd', 3)).toBe('ab')
+    expect(cutText('ab📎cd', 4)).toBe('ab📎')
+  })
+})
 
 const tmpDirs: string[] = []
 const running: Array<{ shutdown(): void }> = []
@@ -456,6 +474,22 @@ describe('voice response — streaming pipeline', () => {
     expect(messages[0].role).toBe('system')
     expect(messages[1].content).toContain('assistant: Ready.')
     expect(messages[1].content).toContain('New user message: "deploy it"')
+  })
+
+  it('cuts a long turn without splitting an emoji, so the prompt stays valid UTF-16', async () => {
+    const { deps, bus, complete } = createDeps()
+    // 199 letters, then 📎 (a surrogate pair): a cut at 200 code units would keep only its first half.
+    ;(deps.getRecentTurns as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { role: 'user', content: `${'a'.repeat(199)}📎 photo.jpg` }
+    ])
+    listen(deps)
+
+    emitMessageSent(bus, { threadId: 't1', text: 'next', origin: voiceOrigin('Phone') })
+    await flush()
+
+    const [messages] = complete.mock.calls[0]
+    expect(messages[1].content).not.toMatch(LONE_SURROGATE)
+    expect(messages[1].content).toContain(`user: ${'a'.repeat(199)}\n`)
   })
 
   it('calls the LLM for a job only when it reaches the front', async () => {

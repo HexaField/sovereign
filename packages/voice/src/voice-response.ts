@@ -148,12 +148,19 @@ Rules:
 - If the response contains a list of items, mention the count and highlight the most important ones.
 - For error reports, state what failed and what to do next.`
 
+/** The first `max` UTF-16 units of `text`, one fewer when the cut would split a surrogate pair (an emoji).
+ *  A lone half makes the JSON request to the LLM invalid. */
+export function cutText(text: string, max: number): string {
+  const cut = text.slice(0, max)
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+
 /** The LLM prompt that turns a written reply into a spoken one.
  *  `systemPrompt` is the configured override; empty uses the default. */
 export function spokenSummaryMessages(text: string, systemPrompt?: string): LlmMessage[] {
   return [
     { role: 'system', content: systemPrompt || DEFAULT_SUMMARY_SYSTEM },
-    { role: 'user', content: `Summarize this assistant response for spoken delivery:\n\n${text.slice(0, 4000)}` }
+    { role: 'user', content: `Summarize this assistant response for spoken delivery:\n\n${cutText(text, 4000)}` }
   ]
 }
 
@@ -171,7 +178,7 @@ export function notificationSpeech(title: string, body: string): string {
   const text = [!head || /[.!?]$/.test(head) ? head : `${head}.`, body.trim()].filter(Boolean).join('\n')
   if (text.length <= NOTIFY_MAX_CHARS) return text
   const cut = text.slice(0, NOTIFY_MAX_CHARS + 1).search(/\s\S*$/)
-  return text.slice(0, cut > 0 ? cut : NOTIFY_MAX_CHARS).trimEnd()
+  return cutText(text, cut > 0 ? cut : NOTIFY_MAX_CHARS).trimEnd()
 }
 
 // ── Module ─────────────────────────────────────────────────────────────
@@ -262,7 +269,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
     // Config override takes precedence, then the fallback
     const system = config().ackSystemPrompt || DEFAULT_ACK_SYSTEM
     const ask = `New user message: "${userText}"\n\nGenerate a brief spoken acknowledgment.`
-    const history = context.map((t) => `${t.role}: ${t.content?.slice(0, 200) ?? ''}`).join('\n')
+    const history = context.map((t) => `${t.role}: ${cutText(t.content ?? '', 200)}`).join('\n')
     return [
       { role: 'system', content: system },
       { role: 'user', content: history ? `Recent conversation:\n${history}\n\n${ask}` : ask }
@@ -654,7 +661,7 @@ export function createVoiceResponse(deps: VoiceResponseDeps) {
         sourceText: text,
         deviceName,
         origin,
-        fallbackText: text.slice(0, SPEAK_FALLBACK_CHARS)
+        fallbackText: cutText(text, SPEAK_FALLBACK_CHARS)
       })
     },
     /** A player's `voice.tts.played`. */
