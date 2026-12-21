@@ -513,6 +513,18 @@ pre:hover .code-copy-btn {
   color: var(--c-accent);
 }
 
+/* The file chips under a user message. An opened chip's panel takes a full row, and the chips keep their own height. */
+.user-upload-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+}
+.user-upload-chips > .file-chip-expanded {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 /* Expanded inline file viewer */
 .file-chip-expanded {
   display: block;

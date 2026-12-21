@@ -72,16 +72,21 @@ async function lane(browser: Browser, threadId: string, width: number, height: n
   })
   const page = await ctx.newPage()
   page.setDefaultTimeout(15_000)
-  await page.addInitScript(() => localStorage.setItem('sovereign:deviceName', 'wind-tunnel'))
+  await page.addInitScript((id) => {
+    localStorage.setItem('sovereign:deviceName', 'wind-tunnel')
+    // The chat covers the workspace: a wide bubble, where an opened preview has room beside its chip.
+    localStorage.setItem(`sovereign:ws:thread:${id}:split`, 'chat')
+  }, threadId)
   await page.goto(`${base}/#thread=${threadId}`, { waitUntil: 'load' })
 
-  const text = `chips ${size}`
+  // Long enough to widen the bubble: in a wide bubble an opened preview has room beside its chip.
+  const text = `chips ${size}: here is another angle of the garden, with the herb bed at the far end and the slab in front`
   await page.getByPlaceholder('Message...').waitFor()
   await page
     .locator('input[type=file]')
     .first()
     .setInputFiles([
-      { name: 'swatch.png', mimeType: 'image/png', buffer: png(240, 160) },
+      { name: 'swatch.png', mimeType: 'image/png', buffer: png(640, 360) },
       { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('first line\nsecond line\n') }
     ])
   // The composer shows both files once they are uploaded.
@@ -122,7 +127,12 @@ async function lane(browser: Browser, threadId: string, width: number, height: n
   await image.click()
   const preview = bubble.locator('.file-chip-expanded img.file-chip-image')
   await until(async () => (await preview.count()) > 0)
-  await shoot(page, 'preview', size)
+  const chipBox = await image.boundingBox()
+  const panelBox = await bubble.locator('.file-chip-expanded').boundingBox()
+  check(
+    chipBox !== null && panelBox !== null && chipBox.height < 40 && panelBox.y >= chipBox.y + chipBox.height,
+    `${size}: the open preview sits below the chip, and the chip keeps its height (chip ${JSON.stringify(chipBox)}, panel ${JSON.stringify(panelBox)})`
+  )
   check(
     await until(async () => (await preview.evaluate((el) => (el as HTMLImageElement).naturalWidth)) > 0),
     `${size}: tapping the image chip shows the image in the preview`
