@@ -10,3 +10,7 @@
 - **Deleting or moving a directory reports every entry it held**, as a per-file watcher would. Consumers matching on an exact path (the file panel's open file) depend on this. The file panel also treats a deleted parent directory as deleting the open file (`panels/file-events.ts`), which covers macOS, where the recursive watch reports only the directory.
 - **Known limit:** the kernel queues at most `fs.inotify.max_queued_events` (16,384 by default) unread events and drops the rest silently. A burst of tens of thousands of changes, such as a huge checkout, can lose individual events. The file panel refreshes the whole root tree on any event, so its tree still converges.
 - On `ENOSPC` (other processes hold the rest of the limit) the watcher logs once with the current limit and once more with how many directories it left unwatched. It does not log per path.
+
+# Absolute-path reads (`packages/files/src/routes.ts`)
+
+- **`confinedAbsolute` guards `/read`, `/workspace/read`, `/view`, `/browse`, `/exists`:** home dir and org roots only, never the credential paths (`.sovereign/data` among them). **`uploadsDir`** (`<data dir>/uploads`, set in `bootstrap.ts`) is the one exception, checked on the real path first, so a `..` or a symlink cannot lead out of it: a user message's file chips open the user's uploads, which sit in that closed data dir (and outside home in the wind tunnel). The rest of the data dir stays closed.

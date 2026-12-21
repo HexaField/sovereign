@@ -1,6 +1,7 @@
 import { Show, createSignal, createMemo, createEffect, onCleanup, type JSX } from 'solid-js'
 import type { ParsedTurn, ForwardedMessage, TurnKind } from '@sovereign/core'
-import { renderMarkdown, escapeHtml } from '../../lib/markdown.js'
+import { renderMarkdown, escapeHtml, renderFileChip } from '../../lib/markdown.js'
+import { splitUploadLines } from '../../lib/upload-lines.js'
 import { formatTimestamp as sharedFormatTimestamp } from '../../lib/format.js'
 import { messageToMarkdown, downloadText, exportMessagePdf, turnsToMarkdown, exportThreadPdf } from './export.js'
 import { turns, ttsDeliveredTurns } from './store.js'
@@ -141,6 +142,27 @@ function ContextMenuItem(props: { icon: JSX.Element | string; label: string; onC
       <span>{props.icon}</span>
       {props.label}
     </button>
+  )
+}
+
+/** A user turn: its words, then a file chip for each uploaded file (the same chip an agent reply shows). */
+function UserText(props: { text: string }) {
+  const parts = createMemo(() => splitUploadLines(props.text))
+  return (
+    <>
+      <Show when={parts().text}>
+        <span innerHTML={escapeHtml(parts().text).replace(/\n/g, '<br>')} />
+      </Show>
+      <Show when={parts().files.length}>
+        <div
+          class="user-upload-chips"
+          style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '6px', 'margin-top': parts().text ? '8px' : '0' }}
+          innerHTML={parts()
+            .files.map((f) => renderFileChip(f.path, f.name))
+            .join('')}
+        />
+      </Show>
+    </>
   )
 }
 
@@ -401,10 +423,7 @@ export function MessageBubble(props: MessageBubbleProps) {
             ...(sendFailed() ? { opacity: '0.6', border: '1px solid #ef4444' } : {})
           }}
         >
-          <Show
-            when={role() === 'assistant'}
-            fallback={<span innerHTML={escapeHtml(content()).replace(/\n/g, '<br>')} />}
-          >
+          <Show when={role() === 'assistant'} fallback={<UserText text={content()} />}>
             <MarkdownContentInternal text={content()} />
           </Show>
           <Show when={role() === 'user' && props.turn.origin?.modality === 'voice'}>
