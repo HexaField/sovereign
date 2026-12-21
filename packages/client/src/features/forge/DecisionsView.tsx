@@ -28,7 +28,10 @@ import {
   resolveAcross,
   sectionDecisions,
   draftResolution,
+  isStaleResolution,
   pickOption,
+  toggleStale,
+  writeNote,
   answeredDecisions,
   NONE,
   type Draft,
@@ -323,15 +326,18 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
       return deliverySummary(res, name)
     })
   }
-  const setNote = (id: string, note: string) => setDrafts({ ...drafts(), [id]: { ...drafts()[id], note } })
+  const setNote = (id: string, note: string) => setDrafts({ ...drafts(), [id]: writeNote(drafts()[id], note) })
+  const markStale = (id: string) => setDrafts({ ...drafts(), [id]: toggleStale(drafts()[id]) })
   const pick = (id: string, option: string) => setDrafts({ ...drafts(), [id]: pickOption(drafts()[id], option) })
   /** The answer box: free text, or the context added to a picked option. */
   const notePlaceholder = (d: Decision): string =>
-    drafts()[d.id]?.choice
-      ? 'Add context (optional)'
-      : d.options?.length
-        ? 'Pick an option above, or write an answer'
-        : 'Resolution'
+    drafts()[d.id]?.stale
+      ? 'Marked stale: the thread is told to check it'
+      : drafts()[d.id]?.choice
+        ? 'Add context (optional)'
+        : d.options?.length
+          ? 'Pick an option above, or write an answer'
+          : 'Resolution'
 
   const openSource = (d: Decision) => {
     const t = sourceTarget(d.source)
@@ -411,7 +417,7 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
           <OptionChips d={d()} onPick={d().status === 'open' ? (o) => pick(d().id, o) : undefined} />
           <Show when={d().resolution}>
             <div class="mt-1 text-xs" style={{ color: 'var(--c-accent)' }}>
-              → {d().resolution}
+              → {isStaleResolution(d().resolution) ? 'Stale' : d().resolution}
             </div>
           </Show>
           <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]" style={muted}>
@@ -447,18 +453,33 @@ const DecisionsView: Component<DecisionsViewProps> = (props) => {
             />
           </Show>
           <Show when={d().status === 'open'}>
-            <textarea
-              class="mt-1 w-full rounded border px-1.5 py-0.5 text-xs"
-              style={{
-                ...inputStyle,
-                'border-color': draftResolution(drafts()[d().id]) ? 'var(--c-accent)' : inputStyle['border-color']
-              }}
-              rows={1}
-              placeholder={notePlaceholder(d())}
-              value={drafts()[d().id]?.note ?? ''}
-              onInput={(e) => setNote(d().id, e.currentTarget.value)}
-              data-testid="decision-answer"
-            />
+            <div class="mt-1 flex items-start gap-1">
+              <textarea
+                class="min-w-0 flex-1 rounded border px-1.5 py-0.5 text-xs"
+                style={{
+                  ...inputStyle,
+                  'border-color': draftResolution(drafts()[d().id]) ? 'var(--c-accent)' : inputStyle['border-color']
+                }}
+                rows={1}
+                placeholder={notePlaceholder(d())}
+                value={drafts()[d().id]?.note ?? ''}
+                onInput={(e) => setNote(d().id, e.currentTarget.value)}
+                data-testid="decision-answer"
+              />
+              <button
+                class={btn}
+                style={{
+                  ...btnStyle,
+                  ...(drafts()[d().id]?.stale ? { 'border-color': 'var(--c-accent)', color: 'var(--c-accent)' } : {})
+                }}
+                title="No longer valid or needed. The thread checks it."
+                aria-pressed={!!drafts()[d().id]?.stale}
+                onClick={() => markStale(d().id)}
+                data-testid="decision-stale"
+              >
+                Stale
+              </button>
+            </div>
           </Show>
           <Show when={editing() === d().id}>
             <div class="mt-2 flex flex-wrap items-center gap-1 text-xs">
