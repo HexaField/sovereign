@@ -24,10 +24,44 @@ export function watchMedia(mql: MediaQueryLike, onMatch: (matches: boolean) => v
   return () => mql.removeEventListener('change', update)
 }
 
-/** Whether the viewport is desktop-wide, following resizes (call inside a component). */
+/** The slice of `document` the layout follows: which element is in full screen, and when that changes. */
+export interface FullscreenDocLike {
+  fullscreenElement: Element | null
+  addEventListener(type: 'fullscreenchange', fn: () => void): void
+  removeEventListener(type: 'fullscreenchange', fn: () => void): void
+}
+
+/**
+ * Calls `onLayout` with the desktop match, except while an element is in full screen: a rotation then crosses the
+ * breakpoint, the view would swap its phone and desktop layouts, and removing the full screen element from the DOM
+ * ends full screen. The latest match is held back and applied when full screen ends. Returns stop.
+ */
+export function watchDesktopLayout(
+  mql: MediaQueryLike,
+  doc: FullscreenDocLike,
+  onLayout: (desktop: boolean) => void
+): () => void {
+  let latest = mql.matches
+  const apply = () => {
+    if (!doc.fullscreenElement) onLayout(latest)
+  }
+  const stop = watchMedia(mql, (matches) => {
+    latest = matches
+    apply()
+  })
+  doc.addEventListener('fullscreenchange', apply)
+  return () => {
+    stop()
+    doc.removeEventListener('fullscreenchange', apply)
+  }
+}
+
+/** Whether the viewport is desktop-wide, following resizes, and frozen while full screen is on (call inside a component). */
 export function createDesktopLayout(): Accessor<boolean> {
   const hasWindow = typeof window !== 'undefined'
   const [desktop, setDesktop] = createSignal(hasWindow ? isDesktopWidth(window.innerWidth) : true)
-  if (hasWindow && window.matchMedia) onCleanup(watchMedia(window.matchMedia(DESKTOP_QUERY), setDesktop))
+  if (hasWindow && window.matchMedia) {
+    onCleanup(watchDesktopLayout(window.matchMedia(DESKTOP_QUERY), document, setDesktop))
+  }
   return desktop
 }
