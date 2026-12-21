@@ -267,6 +267,48 @@ describe('File Routes', () => {
     }
   })
 
+  it('serves the uploads dir for chips, inside the data dir that is otherwise credentials and outside home too', async () => {
+    const express = (await import('express')).default
+    const request = (await import('supertest')).default
+    const { createFileRouter } = await import('./routes.js')
+    const home = path.join(tmpDir, 'home-uploads')
+    const uploads = path.join(home, '.sovereign/data/uploads')
+    const outside = path.join(tmpDir, 'data-outside-home/uploads')
+    await fs.mkdir(uploads, { recursive: true })
+    await fs.mkdir(outside, { recursive: true })
+    await fs.writeFile(path.join(uploads, 'ab12cd34-notes.txt'), 'upload text')
+    await fs.writeFile(path.join(outside, 'ef56ab78-notes.txt'), 'outside text')
+    await fs.writeFile(path.join(home, '.sovereign/data/secret.json'), '{}')
+    await fs.writeFile(path.join(tmpDir, 'data-outside-home/secret.json'), '{}')
+    const prevHome = process.env.HOME
+    process.env.HOME = home
+    try {
+      const get = (app: ReturnType<typeof express>, p: string) => request(app).get(`/api/files/view${p}`)
+      const without = express()
+      without.use('/api/files', createFileRouter(service))
+      expect((await get(without, path.join(uploads, 'ab12cd34-notes.txt'))).status).toBe(403)
+
+      for (const dir of [uploads, outside]) {
+        const app = express()
+        app.use('/api/files', createFileRouter(service, undefined, undefined, { uploadsDir: dir }))
+        const name = dir === uploads ? 'ab12cd34-notes.txt' : 'ef56ab78-notes.txt'
+        const view = await get(app, path.join(dir, name))
+        expect(view.status).toBe(200)
+        expect(view.text).toContain('text')
+        const read = await request(app)
+          .get('/api/files/workspace/read')
+          .query({ path: path.join(dir, name) })
+        expect(read.status).toBe(200)
+        expect(read.body.content).toContain('text')
+        // The rest of the data dir stays closed, and so does a `..` out of the uploads dir.
+        expect((await get(app, path.join(home, '.sovereign/data/secret.json'))).status).toBe(403)
+        expect((await get(app, path.join(dir, '../secret.json'))).status).toBe(403)
+      }
+    } finally {
+      process.env.HOME = prevHome
+    }
+  })
+
   it('POST /api/files/exists returns only the paths that are files under home', async () => {
     const express = (await import('express')).default
     const request = (await import('supertest')).default

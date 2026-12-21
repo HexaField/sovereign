@@ -57,6 +57,8 @@ export const SOLID_RENDER_TEST_FILES = [
   here('./src/features/threads/ThreadStatus.tsx'),
   here('./src/features/threads/ModelLock.tsx'),
   here('./src/features/threads/ModelLock.test.tsx'),
+  here('./src/features/chat/MessageBubble.tsx'),
+  here('./src/features/chat/MessageBubble.render.test.tsx'),
   here('./src/ui/Dialog.tsx')
 ]
 

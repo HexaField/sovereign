@@ -80,6 +80,11 @@ export interface FileRouterOptions {
    * roots every project-relative route refuses.
    */
   getRoots?: RootsProvider
+  /**
+   * Sovereign's uploads dir (`<data dir>/uploads`). Absolute-path reads may reach it wherever it is, also inside the
+   * data dir that is otherwise closed: a user message's file chips open the files the user uploaded.
+   */
+  uploadsDir?: string
   /** Lists the files under a root for GET /search; defaults to ripgrep with a walk fallback. */
   listFiles?: (root: string) => Promise<FileList>
 }
@@ -130,6 +135,7 @@ export function createFileRouter(
   /** The real path of an absolute path, refused outside the home dir and the project roots. */
   const confinedAbsolute = async (p: string): Promise<string> => {
     const real = await realpathNearest(nodePath.resolve(p))
+    if (options.uploadsDir && isWithin(await realpathNearest(options.uploadsDir), real)) return real
     if (!(await readRoots()).some((r) => isWithin(r, real))) {
       throw new PathTraversalError(`Path "${p}" is outside the home directory and the org roots`)
     }

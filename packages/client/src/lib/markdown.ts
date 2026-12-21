@@ -249,6 +249,11 @@ function makeChip(filePath: string, displayName: string): string {
   return `<span class="file-chip" data-file-path="${filePath}" title="${filePath}">📄 ${displayName}<button class="file-chip-copy" data-copy-path="${filePath}" title="Copy path">⧉</button></span>`
 }
 
+/** The chip agent replies use, for a file the caller already knows exists (an upload): `label` is what it shows. */
+export function renderFileChip(filePath: string, label: string): string {
+  return makeChip(escapeHtml(filePath), escapeHtml(label))
+}
+
 let cachedFilenameRe: RegExp | null = null
 let cachedFilenameReVersion = -1
 

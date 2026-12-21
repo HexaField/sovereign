@@ -196,6 +196,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     createFileRouter(fileService, undefined, fileProjectResolver, {
       workspaceRoot: cfg.workspace.root,
       workspaceExclude: [dataDir],
+      uploadsDir: path.join(dataDir, 'uploads'),
       getRoots: () => orgManager.listOrgs().map((o) => ({ id: o.id, name: o.name, path: o.path }))
     })
   )
