@@ -18,7 +18,7 @@
 //
 // SAFETY: like the runner, it refuses the production port (lib.ts).
 
-import { chromium, type Browser, type Locator, type Page } from 'playwright-core'
+import { chromium, type Browser, type CDPSession, type Locator, type Page } from 'playwright-core'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -173,6 +173,30 @@ async function dragTab(d: Device, name: string, toX: number): Promise<void> {
 
 const fullscreenTag = (page: Page): Promise<string | null> =>
   page.evaluate(() => (document.fullscreenElement ? document.fullscreenElement.className : null))
+
+/** Turn the phone: the viewport and screen orientation change as on a real rotation (CDP, so full screen stays on). */
+async function rotate(d: Device, landscape: boolean): Promise<CDPSession> {
+  const cdp = await d.page.context().newCDPSession(d.page)
+  const [width, height] = landscape ? [915, 412] : [412, 915]
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: true,
+    screenOrientation: landscape ? { type: 'landscapePrimary', angle: 90 } : { type: 'portraitPrimary', angle: 0 }
+  })
+  await d.page.waitForFunction(([w]) => window.innerWidth === w, [width] as const)
+  await d.page.waitForTimeout(500)
+  return cdp
+}
+
+/** A screenshot at the rotated size: Playwright's own screenshot keeps its viewport, so take it through CDP. */
+async function shootRotated(d: Device, cdp: CDPSession, name: string): Promise<void> {
+  const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' })
+  const target = path.join(outDir, `${prefix}-file-panel-ux-${d.kind}-${name}.png`)
+  fs.writeFileSync(target, Buffer.from(data, 'base64'))
+  console.log(`  📸 ${target}`)
+}
 
 /** Replace the clipboard with a recorder: the wind tunnel serves http, where the real one does not exist. */
 async function recordClipboard(page: Page): Promise<void> {
@@ -354,6 +378,35 @@ async function scene(browser: Browser, kind: Kind): Promise<void> {
     const inside = await page.evaluate((sel) => !!document.fullscreenElement?.querySelector(sel), selector)
     check(inside, `${kind}: the full screen element holds the ${selector}`)
     await shoot(d, `${name.split('.')[0]}-fullscreen`)
+    if (kind === 'phone') {
+      // Rotate while full screen: 412x915 -> 915x412 crosses the 768 px layout breakpoint, which must not end it.
+      for (const landscape of [true, false]) {
+        const turn = landscape ? 'landscape' : 'portrait again'
+        const cdp = await rotate(d, landscape)
+        check(
+          await page.evaluate((sel) => !!document.fullscreenElement?.querySelector(sel), selector),
+          `${kind}: ${name} stays full screen in ${turn}`
+        )
+        const fit = await page.evaluate((sel) => {
+          const m = document.fullscreenElement?.querySelector(sel) as HTMLElement | null
+          const r = m?.getBoundingClientRect()
+          return m && r
+            ? {
+                fit: getComputedStyle(m).objectFit,
+                w: Math.round(r.width),
+                h: Math.round(r.height),
+                vw: innerWidth,
+                vh: innerHeight
+              }
+            : null
+        }, selector)
+        check(
+          fit?.fit === 'contain' && fit.w === fit.vw && fit.h === fit.vh,
+          `${kind}: ${name} is fitted to the ${turn} screen (${JSON.stringify(fit)})`
+        )
+        await shootRotated(d, cdp, `${name.split('.')[0]}-fullscreen-${landscape ? 'landscape' : 'portrait-again'}`)
+      }
+    }
     const label = await button.textContent()
     check(/Exit full screen/.test(label ?? ''), `${kind}: the button reads "${label}" while full screen`)
     await (kind === 'phone' ? button.tap() : button.click())
