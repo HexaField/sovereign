@@ -13,7 +13,7 @@
 
 import type { EventBus } from '@sovereign/core'
 import { Router } from 'express'
-import type { LlmCompleter } from './voice-response.js'
+import { cutText, type LlmCompleter } from './voice-response.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -89,8 +89,8 @@ export function createConversationSummary(deps: ConversationSummaryDeps) {
       const cfg = config()
       const existing = summaries.get(threadId) ?? ''
       const exchange = userText
-        ? `User: ${userText.slice(0, 1000)}\n\nAssistant: ${assistantText.slice(0, 2000)}`
-        : `Assistant: ${assistantText.slice(0, 2000)}`
+        ? `User: ${cutText(userText, 1000)}\n\nAssistant: ${cutText(assistantText, 2000)}`
+        : `Assistant: ${cutText(assistantText, 2000)}`
 
       const systemPrompt = cfg.systemPrompt || DEFAULT_SUMMARY_SYSTEM
       type Role = 'system' | 'user' | 'assistant' | 'tool'
