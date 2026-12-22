@@ -40,6 +40,8 @@ const UI = {
   viewTab: (view: 'files' | 'review') => `[data-testid="view-switch"] [data-view="${view}"]`,
   viewPicker: '[data-testid="view-picker"]',
   viewRow: '[data-testid="view-row"]',
+  header: '[data-testid="review-header"]',
+  graphs: '[data-testid="review-graphs"]',
   fileHeader: '[data-testid="file-header"]',
   drawerToggle: '[data-testid="file-drawer-toggle"]',
   review: '[data-testid="review-view"]',
@@ -326,6 +328,85 @@ async function graphReady(page: Page, size: string, when: string, phone: boolean
   )
 }
 
+/**
+ * The phone's one header row (view-row): the picker, a compact Back (below the PR list), the screen's title and,
+ * on the PR screen, the Review / Graph diff tabs share one line (equal vertical centres, no overlap, inside the
+ * viewport), and no second header sits above the content.
+ */
+async function checkPhoneRow(
+  page: Page,
+  size: string,
+  screen: string,
+  want: { back: boolean; tabs: boolean; title: string; content: string }
+): Promise<void> {
+  const parts = await page.evaluate(
+    ({ ui, tabs }) => {
+      // tsx wraps named inner functions in `__name`, which the page does not have
+      ;(globalThis as { __name?: <T>(f: T) => T }).__name ??= (f) => f
+      const box = (el: Element | null | undefined) => {
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return { l: r.left, r: r.right, t: r.top, b: r.bottom, cy: (r.top + r.bottom) / 2 }
+      }
+      const row = document.querySelector(ui.viewRow)
+      const header = document.querySelector(ui.header)
+      const q = (sel: string) => box(header?.querySelector(sel))
+      const tabEls = [...(header?.querySelectorAll('button') ?? [])].filter((b) => tabs.includes(b.textContent ?? ''))
+      return {
+        row: box(row),
+        picker: box(document.querySelector(ui.viewPicker)),
+        back: q('button[aria-label="Back"]'),
+        title: q('[data-testid="review-title"]'),
+        titleText: header?.querySelector('[data-testid="review-title"]')?.textContent ?? '',
+        tabs: tabEls.map((b) => box(b)),
+        rows: document.querySelectorAll(ui.viewRow).length,
+        content: box(document.querySelector(ui.content)),
+        vw: window.innerWidth
+      }
+    },
+    {
+      ui: { viewRow: UI.viewRow, viewPicker: UI.viewPicker, header: UI.header, content: want.content },
+      tabs: ['Review', 'Graph diff']
+    }
+  )
+  const label = `${size}: ${screen}`
+  type Box = { l: number; r: number; t: number; b: number; cy: number }
+  const items: Array<[string, Box | null]> = [
+    ['picker', parts.picker],
+    ['back', want.back ? parts.back : null],
+    ['title', parts.title],
+    ...parts.tabs.map((t, i): [string, Box | null] => [`tab ${i + 1}`, t])
+  ]
+  const present = items.filter((i): i is [string, Box] => i[1] !== null)
+  check(parts.rows === 1, `${label}: one view row (${parts.rows})`)
+  check(!!parts.picker && !!parts.title, `${label}: the row has the picker and the title`)
+  check(want.back ? !!parts.back : !parts.back, `${label}: ${want.back ? 'a Back control' : 'no Back control'}`)
+  check(
+    want.tabs ? parts.tabs.length === 2 : parts.tabs.length === 0,
+    `${label}: ${want.tabs ? 'the Review / Graph diff tabs are in the row' : 'no tabs'}`
+  )
+  check(parts.titleText.includes(want.title), `${label}: the title reads "${want.title}" (${parts.titleText})`)
+  const cys = present.map(([, b]) => b.cy)
+  check(
+    Math.max(...cys) - Math.min(...cys) <= 3,
+    `${label}: the row's parts share a vertical centre (${present.map(([n, b]) => `${n} ${b.cy.toFixed(1)}`).join(', ')})`
+  )
+  const overlaps: string[] = []
+  for (const [i, [an, a]] of present.entries())
+    for (const [bn, b] of present.slice(i + 1)) if (a.l < b.r - 0.5 && b.l < a.r - 0.5) overlaps.push(`${an}/${bn}`)
+  check(overlaps.length === 0, `${label}: no part of the row overlaps another (${overlaps.join(', ') || 'clean'})`)
+  check(
+    present.every(([, b]) => b.l >= 0 && b.r <= parts.vw + 0.5 && b.t >= 0 && !!parts.row && b.b <= parts.row.b + 0.5),
+    `${label}: nothing in the row leaves the viewport or the row`
+  )
+  // No second header: the content starts right under the row.
+  const gap = parts.content && parts.row ? parts.content.t - parts.row.b : null
+  check(
+    gap !== null && gap >= -1 && gap <= 4,
+    `${label}: no second header row above the content (gap ${gap?.toFixed(1)}px)`
+  )
+}
+
 async function lane(browser: Browser, threadId: string | null, width: number, height: number): Promise<void> {
   const size = `${width}x${height}`
   const phone = width < 600
@@ -359,8 +440,11 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
   await openIde(page, threadId, phone, 'review')
   if (await shown(page, UI.review, `${size}: the Review view opens`)) {
     await checkList(page, size, 'live')
+    if (phone)
+      await checkPhoneRow(page, size, 'PR list', { back: false, tabs: false, title: 'Pull requests', content: UI.prs })
     await shoot(page, 'live', size)
     await graphReady(page, size, 'live', phone)
+    if (phone) await checkPhoneRow(page, size, 'graph', { back: true, tabs: false, title: REPO, content: UI.graphs })
     await shoot(page, 'graph', size)
 
     // A commit shows its diff.
@@ -374,6 +458,13 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
         15_000
       )
       check(diff, `${size}: the commit's diff shows the new code`)
+      if (phone)
+        await checkPhoneRow(page, size, 'commit', {
+          back: true,
+          tabs: false,
+          title: 'Hold stock while an order is placed',
+          content: UI.detail
+        })
       await shoot(page, 'commit', size)
     }
 
@@ -394,11 +485,28 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
     await page.locator(UI.pr(HOLD.number)).getByRole('button', { name: 'Review', exact: true }).click()
     if (await shown(page, UI.forge, `${size}: Review opens the PR's review panel`)) {
       await shown(page, UI.forgeReview, `${size}: the panel shows the Forge review`)
-      const head = ((await page.locator(UI.forge).textContent()) ?? '').replace(/\s+/g, ' ')
+      const head = ((await page.locator(phone ? UI.header : UI.forge).textContent()) ?? '').replace(/\s+/g, ' ')
       check(
         head.split(`#${HOLD.number}`).length === 2,
         `${size}: the PR header names #${HOLD.number} once (${head.slice(0, 80)})`
       )
+      if (phone) {
+        const body = ((await page.locator(UI.forge).textContent()) ?? '').replace(/\s+/g, ' ')
+        check(
+          !body.includes(`#${HOLD.number}`) &&
+            (await page
+              .locator(`${UI.forge} button`)
+              .filter({ hasText: /^Graph diff$/ })
+              .count()) === 0,
+          `${size}: the panel has no header (number, tabs) of its own on the phone`
+        )
+        await checkPhoneRow(page, size, 'PR review', {
+          back: true,
+          tabs: true,
+          title: `#${HOLD.number} ${HOLD.title}`,
+          content: UI.forge
+        })
+      }
       await shoot(page, 'forge', size)
     }
   }

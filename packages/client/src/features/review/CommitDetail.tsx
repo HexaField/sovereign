@@ -8,7 +8,6 @@ import { ViewModeToggle } from '../diff/ViewModeToggle.js'
 import type { ScmStore } from '../scm/store.js'
 import type { ScmAgainst } from '../scm/types.js'
 import { useHeld } from '../scm/use-scm.js'
-import { BackButton } from './BackButton.js'
 
 const STATUS_LETTER = {
   added: 'A',
@@ -25,8 +24,8 @@ export const CommitDetail: Component<{
   against: ScmAgainst
   title: string
   subtitle?: string
-  /** Phone: a Back button */
-  onBack?: () => void
+  /** Phone: no header of its own; the view row shows the title */
+  bare?: boolean
 }> = (props) => {
   const changes = useHeld(props.store, () => props.store.changes(props.checkout, props.against))
   const files = createMemo(() => changes()?.()?.changes ?? [])
@@ -40,16 +39,17 @@ export const CommitDetail: Component<{
 
   return (
     <div class="flex h-full min-h-0 min-w-0 flex-col" data-testid="review-detail">
-      <div class="flex shrink-0 items-center gap-2 border-b border-[var(--c-border)] px-3 py-2 text-xs">
-        <Show when={props.onBack}>{(back) => <BackButton onBack={back()} />}</Show>
-        <div class="min-w-0 flex-1">
-          <div class="truncate font-semibold text-[var(--c-text)]">{props.title}</div>
-          <Show when={props.subtitle}>
-            <div class="truncate text-[var(--c-text-muted)]">{props.subtitle}</div>
-          </Show>
+      <Show when={!props.bare}>
+        <div class="flex shrink-0 items-center gap-2 border-b border-[var(--c-border)] px-3 py-2 text-xs">
+          <div class="min-w-0 flex-1">
+            <div class="truncate font-semibold text-[var(--c-text)]">{props.title}</div>
+            <Show when={props.subtitle}>
+              <div class="truncate text-[var(--c-text-muted)]">{props.subtitle}</div>
+            </Show>
+          </div>
+          <ViewModeToggle />
         </div>
-        <ViewModeToggle />
-      </div>
+      </Show>
       <Show
         when={files().length}
         fallback={

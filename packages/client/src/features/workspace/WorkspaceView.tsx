@@ -3,6 +3,7 @@ import type { Component } from 'solid-js'
 import { setWorkspaceView, workspaceView, WORKSPACE_VIEWS } from './store.js'
 import { ChatSplit } from './ChatSplit.js'
 import { ViewPicker } from './ViewPicker.js'
+import { PhoneHeaderContent } from '../review/PhoneHeader.js'
 
 // Chat imports — lazy-loaded for progressive rendering
 const ChatView = lazy(() => import('../chat/ChatView.js').then((m) => ({ default: m.ChatView })))
@@ -215,6 +216,7 @@ const MobileWorkspace: Component = () => (
         data-testid="view-row"
       >
         <ViewPicker align="left" onSelect={setWorkspaceView} />
+        <PhoneHeaderContent />
       </div>
     </Show>
     <MainContentArea />

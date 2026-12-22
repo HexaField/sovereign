@@ -6,6 +6,7 @@ import { render } from 'solid-js/web'
 import type { ScmGraph, ScmWorktree } from '../scm/types.js'
 import type { ReviewPr, ReviewRepo } from './api.js'
 import { GitGraph } from './GitGraph.js'
+import { PhoneHeaderContent, prTab, setPhoneHeader, setPrTab } from './PhoneHeader.js'
 import { PrList } from './PrList.js'
 import { graphLanes, graphRows, owned } from './review-model.js'
 
@@ -14,6 +15,8 @@ afterEach(() => {
   dispose?.()
   dispose = undefined
   document.body.innerHTML = ''
+  setPhoneHeader(null)
+  setPrTab('review')
 })
 const mount = (view: () => unknown) => {
   const root = document.createElement('div')
@@ -144,5 +147,48 @@ describe('GitGraph', () => {
     expect(svgOpacity('a1')).toBe('0.3')
     ;(root.querySelector('[data-row="a1"]') as HTMLButtonElement).click()
     expect(onSelect).toHaveBeenCalledWith('a1')
+  })
+})
+
+describe('PhoneHeaderContent', () => {
+  const buttons = (root: HTMLElement) =>
+    [...root.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)
+
+  it('shows nothing until ReviewView publishes a header', () => {
+    const root = mount(() => <PhoneHeaderContent />)
+    expect(root.querySelector('[data-testid="review-header"]')).toBeNull()
+  })
+
+  it('on the PR list shows the title only: no Back, no tabs', () => {
+    setPhoneHeader({ title: 'Pull requests' })
+    const root = mount(() => <PhoneHeaderContent />)
+    expect(root.querySelector('[data-testid="review-title"]')?.textContent).toBe('Pull requests')
+    expect(buttons(root)).toEqual([])
+  })
+
+  it('below the list has a Back icon button before the title, and Back goes up', () => {
+    const onBack = vi.fn()
+    setPhoneHeader({ title: 'acme/app', onBack })
+    const root = mount(() => <PhoneHeaderContent />)
+    const back = root.querySelector('button[aria-label="Back"]') as HTMLButtonElement
+    expect(back.textContent).toBe('‹')
+    expect(back.compareDocumentPosition(root.querySelector('[data-testid="review-title"]')!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    )
+    back.click()
+    expect(onBack).toHaveBeenCalledOnce()
+    expect(root.textContent).toContain('acme/app')
+  })
+
+  it('on the PR screen puts the Review / Graph diff tabs after the title, and the tabs switch the tab', () => {
+    setPhoneHeader({ title: '#11 Hold stock', onBack: () => {}, tabs: true })
+    const root = mount(() => <PhoneHeaderContent />)
+    expect(buttons(root)).toEqual(['Back', 'Review', 'Graph diff'])
+    const title = root.querySelector('[data-testid="review-title"]')!
+    const graphTab = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Graph diff')!
+    expect(title.compareDocumentPosition(graphTab)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(title.className).toContain('truncate')
+    graphTab.click()
+    expect(prTab()).toBe('graph')
   })
 })

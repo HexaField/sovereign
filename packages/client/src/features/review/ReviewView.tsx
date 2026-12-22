@@ -11,7 +11,7 @@ import type { ReviewPr, ReviewRepo } from './api.js'
 import { CommitDetail } from './CommitDetail.js'
 import { GitGraph } from './GitGraph.js'
 import { review } from './index.js'
-import { BackButton } from './BackButton.js'
+import { setPhoneHeader, setPrTab } from './PhoneHeader.js'
 import { PrList } from './PrList.js'
 import { PrReview } from './PrReview.js'
 import { graphLanes, graphRows, owned, shortSha, type GraphRow } from './review-model.js'
@@ -49,6 +49,7 @@ export const ReviewView: Component = () => {
     setScreen('graph')
   }
   const openReview = (_repo: ReviewRepo, pr: ReviewPr) => {
+    setPrTab('review')
     setDetail({ kind: 'pr', pr })
     setScreen('detail')
   }
@@ -70,9 +71,11 @@ export const ReviewView: Component = () => {
           const highlight = createMemo(() => owned(rows(), chosenPrs(repo)))
           return (
             <section>
-              <h3 class="px-3 py-1.5 text-[10px] font-semibold tracking-wider text-[var(--c-text-muted)] uppercase">
-                {repo.repo}
-              </h3>
+              <Show when={desktop()}>
+                <h3 class="px-3 py-1.5 text-[10px] font-semibold tracking-wider text-[var(--c-text-muted)] uppercase">
+                  {repo.repo}
+                </h3>
+              </Show>
               <GitGraph
                 rows={rows()}
                 lanes={lanes()}
@@ -104,10 +107,32 @@ export const ReviewView: Component = () => {
     </div>
   )
 
-  const detailPane = (onBack?: () => void) => {
+  // The phone's header row (PhoneHeader): the screen's title, a Back below the PR list, the tabs on the PR screen
+  createEffect(() => {
+    if (desktop() || !repos().length) return setPhoneHeader(null)
+    const d = detail()
+    const s = screen()
+    if (s === 'prs') return setPhoneHeader({ title: 'Pull requests' })
+    if (s === 'graph') {
+      const names = repos().map((r) => r.repo)
+      return setPhoneHeader({ title: names.join(', '), onBack: () => setScreen('prs') })
+    }
+    const onBack = () => setScreen('graph')
+    if (d?.kind === 'pr') return setPhoneHeader({ title: `#${d.pr.number} ${d.pr.title}`, onBack, tabs: true })
+    const title =
+      d?.kind === 'row'
+        ? d.row.kind === 'commit'
+          ? d.row.commit.subject
+          : `Uncommitted changes (${d.row.worktree.uncommitted})`
+        : ''
+    setPhoneHeader({ title, onBack, viewMode: true })
+  })
+  onCleanup(() => setPhoneHeader(null))
+
+  const detailPane = () => {
     const d = detail()
     if (!d) return <Empty text="Pick a commit or a PR." />
-    if (d.kind === 'pr') return <PrReview pr={d.pr} narrow={!desktop()} onBack={onBack} />
+    if (d.kind === 'pr') return <PrReview pr={d.pr} narrow={!desktop()} />
     const { repo, row } = d
     if (row.kind === 'commit') {
       return (
@@ -117,7 +142,7 @@ export const ReviewView: Component = () => {
           against={`commit:${row.commit.sha}`}
           title={row.commit.subject}
           subtitle={`${shortSha(row.commit.sha)} · ${row.commit.author}`}
-          onBack={onBack}
+          bare={!desktop()}
         />
       )
     }
@@ -128,7 +153,7 @@ export const ReviewView: Component = () => {
         against="uncommitted"
         title={`Uncommitted changes (${row.worktree.uncommitted})`}
         subtitle={row.worktree.path}
-        onBack={onBack}
+        bare={!desktop()}
       />
     )
   }
@@ -154,11 +179,8 @@ export const ReviewView: Component = () => {
           fallback={
             <div class="flex min-h-0 flex-1 flex-col">
               <Show when={screen() === 'prs'}>{list}</Show>
-              <Show when={screen() === 'graph'}>
-                <BackButton class="m-2 w-fit" onBack={() => setScreen('prs')} />
-                {graphs}
-              </Show>
-              <Show when={screen() === 'detail'}>{detailPane(() => setScreen('graph'))}</Show>
+              <Show when={screen() === 'graph'}>{graphs}</Show>
+              <Show when={screen() === 'detail'}>{detailPane()}</Show>
             </div>
           }
         >
