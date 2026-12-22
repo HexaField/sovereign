@@ -5,7 +5,8 @@
 //
 // The PRs come from the item ownership (the source of GET /api/threads/:id/items), the branches from the work
 // graph's caches (never a forge call), the checkout from the thread's repos and the org projects, the worktrees
-// and counts from the scm service. A PR whose repo has no local checkout, or whose branch has no worktree, is
+// and counts from the scm service. `worktrees` holds the main checkout and the worktrees of the PR head branches
+// only: a repo has dozens of others and each costs a `git status`. A PR whose repo has no local checkout, or whose branch has no worktree, is
 // still listed. The commit graph and the per-commit diffs are the scm routes (`/api/scm/:checkout/graph`,
 // `/changes`, `/diff`). Live updates: the client refreshes on the WS channels `tasks` and `scm`.
 

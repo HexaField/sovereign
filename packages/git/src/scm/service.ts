@@ -72,7 +72,8 @@ export interface ScmService {
   changes(checkoutId: string, against: unknown): Promise<ScmChanges>
   diff(checkoutId: string, against: unknown, file: unknown): Promise<ScmFileDiff>
   /**
-   * A repo's worktrees (uncommitted file counts) and, for each branch asked about, where it is: tip, merge base with
+   * The repo's main checkout and the worktrees that hold one of the branches (uncommitted file counts; no other
+   * worktree is listed or status-checked) and, for each branch asked about, where it is: tip, merge base with
    * its base, ahead/behind, the worktree that has it. Issues the repo's checkouts, so /changes and /diff take them.
    * Undefined: `repoPath` is not a git work tree.
    */
@@ -114,8 +115,12 @@ const DIFF_OPTS = ['--no-color', '--no-ext-diff', '--no-textconv']
 /** The most commits a graph answers with. */
 const GRAPH_COMMITS_MAX = 300
 
-/** At most this many branches in one graph. */
-const GRAPH_BRANCHES_MAX = 50
+/**
+ * At most this many branches in one graph: a thread's PRs fit (one has ~100), and the argv stays small (each branch
+ * adds two 41-byte revisions to `git log`, 200 branches is about 17 kB of a 2 MB limit). The commit cap bounds the
+ * output.
+ */
+export const GRAPH_BRANCHES_MAX = 200
 
 /** `head:base` (repeatable) or `{head, base}` objects: the branches a graph follows. A ref name holds no ':'. */
 export function parseBranchSpecs(value: unknown): ScmBranchSpec[] {
@@ -540,21 +545,31 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
   const verify = (cwd: string, ref: string): Promise<string | null> =>
     git(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).then(trim, () => null)
 
-  /** A repo's worktrees that are on disk, main checkout first. Each is issued, so its id resolves. */
-  async function worktreesOfRepo(repoRoot: string, withCounts: boolean): Promise<ScmWorktree[]> {
+  /**
+   * A repo's worktrees that are on disk, main checkout first. Each is issued, so its id resolves. `only` (branch
+   * names) keeps the main checkout and the linked worktrees that hold one of them: every other worktree costs git
+   * calls (dirs, status) and the caller needs none of it. `withCounts` runs `git status` for the kept worktrees
+   * that hold a branch of `only` (all kept ones when `only` is unset); the main checkout is otherwise left at 0.
+   */
+  async function worktreesOfRepo(
+    repoRoot: string,
+    withCounts: boolean,
+    only?: ReadonlySet<string>
+  ): Promise<ScmWorktree[]> {
     const listed = await worktreesOf(repoRoot).catch(() => [
       { path: repoRoot, head: '', branch: null, prunable: false, bare: false }
     ])
     const out: Array<ScmWorktree | null> = await Promise.all(
       listed.map(async (w, i): Promise<ScmWorktree | null> => {
         if (w.bare || w.prunable) return null
+        const holds = !only || (w.branch !== null && only.has(w.branch))
+        if (!holds && i !== 0) return null
         const real = await realOrNull(w.path)
         const d = real ? await dirsOf(real).catch(() => null) : null
         if (!d) return null
         issued.add(d.toplevel)
-        const uncommitted = withCounts
-          ? ((await porcelain(d.toplevel, false).catch(() => null))?.entries.length ?? 0)
-          : 0
+        const uncommitted =
+          withCounts && holds ? ((await porcelain(d.toplevel, false).catch(() => null))?.entries.length ?? 0) : 0
         return {
           id: checkoutIdOf(d.toplevel),
           path: d.toplevel,
@@ -600,7 +615,7 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
       const real = await realOrNull(repoPath)
       const d = real ? await dirsOf(real).catch(() => null) : null
       if (!d) return undefined
-      const worktrees = await worktreesOfRepo(d.repoRoot, true)
+      const worktrees = await worktreesOfRepo(d.repoRoot, true, new Set(branches.map((b) => b.head)))
       if (!worktrees.length) return undefined
       const main = worktrees[0]
       return {
@@ -614,7 +629,7 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
     async graph(checkoutId, branchesRaw, limit = GRAPH_COMMITS_MAX) {
       const specs = parseBranchSpecs(branchesRaw)
       const r = await resolveCheckout(checkoutId)
-      const wts = await worktreesOfRepo(r.dirs.repoRoot, false)
+      const wts = await worktreesOfRepo(r.dirs.repoRoot, false, new Set(specs.map((s) => s.head)))
       const states = await Promise.all(specs.map((s) => branchReview(r.path, s, wts)))
       const tips = [...new Set(states.flatMap((s) => (s.tip ? [s.tip] : [])))]
       if (!tips.length) return { checkout: r.id, commits: [], truncated: false }
