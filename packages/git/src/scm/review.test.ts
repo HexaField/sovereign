@@ -122,6 +122,63 @@ describe('review: a repo of branches', () => {
     expect((await request(app).get(`/api/scm/${checkoutIdOf(wtC)}/changes`)).status).toBe(404)
   })
 
+  describe('repeat reads', () => {
+    const specs = ['feat-a', 'feat-b', 'lonely'].map((head) => ({ head, base: 'main' }))
+    function counting() {
+      const calls: string[] = []
+      const service = createScmService({
+        threadRepos: () => undefined,
+        orgProjects: () => undefined,
+        roots: () => [],
+        git: (cwd, args, opts) => {
+          calls.push(args.find((a) => !a.startsWith('-')) ?? '')
+          return runGit(cwd, args, opts)
+        }
+      })
+      return { calls, service }
+    }
+
+    it('a second review of unchanged refs makes no merge-base or rev-list call', async () => {
+      const { calls, service } = counting()
+      const first = await service.review(repo, specs)
+      calls.length = 0
+      const second = await service.review(repo, specs)
+      expect(second!.branches).toEqual(first!.branches)
+      expect(calls.filter((c) => c === 'merge-base' || c === 'rev-list')).toEqual([])
+    })
+
+    it('after a commit on one branch, only that branch is recomputed', async () => {
+      const { calls, service } = counting()
+      await service.review(repo, specs)
+      write(wtA, 'a3.txt', 'a3\n')
+      commitAll(wtA, 'a three')
+      calls.length = 0
+      const again = await service.review(repo, specs)
+      expect(calls.filter((c) => c === 'merge-base')).toHaveLength(1)
+      expect(calls.filter((c) => c === 'rev-list')).toHaveLength(1)
+      expect(again!.branches[0]).toMatchObject({ ahead: 3, behind: 1 })
+      expect(again!.branches[1]).toMatchObject({ ahead: 3, behind: 1 })
+    })
+
+    it('a second graph with unchanged tips makes no log call, and a commit shows up', async () => {
+      const { calls, service } = counting()
+      await service.review(repo, specs)
+      const id = checkoutIdOf(repo)
+      const first = await service.graph(id, ['feat-a:main', 'feat-b:main'])
+      calls.length = 0
+      const second = await service.graph(id, ['feat-a:main', 'feat-b:main'])
+      expect(calls.filter((c) => c === 'log')).toEqual([])
+      expect(second).toEqual(first)
+      write(wtA, 'a3.txt', 'a3\n')
+      commitAll(wtA, 'a three')
+      calls.length = 0
+      const third = await service.graph(id, ['feat-a:main', 'feat-b:main'])
+      expect(calls.filter((c) => c === 'log')).toHaveLength(1)
+      expect(third.commits.map((c) => c.subject)).toContain('a three')
+      expect(second.commits.map((c) => c.subject)).not.toContain('a three')
+    })
+  })
+
   it('graphs 60 branches in one call and refuses more than the cap', async () => {
     for (let i = 0; i < 60; i++) g(repo, 'branch', `pr/${i}`, i % 2 ? 'feat-a' : 'feat-b')
     const id = checkoutIdOf(repo)
