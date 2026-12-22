@@ -7,7 +7,7 @@ import express from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createScmRoutes } from './routes.js'
-import { createScmService, parseBranchSpecs, type ScmService } from './service.js'
+import { createScmService, GRAPH_BRANCHES_MAX, parseBranchSpecs, type ScmService } from './service.js'
 import { checkoutIdOf, ScmError } from './types.js'
 import { commitAll, g, initRepo, tempDir, write } from './test-repos.js'
 
@@ -81,6 +81,41 @@ describe('review: a repo of branches', () => {
     expect(gone).toMatchObject({ tip: null, mergeBase: null, ahead: 0, behind: 0, worktree: null })
   })
 
+  it('lists and status-checks only the main checkout and the worktrees that hold an asked branch', async () => {
+    const wtC = path.join(root, 'app-c')
+    g(repo, 'worktree', 'add', '-q', '-b', 'unrelated', wtC, 'main')
+    write(wtC, 'dirty.txt', 'x\n')
+    // Break the unrelated worktree's status: a listed one would be asked and fail or count; an unlisted one is not
+    const res = await scm.review(repo, [{ head: 'feat-a', base: 'main' }])
+    expect(res!.worktrees.map((w) => [w.branch, w.uncommitted])).toEqual([
+      ['main', 0],
+      ['feat-a', 0]
+    ])
+    // feat-b holds a dirty worktree, asked for: counted
+    const both = await scm.review(repo, [{ head: 'feat-b', base: 'main' }])
+    expect(both!.worktrees.map((w) => [w.branch, w.uncommitted])).toEqual([
+      ['main', 0],
+      ['feat-b', 2]
+    ])
+    // The unrelated worktree was never issued, so its id does not resolve
+    const app = express()
+    app.use('/api/scm', createScmRoutes(scm))
+    expect((await request(app).get(`/api/scm/${checkoutIdOf(wtC)}/changes`)).status).toBe(404)
+  })
+
+  it('graphs 60 branches in one call and refuses more than the cap', async () => {
+    for (let i = 0; i < 60; i++) g(repo, 'branch', `pr/${i}`, i % 2 ? 'feat-a' : 'feat-b')
+    const id = checkoutIdOf(repo)
+    await scm.review(repo, [])
+    const specs = Array.from({ length: 60 }, (_, i) => `pr/${i}:main`)
+    const graph = await scm.graph(id, specs)
+    expect(graph.commits.length).toBeGreaterThan(0)
+    expect(graph.commits.flatMap((c) => c.refs.map((r) => r.name))).toContain('pr/59')
+    const many = Array.from({ length: GRAPH_BRANCHES_MAX + 1 }, (_, i) => `pr/${i}:main`)
+    await expect(scm.graph(id, many)).rejects.toThrow(`at most ${GRAPH_BRANCHES_MAX} branches`)
+    expect(() => parseBranchSpecs(many.slice(0, GRAPH_BRANCHES_MAX))).not.toThrow()
+  })
+
   it('answers undefined for a path that is not a repo', async () => {
     expect(await scm.review(path.join(root, 'nowhere'), [])).toBeUndefined()
     expect(await scm.review(root, [])).toBeUndefined()
@@ -144,7 +179,10 @@ describe('review: a repo of branches', () => {
   it('lists a commit’s files and one uncommitted file through the changes routes', async () => {
     const app = express()
     app.use('/api/scm', createScmRoutes(scm))
-    await scm.review(repo, [])
+    await scm.review(repo, [
+      { head: 'feat-a', base: 'main' },
+      { head: 'feat-b', base: 'main' }
+    ])
     const tip = g(wtA, 'rev-parse', 'HEAD')
     const files = await request(app)
       .get(`/api/scm/${checkoutIdOf(repo)}/changes`)

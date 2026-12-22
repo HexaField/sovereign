@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ScmGraph } from '../scm/types.js'
 import type { ReviewApi, ReviewPr, ReviewRepo } from './api.js'
 import { createReviewStore, type ReviewSocket } from './store.js'
 
@@ -113,6 +114,111 @@ describe('createReviewStore', () => {
     await vi.advanceTimersByTimeAsync(20)
     expect(store.error()).toBe('boom')
     expect(store.data()!.repos).toHaveLength(1)
+  })
+
+  it('does not abort a read in flight on a push, and follows it with exactly one more', async () => {
+    const f = fakes([repo([pr(1)])])
+    const release: Array<() => void> = []
+    const signals: AbortSignal[] = []
+    f.api.review = vi.fn(
+      (_t: string, signal?: AbortSignal) =>
+        new Promise<ReviewRepo[]>((resolve) => {
+          if (signal) signals.push(signal)
+          release.push(() => resolve([repo([pr(1)])]))
+        })
+    )
+    const store = createReviewStore({ ...f, settleMs: 10 })
+    store.open('th', null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.loading()).toBe(true)
+    // A push every 50 ms while the read takes longer: none of them may cancel it
+    for (let i = 0; i < 6; i++) {
+      f.emit('task.updated')
+      f.emit('scm.changed', { scope: 'thread:th' })
+      await vi.advanceTimersByTimeAsync(50)
+    }
+    expect(f.api.review).toHaveBeenCalledTimes(1)
+    expect(signals[0].aborted).toBe(false)
+    release[0]()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.data()!.repos).toHaveLength(1)
+    // One follow-up read for all of those pushes
+    expect(f.api.review).toHaveBeenCalledTimes(2)
+    expect(store.loading()).toBe(true)
+    release[1]()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.api.review).toHaveBeenCalledTimes(2)
+    expect(store.loading()).toBe(false)
+  })
+
+  it('reads nothing more when no push came during the read', async () => {
+    const f = fakes([repo([pr(1)])])
+    const store = createReviewStore({ ...f, settleMs: 10 })
+    store.open('th', null)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.api.review).toHaveBeenCalledTimes(1)
+    expect(store.loading()).toBe(false)
+  })
+
+  it('cancels a read in flight when the thread switches', async () => {
+    const f = fakes([repo([pr(1)])])
+    const signals: AbortSignal[] = []
+    f.api.review = vi.fn(
+      (_t: string, signal?: AbortSignal) =>
+        new Promise<ReviewRepo[]>(() => {
+          if (signal) signals.push(signal)
+        })
+    )
+    const store = createReviewStore({ ...f, settleMs: 10 })
+    store.open('th', null)
+    await vi.advanceTimersByTimeAsync(0)
+    store.open('other', null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(signals[0].aborted).toBe(true)
+    expect(f.api.review).toHaveBeenCalledTimes(2)
+    expect(f.api.review).toHaveBeenLastCalledWith('other', expect.anything())
+  })
+
+  it('shows the PR list before any graph settles, and loads each graph on its own', async () => {
+    const other = { ...repo([pr(3)]), repo: 'acme/other', checkout: { id: 'co2', path: '/work/other' } }
+    const f = fakes([repo([pr(1)]), other])
+    const finish: Record<string, () => void> = {}
+    f.api.graph = vi.fn(
+      (checkout: string) =>
+        new Promise<ScmGraph>((resolve) => {
+          finish[checkout] = () => resolve({ checkout, commits: [], truncated: false })
+        })
+    )
+    const store = createReviewStore(f)
+    store.open('th', null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.data()!.repos.map((r) => r.repo)).toEqual(['acme/app', 'acme/other'])
+    expect(store.data()!.graphs).toEqual({})
+    expect(store.loading()).toBe(true)
+    finish['co2']()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(Object.keys(store.data()!.graphs)).toEqual(['acme/other'])
+    finish['co']()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(Object.keys(store.data()!.graphs).sort()).toEqual(['acme/app', 'acme/other'])
+    expect(store.loading()).toBe(false)
+  })
+
+  it('keeps the list and the other graphs when one repo’s graph fails', async () => {
+    const other = { ...repo([pr(3)]), repo: 'acme/other', checkout: { id: 'co2', path: '/work/other' } }
+    const f = fakes([repo([pr(1)]), other])
+    f.api.graph = vi.fn(async (checkout: string) => {
+      if (checkout === 'co') throw new Error('at most 50 branches')
+      return { checkout, commits: [], truncated: false }
+    })
+    const store = createReviewStore(f)
+    store.open('th', null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.error()).toBeNull()
+    expect(store.loading()).toBe(false)
+    expect(store.data()!.repos).toHaveLength(2)
+    expect(Object.keys(store.data()!.graphs)).toEqual(['acme/other'])
+    expect(store.data()!.graphErrors).toEqual({ 'acme/app': 'at most 50 branches' })
   })
 
   it('reads nothing after stop', async () => {

@@ -124,4 +124,18 @@ describe('GET /api/threads/:id/review', () => {
       expect.objectContaining({ number: 3, head: null, base: null, nodeId: null, branch: null, worktree: null })
     ])
   })
+
+  it('lists and status-checks only the main checkout and the worktrees that hold a PR head branch', async () => {
+    // Worktrees of branches no PR of the thread has: dirty, but never looked at
+    for (let i = 0; i < 5; i++) {
+      const wt = path.join(root, `unrelated-${i}`)
+      g(repo, 'worktree', 'add', '-q', '-b', `other-${i}`, wt, 'main')
+      fs.writeFileSync(path.join(wt, 'dirty.txt'), 'x\n')
+    }
+    const res = await request(app()).get('/api/threads/th/review')
+    expect(res.status).toBe(200)
+    const appRepo = res.body.repos[0]
+    expect(appRepo.worktrees.map((w: { branch: string }) => w.branch)).toEqual(['main', 'feat-a'])
+    expect(appRepo.prs[0].worktree).toMatchObject({ branch: 'feat-a', uncommitted: 1 })
+  })
 })

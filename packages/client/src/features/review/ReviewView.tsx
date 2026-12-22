@@ -64,7 +64,11 @@ export const ReviewView: Component = () => {
 
   const graphs = (
     <div class="min-h-0 flex-1 overflow-auto" data-testid="review-graphs">
-      <For each={repos().filter((r) => r.checkout && review.data()?.graphs[r.repo])}>
+      <For
+        each={repos().filter(
+          (r) => r.checkout && (review.data()?.graphs[r.repo] || review.data()?.graphErrors[r.repo])
+        )}
+      >
         {(repo) => {
           const rows = createMemo(() => graphRows(repo, review.data()?.graphs[repo.repo]))
           const lanes = createMemo(() => graphLanes(rows()))
@@ -75,6 +79,13 @@ export const ReviewView: Component = () => {
                 <h3 class="px-3 py-1.5 text-[10px] font-semibold tracking-wider text-[var(--c-text-muted)] uppercase">
                   {repo.repo}
                 </h3>
+              </Show>
+              <Show when={review.data()?.graphErrors[repo.repo]}>
+                {(message) => (
+                  <p class="px-3 py-1 text-[11px] text-[var(--c-danger,#f85149)]" data-testid="review-graph-error">
+                    Could not read the graph of {repo.repo}: {message()}
+                  </p>
+                )}
               </Show>
               <GitGraph
                 rows={rows()}
@@ -95,7 +106,9 @@ export const ReviewView: Component = () => {
           )
         }}
       </For>
-      <Show when={!Object.keys(review.data()?.graphs ?? {}).length}>
+      <Show
+        when={!Object.keys(review.data()?.graphs ?? {}).length && !Object.keys(review.data()?.graphErrors ?? {}).length}
+      >
         <Empty text="No branches to draw yet." />
       </Show>
     </div>
