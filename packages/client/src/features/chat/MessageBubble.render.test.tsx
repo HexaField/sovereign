@@ -78,7 +78,7 @@ describe('MessageBubble pushed messages', () => {
   it('renders a message an AD4M wake pushed into the thread as a card, not a user bubble', () => {
     const root = mount({ ...turn('[AD4M probable reply] You wrote in this space.'), origin: { modality: 'ad4m' } })
     const card = root.querySelector('.msg-assistant')
-    expect(card?.textContent).toContain('AD4M')
+    expect(card?.textContent).toContain('Coasys')
     expect(root.querySelector('.justify-end')).toBeNull()
   })
 

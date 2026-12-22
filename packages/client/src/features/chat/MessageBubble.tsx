@@ -44,7 +44,7 @@ export function formatTimestamp(ts: number): string {
 
 /** Card labels of user turns a service sent (by their origin modality): the server counts them as system turns too
  *  (`viaOf` in packages/chat). */
-const PUSHED_LABELS: Record<string, string | undefined> = { ad4m: 'AD4M', webhook: 'Webhook' }
+const PUSHED_LABELS: Record<string, string | undefined> = { ad4m: 'Coasys', webhook: 'Webhook' }
 
 // ── Kind icons ───────────────────────────────────────────────────────
 

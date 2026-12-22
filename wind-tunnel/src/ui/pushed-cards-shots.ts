@@ -1,7 +1,7 @@
 // UI lane: a message a service pushed into a thread (an AD4M wake) shows as a card, not as a user bubble.
 //
 // Sends a routed AD4M wake to a thread through the send API with an `ad4m` origin, as the AD4M waker does, and checks
-// that the thread shows it as an "AD4M" card, live and after a reload from history (where the stored text carries the
+// that the thread shows it as a "Coasys" card, live and after a reload from history (where the stored text carries the
 // `[ad4m]` tag). A typed message beside it stays a user bubble. Shots at 1440x900 and 412x915.
 //
 //   ./wind-tunnel/run.sh --ui --ui-script pushed-cards-shots [--baseline]
@@ -25,8 +25,8 @@ async function shoot(page: Page, name: string, size: string): Promise<void> {
 
 /** The checks on one page: the wake is a card labelled AD4M, and no user bubble holds its text. */
 async function checkCard(page: Page, size: string, when: string): Promise<void> {
-  const card = page.locator('div.msg-assistant').filter({ hasText: 'AD4M' })
-  check(await until(async () => (await card.count()) === 1), `${size}: ${when}, the AD4M wake is one card`)
+  const card = page.locator('div.msg-assistant').filter({ hasText: 'Coasys' })
+  check(await until(async () => (await card.count()) === 1), `${size}: ${when}, the AD4M wake is one Coasys card`)
   const bubble = page.locator('div.rounded-br-sm').filter({ hasText: 'came soon after' })
   check((await bubble.count()) === 0, `${size}: ${when}, no user bubble holds the wake`)
   await card.click()
