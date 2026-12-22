@@ -131,10 +131,26 @@ const press = (d: Device, target: Locator): Promise<void> => (d.kind === 'phone'
 const treeRow = (page: Page, name: string): Locator => page.locator(`[data-tree-path="${file(name)}"]`)
 const rootRow = (page: Page): Locator => page.locator('button').filter({ hasText: ORG_NAME }).last()
 
+const drawerToggle = (page: Page): Locator => page.getByTestId('file-drawer-toggle')
+
+/** Open the file drawer if it is shut (the toggle's aria-expanded says which). */
+async function openDrawer(d: Device): Promise<void> {
+  const toggle = drawerToggle(d.page)
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await press(d, toggle)
+}
+
+/** Shut the file drawer if it is open: a desktop drawer stays open over the file until its toggle closes it. */
+async function closeDrawer(d: Device): Promise<void> {
+  const toggle = drawerToggle(d.page)
+  if ((await toggle.getAttribute('aria-expanded')) === 'true') await press(d, toggle)
+  await d.page.waitForTimeout(300)
+}
+
 /** Pick a file in the tree: from the drawer (the old phone build: from the tree that fills the view). */
 async function openFromTree(d: Device, name: string): Promise<void> {
   const { page } = d
-  if (!baseline) await press(d, page.getByTestId('file-drawer-toggle'))
+  // A desktop drawer stays open after a file opens (drawerAfterOpen), so the toggle would close it: open it only when shut.
+  if (!baseline) await openDrawer(d)
   else if (d.kind === 'desktop') await press(d, page.locator('button[title="Show files"]'))
   else if (await page.locator('button[title="Back to files"]').isVisible())
     await press(d, page.locator('button[title="Back to files"]'))
@@ -249,6 +265,8 @@ async function after(browser: Browser, thread: string, other: string): Promise<v
   // ── The desktop opens three files; the thread holds them. ──
   const desktop = await openDevice(browser, 'desktop', thread)
   for (const name of OPENED) await openFromTree(desktop, name)
+  // The drawer stays open on a desktop; the header checks and the shot want the file in view.
+  await closeDrawer(desktop)
   await expectFiles(desktop, OPENED, 'greeting.ts', 'after opening three files')
   const stored = await serverFiles(thread)
   check(
