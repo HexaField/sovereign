@@ -91,6 +91,73 @@ export interface ScmFileDiff {
   hunks: ScmHunk[]
 }
 
+/** A branch to follow and the branch it is compared with: a PR's head and base. */
+export interface ScmBranchSpec {
+  head: string
+  base: string
+}
+
+/** A worktree of a repo (the main checkout is one). `id` is its checkout id, for /changes and /diff. */
+export interface ScmWorktree {
+  id: string
+  path: string
+  isMain: boolean
+  /** null = detached */
+  branch: string | null
+  head: string
+  /** Files with uncommitted changes (staged, unstaged, untracked, conflicted) */
+  uncommitted: number
+}
+
+export interface ScmBranchReview extends ScmBranchSpec {
+  /** The sha the branch is at: its local ref, else `origin/<head>`; null when neither exists */
+  tip: string | null
+  /** The tip is `origin/<head>` because there is no local branch */
+  remoteOnly: boolean
+  /** The sha `head` and `base` fork at; null when a ref is missing or they share no history */
+  mergeBase: string | null
+  /** Commits on `head` not on `base`, and on `base` not on `head` */
+  ahead: number
+  behind: number
+  /** The worktree that has `head` checked out (its `id`); null = none */
+  worktree: string | null
+}
+
+/** A repo's worktrees and the state of the branches asked about. */
+export interface ScmRepoReview {
+  /** The main checkout's id; the graph route takes it */
+  checkout: string
+  path: string
+  worktrees: ScmWorktree[]
+  branches: ScmBranchReview[]
+}
+
+export interface ScmGraphRef {
+  /** `feat/x`, `origin/feat/x` */
+  name: string
+  kind: 'branch' | 'remote'
+  /** The worktree that has the branch checked out (its checkout id) */
+  worktree?: string
+}
+
+export interface ScmGraphCommit {
+  sha: string
+  parents: string[]
+  author: string
+  /** ISO 8601 author date */
+  date: string
+  subject: string
+  refs: ScmGraphRef[]
+}
+
+/** Commits from each branch tip back to its merge base (that commit included), newest first, parents after children. */
+export interface ScmGraph {
+  checkout: string
+  commits: ScmGraphCommit[]
+  /** More commits than the cap: the oldest were left out */
+  truncated: boolean
+}
+
 /** An error with the HTTP status the routes answer it with. */
 export class ScmError extends Error {
   readonly status: 400 | 404 | 500

@@ -20,7 +20,7 @@ import { handleShortcut, isMacPlatform, isQuickOpenKey } from './useKeyboardShor
 import { quickSwitchOpen, setQuickSwitchOpen } from '../features/threads/QuickSwitchModal.js'
 import { quickOpenOpen, setQuickOpenOpen } from '../features/workspace/FileQuickOpen.js'
 import { activeView, _setActiveView } from '../features/nav/store.js'
-import { splitState, setSplitState, sidebarCollapsed, setSidebarCollapsed } from '../features/workspace/store.js'
+import { splitState, setSplitState } from '../features/workspace/store.js'
 
 function makeKeyEvent(key: string, metaKey = true, shiftKey = false): KeyboardEvent {
   let prevented = false
@@ -42,7 +42,6 @@ function makeKeyEvent(key: string, metaKey = true, shiftKey = false): KeyboardEv
 beforeEach(() => {
   _setActiveView('workspace')
   setSplitState('split')
-  setSidebarCollapsed(false)
 })
 
 describe('§8 Keyboard Shortcuts', () => {
@@ -71,14 +70,6 @@ describe('§8 Keyboard Shortcuts', () => {
     expect(splitState()).toBe('chat')
     expect(handleShortcut(makeKeyEvent('E', false, true))).toBe(false)
     expect(splitState()).toBe('chat')
-  })
-
-  it('Cmd+B toggles sidebar', () => {
-    expect(sidebarCollapsed()).toBe(false)
-    handleShortcut(makeKeyEvent('b', true, false))
-    expect(sidebarCollapsed()).toBe(true)
-    handleShortcut(makeKeyEvent('b', true, false))
-    expect(sidebarCollapsed()).toBe(false)
   })
 
   it('Cmd+P toggles file quick-open and stops the print dialog', () => {

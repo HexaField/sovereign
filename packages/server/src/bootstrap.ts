@@ -98,6 +98,7 @@ import {
 import { createBrowserService, BrowserUnavailableError } from '@sovereign/browser'
 import { createExportRoutes } from './routes/export-pdf.js'
 import { createThreadItemRoutes, registerTasksChannel } from './routes/thread-items.js'
+import { createThreadReviewRoutes } from './routes/thread-review.js'
 import { createPrWatchService, ciOnly } from './pr-watch/service.js'
 import { createHazardService } from './hazards/service.js'
 import { createForgeRegistry } from '@sovereign/forges'
@@ -1488,6 +1489,19 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     }
   })
   app.use('/api/scm', createScmRoutes(scmService))
+  app.use(
+    createThreadReviewRoutes({
+      ownership: itemOwnership,
+      membraneOf: async (taskId, threadId) =>
+        (await taskService.get(taskId))?.membrane ?? membraneOfThread(threadId) ?? null,
+      changeOf: (repo, number) => forgeService.changeOf(repo, number),
+      checkoutPaths: (threadId) => [
+        ...(threadRepoView(threadId) ?? []),
+        ...orgManager.listOrgs().flatMap((o) => orgManager.listProjects(o.id).map((p) => p.repoPath))
+      ],
+      scm: scmService
+    })
+  )
   const scmChannel = registerScmChannel({ ws: wsHandler, scm: scmService, bus, coveredRoots: watchRoots })
   // A call thread's waker input: lines of the call record in AD4M become thread messages.
   const callsConfig = () => ({ ...cfg.calls, ...configStore.get<SovereignConfig['calls']>('calls') })

@@ -28,21 +28,15 @@ import {
   restoreWorkspaceForThread,
   _setActiveWorkspace,
   _resetWorkspaceStore,
-  activeMobileTab,
-  setActiveMobileTab,
-  swipeMobileTab,
-  MOBILE_TAB_ORDER,
-  _setActiveMobileTab,
-  setSidebarWidth,
+  workspaceView,
+  setWorkspaceView,
+  WORKSPACE_VIEWS,
   setChatPanelWidth,
   setChatPanelRatio,
   setSplitState,
-  setSidebarCollapsed,
   chatPanelWidth,
   chatPanelRatio,
-  sidebarWidth,
-  splitState,
-  sidebarCollapsed
+  splitState
 } from './store.js'
 import { switchWorkspaceThreads, fetchThreadsForOrg, setActiveOrgIdForThreads } from '../threads/store.js'
 
@@ -54,7 +48,7 @@ beforeEach(() => {
     activeProjectId: null,
     activeProjectName: null
   })
-  _setActiveMobileTab('files')
+  setWorkspaceView('files')
 })
 
 describe('Workspace Store', () => {
@@ -182,25 +176,19 @@ describe('Workspace Store', () => {
 
     it('§0.2 — panel state persists per thread and restores on switch', () => {
       restoreWorkspaceForThread('thread-a')
-      setSidebarWidth(300)
       setChatPanelWidth(500)
       setChatPanelRatio(0.3)
       setSplitState('ide')
-      setSidebarCollapsed(true)
 
       restoreWorkspaceForThread('thread-b')
-      expect(sidebarWidth()).not.toBe(300)
       expect(chatPanelWidth()).not.toBe(500)
       expect(chatPanelRatio()).not.toBe(0.3)
       expect(splitState()).toBe('split')
-      expect(sidebarCollapsed()).toBe(false)
 
       restoreWorkspaceForThread('thread-a')
-      expect(sidebarWidth()).toBe(300)
       expect(chatPanelWidth()).toBe(500)
       expect(chatPanelRatio()).toBe(0.3)
       expect(splitState()).toBe('ide')
-      expect(sidebarCollapsed()).toBe(true)
     })
 
     it('restores the split from the flags an older build stored, until a state is saved', () => {
@@ -218,46 +206,22 @@ describe('Workspace Store', () => {
     })
   })
 
-  describe('§7.3 — Mobile Tab Store', () => {
-    it('has 9 mobile tabs in correct order', () => {
-      const keys = MOBILE_TAB_ORDER.map((t) => t.key)
-      expect(keys).toEqual([
-        'files',
-        'git',
-        'diff',
-        'planning',
-        'notifications',
-        'terminal',
-        'recordings',
-        'meetings',
-        'logs'
-      ])
+  describe('Workspace view', () => {
+    it('has two views: Files and Review', () => {
+      expect(WORKSPACE_VIEWS.map((v) => v.key)).toEqual(['files', 'review'])
     })
 
-    it('setActiveMobileTab persists to localStorage', () => {
-      setActiveMobileTab('git')
-      expect(activeMobileTab()).toBe('git')
-      expect(localStorageMock.getItem('sovereign:mobile-tab')).toBe('git')
+    it('setWorkspaceView persists to localStorage', () => {
+      setWorkspaceView('review')
+      expect(workspaceView()).toBe('review')
+      expect(localStorageMock.getItem('sovereign:workspace-view')).toBe('review')
     })
 
-    it('swipeMobileTab left advances to next tab', () => {
-      _setActiveMobileTab('files')
-      const result = swipeMobileTab('left')
-      expect(result).toBe('git')
-      expect(activeMobileTab()).toBe('git')
-    })
-
-    it('swipeMobileTab right goes to previous tab', () => {
-      _setActiveMobileTab('git')
-      const result = swipeMobileTab('right')
-      expect(result).toBe('files')
-    })
-
-    it('swipeMobileTab clamps at boundaries', () => {
-      _setActiveMobileTab('files')
-      expect(swipeMobileTab('right')).toBe('files')
-      _setActiveMobileTab('logs')
-      expect(swipeMobileTab('left')).toBe('logs')
+    it('resetting the store shows Files again', () => {
+      setWorkspaceView('review')
+      _resetWorkspaceStore()
+      expect(workspaceView()).toBe('files')
+      expect(localStorageMock.getItem('sovereign:workspace-view')).toBeNull()
     })
   })
 })

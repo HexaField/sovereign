@@ -37,6 +37,12 @@ describe('review endpoints', () => {
     })
   })
 
+  it('reads one node of a membrane', async () => {
+    const { calls, fetch } = answer(200, { node: { id: 'n1' } })
+    expect(await createForgeApi(fetch).node('acme', 'github:github.com/acme/app#4')).toEqual({ node: { id: 'n1' } })
+    expect(calls[0].url).toBe('/api/forge/node?membrane=acme&node=github%3Agithub.com%2Facme%2Fapp%234')
+  })
+
   it('reads a PR description, and passes on why it may not', async () => {
     const { calls, fetch } = answer(200, { body: 'hi' })
     expect(await createForgeApi(fetch).body('acme', 'change:acme/app#1')).toEqual({ body: 'hi' })

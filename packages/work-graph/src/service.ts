@@ -277,6 +277,11 @@ export interface ForgeService {
    * change has that head branch.
    */
   changeForBranch(checkoutPath: string, branch: string): Change | undefined
+  /**
+   * A cached PR (or MR) by repo slug and number, from the sync caches only, with no author filter of its
+   * own (the caches keep only trusted authors' changes). Undefined when no sync of that repo holds it.
+   */
+  changeOf(repo: string, number: number): Change | undefined
   /** Open decisions for the user, per membrane; resolving sends one message per receiving thread (`threads.sendToThread`). */
   readonly decisions: DecisionService
 }
@@ -1351,6 +1356,17 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       const live = (c: Change) => c.state === 'open' || c.state === 'draft'
       candidates.sort((a, b) => Number(live(b)) - Number(live(a)) || b.updatedAt.localeCompare(a.updatedAt))
       return candidates[0]
+    },
+    changeOf(repo, number) {
+      const want = repo.toLowerCase()
+      for (const map of [syncs, trackedSyncs]) {
+        for (const [key, sync] of map) {
+          if (!key.toLowerCase().endsWith(`/${want}`)) continue
+          const c = sync.cache().changes[String(number)]
+          if (c) return c
+        }
+      }
+      return undefined
     },
     start() {
       if (started) return

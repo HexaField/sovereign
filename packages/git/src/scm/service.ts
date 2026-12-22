@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isWithin, realpathNearest } from '@sovereign/files'
 import { runGit, type RunGitOptions } from '@sovereign/primitives'
+import { LOG_FORMAT, parseLog, parseRefs, parseWorktreeList, REF_FORMAT, type ListedWorktree } from './graph.js'
 import { parseFileDiff } from './hunks.js'
 import {
   countsOf,
@@ -22,11 +23,16 @@ import {
   isScmScope,
   ScmError,
   type ScmAgainst,
+  type ScmBranchReview,
+  type ScmBranchSpec,
   type ScmChange,
   type ScmChanges,
   type ScmCheckout,
   type ScmFileDiff,
+  type ScmGraph,
   type ScmPr,
+  type ScmRepoReview,
+  type ScmWorktree,
   type ScmScope,
   type ScmStatus
 } from './types.js'
@@ -65,6 +71,17 @@ export interface ScmService {
   status(scope: string): Promise<ScmStatus>
   changes(checkoutId: string, against: unknown): Promise<ScmChanges>
   diff(checkoutId: string, against: unknown, file: unknown): Promise<ScmFileDiff>
+  /**
+   * A repo's worktrees (uncommitted file counts) and, for each branch asked about, where it is: tip, merge base with
+   * its base, ahead/behind, the worktree that has it. Issues the repo's checkouts, so /changes and /diff take them.
+   * Undefined: `repoPath` is not a git work tree.
+   */
+  review(repoPath: string, branches: ScmBranchSpec[]): Promise<ScmRepoReview | undefined>
+  /**
+   * The commits from each branch tip back to its merge base, topologically ordered, newest first, at most `limit`
+   * (default 300), each with the branches pointing at it.
+   */
+  graph(checkoutId: string, branches: unknown, limit?: number): Promise<ScmGraph>
   /** The checkouts of a scope that are on disk, with their git dirs; undefined = unknown scope. */
   watchTargets(scope: ScmScope): Promise<ScmWatchTarget[] | undefined>
   /** Drop a checkout's cached status (its work tree or git dir changed). */
@@ -93,6 +110,26 @@ const AGAINST_COMMIT = /^commit:([0-9a-fA-F]{4,64})$/
 
 /** Diff options every diff call shares: no colour, no external drivers. */
 const DIFF_OPTS = ['--no-color', '--no-ext-diff', '--no-textconv']
+
+/** The most commits a graph answers with. */
+const GRAPH_COMMITS_MAX = 300
+
+/** At most this many branches in one graph. */
+const GRAPH_BRANCHES_MAX = 50
+
+/** `head:base` (repeatable) or `{head, base}` objects: the branches a graph follows. A ref name holds no ':'. */
+export function parseBranchSpecs(value: unknown): ScmBranchSpec[] {
+  const list = Array.isArray(value) ? value : value === undefined ? [] : [value]
+  if (!list.length) throw new ScmError('branch is required (head:base, repeated for each branch)', 400)
+  if (list.length > GRAPH_BRANCHES_MAX) throw new ScmError(`at most ${GRAPH_BRANCHES_MAX} branches`, 400)
+  return list.map((v) => {
+    const [head, base, ...more] = typeof v === 'string' ? v.split(':') : []
+    if (!head || !base || more.length || head.includes('\0') || base.includes('\0')) {
+      throw new ScmError(`invalid branch: ${JSON.stringify(v)} (head:base)`, 400)
+    }
+    return { head, base }
+  })
+}
 
 /** Untracked files above this size are listed without a line count. */
 const COUNT_LINES_MAX_BYTES = 4 * 1024 * 1024
@@ -291,18 +328,8 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
   const realOrNull = (p: string) => fs.promises.realpath(p).catch(() => null)
 
   /** `git worktree list --porcelain -z`: the main checkout first, then linked worktrees. */
-  async function worktreesOf(repo: string): Promise<Array<{ path: string; prunable: boolean; bare: boolean }>> {
-    const out = await git(repo, ['worktree', 'list', '--porcelain', '-z'])
-    const res: Array<{ path: string; prunable: boolean; bare: boolean }> = []
-    let cur: { path: string; prunable: boolean; bare: boolean } | null = null
-    for (const t of out.split('\0')) {
-      if (t.startsWith('worktree ')) {
-        cur = { path: t.slice('worktree '.length), prunable: false, bare: false }
-        res.push(cur)
-      } else if (cur && t.startsWith('prunable')) cur.prunable = true
-      else if (cur && t === 'bare') cur.bare = true
-    }
-    return res
+  async function worktreesOf(repo: string): Promise<ListedWorktree[]> {
+    return parseWorktreeList(await git(repo, ['worktree', 'list', '--porcelain', '-z']))
   }
 
   async function listScope(scope: ScmScope): Promise<Listed[] | undefined> {
@@ -339,7 +366,9 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
       const d = await dirsOf(real).catch(() => null)
       if (!d) continue // not a git repo
       if (seen.has(d.repoRoot)) continue
-      const wts = await worktreesOf(d.repoRoot).catch(() => [{ path: d.repoRoot, prunable: false, bare: false }])
+      const wts = await worktreesOf(d.repoRoot).catch(() => [
+        { path: d.repoRoot, head: '', branch: null, prunable: false, bare: false }
+      ])
       for (const w of wts) {
         if (w.bare) continue
         const isMain = path.resolve(w.path) === d.repoRoot || w === wts[0]
@@ -508,7 +537,111 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
     return { changes: await range(r, parent, sha), base: parent, from: parent, to: sha }
   }
 
+  const verify = (cwd: string, ref: string): Promise<string | null> =>
+    git(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).then(trim, () => null)
+
+  /** A repo's worktrees that are on disk, main checkout first. Each is issued, so its id resolves. */
+  async function worktreesOfRepo(repoRoot: string, withCounts: boolean): Promise<ScmWorktree[]> {
+    const listed = await worktreesOf(repoRoot).catch(() => [
+      { path: repoRoot, head: '', branch: null, prunable: false, bare: false }
+    ])
+    const out: Array<ScmWorktree | null> = await Promise.all(
+      listed.map(async (w, i): Promise<ScmWorktree | null> => {
+        if (w.bare || w.prunable) return null
+        const real = await realOrNull(w.path)
+        const d = real ? await dirsOf(real).catch(() => null) : null
+        if (!d) return null
+        issued.add(d.toplevel)
+        const uncommitted = withCounts
+          ? ((await porcelain(d.toplevel, false).catch(() => null))?.entries.length ?? 0)
+          : 0
+        return {
+          id: checkoutIdOf(d.toplevel),
+          path: d.toplevel,
+          isMain: i === 0,
+          branch: w.branch,
+          head: w.head,
+          uncommitted
+        }
+      })
+    )
+    return out.filter((w): w is ScmWorktree => w !== null)
+  }
+
+  /** Where a branch is, against the branch it is compared with. */
+  async function branchReview(cwd: string, spec: ScmBranchSpec, wts: ScmWorktree[]): Promise<ScmBranchReview> {
+    const local = await verify(cwd, `refs/heads/${spec.head}`)
+    const tip = local ?? (await verify(cwd, `refs/remotes/origin/${spec.head}`))
+    const base =
+      (await verify(cwd, `refs/remotes/origin/${spec.base}`)) ?? (await verify(cwd, `refs/heads/${spec.base}`))
+    const res: ScmBranchReview = {
+      ...spec,
+      tip,
+      remoteOnly: tip !== null && local === null,
+      mergeBase: null,
+      ahead: 0,
+      behind: 0,
+      worktree: wts.find((w) => w.branch === spec.head)?.id ?? null
+    }
+    if (!tip || !base) return res
+    res.mergeBase = await git(cwd, ['merge-base', '--end-of-options', tip, base]).then(trim, () => null)
+    const counts = await git(cwd, ['rev-list', '--left-right', '--count', '--end-of-options', `${base}...${tip}`]).then(
+      trim,
+      () => ''
+    )
+    const [behind, ahead] = counts.split(/\s+/).map(Number)
+    res.behind = behind || 0
+    res.ahead = ahead || 0
+    return res
+  }
+
   return {
+    async review(repoPath, branches) {
+      const real = await realOrNull(repoPath)
+      const d = real ? await dirsOf(real).catch(() => null) : null
+      if (!d) return undefined
+      const worktrees = await worktreesOfRepo(d.repoRoot, true)
+      if (!worktrees.length) return undefined
+      const main = worktrees[0]
+      return {
+        checkout: main.id,
+        path: main.path,
+        worktrees,
+        branches: await Promise.all(branches.map((b) => branchReview(main.path, b, worktrees)))
+      }
+    },
+
+    async graph(checkoutId, branchesRaw, limit = GRAPH_COMMITS_MAX) {
+      const specs = parseBranchSpecs(branchesRaw)
+      const r = await resolveCheckout(checkoutId)
+      const wts = await worktreesOfRepo(r.dirs.repoRoot, false)
+      const states = await Promise.all(specs.map((s) => branchReview(r.path, s, wts)))
+      const tips = [...new Set(states.flatMap((s) => (s.tip ? [s.tip] : [])))]
+      if (!tips.length) return { checkout: r.id, commits: [], truncated: false }
+      // Each merge base's parents are the stop: the merge base itself is the last row of its branch.
+      const stops = [...new Set(states.flatMap((s) => (s.mergeBase ? [s.mergeBase] : [])))].map((s) => `^${s}^@`)
+      const [log, refs] = await Promise.all([
+        git(r.path, [
+          'log',
+          '-z',
+          '--topo-order',
+          `--format=${LOG_FORMAT}`,
+          '-n',
+          String(limit + 1),
+          '--end-of-options',
+          ...tips,
+          ...stops
+        ]),
+        git(r.path, ['for-each-ref', `--format=${REF_FORMAT}`, 'refs/heads', 'refs/remotes'])
+      ])
+      const commits = parseLog(log)
+      const truncated = commits.length > limit
+      if (truncated) commits.length = limit
+      const refsBySha = parseRefs(refs, (b) => wts.find((w) => w.branch === b)?.id)
+      for (const c of commits) c.refs = refsBySha.get(c.sha) ?? []
+      return { checkout: r.id, commits, truncated }
+    },
+
     async status(scopeRaw) {
       if (!isScmScope(scopeRaw)) throw new ScmError('scope must be thread:<id> or org:<id>', 400)
       const scope = scopeRaw

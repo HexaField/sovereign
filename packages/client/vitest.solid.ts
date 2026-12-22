@@ -13,7 +13,9 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
  * environment gets the SSR output (render to a string); a test in `jsdom` gets the DOM output and a live DOM.
  */
 export const SOLID_RENDER_TEST_FILES = [
-  here('./src/features/workspace/panels/git/') + '**/*.tsx',
+  here('./src/features/review/GitGraph.tsx'),
+  here('./src/features/review/PrList.tsx'),
+  here('./src/features/review/review-render.test.tsx'),
   here('./src/features/workspace/panels/files/FileViewer.tsx'),
   here('./src/features/workspace/panels/files/FileViewer.render.test.tsx'),
   here('./src/features/workspace/panels/files/FileTabs.tsx'),

@@ -137,6 +137,16 @@ export function itemOfTask(task: Pick<Task, 'provider'>): ItemRef | undefined {
   return { repo: ref.repo, number: Number(ref.id) }
 }
 
+/**
+ * The item's own title from its task name. Tasks are named "owner/repo#N Title" (the work graph) or "PR #N: Title" /
+ * "Issue #N: Title" (`task_import`); the prefix is removed once, only when it names this item.
+ */
+export function itemTitle(name: string, item: Pick<ItemRef, 'repo' | 'number'>): string {
+  const repo = item.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const prefix = new RegExp(`^(?:${repo}#${item.number}\\s+|(?:PR|Issue) #${item.number}:\\s+)`, 'i')
+  return name.replace(prefix, '') || name
+}
+
 function ownedItem(
   task: Pick<Task, 'id' | 'name' | 'state' | 'provider'>,
   watches: ItemWatch[]
@@ -146,7 +156,14 @@ function ownedItem(
   if (!item || (p?.kind !== 'change' && p?.kind !== 'issue')) return undefined
   const events: string[] = []
   for (const w of watches) for (const e of w.events ?? []) if (!events.includes(e)) events.push(e)
-  const base = { taskId: task.id, ...item, title: task.name, url: p.url, taskState: task.state, events }
+  const base = {
+    taskId: task.id,
+    ...item,
+    title: itemTitle(task.name, item),
+    url: p.url,
+    taskState: task.state,
+    events
+  }
   return p.kind === 'change'
     ? { ...base, kind: 'pr', state: p.status, checks: p.checksStatus, review: p.reviewDecision }
     : { ...base, kind: 'issue', state: p.issueState }

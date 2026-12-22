@@ -97,6 +97,9 @@ export function createForgeApi(f: Fetch = (...a) => fetch(...a)) {
       if (!res.ok) await json(res)
       return res.text()
     },
+    /** One node with its structure: what the review panel of a change reads. */
+    node: async (membrane: string, node: string): Promise<{ node: WorkNode }> =>
+      json(await f(`/api/forge/node?membrane=${enc(membrane)}&node=${enc(node)}`)),
     /** A change's PR description. 403 when its author is not trusted. */
     body: async (membrane: string, node: string): Promise<{ body: string }> =>
       json(await f(`/api/forge/body?membrane=${enc(membrane)}&node=${enc(node)}`)),

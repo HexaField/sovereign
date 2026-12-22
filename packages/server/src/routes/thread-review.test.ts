@@ -1,0 +1,127 @@
+// The thread review route over a real repo: two PR branches (one in a dirty worktree), one without a worktree, and
+// a PR whose repo has no checkout.
+
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import express from 'express'
+import request from 'supertest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Change } from '@sovereign/core'
+import { createScmService } from '@sovereign/git'
+import type { OwnedItem } from '@sovereign/tasks'
+import { createThreadReviewRoutes } from './thread-review.js'
+
+const g = (cwd: string, ...args: string[]): string =>
+  execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Alex',
+      GIT_AUTHOR_EMAIL: 'alex@example.test',
+      GIT_COMMITTER_NAME: 'Alex',
+      GIT_COMMITTER_EMAIL: 'alex@example.test'
+    }
+  }).trim()
+
+const item = (number: number, repo: string, extra: Partial<OwnedItem> = {}): OwnedItem => ({
+  taskId: `task://t${number}`,
+  kind: 'pr',
+  repo,
+  number,
+  title: `PR ${number}`,
+  url: `https://github.com/${repo}/pull/${number}`,
+  state: 'open',
+  taskState: 'in_progress',
+  events: [],
+  ...extra
+})
+
+const change = (repo: string, number: number, head: string): Change =>
+  ({
+    ref: { forge: 'github', host: 'github.com', repo, kind: 'change', id: String(number) },
+    head: { branch: head, sha: 'x' },
+    base: { branch: 'main' }
+  }) as Change
+
+let root: string
+let repo: string
+
+beforeEach(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'thread-review-')))
+  repo = path.join(root, 'app')
+  fs.mkdirSync(repo)
+  g(repo, 'init', '-q', '-b', 'main')
+  g(repo, 'remote', 'add', 'origin', 'https://github.com/acme/app.git')
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n')
+  g(repo, 'add', '.')
+  g(repo, 'commit', '-q', '-m', 'init')
+  g(repo, 'branch', 'feat-a')
+  g(repo, 'branch', 'feat-b')
+  const wt = path.join(root, 'app-a')
+  g(repo, 'worktree', 'add', '-q', wt, 'feat-a')
+  fs.writeFileSync(path.join(wt, 'dirty.txt'), 'x\n')
+})
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+function app() {
+  const a = express()
+  const changes = new Map([
+    ['acme/app#1', change('acme/app', 1, 'feat-a')],
+    ['acme/app#2', { ...change('acme/app', 2, 'feat-b'), title: 'Hold stock' }]
+  ])
+  a.use(
+    createThreadReviewRoutes({
+      ownership: {
+        listOwned: async () => [
+          item(1, 'acme/app', { checks: 'passing' }),
+          item(2, 'acme/app'),
+          item(3, 'acme/elsewhere'),
+          item(4, 'acme/app', { kind: 'issue' })
+        ]
+      },
+      membraneOf: async (taskId) => (taskId === 'task://t1' ? 'm1' : null),
+      changeOf: (r, n) => changes.get(`${r}#${n}`),
+      checkoutPaths: () => [repo],
+      scm: createScmService({ threadRepos: () => undefined, orgProjects: () => undefined, roots: () => [] })
+    })
+  )
+  return a
+}
+
+describe('GET /api/threads/:id/review', () => {
+  it('lists the PRs by repo with branch, worktree and counts, and keeps those without a worktree or checkout', async () => {
+    const res = await request(app()).get('/api/threads/th/review')
+    expect(res.status).toBe(200)
+    expect(res.body.repos.map((r: { repo: string }) => r.repo)).toEqual(['acme/app', 'acme/elsewhere'])
+    const [appRepo, other] = res.body.repos
+    expect(appRepo.checkout.path).toBe(repo)
+    expect(appRepo.worktrees).toHaveLength(2)
+    expect(appRepo.prs.map((p: { number: number }) => p.number)).toEqual([1, 2])
+    const [one, two] = appRepo.prs
+    expect(one).toMatchObject({
+      taskId: 'task://t1',
+      title: 'PR 1',
+      checks: 'passing',
+      head: 'feat-a',
+      base: 'main',
+      nodeId: 'github:github.com/acme/app#1',
+      membrane: 'm1'
+    })
+    expect(one.worktree).toMatchObject({ path: path.join(root, 'app-a'), branch: 'feat-a', uncommitted: 1 })
+    expect(one.branch).toMatchObject({ ahead: 0, behind: 0 })
+    // The cached change's title wins over the task name
+    expect(two).toMatchObject({ title: 'Hold stock', head: 'feat-b', worktree: null, membrane: null })
+    expect(two.branch.worktree).toBeNull()
+    // No local checkout of the repo, and no cached change either
+    expect(other.checkout).toBeNull()
+    expect(other.prs).toEqual([
+      expect.objectContaining({ number: 3, head: null, base: null, nodeId: null, branch: null, worktree: null })
+    ])
+  })
+})

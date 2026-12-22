@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { refKey, type ForgeRef } from '@sovereign/core'
-import { createItemOwnership, type ItemRef, type ItemWatch, type ItemOwnership } from './ownership.js'
+import { createItemOwnership, itemTitle, type ItemRef, type ItemWatch, type ItemOwnership } from './ownership.js'
 import { createTaskService, type TaskService } from './service.js'
 import { createInMemoryTaskStore } from './store.js'
 import type { ChangeProvider, IssueProvider } from './types.js'
@@ -317,5 +317,17 @@ describe('item ownership', () => {
     await settle()
     expect(watches.list()).toEqual([b])
     expect(told).toEqual([])
+  })
+})
+
+describe('itemTitle', () => {
+  const pr = { repo: 'acme-labs/basket', number: 11 }
+  it('drops the task-name prefix of both forms, once, and only when it names the item', () => {
+    expect(itemTitle('acme-labs/basket#11 Hold stock', pr)).toBe('Hold stock')
+    expect(itemTitle('PR #11: Hold stock', pr)).toBe('Hold stock')
+    expect(itemTitle('Issue #11: Hold stock', pr)).toBe('Hold stock')
+    expect(itemTitle('PR #11: acme-labs/basket#11 Hold stock', pr)).toBe('acme-labs/basket#11 Hold stock')
+    expect(itemTitle('PR #12: Hold stock', pr)).toBe('PR #12: Hold stock')
+    expect(itemTitle('Hold #11 stock', pr)).toBe('Hold #11 stock')
   })
 })
