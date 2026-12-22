@@ -61,3 +61,29 @@ describe('MessageBubble upload chips', () => {
     expect(root.querySelectorAll('.file-chip')).toHaveLength(1)
   })
 })
+
+describe('MessageBubble pushed messages', () => {
+  let dispose: (() => void) | undefined
+  afterEach(() => {
+    dispose?.()
+    document.body.innerHTML = ''
+  })
+
+  function mount(t: ParsedTurn) {
+    const root = document.body.appendChild(document.createElement('div'))
+    dispose = render(() => <MessageBubble turn={t} />, root)
+    return root
+  }
+
+  it('renders a message an AD4M wake pushed into the thread as a card, not a user bubble', () => {
+    const root = mount({ ...turn('[AD4M probable reply] You wrote in this space.'), origin: { modality: 'ad4m' } })
+    const card = root.querySelector('.msg-assistant')
+    expect(card?.textContent).toContain('Coasys')
+    expect(root.querySelector('.justify-end')).toBeNull()
+  })
+
+  it('keeps a voice message as a user bubble', () => {
+    const root = mount({ ...turn('turn the lights off'), origin: { modality: 'voice' } })
+    expect(root.querySelector('.justify-end')?.textContent).toContain('turn the lights off')
+  })
+})
