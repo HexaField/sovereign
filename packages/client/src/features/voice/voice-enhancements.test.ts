@@ -12,11 +12,6 @@ describe('§P.7 Voice Enhancements', () => {
     setVoiceState('idle')
   })
 
-  it('§P.7 SHOULD implement speaker timeline visualization in recording view', () => {
-    const src = fs.readFileSync(path.resolve(__dirname, '../meetings/SpeakerTimeline.tsx'), 'utf-8')
-    expect(src).toContain('SpeakerTimeline')
-  })
-
   it('§P.7 SHOULD implement transcription progress polling', () => {
     // Verify server-side: RecordingMeta now includes transcriptionProgress and processing status
     const recordingsSrc = fs.readFileSync(

@@ -22,10 +22,8 @@ import {
   taskSection
 } from './card-model.js'
 import { StructureSection } from '../graphcoder/StructureSection.js'
-import { ReviewTab } from './review/ReviewTab.js'
-import { GraphDiff } from './review/GraphDiff.js'
-import { createGraphcoderApi, type GraphcoderApi } from '../graphcoder/api.js'
-import { createReviewData } from './review/review-data.js'
+import { ChangeReview } from './review/ChangeReview.js'
+import type { GraphcoderApi } from '../graphcoder/api.js'
 import { CARD_TABS, hasReviewTabs, isReviewTab, shownTab, type CardTab } from './review/review-model.js'
 import { CardPlan } from './CardPlan.js'
 import { processMarkdown } from '../chat/MarkdownContent.js'
@@ -77,7 +75,6 @@ const sectionTitle = 'mb-1 mt-3 text-[10px] font-semibold tracking-wider upperca
 const muted = { color: 'var(--c-text-muted)' }
 const btn = 'rounded border px-2 py-0.5 text-xs transition-colors hover:opacity-80 disabled:opacity-40'
 const btnStyle = { 'border-color': 'var(--c-border)', color: 'var(--c-text)', background: 'var(--c-bg)' }
-const defaultGraphcoder = createGraphcoderApi()
 
 const NodeCard: Component<NodeCardProps> = (props) => {
   const n = () => props.node
@@ -158,15 +155,6 @@ const NodeCard: Component<NodeCardProps> = (props) => {
 
   // ── Tabs (a change with a computed structure) ──
   const tab = createMemo(() => shownTab(n(), props.tab ?? 'overview'))
-  const review = createReviewData({
-    node: n,
-    membrane: () => props.membrane,
-    tab,
-    forge: props.api,
-    graphcoder: () => props.graphcoder ?? defaultGraphcoder
-  })
-  /** The selected review step; it stays across tabs while the card is open */
-  const [step, setStep] = createSignal('')
   /** The card's size is its own state, whatever the tab; only a change card can expand. */
   const expanded = (): boolean => !!props.expanded && hasReviewTabs(n())
   const size = (): string => {
@@ -293,26 +281,17 @@ const NodeCard: Component<NodeCardProps> = (props) => {
             {error()}
           </div>
         </Show>
-        <Show
-          when={tab() === 'review'}
-          fallback={
-            <div
-              class="flex min-h-0 flex-1 flex-col text-xs"
-              classList={{ 'min-h-[420px]': !expanded() && !props.sheet }}
-            >
-              <GraphDiff
-                data={review}
-                node={n().structure}
-                step={step()}
-                onStep={setStep}
-                url={n().url}
-                narrow={props.sheet || !expanded()}
-              />
-            </div>
-          }
-        >
-          <ReviewTab body={review.body()} />
-        </Show>
+      </Show>
+      <Show when={hasReviewTabs(n())}>
+        <ChangeReview
+          node={n()}
+          membrane={props.membrane}
+          api={props.api}
+          graphcoder={props.graphcoder}
+          tab={tab()}
+          narrow={!!props.sheet || !expanded()}
+          fixedHeight={!expanded() && !props.sheet}
+        />
       </Show>
 
       {/* Hidden, not removed, under the other tabs: its forms and loaded parts stay. */}

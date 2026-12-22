@@ -87,6 +87,19 @@ export function createForgeRouter(service: ForgeService, requireAuth: Auth): Rou
     })
   )
 
+  // ?membrane=&node= — one node with its structure: { node } (what the review panel of a change mounts)
+  router.get(
+    '/api/forge/node',
+    requireAuth,
+    handle(async (req) => {
+      const id = str(req.query.node)
+      if (!id) throw bad('node is required')
+      const node = await service.node(requireMembrane(req), id)
+      if (!node) throw new ForgeError(`node not found: ${id}`, 404)
+      return { node }
+    })
+  )
+
   router.get(
     '/api/forge/search',
     requireAuth,

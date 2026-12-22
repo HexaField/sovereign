@@ -325,16 +325,16 @@ async function after(browser: Browser, thread: string, other: string): Promise<v
   await shoot(phone.page, 'phone-drawer')
   await press(phone, phone.page.getByTestId('view-picker'))
   await shoot(phone.page, 'phone-drawer-views')
-  await press(phone, phone.page.getByRole('menuitem', { name: 'Git', exact: true }))
+  await press(phone, phone.page.getByRole('menuitem', { name: 'Review', exact: true }))
   check(
     await until(() => phone.page.getByTestId('view-row').isVisible()),
-    'phone: Git keeps a row with the view picker'
+    'phone: Review keeps a row with the view picker'
   )
-  check((await phone.page.getByTestId('file-header').count()) === 0, 'phone: the Git view has no file header')
-  await shoot(phone.page, 'phone-git')
+  check((await phone.page.getByTestId('file-header').count()) === 0, 'phone: the Review view has no file header')
+  await shoot(phone.page, 'phone-review')
   await press(phone, phone.page.getByTestId('view-picker'))
   await press(phone, phone.page.getByRole('menuitem', { name: 'Files', exact: true }))
-  await expectFiles(phone, OPENED, 'greeting.ts', 'back from Git')
+  await expectFiles(phone, OPENED, 'greeting.ts', 'back from Review')
 
   // ── The actions menu. ──
   await press(phone, phone.page.getByTestId('file-actions-button'))

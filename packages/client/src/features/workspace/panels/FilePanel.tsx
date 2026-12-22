@@ -14,7 +14,7 @@
  */
 import { Component, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js'
 import { createDesktopLayout } from '../../../lib/media-query.js'
-import { setActiveMobileTab, type MobileTab } from '../store.js'
+import { setWorkspaceView, type WorkspaceView } from '../store.js'
 import { closeFile, moveFile, openFile, openFiles, takeOpens } from '../open-files.js'
 import { threadKey } from '../../threads/store.js'
 import { ViewPicker } from '../ViewPicker.js'
@@ -56,10 +56,10 @@ const FilePanel: Component = () => {
   createEffect(on(wanted, () => tabs.follow()))
 
   /** Phone: another view replaces this panel, and its unsaved edits with it. */
-  const switchView = (view: MobileTab) => {
+  const switchView = (view: WorkspaceView) => {
     if (view !== 'files' && !session.confirmLeave()) return
     setDrawerOpen(false)
-    setActiveMobileTab(view)
+    setWorkspaceView(view)
   }
 
   const handleKeyDown = (e: KeyboardEvent) => {

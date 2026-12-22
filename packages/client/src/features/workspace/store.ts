@@ -2,7 +2,6 @@ import { createSignal } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
 import { fetchThreadsForOrg, setActiveOrgIdForThreads, switchWorkspaceThreads } from '../threads/store.js'
 import { syncViewToUrl, activeView } from '../nav/store.js'
-import { tabsShownIn, type IconName, type MobileTab, type SidebarTab } from './tab-registry.js'
 import { storedSplit, toggledSplit, type SplitState } from './split.js'
 
 export interface WorkspaceContext {
@@ -11,15 +10,6 @@ export interface WorkspaceContext {
   activeProjectId: string | null
   activeProjectName: string | null
 }
-
-// §3.3 — Sidebar tabs: the registry's desktop tabs
-export type { SidebarTab, MobileTab } from './tab-registry.js'
-
-export const SIDEBAR_TABS: { key: SidebarTab; label: string; icon: IconName }[] = tabsShownIn('desktop').map((t) => ({
-  key: t.id as SidebarTab,
-  label: t.title,
-  icon: t.icon
-}))
 
 // --- Per-thread persisted workspace state ---
 
@@ -78,60 +68,26 @@ function writeSession(key: string, value: unknown): void {
   }
 }
 
-// §3.3 — Active sidebar tab
-export const [activeSidebarTab, _setActiveSidebarTab] = createSignal<SidebarTab>('git')
+// The workspace's two views: the file view and the review of the thread's PRs. One signal for the desktop pane
+// and the phone; it survives a reload.
+export type WorkspaceView = 'files' | 'review'
+export const WORKSPACE_VIEWS: ReadonlyArray<{ key: WorkspaceView; label: string }> = [
+  { key: 'files', label: 'Files' },
+  { key: 'review', label: 'Review' }
+]
 
-export function setActiveSidebarTab(tab: SidebarTab): void {
-  const prev = activeSidebarTab()
-  _setActiveSidebarTab(tab)
-  writeStorage(wsKey(currentPersistKey(), 'activeSidebarTab'), tab)
-  if (tab === 'diff') {
-    setMainContentView('diff')
-  } else if (prev === 'diff' && mainContentView() === 'diff') {
-    setMainContentView('files')
-  }
+const WORKSPACE_VIEW_KEY = 'sovereign:workspace-view'
+
+function loadWorkspaceView(): WorkspaceView {
+  const v = readStorage<string>(WORKSPACE_VIEW_KEY, 'files', (s) => s)
+  return v === 'review' ? 'review' : 'files'
 }
 
-// §7.3 — Mobile workspace tabs: the registry's phone tabs
-export const MOBILE_TAB_ORDER: { key: MobileTab; label: string }[] = tabsShownIn('phone').map((t) => ({
-  key: t.id as MobileTab,
-  label: t.title
-}))
+export const [workspaceView, _setWorkspaceView] = createSignal<WorkspaceView>(loadWorkspaceView())
 
-const MOBILE_TAB_KEY = 'sovereign:mobile-tab'
-
-function loadMobileTab(): MobileTab {
-  if (typeof localStorage === 'undefined') return 'files'
-  try {
-    const val = localStorage.getItem(MOBILE_TAB_KEY)
-    if (val && MOBILE_TAB_ORDER.some((t) => t.key === val)) return val as MobileTab
-  } catch {
-    /* ignore */
-  }
-  return 'files'
-}
-
-export const [activeMobileTab, _setActiveMobileTab] = createSignal<MobileTab>(loadMobileTab())
-
-export function setActiveMobileTab(tab: MobileTab): void {
-  _setActiveMobileTab(tab)
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(MOBILE_TAB_KEY, tab)
-    } catch {
-      /* ignore */
-    }
-  }
-}
-
-/** Swipe to next/previous mobile tab. Returns the new tab key. */
-export function swipeMobileTab(direction: 'left' | 'right'): MobileTab {
-  const current = activeMobileTab()
-  const idx = MOBILE_TAB_ORDER.findIndex((t) => t.key === current)
-  const next = direction === 'left' ? Math.min(idx + 1, MOBILE_TAB_ORDER.length - 1) : Math.max(idx - 1, 0)
-  const tab = MOBILE_TAB_ORDER[next].key
-  setActiveMobileTab(tab)
-  return tab
+export function setWorkspaceView(view: WorkspaceView): void {
+  _setWorkspaceView(view)
+  writeStorage(WORKSPACE_VIEW_KEY, view)
 }
 
 /** Check if viewport is mobile width */
@@ -185,68 +141,6 @@ export function setChatPanelRatio(v: number): void {
 // live selection is driven by the threads store (it picks the most-recent
 // thread on load). No thread label is assumed to exist.
 export const [activeThreadKey, setActiveThreadKey] = createSignal('')
-
-// §3.4 — Main content view types
-export type MainContentView = 'files' | 'diff' | 'planning-dag' | 'issue-detail'
-
-export interface IssueDetailParams {
-  orgId: string
-  projectId: string
-  issueId: string
-}
-
-export const [mainContentView, _setMainContentView] = createSignal<MainContentView>('files')
-
-export function setMainContentView(view: MainContentView): void {
-  _setMainContentView(view)
-  writeStorage(wsKey(currentPersistKey(), 'mainContentView'), view)
-}
-export const [issueDetailParams, setIssueDetailParams] = createSignal<IssueDetailParams | null>(null)
-
-export function openPlanningDAG(): void {
-  setMainContentView('planning-dag')
-  // Also switch mobile tab so it works on mobile
-  setActiveMobileTab('planning-dag')
-}
-
-export function openIssueDetail(orgId: string, projectId: string, issueId: string): void {
-  setIssueDetailParams({ orgId, projectId, issueId })
-  setMainContentView('issue-detail')
-}
-
-export function openDiffView(): void {
-  setActiveSidebarTab('diff')
-  setMainContentView('diff')
-  setActiveMobileTab('diff')
-}
-
-export function closePlanningView(): void {
-  setMainContentView('files')
-  setIssueDetailParams(null)
-}
-
-// §3.1 — Sidebar width and collapsed state
-export const SIDEBAR_DEFAULT_WIDTH = 260
-export const SIDEBAR_MIN_WIDTH = 180
-export const SIDEBAR_MAX_WIDTH = 400
-export const SIDEBAR_SNAP_THRESHOLD = 100
-
-export const [sidebarCollapsed, _setSidebarCollapsed] = createSignal(false)
-export const [sidebarWidth, _setSidebarWidth] = createSignal(SIDEBAR_DEFAULT_WIDTH)
-
-export function setSidebarWidth(v: number): void {
-  _setSidebarWidth(v)
-  writeStorage(wsKey(currentPersistKey(), 'sidebarWidth'), v)
-}
-
-export function setSidebarCollapsed(v: boolean): void {
-  _setSidebarCollapsed(v)
-  writeStorage(wsKey(currentPersistKey(), 'sidebarCollapsed'), v)
-}
-
-export function toggleSidebar(): void {
-  setSidebarCollapsed(!sidebarCollapsed())
-}
 
 const STORAGE_KEY = 'sovereign:active-workspace'
 
@@ -339,10 +233,8 @@ export function syncWorkspaceForThread(orgId: string, orgName?: string): void {
 
 /** Restore layout panel state from localStorage for a given thread. */
 function restoreWorkspacePanelState(threadId: string): void {
-  _setSidebarWidth(readStorage(wsKey(threadId, 'sidebarWidth'), SIDEBAR_DEFAULT_WIDTH))
   _setChatPanelWidth(readStorage(wsKey(threadId, 'chatPanelWidth'), CHAT_PANEL_DEFAULT_WIDTH))
   _setChatPanelRatio(readStorage(wsKey(threadId, 'chatPanelRatio'), CHAT_PANEL_DEFAULT_RATIO))
-  _setSidebarCollapsed(readStorage(wsKey(threadId, 'sidebarCollapsed'), false))
   _setSplitState(
     storedSplit(
       readStorage<string | null>(wsKey(threadId, 'split'), null, (v) => v),
@@ -350,13 +242,6 @@ function restoreWorkspacePanelState(threadId: string): void {
       readStorage(wsKey(threadId, 'chatCollapsed'), false)
     )
   )
-  const tab = readStorage<string>(wsKey(threadId, 'activeSidebarTab'), 'git', (v) => v)
-  if (SIDEBAR_TABS.some((t) => t.key === tab)) {
-    _setActiveSidebarTab(tab as SidebarTab)
-  }
-  const view = readStorage<string>(wsKey(threadId, 'mainContentView'), 'files', (v) => v)
-  const validViews: string[] = ['files', 'diff', 'planning-dag', 'issue-detail']
-  _setMainContentView(validViews.includes(view) ? (view as MainContentView) : 'files')
   // The tree's folders → sessionStorage (per-tab isolation)
   _setPersistedExpandedDirs(readSession<string[]>('sovereign:file:expandedDirs', []))
 }
@@ -381,11 +266,11 @@ export function setActiveProject(projectId: string, projectName?: string): void 
 /** @internal — for testing */
 export function _resetWorkspaceStore(): void {
   _setActiveWorkspace(null)
-  _setActiveMobileTab('files')
+  _setWorkspaceView('files')
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(STORAGE_KEY)
-      localStorage.removeItem(MOBILE_TAB_KEY)
+      localStorage.removeItem(WORKSPACE_VIEW_KEY)
     } catch {
       /* ignore */
     }

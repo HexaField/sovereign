@@ -17,8 +17,7 @@ import {
   activeWorkspace,
   autoSelectProject,
   showWorkspace,
-  setMainContentView,
-  setActiveMobileTab,
+  setWorkspaceView,
   syncWorkspaceForThread,
   restoreWorkspaceForThread
 } from './features/workspace/store.js'
@@ -163,8 +162,7 @@ export default function App() {
     const handleOpenFile = (e: Event) => {
       const { path } = (e as CustomEvent).detail
       showWorkspace()
-      setMainContentView('files')
-      setActiveMobileTab('files')
+      setWorkspaceView('files')
       setActiveView('workspace')
       void openFromOutside(path)
     }

@@ -1,4 +1,4 @@
-// /api/scm: a scope's checkouts with their status, a checkout's changes, one file's diff.
+// /api/scm: a scope's checkouts with their status, a checkout's changes, one file's diff, a branch graph.
 
 import { Router, type Request, type Response } from 'express'
 import type { ScmService } from './service.js'
@@ -40,6 +40,11 @@ export function createScmRoutes(scm: ScmService): Router {
 
   router.get('/:checkout/changes', (req, res) => {
     send(res, async () => scm.changes(String(req.params.checkout), one(req, 'against')))
+  })
+
+  // ?branch=<head>:<base> (repeat per branch): the commits from each branch tip back to its merge base.
+  router.get('/:checkout/graph', (req, res) => {
+    send(res, async () => scm.graph(String(req.params.checkout), req.query.branch))
   })
 
   router.get('/:checkout/diff', (req, res) => {

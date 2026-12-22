@@ -15,8 +15,9 @@ const localStorageMock = {
 Object.defineProperty(globalThis, 'localStorage', { value: localStorageMock, writable: true })
 
 import {
-  activeSidebarTab,
-  setActiveSidebarTab,
+  workspaceView,
+  setWorkspaceView,
+  WORKSPACE_VIEWS,
   splitState,
   setSplitState,
   toggleSplit,
@@ -25,61 +26,31 @@ import {
   setChatPanelWidth,
   activeThreadKey,
   setActiveThreadKey,
-  sidebarCollapsed,
-  setSidebarCollapsed,
-  SIDEBAR_TABS,
   CHAT_PANEL_DEFAULT_WIDTH,
   activeWorkspace,
-  _setActiveWorkspace,
-  type SidebarTab
+  _setActiveWorkspace
 } from './store.js'
 
 beforeEach(() => {
   localStorageMock.clear()
   _setActiveWorkspace({ orgId: '_global', orgName: 'Global', activeProjectId: null, activeProjectName: null })
-  setActiveSidebarTab('git')
+  setWorkspaceView('files')
   setSplitState('split')
   setChatPanelWidth(CHAT_PANEL_DEFAULT_WIDTH)
   setActiveThreadKey('main')
-  setSidebarCollapsed(false)
 })
 
 describe('WorkspaceView', () => {
   describe('§3.1 — Desktop Layout', () => {
-    it('§3.1 — renders three columns: sidebar, main content, chat panel', () => {
-      // Sidebar exists (not collapsed), main content flex-1, chat panel with width
-      expect(sidebarCollapsed()).toBe(false)
+    it('§3.1 — renders two columns: the view and the chat panel', () => {
       expect(chatPanelWidth()).toBe(360)
-      // Three columns: sidebar (260px), main (flex-1), chat (360px)
     })
 
-    it('§3.1 — sidebar has tab bar at top switching sidebar content', () => {
-      expect(activeSidebarTab()).toBe('git')
-      setActiveSidebarTab('planning')
-      expect(activeSidebarTab()).toBe('planning')
-    })
-
-    it('§3.1 — sidebar tabs include: Git, Diff, Planning, Tasks, Notifications, Terminal, Recordings, Meetings, Logs', () => {
-      const keys = SIDEBAR_TABS.map((t) => t.key)
-      expect(keys).toEqual([
-        'git',
-        'diff',
-        'planning',
-        'tasks',
-        'notifications',
-        'terminal',
-        'recordings',
-        'meetings',
-        'logs'
-      ])
-    })
-
-    it('§3.1 — only one sidebar tab visible at a time', () => {
-      setActiveSidebarTab('git')
-      expect(activeSidebarTab()).toBe('git')
-      setActiveSidebarTab('planning')
-      expect(activeSidebarTab()).toBe('planning')
-      // Only one value at a time
+    it('§3.1 — the view switch has Files and Review, one shown at a time', () => {
+      expect(WORKSPACE_VIEWS.map((v) => v.label)).toEqual(['Files', 'Review'])
+      expect(workspaceView()).toBe('files')
+      setWorkspaceView('review')
+      expect(workspaceView()).toBe('review')
     })
 
     it('§3.1 — main content area supports multiple open tabs with tab bar', () => {
@@ -209,66 +180,13 @@ describe('WorkspaceView', () => {
   })
 
   describe('§7.3 — Mobile Workspace', () => {
-    it('§7.3 — collapses panels into single swipeable tab strip on mobile', () => {
-      // Mobile layout is responsive CSS — sidebar collapses
-      setSidebarCollapsed(true)
-      expect(sidebarCollapsed()).toBe(true)
+    it('§7.3 — the view picker lists Files and Review', () => {
+      expect(WORKSPACE_VIEWS.length).toBe(2)
     })
 
-    it('§7.3 — header shows active tab name', () => {
-      expect(activeSidebarTab()).toBe('git')
-      setActiveSidebarTab('planning')
-      expect(activeSidebarTab()).toBe('planning')
-    })
-
-    it('§7.3 — swiping left/right switches between tabs', () => {
-      // Swipe gesture handling is a UI concern — tabs switch via setActiveSidebarTab
-      const tabs: SidebarTab[] = ['git', 'planning', 'logs']
-      tabs.forEach((t) => {
-        setActiveSidebarTab(t)
-        expect(activeSidebarTab()).toBe(t)
-      })
-    })
-
-    it('§7.3 — tapping header tab name opens dropdown listing all tabs', () => {
-      expect(SIDEBAR_TABS.length).toBe(9)
-    })
-
-    it('§7.3 — only one tab visible at a time, fills full viewport', () => {
-      setActiveSidebarTab('terminal')
-      expect(activeSidebarTab()).toBe('terminal')
-    })
-
-    it('§7.3 — tab order: Git, Diff, Planning, Tasks, Notifications, Terminal, Recordings, Meetings, Logs', () => {
-      const labels = SIDEBAR_TABS.map((t) => t.label)
-      expect(labels).toEqual([
-        'Git',
-        'Diff',
-        'Planning',
-        'Tasks',
-        'Notifications',
-        'Terminal',
-        'Recordings',
-        'Meetings',
-        'Logs'
-      ])
-    })
-
-    it('§7.3 — swipe gestures animate slide transition', () => {
-      // Animation is CSS — store supports tab switching
-      expect(typeof setActiveSidebarTab).toBe('function')
-    })
-
-    it('§7.3 — active tab persists to localStorage', () => {
-      // Sidebar tab persistence could be added — currently in-memory
-      setActiveSidebarTab('logs')
-      expect(activeSidebarTab()).toBe('logs')
-    })
-
-    it('§7.3 — tapping file in Files auto-switches to File Viewer tab', () => {
-      // File click handler switches to file viewer in main content
-      setActiveSidebarTab('terminal')
-      expect(activeSidebarTab()).toBe('terminal')
+    it('§7.3 — the shown view is kept across reloads', () => {
+      setWorkspaceView('review')
+      expect(localStorage.getItem('sovereign:workspace-view')).toBe('review')
     })
 
     it('§7.3 — selecting thread updates active thread key', () => {

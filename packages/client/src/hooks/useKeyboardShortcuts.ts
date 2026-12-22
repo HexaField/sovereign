@@ -1,6 +1,6 @@
 import { createEffect, onCleanup } from 'solid-js'
 import { toggleMode } from '../features/nav/store.js'
-import { toggleSidebar, toggleSplit } from '../features/workspace/store.js'
+import { toggleSplit } from '../features/workspace/store.js'
 import { setQuickSwitchOpen, quickSwitchOpen } from '../features/threads/QuickSwitchModal.js'
 import { setQuickOpenOpen, quickOpenOpen } from '../features/workspace/FileQuickOpen.js'
 
@@ -45,13 +45,6 @@ export function handleShortcut(e: KeyboardEvent): boolean {
   if (!e.shiftKey && e.key === '1') {
     e.preventDefault()
     toggleMode()
-    return true
-  }
-
-  // Cmd+B — toggle sidebar
-  if (!e.shiftKey && (e.key === 'b' || e.key === 'B')) {
-    e.preventDefault()
-    toggleSidebar()
     return true
   }
 

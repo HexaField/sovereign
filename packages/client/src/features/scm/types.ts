@@ -84,3 +84,51 @@ export interface ScmChangedMessage {
   scope: ScmScope
   checkouts: string[]
 }
+
+export interface ScmWorktree {
+  /** The checkout id */
+  id: string
+  path: string
+  isMain: boolean
+  /** null = detached */
+  branch: string | null
+  head: string
+  /** Files with uncommitted changes */
+  uncommitted: number
+}
+
+export interface ScmBranchReview {
+  head: string
+  base: string
+  /** null when the branch exists nowhere in the checkout */
+  tip: string | null
+  remoteOnly: boolean
+  mergeBase: string | null
+  ahead: number
+  behind: number
+  /** The checkout id of the worktree that has the head branch checked out */
+  worktree: string | null
+}
+
+export interface ScmGraphRef {
+  name: string
+  kind: 'branch' | 'remote'
+  /** The checkout id of the worktree that has the branch checked out */
+  worktree?: string
+}
+
+export interface ScmGraphCommit {
+  sha: string
+  parents: string[]
+  author: string
+  date: string
+  subject: string
+  refs: ScmGraphRef[]
+}
+
+/** Newest first, every commit before its parents. */
+export interface ScmGraph {
+  checkout: string
+  commits: ScmGraphCommit[]
+  truncated: boolean
+}
