@@ -542,8 +542,24 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
     return { changes: await range(r, parent, sha), base: parent, from: parent, to: sha }
   }
 
-  const verify = (cwd: string, ref: string): Promise<string | null> =>
-    git(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).then(trim, () => null)
+  /**
+   * The commit of every local branch and origin branch, by ref name, in one git call. A review asks about dozens of
+   * branches, and every git call waits in the shared four-slot limiter, so one call per ref made a read take seconds.
+   */
+  const branchRefs = (cwd: string): Promise<Map<string, string>> =>
+    git(cwd, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads', 'refs/remotes/origin']).then(
+      (out) =>
+        new Map(
+          out
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => {
+              const at = line.indexOf(' ')
+              return [line.slice(at + 1), line.slice(0, at)] as const
+            })
+        ),
+      () => new Map()
+    )
 
   /**
    * A repo's worktrees that are on disk, main checkout first. Each is issued, so its id resolves. `only` (branch
@@ -584,11 +600,15 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
   }
 
   /** Where a branch is, against the branch it is compared with. */
-  async function branchReview(cwd: string, spec: ScmBranchSpec, wts: ScmWorktree[]): Promise<ScmBranchReview> {
-    const local = await verify(cwd, `refs/heads/${spec.head}`)
-    const tip = local ?? (await verify(cwd, `refs/remotes/origin/${spec.head}`))
-    const base =
-      (await verify(cwd, `refs/remotes/origin/${spec.base}`)) ?? (await verify(cwd, `refs/heads/${spec.base}`))
+  async function branchReview(
+    cwd: string,
+    spec: ScmBranchSpec,
+    wts: ScmWorktree[],
+    refs: Map<string, string>
+  ): Promise<ScmBranchReview> {
+    const local = refs.get(`refs/heads/${spec.head}`) ?? null
+    const tip = local ?? refs.get(`refs/remotes/origin/${spec.head}`) ?? null
+    const base = refs.get(`refs/remotes/origin/${spec.base}`) ?? refs.get(`refs/heads/${spec.base}`) ?? null
     const res: ScmBranchReview = {
       ...spec,
       tip,
@@ -622,7 +642,9 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
         checkout: main.id,
         path: main.path,
         worktrees,
-        branches: await Promise.all(branches.map((b) => branchReview(main.path, b, worktrees)))
+        branches: await branchRefs(main.path).then((refs) =>
+          Promise.all(branches.map((b) => branchReview(main.path, b, worktrees, refs)))
+        )
       }
     },
 
@@ -630,7 +652,8 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
       const specs = parseBranchSpecs(branchesRaw)
       const r = await resolveCheckout(checkoutId)
       const wts = await worktreesOfRepo(r.dirs.repoRoot, false, new Set(specs.map((s) => s.head)))
-      const states = await Promise.all(specs.map((s) => branchReview(r.path, s, wts)))
+      const known = await branchRefs(r.path)
+      const states = await Promise.all(specs.map((s) => branchReview(r.path, s, wts, known)))
       const tips = [...new Set(states.flatMap((s) => (s.tip ? [s.tip] : [])))]
       if (!tips.length) return { checkout: r.id, commits: [], truncated: false }
       // Each merge base's parents are the stop: the merge base itself is the last row of its branch.

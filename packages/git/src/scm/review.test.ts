@@ -6,6 +6,7 @@ import path from 'node:path'
 import express from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { runGit } from '@sovereign/primitives'
 import { createScmRoutes } from './routes.js'
 import { createScmService, GRAPH_BRANCHES_MAX, parseBranchSpecs, type ScmService } from './service.js'
 import { checkoutIdOf, ScmError } from './types.js'
@@ -79,6 +80,24 @@ describe('review: a repo of branches', () => {
     // No worktree: still answered
     expect(lonely).toMatchObject({ tip: fork, ahead: 0, behind: 1, worktree: null, remoteOnly: false })
     expect(gone).toMatchObject({ tip: null, mergeBase: null, ahead: 0, behind: 0, worktree: null })
+  })
+
+  it('resolves every branch with one git call, then two per branch that exists', async () => {
+    const calls: string[] = []
+    const counted = createScmService({
+      threadRepos: () => undefined,
+      orgProjects: () => undefined,
+      roots: () => [],
+      git: (cwd, args, opts) => {
+        calls.push(args.find((a) => !a.startsWith('-')) ?? '')
+        return runGit(cwd, args, opts)
+      }
+    })
+    const specs = ['feat-a', 'feat-b', 'lonely', 'gone'].map((head) => ({ head, base: 'main' }))
+    await counted.review(repo, specs)
+    const perBranch = calls.filter((c) => c !== 'worktree' && c !== 'rev-parse' && c !== 'status')
+    // for-each-ref once; merge-base and rev-list for the three branches that exist; nothing for `gone`
+    expect(perBranch.sort()).toEqual(['for-each-ref', ...Array(3).fill('merge-base'), ...Array(3).fill('rev-list')])
   })
 
   it('lists and status-checks only the main checkout and the worktrees that hold an asked branch', async () => {
