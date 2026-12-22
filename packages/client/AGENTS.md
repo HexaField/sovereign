@@ -69,6 +69,10 @@ One split model serves both layouts (`createDesktopLayout`, 768 px): the desktop
 - **Shared:** `drag.ts` (`trackDrag`: slop, pointer capture, cursor, release) is the drag of every resizable split. The Forge's Graph diff panels use it and `split.ts` too (`features/forge/AGENTS.md`).
 - Real layout is checked only in a browser: `./wind-tunnel/run.sh --ui --ui-script split-shots`.
 
+## Pushed messages as cards (`features/chat/MessageBubble.tsx`)
+
+A service can push a message into a thread as a user turn (an AD4M wake, a webhook). `MessageBubble` renders a user turn whose `origin.modality` is in `PUSHED_LABELS` (`ad4m` → "AD4M", `webhook` → "Webhook") as the collapsed system card that cron and subagent reports use, not as a user bubble. The server counts these origins as system turns too (`viaOf` in `packages/chat`). A live turn carries the origin from the send; a turn from history gets it from the stored `[ad4m]` or `[webhook]` tag (`stripOriginPrefix` in `store.ts`). Typed and voice messages stay user bubbles. wind-tunnel `--ui --ui-script pushed-cards-shots` checks it.
+
 ## Opening a thread (`features/chat/store.ts`, `load-timing.ts`)
 
 `connectSSE` reads `GET /api/threads/:id/history` and opens the event stream side by side. The stream replays the live state and ends with `replay-end`.

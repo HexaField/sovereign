@@ -42,6 +42,10 @@ export function formatTimestamp(ts: number): string {
   return sharedFormatTimestamp(ts, { time: 'locale' })
 }
 
+/** Card labels of user turns a service sent (by their origin modality): the server counts them as system turns too
+ *  (`viaOf` in packages/chat). */
+const PUSHED_LABELS: Record<string, string | undefined> = { ad4m: 'AD4M', webhook: 'Webhook' }
+
 // ── Kind icons ───────────────────────────────────────────────────────
 
 function iconForKind(kind: TurnKind): JSX.Element {
@@ -193,7 +197,9 @@ export function MessageBubble(props: MessageBubbleProps) {
   let wrapperRef!: HTMLDivElement
   let menuRef!: HTMLDivElement
 
-  const role = () => props.turn.role
+  // A service pushed this message into the thread: it renders as a card, as cron and subagent reports do.
+  const pushedLabel = () => (props.turn.role === 'user' ? PUSHED_LABELS[props.turn.origin?.modality ?? ''] : undefined)
+  const role = () => (pushedLabel() ? 'system' : props.turn.role)
   const content = () => props.turn.content
   const kind = () => props.turn.kind
   const timestamp = () => props.turn.timestamp
@@ -337,7 +343,7 @@ export function MessageBubble(props: MessageBubbleProps) {
     // Card-style system turns: cron-fired, task-notification, sdk-invoke, or
     // any unclassified system turn. All share one expandable layout.
     const [expanded, setExpanded] = createSignal(false)
-    const label = k?.label ?? 'System'
+    const label = k?.label ?? pushedLabel() ?? 'System'
     const headerTs = k?.firedAt ?? timestamp()
     return (
       <div class="my-1 flex w-full justify-center">
