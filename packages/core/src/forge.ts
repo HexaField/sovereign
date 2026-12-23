@@ -767,6 +767,11 @@ export interface TaskPort {
   getDecision(id: string): Promise<Decision | undefined>
   /** Store a decision whole (create or replace by id). */
   putDecision(decision: Decision): Promise<Decision>
+  /** The membrane's actions, open and closed. */
+  listActions(membrane: string): Promise<Action[]>
+  getAction(id: string): Promise<Action | undefined>
+  /** Store an action whole (create or replace by id). */
+  putAction(action: Action): Promise<Action>
 }
 
 // ── Decisions ─────────────────────────────────────────────────────────
@@ -812,6 +817,43 @@ export interface Decision {
   resolvedAt?: string
   /** A thread id, or 'user'. */
   createdBy?: string
+}
+
+// ── Actions ───────────────────────────────────────────────────────────
+
+export type ActionStatus = 'open' | 'done' | 'dropped'
+export const ACTION_STATUSES: readonly ActionStatus[] = ['open', 'done', 'dropped']
+
+/** Something to do, left for the user. Like a decision without options: nothing is sent when it closes. */
+export interface Action {
+  /** `forge-action://<membrane>/<uuid>` */
+  id: string
+  membrane: string
+  /** What to do, one line. */
+  what: string
+  /** Why it matters: markdown. May be empty until a thread fills it in. */
+  why: string
+  /** How to do it: markdown. May be empty until a thread fills it in. */
+  how: string
+  source?: DecisionSource
+  group?: string
+  /** The thread the action belongs to; questions about it go here. */
+  threadId?: string
+  status: ActionStatus
+  /** A note recorded when it was closed. */
+  note?: string
+  createdAt: string
+  /** When it was marked done or dropped. */
+  doneAt?: string
+  /** A thread id, or 'user'. */
+  createdBy?: string
+}
+
+/** What an ask (or a request to fill in an action) sent to the action's thread. */
+export interface ActionDelivery {
+  threadId: string
+  sent: boolean
+  error?: string
 }
 
 /** What one resolve call sent to one thread. */

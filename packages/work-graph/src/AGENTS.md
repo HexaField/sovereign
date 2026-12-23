@@ -12,6 +12,17 @@ Questions an agent leaves for the user instead of asking in chat, answered sever
 - **Tools** (`agent-backend/src/claude-code/decision-tools.ts`, registered in every thread once bound, never for subagents): `decision_open { question, context?, options?, source?, group?, threadId?, membrane? }` (`threadId` defaults to the calling thread, `membrane` to its membrane in bootstrap; a thread with no membrane must pass one) returns the decision; its description tells agents to use it instead of asking in chat when the answer can wait, and to put one `group` name on related questions. `decision_close { id, resolution }` records a resolution reached elsewhere and sends nothing.
 - **Tests:** `decision-routes.test.ts` (routes, the one-message-per-thread format, validation, restart), the TaskPort contract, `tasks/src/meta.test.ts` (AD4M links round trip), `decision-tools.test.ts`, client `decisions-model.test.ts` and `misc.test.ts` (API URLs).
 
+## Actions (`actions.ts`, client `ActionsView.tsx` + `actions-model.ts`)
+
+Things to do that agents or the user leave in the Forge: a decision without options. Each has a `what` (one line), a `why` and a `how` (markdown). Closing one sends nothing.
+
+- **Data** (`Action` in `@sovereign/core` forge.ts): `id` (`forge-action://<membrane>/<uuid>`), `membrane`, `what`, `why`, `how`, `source?`, `group?`, `threadId?`, `status` (`open|done|dropped`), `note?`, `createdAt`, `doneAt?`, `createdBy?`. Stored in the Forge meta store (`action.put` op, AD4M class `Action`), through `TaskPort.listActions/getAction/putAction`.
+- **Service** (`createActionService`, `ForgeService.actions`, errors are `DecisionError`): `list` (newest first), `open` (needs `what`), `update`, `close` (done or dropped; 409 when not open), `ask`, `requestDetails`. Every change emits `forge.updated`.
+- **Routes:** `GET /api/forge/actions?membrane=&status=` (`open` default, `done`, `dropped`, `all`), `POST /api/forge/actions` (needs `what`; without a `threadId` also `why` and `how`; `fill:true` with a thread asks it to fill in why and how; a failed send still saves and answers `delivery:{sent:false,error}`), `PATCH /api/forge/actions/:id`, `POST …/:id/close` `{status, note?}`, `POST …/:id/ask` `{membrane, question}`.
+- **Ask:** one message into the action's thread (`[Question about an action]`, id, what, why, how, the question, and a line telling it to answer in chat and use `action_update` if the answer changes the action). An action with no thread gets 400; the client then offers a thread chooser, sets the thread and asks. A failed send is 502.
+- **Tools** (`agent-backend/src/claude-code/action-tools.ts`, bound like the decision tools): `action_open` (what, why and how all required, with content), `action_update` (any of what, why, how, group), `action_done` (done or dropped, optional note).
+- **Tests:** `action-routes.test.ts`, `action-tools.test.ts`, `tasks/src/meta.test.ts`, client `actions-model.test.ts` and `actions-view.test.tsx`.
+
 ## Decision-model tier (`classifier.ts`)
 
 - `forge.classifier: { url, model?, timeoutMs? }` (default timeout 5 s). Without it, nothing is classified: whatever the rules leave open goes to Loop 2 as needs-agent (tier `unavailable`). The getter is read on every call, so `PATCH /api/config` applies at once.

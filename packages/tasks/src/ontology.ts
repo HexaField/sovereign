@@ -10,6 +10,7 @@
 //   NodeCategory forge-category://<membrane>/<source>/<node id>  rdf://type forge://NodeCategory
 //   NodePlace    forge-place://<membrane>/<source>/<node or stream id>  rdf://type forge://NodePlace
 //   Decision     forge-decision://<membrane>/<uuid>  rdf://type forge://Decision
+//   Action       forge-action://<membrane>/<uuid>  rdf://type forge://Action
 //
 // Subtasks are one link per pair, parent → child: `forge://subtask`.
 // Scalar values are AD4M string literals; provider and filters are JSON text
@@ -28,7 +29,8 @@ export const T = {
   ForgeView: 'forge://ForgeView',
   NodeCategory: 'forge://NodeCategory',
   NodePlace: 'forge://NodePlace',
-  Decision: 'forge://Decision'
+  Decision: 'forge://Decision',
+  Action: 'forge://Action'
 } as const
 
 export const P = {
@@ -76,7 +78,14 @@ export const P = {
   decisionStatus: 'forge://decisionStatus',
   resolution: 'forge://resolution',
   resolvedAt: 'forge://resolvedAt',
-  createdBy: 'forge://createdBy'
+  createdBy: 'forge://createdBy',
+  // Action (also membrane, group, threadId, origin, createdBy, createdAt)
+  what: 'forge://what',
+  why: 'forge://why',
+  how: 'forge://how',
+  actionStatus: 'forge://actionStatus',
+  note: 'forge://note',
+  doneAt: 'forge://doneAt'
 } as const
 
 /** Single-valued string literal property. */
@@ -194,6 +203,23 @@ export const FORGE_SHACL_CLASSES: Record<string, object> = {
       scalar('decisionStatus', P.decisionStatus, true),
       scalar('resolution', P.resolution),
       scalar('resolved', P.resolvedAt),
+      scalar('createdBy', P.createdBy),
+      scalar('created', P.createdAt, true)
+    ]
+  },
+  Action: {
+    ...typed(T.Action),
+    properties: [
+      scalar('membrane', P.membrane, true),
+      scalar('what', P.what, true),
+      scalar('why', P.why),
+      scalar('how', P.how),
+      scalar('origin', P.origin),
+      scalar('group', P.group),
+      scalar('threadId', P.threadId),
+      scalar('actionStatus', P.actionStatus, true),
+      scalar('note', P.note),
+      scalar('done', P.doneAt),
       scalar('createdBy', P.createdBy),
       scalar('created', P.createdAt, true)
     ]

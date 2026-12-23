@@ -381,6 +381,18 @@ export function createForgeTaskPort(deps: ForgeTaskPortDeps): TaskPort {
 
     async putDecision(decision) {
       return meta.putDecision(decision)
+    },
+
+    async listActions(membrane) {
+      return meta.listActions(membrane)
+    },
+
+    async getAction(id) {
+      return meta.getAction(id) ?? undefined
+    },
+
+    async putAction(action) {
+      return meta.putAction(action)
     }
   }
 }

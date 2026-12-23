@@ -1,14 +1,16 @@
 // Forge meta store — saved Forge views, the `related` edges agents add
 // between work-graph nodes, node categories set by rethink or the user, and
-// the decisions agents open for the user (decision_open).
+// the decisions (decision_open) and actions (action_open) agents open for the user.
 // Same resilience as the task store (durable.ts): memory for reads, AD4M for
 // writes, outbox while AD4M is down, snapshot for restarts. Files:
 // <dir>/meta-outbox.jsonl, <dir>/meta-snapshot.json.
 
 import { randomUUID } from 'node:crypto'
 import {
+  ACTION_STATUSES,
   DECISION_SOURCE_KINDS,
   DECISION_STATUSES,
+  type Action,
   type ConceptRef,
   WORK_CATEGORIES,
   type Decision,
@@ -83,6 +85,7 @@ export interface ForgeMeta {
   categories: Map<string, StoredCategory>
   places: Map<string, StoredPlace>
   decisions: Map<string, Decision>
+  actions: Map<string, Action>
 }
 
 export type ForgeMetaOp =
@@ -95,6 +98,7 @@ export type ForgeMetaOp =
   | { type: 'place.put'; place: StoredPlace }
   | { type: 'place.delete'; id: string }
   | { type: 'decision.put'; decision: Decision }
+  | { type: 'action.put'; action: Action }
 
 const EDGE_SOURCES: readonly RelatedEdgeSource[] = ['sync', 'rethink', 'user']
 const CATEGORY_SOURCES: readonly CategorySource[] = ['rethink', 'user']
@@ -122,7 +126,14 @@ const EDGE_KINDS: readonly WorkEdgeKind[] = [
 ]
 
 export function emptyForgeMeta(): ForgeMeta {
-  return { views: new Map(), edges: new Map(), categories: new Map(), places: new Map(), decisions: new Map() }
+  return {
+    views: new Map(),
+    edges: new Map(),
+    categories: new Map(),
+    places: new Map(),
+    decisions: new Map(),
+    actions: new Map()
+  }
 }
 
 function cloneView<V extends ForgeView>(v: V): V {
@@ -157,6 +168,9 @@ export function applyMetaOp(m: ForgeMeta, op: ForgeMetaOp): void {
       return
     case 'decision.put':
       m.decisions.set(op.decision.id, structuredClone(op.decision))
+      return
+    case 'action.put':
+      m.actions.set(op.action.id, structuredClone(op.action))
       return
   }
 }
@@ -259,6 +273,26 @@ export function reviveDecision(raw: any): Decision | undefined {
   }
 }
 
+export function reviveAction(raw: any): Action | undefined {
+  if (!raw || typeof raw.id !== 'string' || !text(raw.membrane) || !text(raw.what)) return undefined
+  const source = reviveDecisionSource(raw.source)
+  return {
+    id: raw.id,
+    membrane: raw.membrane,
+    what: raw.what,
+    why: typeof raw.why === 'string' ? raw.why : '',
+    how: typeof raw.how === 'string' ? raw.how : '',
+    ...(source ? { source } : {}),
+    ...(text(raw.group) ? { group: raw.group } : {}),
+    ...(text(raw.threadId) ? { threadId: raw.threadId } : {}),
+    status: ACTION_STATUSES.includes(raw.status) ? raw.status : 'open',
+    ...(text(raw.note) ? { note: raw.note } : {}),
+    createdAt: String(raw.createdAt ?? new Date(0).toISOString()),
+    ...(text(raw.doneAt) ? { doneAt: raw.doneAt } : {}),
+    ...(text(raw.createdBy) ? { createdBy: raw.createdBy } : {})
+  }
+}
+
 function clampConfidence(n: number): number {
   if (!Number.isFinite(n)) return 0
   return Math.min(1, Math.max(0, n))
@@ -287,6 +321,10 @@ export function reviveMetaOp(raw: unknown): ForgeMetaOp | undefined {
     case 'decision.put': {
       const decision = reviveDecision(op.decision)
       return decision ? { type: 'decision.put', decision } : undefined
+    }
+    case 'action.put': {
+      const action = reviveAction(op.action)
+      return action ? { type: 'action.put', action } : undefined
     }
     case 'view.delete':
     case 'edge.delete':
@@ -383,6 +421,28 @@ export function metaOpMutations(op: ForgeMetaOp): { add: LinkTriple[]; removeMat
       opt(P.createdBy, d.createdBy)
       return { add, removeMatching: [{ source: d.id }] }
     }
+    case 'action.put': {
+      const a = op.action
+      const add: LinkTriple[] = [
+        { source: a.id, predicate: RDF_TYPE, target: T.Action },
+        { source: a.id, predicate: P.membrane, target: toLiteral(a.membrane) },
+        { source: a.id, predicate: P.what, target: toLiteral(a.what) },
+        { source: a.id, predicate: P.actionStatus, target: toLiteral(a.status) },
+        { source: a.id, predicate: P.createdAt, target: toLiteral(a.createdAt) }
+      ]
+      const opt = (predicate: string, value: string | undefined) => {
+        if (value) add.push({ source: a.id, predicate, target: toLiteral(value) })
+      }
+      opt(P.why, a.why)
+      opt(P.how, a.how)
+      opt(P.origin, a.source ? JSON.stringify(a.source) : undefined)
+      opt(P.group, a.group)
+      opt(P.threadId, a.threadId)
+      opt(P.note, a.note)
+      opt(P.doneAt, a.doneAt)
+      opt(P.createdBy, a.createdBy)
+      return { add, removeMatching: [{ source: a.id }] }
+    }
     case 'view.delete':
     case 'edge.delete':
     case 'category.delete':
@@ -398,6 +458,7 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
   const categories = new Map<string, Record<string, any>>()
   const places = new Map<string, Record<string, any>>()
   const decisions = new Map<string, Record<string, any>>()
+  const actions = new Map<string, Record<string, any>>()
   for (const l of links) {
     if (l.predicate !== RDF_TYPE) continue
     if (l.target === T.ForgeView) views.set(l.source, { id: l.source, repos: [] })
@@ -405,6 +466,7 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
     else if (l.target === T.NodeCategory) categories.set(l.source, { id: l.source })
     else if (l.target === T.NodePlace) places.set(l.source, { id: l.source })
     else if (l.target === T.Decision) decisions.set(l.source, { id: l.source })
+    else if (l.target === T.Action) actions.set(l.source, { id: l.source })
   }
   for (const l of links) {
     const v = views.get(l.source)
@@ -491,6 +553,28 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
       else if (l.predicate === P.resolvedAt) d.resolvedAt = value
       else if (l.predicate === P.createdBy) d.createdBy = value
       else if (l.predicate === P.createdAt) d.createdAt = value
+      continue
+    }
+    const a = actions.get(l.source)
+    if (a) {
+      const value = fromLiteral(l.target)
+      if (l.predicate === P.membrane) a.membrane = value
+      else if (l.predicate === P.what) a.what = value
+      else if (l.predicate === P.why) a.why = value
+      else if (l.predicate === P.how) a.how = value
+      else if (l.predicate === P.origin) {
+        try {
+          a.source = JSON.parse(value)
+        } catch {
+          /* an unreadable source is left out */
+        }
+      } else if (l.predicate === P.group) a.group = value
+      else if (l.predicate === P.threadId) a.threadId = value
+      else if (l.predicate === P.actionStatus) a.status = value
+      else if (l.predicate === P.note) a.note = value
+      else if (l.predicate === P.doneAt) a.doneAt = value
+      else if (l.predicate === P.createdBy) a.createdBy = value
+      else if (l.predicate === P.createdAt) a.createdAt = value
     }
   }
   for (const raw of views.values()) {
@@ -512,6 +596,10 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
   for (const raw of decisions.values()) {
     const d = reviveDecision(raw)
     if (d) m.decisions.set(d.id, d)
+  }
+  for (const raw of actions.values()) {
+    const a = reviveAction(raw)
+    if (a) m.actions.set(a.id, a)
   }
   return m
 }
@@ -591,6 +679,11 @@ export interface ForgeMetaStore {
   getDecision(id: string): Decision | null
   /** Store a decision whole: create, or replace the one with its id. */
   putDecision(decision: Decision): Decision
+  /** A membrane's actions (every membrane's without one), oldest first. */
+  listActions(membrane?: string): Action[]
+  getAction(id: string): Action | null
+  /** Store an action whole: create, or replace the one with its id. */
+  putAction(action: Action): Action
   status(): DurableStatus
   settled(): Promise<void>
   sync(): Promise<void>
@@ -626,7 +719,8 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       edges: [...m.edges.values()],
       categories: [...m.categories.values()],
       places: [...m.places.values()],
-      decisions: [...m.decisions.values()]
+      decisions: [...m.decisions.values()],
+      actions: [...m.actions.values()]
     }),
     deserialize: (raw: any) => {
       const m = emptyForgeMeta()
@@ -650,6 +744,10 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
         const decision = reviveDecision(d)
         if (decision) m.decisions.set(decision.id, decision)
       }
+      for (const a of raw?.actions ?? []) {
+        const action = reviveAction(a)
+        if (action) m.actions.set(action.id, action)
+      }
       return m
     },
     reviveOp: reviveMetaOp,
@@ -658,14 +756,16 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       ...[...m.edges.values()].map((edge): ForgeMetaOp => ({ type: 'edge.put', edge })),
       ...[...m.categories.values()].map((category): ForgeMetaOp => ({ type: 'category.put', category })),
       ...[...m.places.values()].map((place): ForgeMetaOp => ({ type: 'place.put', place })),
-      ...[...m.decisions.values()].map((decision): ForgeMetaOp => ({ type: 'decision.put', decision }))
+      ...[...m.decisions.values()].map((decision): ForgeMetaOp => ({ type: 'decision.put', decision })),
+      ...[...m.actions.values()].map((action): ForgeMetaOp => ({ type: 'action.put', action }))
     ],
     isEmpty: (m) =>
       m.views.size === 0 &&
       m.edges.size === 0 &&
       m.categories.size === 0 &&
       m.places.size === 0 &&
-      m.decisions.size === 0,
+      m.decisions.size === 0 &&
+      m.actions.size === 0,
     retryMs: opts.retryMs,
     callTimeoutMs: opts.callTimeoutMs,
     snapshotDelayMs: opts.snapshotDelayMs,
@@ -827,6 +927,22 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       if (!decision) throw new Error('A decision needs an id, a membrane and a question')
       durable.write({ type: 'decision.put', decision })
       return structuredClone(decision)
+    },
+    listActions(membrane) {
+      return [...state().actions.values()]
+        .filter((a) => membrane === undefined || a.membrane === membrane)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .map((a) => structuredClone(a))
+    },
+    getAction(id) {
+      const a = state().actions.get(id)
+      return a ? structuredClone(a) : null
+    },
+    putAction(input) {
+      const action = reviveAction(input)
+      if (!action) throw new Error('An action needs an id, a membrane and a what')
+      durable.write({ type: 'action.put', action })
+      return structuredClone(action)
     },
     status: durable.status,
     settled: durable.settled,

@@ -13,6 +13,7 @@ export interface MobileBarProps {
   mode: ForgeMode
   onMode: (m: ForgeMode) => void
   openDecisions: number
+  openActions: number
   membranes: MembraneMeta[]
   scope: MembraneScope
   /** A membrane id, or ALL_MEMBRANES. */
@@ -39,14 +40,17 @@ const ICONS: Record<ForgeMode, string> = {
   // Indented lines.
   outline: 'M4 6h16M8 11h12M8 16h12M12 21h8',
   // A question mark in a speech bubble.
-  decisions: 'M4 5h16v11H9l-4 4v-4H4zM10 9a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.3M12 14h.01'
+  decisions: 'M4 5h16v11H9l-4 4v-4H4zM10 9a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.3M12 14h.01',
+  // A checked box.
+  actions: 'M4 4h16v16H4zM8 12l3 3 5-6'
 }
 const FILTER_ICON = 'M4 5h16l-6 7.5V19l-4-2v-4.5z'
 const LABELS: Record<ForgeMode, string> = {
   graph: 'Graph',
   kanban: 'Kanban',
   outline: 'Outline',
-  decisions: 'Decisions'
+  decisions: 'Decisions',
+  actions: 'Actions'
 }
 
 const MobileBar: Component<MobileBarProps> = (props) => {
@@ -67,17 +71,23 @@ const MobileBar: Component<MobileBarProps> = (props) => {
       data-testid="forge-mobile-bar"
     >
       <div class="flex shrink-0" role="tablist" data-testid="forge-mode">
-        <For each={['graph', 'kanban', 'outline', 'decisions'] as const}>
+        <For each={['graph', 'kanban', 'outline', 'decisions', 'actions'] as const}>
           {(m) => (
             <button
-              class="relative flex h-10 min-w-10 items-center justify-center gap-1 rounded px-2"
+              class="relative flex h-10 min-w-9 items-center justify-center gap-0.5 rounded px-1.5"
               style={{
                 color: props.mode === m ? 'var(--c-accent)' : 'var(--c-text-muted)',
                 background: props.mode === m ? 'var(--c-hover-bg)' : 'transparent'
               }}
               role="tab"
               aria-selected={props.mode === m}
-              aria-label={m === 'decisions' ? `Decisions (${props.openDecisions} open)` : LABELS[m]}
+              aria-label={
+                m === 'decisions'
+                  ? `Decisions (${props.openDecisions} open)`
+                  : m === 'actions'
+                    ? `Actions (${props.openActions} open)`
+                    : LABELS[m]
+              }
               title={LABELS[m]}
               onClick={() => props.onMode(m)}
               data-testid={`forge-mode-${m}`}
@@ -86,6 +96,11 @@ const MobileBar: Component<MobileBarProps> = (props) => {
               <Show when={m === 'decisions' && props.openDecisions > 0}>
                 <span class="text-xs font-semibold tabular-nums" data-testid="forge-mode-decisions-count">
                   {props.openDecisions}
+                </span>
+              </Show>
+              <Show when={m === 'actions' && props.openActions > 0}>
+                <span class="text-xs font-semibold tabular-nums" data-testid="forge-mode-actions-count">
+                  {props.openActions}
                 </span>
               </Show>
             </button>

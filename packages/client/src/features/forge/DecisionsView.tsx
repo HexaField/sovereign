@@ -160,7 +160,11 @@ const ChipMenu: Component<{
  * objects, so the sections are new too: a plain `<For>` would re-create every row, and the answer box being typed in
  * would lose focus. Here an item keeps its nodes while its key stays; `item()` follows the newest object.
  */
-function Keyed<T>(p: { each: T[]; by: (t: T) => string; children: (item: () => T) => JSX.Element }): JSX.Element {
+export function Keyed<T>(p: {
+  each: T[]
+  by: (t: T) => string
+  children: (item: () => T) => JSX.Element
+}): JSX.Element {
   const byKey = createMemo(() => new Map(p.each.map((t) => [p.by(t), t])))
   return (
     <For each={[...byKey().keys()]}>

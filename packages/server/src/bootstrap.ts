@@ -58,7 +58,13 @@ import { harnessCwdError } from '@sovereign/agent-backend'
 import { createPersonalityCompiler } from '@sovereign/agent-backend'
 import { resumeActiveSessions } from '@sovereign/agent-backend'
 import { createVoiceLlmClients } from './voice-llm.js'
-import type { TaskMcpDeps, PrWatchMcpDeps, DecisionMcpDeps, ForgeMcpDeps } from '@sovereign/agent-backend'
+import type {
+  TaskMcpDeps,
+  PrWatchMcpDeps,
+  DecisionMcpDeps,
+  ActionMcpDeps,
+  ForgeMcpDeps
+} from '@sovereign/agent-backend'
 import { usageSinceFromFile, createImageQueue } from '@sovereign/agent-backend'
 import { createThreadManager } from '@sovereign/threads'
 import { createChatModule } from '@sovereign/chat'
@@ -108,6 +114,7 @@ import {
   createRethinkRouter,
   createRethinkRunner,
   createSystemOneClassifier,
+  membraneOfActionId,
   projectOfRepo,
   registerForgeChannel,
   startRethinkSchedule,
@@ -544,6 +551,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const forgeMcpDeps: ForgeMcpDeps = {}
   // decision_open / decision_close: bound once the forge service exists.
   const decisionMcpDeps: DecisionMcpDeps = {}
+  // action_open / action_update / action_done: bound once the forge service exists.
+  const actionMcpDeps: ActionMcpDeps = {}
   // image_generate: one queue, one job at a time. The result enters the asking thread like a PR watch
   // message: queued, never interrupting a turn, shown as a system card. Config is read at each call and again when a job starts.
   const imageGenConfig = () => configStore.get<SovereignConfig['imageGen']>('imageGen')
@@ -612,6 +621,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     prWatch: prWatchMcpDeps,
     forge: forgeMcpDeps,
     decisions: decisionMcpDeps,
+    actions: actionMcpDeps,
     imageGen: imageGenMcpDeps,
     presenceInternalFile,
     presenceGatewayFile,
@@ -1073,6 +1083,20 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     return forgeService.decisions.open(membrane, input)
   }
   decisionMcpDeps.close = (id, resolution) => forgeService.decisions.close(id, resolution)
+  // Actions: the same membrane default as decisions. An action id names its membrane, so update and
+  // done need only the id; asking about one reaches its thread through the same sendToThread.
+  actionMcpDeps.open = async (input) => {
+    const membrane = input.membrane ?? membraneOfThread(input.createdBy)
+    if (!membrane) throw new Error('This thread has no membrane: pass `membrane` (a membrane id) to action_open.')
+    return forgeService.actions.open(membrane, input)
+  }
+  const actionMembrane = (id: string) => {
+    const membrane = membraneOfActionId(id)
+    if (!membrane) throw new Error(`Not an action id: ${id}`)
+    return membrane
+  }
+  actionMcpDeps.update = ({ id, ...patch }) => forgeService.actions.update(actionMembrane(id), id, patch)
+  actionMcpDeps.done = (id, status, note) => forgeService.actions.close(id, status, note)
   const stopRethinkSchedule = startRethinkSchedule({ scheduler, bus, service: () => forgeService })
   void Promise.all([taskStore.settled(), forgePersistence.meta.settled()])
     .then(() => forgeService.start())

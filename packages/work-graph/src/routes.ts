@@ -433,6 +433,85 @@ export function createForgeRouter(service: ForgeService, requireAuth: Auth): Rou
     })
   )
 
+  // ── Actions: things to do, with a what, why and how. Closing sends nothing; ask sends the thread a question. ──
+  router.get(
+    '/api/forge/actions',
+    requireAuth,
+    handle(async (req) => {
+      const status = str(req.query.status) ?? 'open'
+      if (!['open', 'done', 'dropped', 'all'].includes(status)) throw bad('status must be open, done, dropped or all')
+      return {
+        actions: await service.actions.list(requireMembrane(req), status as 'open' | 'done' | 'dropped' | 'all')
+      }
+    })
+  )
+
+  // The UI needs a what; why and how too unless the action has a thread (which can fill them in).
+  // `fill: true` asks that thread to fill in why and how right after the action is saved.
+  router.post(
+    '/api/forge/actions',
+    requireAuth,
+    json,
+    handle(async (req) => {
+      const b = req.body ?? {}
+      if (!str(b.what)) throw bad('what is required')
+      if (!str(b.threadId) && (!str(b.why) || !str(b.how)))
+        throw bad('why and how are required when the action has no thread')
+      const membrane = requireMembrane(req)
+      const action = await service.actions.open(membrane, {
+        what: b.what,
+        why: b.why,
+        how: b.how,
+        source: b.source,
+        group: b.group,
+        threadId: b.threadId,
+        createdBy: str(b.createdBy) ?? 'user'
+      })
+      if (b.fill !== true || !action.threadId) return action
+      try {
+        return { ...action, delivery: (await service.actions.requestDetails(membrane, action.id)).delivery }
+      } catch (err) {
+        return {
+          ...action,
+          delivery: { threadId: action.threadId, sent: false, error: (err as Error)?.message ?? String(err) }
+        }
+      }
+    }, 201)
+  )
+
+  // Mark an action done or dropped (id URL-encoded, forge-action://…); a note is optional.
+  router.post(
+    '/api/forge/actions/:id/close',
+    requireAuth,
+    json,
+    handle((req) => {
+      const b = req.body ?? {}
+      if (b.status !== 'done' && b.status !== 'dropped') throw bad('status must be done or dropped')
+      return service.actions.close(String(req.params.id), b.status, b.note, requireMembrane(req))
+    })
+  )
+
+  // Ask the action's thread a question about it. An action with no thread answers 400.
+  router.post(
+    '/api/forge/actions/:id/ask',
+    requireAuth,
+    json,
+    handle((req) => service.actions.ask(requireMembrane(req), String(req.params.id), req.body?.question))
+  )
+
+  router.patch(
+    '/api/forge/actions/:id',
+    requireAuth,
+    json,
+    handle((req) => {
+      const b = req.body ?? {}
+      const patch: Record<string, unknown> = {}
+      for (const k of ['what', 'why', 'how', 'group', 'threadId']) if (k in b) patch[k] = b[k]
+      if (!Object.keys(patch).length) throw bad('nothing to change: what, why, how, group or threadId')
+      return service.actions.update(requireMembrane(req), String(req.params.id), patch)
+    })
+  )
+
   router.get(
     '/api/forge/status',
     requireAuth,
