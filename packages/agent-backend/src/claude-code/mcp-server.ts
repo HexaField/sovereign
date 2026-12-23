@@ -135,7 +135,7 @@ export interface SovereignToolDeps {
   forge?: ForgeMcpDeps
   /** Forge decisions. When bound, registers decision_open / decision_close in every thread. */
   decisions?: DecisionMcpDeps
-  /** Forge actions. When bound, registers action_open / action_update / action_done in every thread. */
+  /** Forge actions. When bound, registers action_list / action_open / action_update / action_done in every thread. */
   actions?: ActionMcpDeps
   /** Video tiles of call threads. When bound, registers `call_tile`. */
   callTiles?: { tileOf(threadId: string): string | undefined }
