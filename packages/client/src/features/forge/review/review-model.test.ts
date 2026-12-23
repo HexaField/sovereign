@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ChangeUnit } from '@sovereign/graphcoder-core/contract'
 import {
   bindingStatus,
   graphNotice,
@@ -8,7 +9,9 @@ import {
   loadCardExpanded,
   saveCardExpanded,
   newerHeadNote,
-  hunkHits,
+  clipHunk,
+  scopeOf,
+  symbolFiles,
   parsePatch,
   patchOf,
   reviewSections,
@@ -18,7 +21,6 @@ import {
   stepBlocks,
   stepFiles,
   stepHunks,
-  symbolSpan,
   visibleGraph
 } from './review-model.js'
 import { body, review, storePatch, structure, symbols, units, utilPatch } from './review-fixture.js'
@@ -218,26 +220,108 @@ describe('diff hunks', () => {
     expect(parsePatch('diff --git a/p b/p\nBinary files a/p and b/p differ\n').binary).toBe(true)
   })
 
+  const shownLines = (hunks: Array<{ lines: Array<{ type: string; content: string }> }>) =>
+    hunks.flatMap((h) => h.lines.map((l) => `${l.type[0]}${l.content}`))
+  const symbolHunks = (hunks: ReturnType<typeof parsePatch>['hunks'], s: Parameters<typeof symbolFiles>[0]) =>
+    stepHunks(hunks, symbolFiles(s)[0])
+
   it('finds a symbol’s hunks on the side its lines are of', () => {
     const save = symbols.find((s) => s.id === 'save')!
-    expect(hunkStarts(store.hunks.filter((h) => hunkHits(h, symbolSpan(save))))).toEqual([11])
+    expect(hunkStarts(symbolHunks(store.hunks, save))).toEqual([11])
+    const trim = parsePatch(utilPatch).hunks
+    expect(symbolHunks(trim, symbols.find((s) => s.id === 'trim')!)).toHaveLength(1)
+    expect(clipHunk(trim[0], [{ head: { line: 9, endLine: 12 }, base: null }])).toBeNull()
+  })
+
+  it('cuts a hunk to a symbol’s own lines', () => {
+    // A hunk that runs past `save` (lines 11–13) on both ends: the lines before and after it go.
+    const wide = parsePatch(
+      'diff --git a/s b/s\n--- a/s\n+++ b/s\n@@ -8,7 +8,7 @@\n before\n-old\n+new\n   save(key) {\n-    this.put(key)\n+    return this.put(key)\n   }\n after\n'
+    ).hunks[0]
+    // No base range known: a removed line goes with the next new line.
+    const cut = clipHunk(wide, [{ head: { line: 10, endLine: 12 } }])!
+    expect(shownLines([cut])).toEqual(['c  save(key) {', 'd    this.put(key)', 'a    return this.put(key)', 'c  }'])
+    expect(cut).toMatchObject({ oldStart: 10, oldCount: 3, newStart: 10, newCount: 3 })
+    expect(cut.header).toBe('')
+    // A removed symbol is cut on the base side.
     const trim = parsePatch(utilPatch).hunks[0]
-    expect(hunkHits(trim, symbolSpan(symbols.find((s) => s.id === 'trim')!))).toBe(true)
-    expect(hunkHits(trim, { line: 9, endLine: 12, side: 'new' })).toBe(false)
+    expect(
+      clipHunk(trim, [scopeOf(symbols.find((s) => s.id === 'trim')!, 'src/util/text.ts')!])?.lines.every(
+        (l) => l.type !== 'add'
+      )
+    ).toBe(true)
+    // Only context inside the span: nothing to show.
+    expect(clipHunk(wide, [{ head: { line: 14, endLine: 20 } }])).toBeNull()
+  })
+
+  describe('a symbol with its base range', () => {
+    // checkout.ts: formatReceipt (base 18–22) moved away, right above placeOrder (base 23–25, head 18–21).
+    // Head line 18 replaces base line 23, the symbol's own first line.
+    const mixed = parsePatch(
+      [
+        'diff --git a/c b/c',
+        '--- a/c',
+        '+++ b/c',
+        '@@ -17,10 +17,8 @@',
+        ' keep',
+        '-function formatReceipt() {',
+        '-  return 1',
+        '-}',
+        '-',
+        '-// end',
+        '-export function placeOrder(a) {',
+        '+export function placeOrder(a, b) {',
+        '   body()',
+        '+  more()',
+        ' }'
+      ].join('\n') + '\n'
+    ).hunks
+    const placeOrder: Parameters<typeof symbolFiles>[0] = {
+      filePath: 'c',
+      line: 18,
+      endLine: 21,
+      status: 'changed',
+      baseFilePath: 'c',
+      baseLine: 23,
+      baseEndLine: 25
+    }
+
+    it('keeps the symbol’s replaced first line and drops a neighbour’s deletions', () => {
+      expect(shownLines(symbolHunks(mixed, placeOrder))).toEqual([
+        'dexport function placeOrder(a) {',
+        'aexport function placeOrder(a, b) {',
+        'c  body()',
+        'a  more()',
+        'c}'
+      ])
+      // Without the base range, the guess keeps what sits just before the first head line too.
+      const old = { ...placeOrder, baseLine: undefined, baseEndLine: undefined }
+      expect(shownLines(symbolHunks(mixed, old)).some((l) => l.includes('formatReceipt'))).toBe(true)
+    })
+
+    it('shows a moved symbol in both files: its head lines, and its removed lines in the file it left', () => {
+      const moved = { ...placeOrder, status: 'moved' as const, baseFilePath: 'other' }
+      const [here, left] = symbolFiles(moved)
+      expect(here.path).toBe('c')
+      expect(shownLines(stepHunks(mixed, here)).every((l) => l[0] !== 'd')).toBe(true)
+      expect(left).toMatchObject({ path: 'other' })
+      // `other` held it at base lines 18–22: those removals show, nothing else
+      const other = symbolFiles({ ...moved, baseLine: 18, baseEndLine: 22 })[1]
+      const lines = shownLines(stepHunks(mixed, other))
+      expect(lines).toHaveLength(5)
+      expect(lines.every((l) => l[0] === 'd')).toBe(true)
+    })
   })
 
   it('takes a step’s hunks: its symbols’ lines, and for a file unit the changes outside every symbol', () => {
     const pick = (...stepUnits: string[]) => hunkStarts(stepHunks(store.hunks, stepFiles(units, new Set(stepUnits))[0]))
-    expect(pick('src/store.ts#Store.load')).toEqual([19])
+    expect(pick('src/store.ts#Store.load')).toEqual([20])
     // `save` is a changed symbol, so its hunk is not part of the file's own lines.
     expect(
       hunkStarts(
         stepHunks(store.hunks, {
           ...stepFiles(units, new Set(['src/store.ts']))[0],
-          symbols: [
-            { line: 11, endLine: 14, side: 'new' },
-            { line: 20, endLine: 24, side: 'new' }
-          ]
+          symbols: [{ head: { line: 11, endLine: 14 } }, { head: { line: 20, endLine: 24 } }]
         })
       )
     ).toEqual([1])
@@ -251,6 +335,63 @@ describe('diff hunks', () => {
       new Set(['src/util/text.ts'])
     )
     expect(stepHunks(hunks, file)).toEqual([])
+  })
+
+  describe('a step’s whole change', () => {
+    const patch = (name: string, hunks: string[]) =>
+      parsePatch(`diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n${hunks.join('')}`).hunks
+    const unit = (id: string, path: string, status: ChangeUnit['status'], line: number, endLine: number, over = {}) =>
+      ({ id, kind: 'symbol', path, status, test: false, line, endLine, ...over }) as ChangeUnit
+    const only = (...u: string[]) => new Set(u)
+
+    it('shows a moved unit in the file it went to and the file it left, with its removed lines', () => {
+      const list = [
+        unit('new.ts#f', 'new.ts', 'moved', 10, 12, { baseFilePath: 'old.ts', baseLine: 3, baseEndLine: 5 }),
+        unit('old.ts#keep', 'old.ts', 'changed', 20, 22, { baseFilePath: 'old.ts', baseLine: 20, baseEndLine: 22 })
+      ]
+      const files = stepFiles(list, only('new.ts#f'))
+      expect(files.map((f) => f.path)).toEqual(['new.ts', 'old.ts'])
+      const added = patch('new.ts', ['@@ -9,0 +10,3 @@\n+function f() {\n+  g()\n+}\n'])
+      expect(shownLines(stepHunks(added, files[0]))).toEqual(['afunction f() {', 'a  g()', 'a}'])
+      const gone = patch('old.ts', [
+        '@@ -3,3 +2,0 @@\n-function f() {\n-  g()\n-}\n',
+        '@@ -20,1 +19,1 @@\n-old()\n+new()\n'
+      ])
+      // only the moved unit’s removals: the other unit of old.ts is in another step
+      expect(shownLines(stepHunks(gone, files[1]))).toEqual(['dfunction f() {', 'd  g()', 'd}'])
+    })
+
+    it('shows a changed unit’s deletion-only hunk', () => {
+      const list = [unit('a#x', 'a', 'changed', 5, 7, { baseFilePath: 'a', baseLine: 5, baseEndLine: 9 })]
+      const hunks = patch('a', ['@@ -8,2 +7,0 @@\n-one()\n-two()\n'])
+      expect(shownLines(stepHunks(hunks, stepFiles(list, only('a#x'))[0]))).toEqual(['done()', 'dtwo()'])
+    })
+
+    it('never shows the lines of a unit that is in another step', () => {
+      const list = [
+        unit('a#x', 'a', 'changed', 1, 3, { baseFilePath: 'a', baseLine: 1, baseEndLine: 3 }),
+        unit('a#y', 'a', 'changed', 4, 6, { baseFilePath: 'a', baseLine: 4, baseEndLine: 6 })
+      ]
+      // one hunk touches both: x edits line 3, y replaces its first line 4
+      const hunks = patch('a', ['@@ -3,2 +3,2 @@\n-x3\n-y4\n+X3\n+Y4\n'])
+      expect(shownLines(stepHunks(hunks, stepFiles(list, only('a#x'))[0]))).toEqual(['dx3', 'aX3'])
+      expect(shownLines(stepHunks(hunks, stepFiles(list, only('a#y'))[0]))).toEqual(['dy4', 'aY4'])
+    })
+
+    it('shows a file unit’s lines outside every symbol, not a symbol’s lines in the same hunk', () => {
+      const list = [
+        { id: 'a', kind: 'file', path: 'a', status: 'file', test: false } as ChangeUnit,
+        unit('a#x', 'a', 'changed', 3, 4, { baseFilePath: 'a', baseLine: 2, baseEndLine: 3 })
+      ]
+      // an import added at line 1, and x edited at its line 3 in the same hunk
+      const hunks = patch('a', ['@@ -1,3 +1,4 @@\n imp()\n+imp2()\n function x() {\n-old()\n+new()\n'])
+      expect(shownLines(stepHunks(hunks, stepFiles(list, only('a'))[0]))).toEqual(['cimp()', 'aimp2()'])
+      expect(shownLines(stepHunks(hunks, stepFiles(list, only('a#x'))[0]))).toEqual([
+        'cfunction x() {',
+        'dold()',
+        'anew()'
+      ])
+    })
   })
 
   it('shows the whole file for a symbol unit without lines', () => {

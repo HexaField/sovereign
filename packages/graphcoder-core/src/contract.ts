@@ -109,6 +109,13 @@ export interface ChangeUnit {
   /** 1-based, on the side `path` is of */
   line?: number
   endLine?: number
+  /**
+   * Where a changed or moved symbol sat on the base side (`path` is its head file); absent for any other unit, and in
+   * structures computed before the field existed
+   */
+  baseFilePath?: string
+  baseLine?: number
+  baseEndLine?: number
   signature?: string
 }
 
@@ -127,6 +134,13 @@ export interface DiffSymbol {
   /** 1-based, on the side of `filePath` */
   line: number
   endLine: number
+  /**
+   * Where a changed or moved symbol sat on the base side (`filePath` is its head file); absent for an added, removed,
+   * unchanged or container symbol, and in structures computed before the field existed
+   */
+  baseFilePath?: string
+  baseLine?: number
+  baseEndLine?: number
   status: 'added' | 'changed' | 'moved' | 'removed' | 'unchanged' | 'container'
   test: boolean
   /** The drawn container that holds it */

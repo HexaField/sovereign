@@ -176,6 +176,9 @@ export function changeGraph({ base, head, files, units: changeUnitList }: Change
       filePath: node.filePath,
       line: node.startLine,
       endLine: node.endLine,
+      ...(previous
+        ? { baseFilePath: previous.filePath, baseLine: previous.startLine, baseEndLine: previous.endLine }
+        : {}),
       status,
       test,
       ...(parent ? { parent } : {}),
