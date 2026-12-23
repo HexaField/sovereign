@@ -5,7 +5,7 @@ import { For, Show, type Component } from 'solid-js'
 import { formatRelativeTime } from '../../lib/format.js'
 import type { ScmWorktree } from '../scm/types.js'
 import type { LaneRow, Lanes } from './graph-lanes.js'
-import { laneColor, refPills, shortSha, shortPath, type GraphRow } from './review-model.js'
+import { foldLabel, laneColor, refPills, shortSha, shortPath, type GraphRow } from './review-model.js'
 
 const COL = 14
 const PAD = 10
@@ -147,7 +147,7 @@ export const GitGraph: Component<{
                         </For>
                       </span>
                       <span class="min-w-0 flex-1 truncate" style={{ color: 'var(--c-text)' }} data-part="subject">
-                        {r().commit.subject}
+                        {r().fold ? foldLabel(r().fold!) : r().commit.subject}
                       </span>
                     </span>
                     <span

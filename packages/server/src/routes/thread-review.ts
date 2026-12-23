@@ -27,6 +27,20 @@ export interface ThreadReviewDeps {
   scm: Pick<ScmService, 'review'>
 }
 
+export type ReviewVerdict = 'approved' | 'changes_requested' | 'pending'
+
+/**
+ * The verdict of a change's reviews: any change request wins, then a review still asked for (pending), then an
+ * approval. Comments and dismissed reviews say nothing. Null when no review counts.
+ */
+export function reviewVerdict(reviewers: Change['reviewers'] | undefined): ReviewVerdict | null {
+  const states = new Set((reviewers ?? []).map((r) => r.state))
+  if (states.has('changes_requested')) return 'changes_requested'
+  if (states.has('requested')) return 'pending'
+  if (states.has('approved')) return 'approved'
+  return null
+}
+
 export interface ReviewPr {
   taskId: string
   number: number
@@ -38,6 +52,12 @@ export interface ReviewPr {
   /** Null while no sync holds the PR */
   head: string | null
   base: string | null
+  /** When the cached change last changed (ISO); null while no sync holds the PR */
+  updatedAt: string | null
+  /** false = conflicts with the base; null = unknown */
+  mergeable: boolean | null
+  /** Where the reviews stand; null = none asked or given */
+  reviewState: ReviewVerdict | null
   /** The Forge node of the PR, and the membrane to ask it in */
   nodeId: string | null
   membrane: string | null
@@ -86,10 +106,14 @@ export function createThreadReviewRoutes(deps: ThreadReviewDeps): Router {
           number: i.number,
           title: c?.title ?? i.title,
           url: i.url,
-          state: i.state,
+          // The synced change is fresher than the ownership: an owned PR can be merged upstream and still marked open
+          state: c?.state ?? i.state,
           checks: i.checks ?? null,
           head: c?.head.branch ?? null,
           base: c?.base.branch ?? null,
+          updatedAt: c?.updatedAt ?? null,
+          mergeable: c?.mergeable ?? null,
+          reviewState: reviewVerdict(c?.reviewers),
           nodeId: c ? refKey(c.ref) : null,
           membrane: await deps.membraneOf(i.taskId, threadId),
           branch,

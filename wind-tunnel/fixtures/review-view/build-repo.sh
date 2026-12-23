@@ -7,6 +7,9 @@
 #   main (2 commits, checked out in <dir>/org/basket)
 #   feat/stock-hold     2 commits off main, worktree <dir>/work/basket-hold, DIRTY (one edit, one new file)
 #   feat/basket-count   2 commits off main and a merge of side/basket-copy, worktree <dir>/work/basket-count, clean
+#   feat/old-banner, feat/shelf-labels, feat/fix-typo   one commit each off main, no worktree
+#   feat/stack-a ← feat/stack-b ← feat/stack-c   one commit each, each off the one before
+#   feat/sync-main      one commit off main, then two merges of main (main has moved twice), no worktree
 #
 #   bash build-repo.sh <dir that does not exist yet>
 set -euo pipefail
@@ -61,6 +64,35 @@ put src/header.ts "import { count } from './basket.js'" 'export const badge = ()
 commit '2026-11-14T10:00:00Z' 'Show the count in the header'
 GIT_COMMITTER_DATE='2026-11-15T10:00:00Z' GIT_AUTHOR_DATE='2026-11-15T10:00:00Z' \
   g merge -q --no-ff -m 'Merge side/basket-copy into feat/basket-count' side/basket-copy
+
+# More pull request branches, for the horizon, the groups, the stacks and the base merges (all without a worktree)
+branch() { # <name> <base branch> <date> <file> <message>: a branch with one commit
+  g checkout -q "$2"
+  g checkout -qb "$1"
+  put "src/$4.ts" "export const name = '$1'"
+  commit "$3" "$5"
+}
+branch feat/old-banner main '2026-10-01T10:00:00Z' banner 'Add the sale banner'
+branch feat/shelf-labels main '2026-12-10T10:00:00Z' labels 'Label the shelves'
+branch feat/stack-a main '2026-12-20T10:00:00Z' stack-a 'Split the price list'
+branch feat/stack-b feat/stack-a '2026-12-20T11:00:00Z' stack-b 'Add price rounding'
+branch feat/stack-c feat/stack-b '2026-12-20T12:00:00Z' stack-c 'Show rounded prices'
+branch feat/fix-typo main '2026-12-21T10:00:00Z' typo 'Fix a typo in the footer'
+
+# feat/sync-main: one commit, then two merges of main, one after the other
+branch feat/sync-main main '2026-12-18T10:00:00Z' sync 'Start the sync job'
+g checkout -q main
+put src/news.ts "export const news = 'Spring sale'"
+commit '2026-12-19T10:00:00Z' 'Add the news line'
+g checkout -q feat/sync-main
+GIT_COMMITTER_DATE='2026-12-19T11:00:00Z' GIT_AUTHOR_DATE='2026-12-19T11:00:00Z' \
+  g merge -q --no-ff -m 'Merge main into feat/sync-main' main
+g checkout -q main
+put src/footer.ts "export const footer = 'Open daily'"
+commit '2026-12-20T09:00:00Z' 'Add the footer line'
+g checkout -q feat/sync-main
+GIT_COMMITTER_DATE='2026-12-20T11:00:00Z' GIT_AUTHOR_DATE='2026-12-20T11:00:00Z' \
+  g merge -q --no-ff -m 'Merge main into feat/sync-main' main
 
 g checkout -q main
 g worktree add -q "$root/work/basket-hold" feat/stock-hold

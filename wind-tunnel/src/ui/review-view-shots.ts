@@ -1,10 +1,12 @@
 // UI lane: the IDE's two views, Files and Review, and the Review view of a thread's PRs.
 //
 // Seeds the fixture of wind-tunnel/fixtures/review-view (built into the image by docker/sovereign.Dockerfile): the
-// repo `basket` with `main` and two PR branches, each with a worktree, one of them with uncommitted work and the
-// other with a merge commit. The mock GitHub holds the two pull requests (#11 and #12), the Forge is synced over an
-// org on the checkout, and one thread takes both PRs (POST /api/threads/:id/items). Then, at 1440x900 and 412x915,
-// live and after a reload, it checks and shoots:
+// repo `basket` with `main` and nine PR branches. #11 (dirty worktree) and #12 (clean worktree, with a merge commit,
+// a review asked for) are today's work; #13 is 45 days old and #14 10 days old, both parked; #15 to #17 are a stack
+// (each is built on the one before, the last conflicts); #18 is merged; #19 has two merges of main in a row. The
+// mock GitHub holds the nine pull requests with times counted back from the run, the Forge is synced over an org on
+// the checkout, and one thread takes all of them (POST /api/forge/assign). Then, at 1440x900 and 412x915, live and
+// after a reload, it checks and shoots:
 //
 //   <prefix>-review-view-files-<size>.png      the IDE's Files view (the other views are gone)
 //   <prefix>-review-view-live-<size>.png       the Review view: PR list, git graph
@@ -12,11 +14,16 @@
 //   <prefix>-review-view-uncommitted-<size>.png the "Uncommitted changes" row clicked
 //   <prefix>-review-view-forge-<size>.png      "Review" on a PR: the Forge review panel
 //   <prefix>-review-view-reloaded-<size>.png   the Review view after a reload
+//   <prefix>-review-view-week|parked|all-<size>.png  the horizons, and Parked open
+//   <prefix>-review-view-fold-<size>.png       #19 chosen: its two merges of main are one row
+//   <prefix>-review-view-stack|stack-graph-<size>.png  the stack opened, and its graph
 //
 // The checks: the Files/Review switch exists and the old tabs (Git, Diff, Planning, Tasks, Notifications,
-// Terminal, Recordings, Meetings, Logs) are gone; the PR list shows both PRs with branch and worktree; the graph
-// draws the commits in lanes with ref pills and an uncommitted row; a commit shows its diff; Review opens the
-// Forge review panel.
+// Terminal, Recordings, Meetings, Logs) are gone; the horizon is Today, with the rows, the groups, the stack row
+// and the "outside today" line it should have; the graph draws the listed PRs' commits in lanes with ref pills
+// and an uncommitted row; a commit shows its diff; Review opens the Forge review panel; then the horizons change
+// the rows, the choice and Parked survive, the stack opens as its own list and Back returns, the graph draws only
+// the chosen PR or stack, and base merges fold.
 //
 //   ./wind-tunnel/run.sh --ui --ui-script review-view-shots [--baseline]
 //
@@ -52,9 +59,21 @@ const UI = {
   uncommitted: '[data-testid="review-graph"] [data-kind="uncommitted"]',
   detail: '[data-testid="review-detail"]',
   file: '[data-testid="review-files"] [data-file]',
+  horizon: '[data-testid="review-horizon"]',
+  hidden: '[data-testid="review-hidden"]',
+  parked: '[data-testid="review-parked"]',
+  stack: '[data-testid="review-prs"] [data-stack]',
+  stackBack: '[data-testid="review-stack-back"]',
+  group: '[data-testid="review-prs"] [data-group]',
   forge: '[data-testid="review-pr"]',
   forgeReview: '[data-testid="forge-review"]'
 }
+/**
+ * `--shots-prefix before` on a checkout of main that carries this script and the fixture: the old Review view lists
+ * all nine PRs at once and draws every branch. Only its shots are taken (live, graph, commit, uncommitted, forge,
+ * reloaded); the checks of the horizon, groups, stacks and scoped graph do not apply to it.
+ */
+const legacy = prefix === 'before' && !baseline
 /** Labels of the tabs the old IDE had; none may be in the new one */
 const OLD_TABS = ['Git', 'Diff', 'Planning', 'Tasks', 'Notifications', 'Terminal', 'Recordings', 'Meetings', 'Logs']
 
@@ -65,13 +84,62 @@ const M = 'review-view'
 /** Where the image keeps the org folder that holds the checkout (sovereign.Dockerfile) */
 const ORG_PATH = '/app/.wt-fixtures/review-view/org'
 const WORK = '/app/.wt-fixtures/review-view/work'
+interface Pr {
+  number: number
+  branch: string
+  title: string
+  /** The commit subject the graph shows for it */
+  commit: string
+  /** The branch it is built on; main when absent */
+  on?: string
+}
+/** Today, dirty worktree: In progress */
 const HOLD = {
   number: 11,
   branch: 'feat/stock-hold',
   title: 'Hold stock while an order is placed',
+  commit: 'Hold stock while an order is placed',
   work: 'basket-hold'
 }
-const COUNT = { number: 12, branch: 'feat/basket-count', title: 'Count the items in the basket', work: 'basket-count' }
+/** Today, clean worktree, a review asked for: Waiting */
+const COUNT = {
+  number: 12,
+  branch: 'feat/basket-count',
+  title: 'Count the items in the basket',
+  commit: 'Count the items in the basket',
+  work: 'basket-count'
+}
+/** Last touched 45 days ago, no worktree: only inside All, and Parked */
+const OLD: Pr = { number: 13, branch: 'feat/old-banner', title: 'Sale banner', commit: 'Add the sale banner' }
+/** Last touched 10 days ago, no worktree: inside This month, and Parked */
+const PARKED: Pr = { number: 14, branch: 'feat/shelf-labels', title: 'Shelf labels', commit: 'Label the shelves' }
+/** Three PRs, each built on the one before; the last one conflicts with its base: Needs you */
+const STACK: Pr[] = [
+  { number: 15, branch: 'feat/stack-a', title: 'Split the price list', commit: 'Split the price list' },
+  { number: 16, branch: 'feat/stack-b', title: 'Round the prices', commit: 'Add price rounding', on: 'feat/stack-a' },
+  {
+    number: 17,
+    branch: 'feat/stack-c',
+    title: 'Show rounded prices',
+    commit: 'Show rounded prices',
+    on: 'feat/stack-b'
+  }
+]
+/** Merged today: Done */
+const MERGED: Pr = {
+  number: 18,
+  branch: 'feat/fix-typo',
+  title: 'Fix a typo in the footer',
+  commit: 'Fix a typo in the footer'
+}
+/** Touched 3 days ago, two merges of main in a row: inside This week */
+const SYNC: Pr = {
+  number: 19,
+  branch: 'feat/sync-main',
+  title: 'Keep the sync job current',
+  commit: 'Start the sync job'
+}
+const ALL_PRS: Pr[] = [HOLD, COUNT, OLD, PARKED, ...STACK, MERGED, SYNC]
 const MOCK = 'http://localhost:8910'
 
 const body = (what: string) =>
@@ -83,7 +151,9 @@ async function fixtureShas(): Promise<Record<string, string>> {
     await exec('bash', [path.join(FIXTURE, 'build-repo.sh'), dir])
     const repo = path.join(dir, 'org', 'basket')
     const sha = async (ref: string) => (await exec('git', ['-C', repo, 'rev-parse', ref])).stdout.trim()
-    return { main: await sha('main'), hold: await sha(HOLD.branch), count: await sha(COUNT.branch) }
+    const shas: Record<string, string> = { main: await sha('main') }
+    for (const p of ALL_PRS) shas[p.branch] = await sha(p.branch)
+    return shas
   } finally {
     fs.rmSync(path.dirname(dir), { recursive: true, force: true })
   }
@@ -102,7 +172,16 @@ interface ReviewRepoBody {
   repos: Array<{
     repo: string
     checkout: unknown
-    prs: Array<{ number: number; head: string | null; worktree: { path: string; uncommitted: number } | null }>
+    prs: Array<{
+      number: number
+      head: string | null
+      base: string | null
+      state: string
+      updatedAt: string | null
+      mergeable: boolean | null
+      reviewState: string | null
+      worktree: { path: string; uncommitted: number } | null
+    }>
   }>
 }
 
@@ -110,19 +189,22 @@ interface ReviewRepoBody {
 async function seed(shas: Record<string, string>): Promise<string> {
   const org = await api<{ id: string }>('POST', '/api/orgs', { name: 'Basket', path: ORG_PATH })
   await mock('reset', {})
-  const pull = (p: typeof HOLD, sha: string, at: string) => ({
+  // Every time is counted back from now, so the horizons mean the same on any day the run happens.
+  const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+  const pull = (p: Pr, sha: string, daysAgo: number, extra: Record<string, unknown> = {}) => ({
     number: p.number,
     title: p.title,
     body: body(p.title),
     head: p.branch,
     headSha: sha,
-    base: 'main',
+    base: p.on ?? 'main',
     author: 'alex-dev',
     state: 'OPEN',
-    createdAt: at,
-    updatedAt: at,
+    createdAt: ago(daysAgo + 3),
+    updatedAt: ago(daysAgo),
     mergeable: 'MERGEABLE',
-    reviewRequests: []
+    reviewRequests: [],
+    ...extra
   })
   await mock('seed', {
     viewer: 'hex-agent',
@@ -132,28 +214,37 @@ async function seed(shas: Record<string, string>): Promise<string> {
         defaultBranch: 'main',
         branches: [
           { name: 'main', sha: shas.main },
-          { name: HOLD.branch, sha: shas.hold, ahead: 2, behind: 0 },
-          { name: COUNT.branch, sha: shas.count, ahead: 4, behind: 0 }
+          ...ALL_PRS.map((p) => ({ name: p.branch, sha: shas[p.branch]!, ahead: 2, behind: 0 }))
         ],
         issues: [],
-        pulls: [pull(HOLD, shas.hold, '2026-11-11T11:00:00Z'), pull(COUNT, shas.count, '2026-11-15T11:00:00Z')],
+        pulls: [
+          pull(HOLD, shas[HOLD.branch]!, 0.0005),
+          pull(COUNT, shas[COUNT.branch]!, 0.001, { reviewRequests: ['sam-reviewer'] }),
+          pull(OLD, shas[OLD.branch]!, 45),
+          pull(PARKED, shas[PARKED.branch]!, 10),
+          pull(STACK[0]!, shas[STACK[0]!.branch]!, 0.0015),
+          pull(STACK[1]!, shas[STACK[1]!.branch]!, 0.0015),
+          pull(STACK[2]!, shas[STACK[2]!.branch]!, 0.0015, { mergeable: 'CONFLICTING' }),
+          pull(MERGED, shas[MERGED.branch]!, 0.002, { state: 'MERGED', mergedAt: ago(0.002) }),
+          pull(SYNC, shas[SYNC.branch]!, 3)
+        ],
         checks: [
-          { sha: shas.hold, runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] },
-          { sha: shas.count, runs: [{ name: 'build', status: 'completed', conclusion: 'failure' }] }
+          { sha: shas[HOLD.branch], runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] },
+          { sha: shas[COUNT.branch], runs: [{ name: 'build', status: 'completed', conclusion: 'failure' }] }
         ]
       }
     ]
   })
   await api('POST', '/api/membranes', { id: M, name: 'Basket', workspaceIds: [org.id] })
   await api('POST', `/api/forge/sync?membrane=${M}`, {})
-  const ids = [HOLD, COUNT].map((p) => `github:github.com/${REPO}#${p.number}`)
+  const ids = ALL_PRS.map((p) => `github:github.com/${REPO}#${p.number}`)
   const nodeIds = async () =>
     (await api<{ nodes: Array<{ id: string }> }>('GET', `/api/forge?membrane=${M}`)).nodes.map((n) => n.id)
   const synced = await until(async () => {
     const have = await nodeIds()
     return ids.every((id) => have.includes(id))
   }, 60_000)
-  check(synced, `both pull requests are in the work graph (${(await nodeIds()).join(', ')})`)
+  check(synced, `all ${ALL_PRS.length} pull requests are in the work graph (${(await nodeIds()).join(', ')})`)
 
   // The work graph hands each PR to the thread: the task it makes is what the thread owns.
   const threadId = (await api('POST', '/api/threads', { label: 'Basket review' })).thread.id as string
@@ -165,14 +256,30 @@ async function reviewBody(threadId: string): Promise<ReviewRepoBody> {
   return api<ReviewRepoBody>('GET', `/api/threads/${threadId}/review`)
 }
 
-/** The server side of the view: both PRs, the checkout, and a worktree for each (the first one dirty). */
+/** The server side of the view: every PR with its head, base, state and activity; worktrees for #11 and #12 only. */
 async function checkApi(threadId: string): Promise<void> {
+  if (legacy) return
   const ready = await until(async () => {
     const r = (await reviewBody(threadId)).repos[0]
-    return !!r && r.prs.length === 2 && r.prs.every((p) => p.head && p.worktree)
+    return !!r && r.prs.length === ALL_PRS.length && r.prs.every((p) => p.head && p.updatedAt)
   }, 30_000)
   const r = (await reviewBody(threadId)).repos[0]
-  check(ready, `GET /api/threads/:id/review lists both PRs with a head branch and a worktree (${JSON.stringify(r)})`)
+  check(
+    ready,
+    `GET /api/threads/:id/review lists all ${ALL_PRS.length} PRs with a head and updatedAt (${JSON.stringify(r)})`
+  )
+  const by = (n: number) => r?.prs.find((p) => p.number === n)
+  check(
+    ALL_PRS.every((p) => (by(p.number)?.worktree != null) === (p === HOLD || p === COUNT)),
+    'only #11 and #12 have a worktree'
+  )
+  check(by(MERGED.number)?.state === 'merged', `the merged PR reads merged (${by(MERGED.number)?.state})`)
+  check(by(STACK[2]!.number)?.mergeable === false, 'the last PR of the stack reads as conflicting')
+  check(by(COUNT.number)?.reviewState === 'pending', `#12 waits on a review (${by(COUNT.number)?.reviewState})`)
+  check(
+    STACK.slice(1).every((p) => by(p.number)?.base === STACK[STACK.indexOf(p) - 1]!.branch),
+    'each PR of the stack has the one before as its base'
+  )
   const hold = r?.prs.find((p) => p.number === HOLD.number)
   const count = r?.prs.find((p) => p.number === COUNT.number)
   check(
@@ -257,27 +364,113 @@ async function checkChrome(page: Page, size: string, phone: boolean): Promise<vo
   }
 }
 
-/** The PR list and the graph of the Review view. */
+/** The numbers of the PR rows the list shows now, sorted. */
+const rowNumbers = async (page: Page): Promise<number[]> =>
+  (
+    await page
+      .locator(UI.prs)
+      .locator('[data-pr]')
+      .evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-pr'))))
+  ).sort((a, b) => a - b)
+
+/** Waits for the list to show exactly these PR rows and this many stack rows. */
+async function expectRows(page: Page, what: string, numbers: number[], stacks: number): Promise<void> {
+  const want = [...numbers].sort((a, b) => a - b)
+  const ok = await until(
+    async () =>
+      JSON.stringify(await rowNumbers(page)) === JSON.stringify(want) &&
+      (await page.locator(UI.stack).count()) === stacks,
+    10_000
+  )
+  check(
+    ok,
+    `${what}: rows #${want.join(', #')} and ${stacks} stack row(s) (got #${(await rowNumbers(page)).join(', #')}, ${await page.locator(UI.stack).count()} stack)`
+  )
+}
+
+const hiddenText = async (page: Page): Promise<string> =>
+  (await page.locator(UI.hidden).count()) ? ((await page.locator(UI.hidden).textContent()) ?? '') : ''
+
+/** The horizon dropdown shows this choice */
+const pressed = async (page: Page, h: string): Promise<boolean> =>
+  (await page.locator(UI.horizon).first().inputValue()) === h
+
+/** Choose a horizon in the header's dropdown */
+const setHorizon = (page: Page, h: string) => page.locator(UI.horizon).first().selectOption(h)
+
+/** The PR list and the graph of the Review view, on the default horizon (Today). */
 async function checkList(page: Page, size: string, when: string): Promise<void> {
-  const listed = await until(async () => (await page.locator(UI.prs).locator('[data-pr]').count()) === 2, 20_000)
-  check(listed, `${size}: ${when}, the PR list shows both PRs`)
+  if (legacy) {
+    await page.locator(UI.prs).locator('[data-pr]').first().waitFor({ state: 'visible' })
+    return
+  }
+  await expectRows(page, `${size}: ${when}, Today`, [HOLD.number, COUNT.number, MERGED.number], 1)
+  check(await pressed(page, 'today'), `${size}: ${when}, the horizon is Today`)
+  check(
+    (await page.locator(UI.horizon).count()) === 1 && (await page.locator(UI.horizon).isVisible()),
+    `${size}: ${when}, one horizon dropdown shows in the header row`
+  )
+  check(
+    (await hiddenText(page)).startsWith('3 PRs are outside today'),
+    `${size}: ${when}, a line says 3 PRs are outside today (${await hiddenText(page)})`
+  )
+  const groups = await page.locator(UI.group).evaluateAll((els) => els.map((e) => e.getAttribute('data-group')))
+  check(
+    groups.join() === 'needs-you,waiting,in-progress,done',
+    `${size}: ${when}, the groups are Needs you, Waiting, In progress, Done (${groups.join()})`
+  )
+  const stackText = (await page.locator(UI.stack).first().textContent()) ?? ''
+  check(
+    stackText.includes(STACK[0]!.title) && stackText.includes('Stack of 3'),
+    `${size}: ${when}, the stack is one row with its root title (${stackText})`
+  )
   const text = async (n: number) => (await page.locator(UI.pr(n)).first().textContent()) ?? ''
   const hold = await text(HOLD.number)
   const count = await text(COUNT.number)
   check(
-    hold.includes(HOLD.branch) && hold.includes(HOLD.work) && hold.includes('2 uncommitted'),
-    `${size}: ${when}, #11 shows its branch, worktree and uncommitted count (${hold})`
+    hold.includes(HOLD.branch) && hold.includes('2 uncommitted') && !hold.includes('…/'),
+    `${size}: ${when}, #11 shows its branch and uncommitted count, no worktree path (${hold})`
   )
   check(
-    count.includes(COUNT.branch) && count.includes(COUNT.work),
-    `${size}: ${when}, #12 shows its branch and worktree (${count})`
+    count.includes(COUNT.branch) && !count.includes('…/'),
+    `${size}: ${when}, #12 shows its branch, no worktree path (${count})`
   )
+  const rowTexts = await page.locator(UI.prs).locator('[data-pr]').allTextContents()
+  check(
+    rowTexts.length > 0 && rowTexts.every((t) => !t.includes('No worktree') && !t.includes('No checkout')),
+    `${size}: ${when}, no PR row says "No worktree" (${rowTexts.length} rows)`
+  )
+  // Review and the uncommitted count sit on the branch line, with the branch
+  const line = await page.locator(UI.pr(HOLD.number)).evaluate((el) => {
+    // tsx wraps named inner functions in `__name`, which the page does not have
+    ;(globalThis as { __name?: <T>(f: T) => T }).__name ??= (f) => f
+    const code = el.querySelector('code')
+    const l = code?.parentElement
+    const r = (n: Element | null | undefined) => n?.getBoundingClientRect()
+    const btn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Review')
+    return {
+      same: !!l && !!btn && l.contains(btn),
+      dirty: l?.textContent?.includes('2 uncommitted') ?? false,
+      codeRight: r(code)?.right ?? 0,
+      btnLeft: r(btn)?.left ?? 0,
+      lineRight: r(l)?.right ?? 0,
+      btnRight: r(btn)?.right ?? 0,
+      lines: el.children.length
+    }
+  })
+  check(
+    line.same && line.dirty && line.codeRight <= line.btnLeft + 0.5 && line.btnRight <= line.lineRight + 0.5,
+    `${size}: ${when}, #11's branch line holds the branch, the uncommitted count and Review, with no overlap (${JSON.stringify(line)})`
+  )
+  check(line.lines === 2, `${size}: ${when}, a PR row is two lines (${line.lines})`)
   // No CI dot here: it comes from the PR watch (`gh`), which the container has not.
 }
 
 async function graphReady(page: Page, size: string, when: string, phone: boolean): Promise<void> {
+  // The desktop graph draws the PRs the list shows; the phone's graph draws the one PR chosen.
   if (phone) await page.locator(UI.pr(HOLD.number)).locator('button[aria-pressed]').click()
-  const drawn = await until(async () => (await page.locator(UI.row).count()) >= 8, 20_000)
+  const drawn = await until(async () => (await page.locator(UI.row).count()) >= (phone ? 4 : 8), 20_000)
+  if (legacy) return
   check(
     drawn,
     `${size}: ${when}, the graph has the commits and the uncommitted row (${await page.locator(UI.row).count()} rows)`
@@ -287,10 +480,17 @@ async function graphReady(page: Page, size: string, when: string, phone: boolean
   const all = rows.join('\n')
   check(all.includes('Uncommitted changes (2)'), `${size}: ${when}, the uncommitted row counts 2`)
   check(
-    all.includes(HOLD.branch) && all.includes(COUNT.branch) && all.includes('main'),
+    all.includes(HOLD.branch) && (phone || all.includes(COUNT.branch)),
     `${size}: ${when}, ref pills name the branches`
   )
-  check(all.includes('Merge side/basket-copy'), `${size}: ${when}, the merge commit is drawn`)
+  check(
+    phone
+      ? !all.includes(COUNT.branch) && !all.includes('Merge side/basket-copy')
+      : all.includes('Merge side/basket-copy'),
+    `${size}: ${when}, ${phone ? 'only the chosen PR is drawn' : 'the merge commit is drawn'}`
+  )
+  const out = [OLD, PARKED, SYNC].filter((p) => all.includes(p.branch))
+  check(out.length === 0, `${size}: ${when}, no lane of a PR the horizon hides (${out.map((p) => p.branch).join()})`)
   // No two parts of a row (pills, subject, author, date, sha) cross, and none sticks out of the row.
   const crossings = await page.locator(UI.row).evaluateAll((rows) =>
     rows.flatMap((row) => {
@@ -323,7 +523,7 @@ async function graphReady(page: Page, size: string, when: string, phone: boolean
   )
   const lanes = await page.locator(UI.row).first().locator('svg').count()
   check(
-    lanes === 1 && (await page.locator(`${UI.row} svg circle`).count()) >= 8,
+    lanes === 1 && (await page.locator(`${UI.row} svg circle`).count()) >= (phone ? 4 : 8),
     `${size}: ${when}, each row has its lane drawing`
   )
 }
@@ -337,7 +537,7 @@ async function checkPhoneRow(
   page: Page,
   size: string,
   screen: string,
-  want: { back: boolean; tabs: boolean; title: string; content: string }
+  want: { back: boolean; tabs: boolean; horizon: boolean; title: string; content: string }
 ): Promise<void> {
   const parts = await page.evaluate(
     ({ ui, tabs }) => {
@@ -357,6 +557,7 @@ async function checkPhoneRow(
         picker: box(document.querySelector(ui.viewPicker)),
         back: q('button[aria-label="Back"]'),
         title: q('[data-testid="review-title"]'),
+        horizon: q('select[data-testid="review-horizon"]'),
         titleText: header?.querySelector('[data-testid="review-title"]')?.textContent ?? '',
         tabs: tabEls.map((b) => box(b)),
         rows: document.querySelectorAll(ui.viewRow).length,
@@ -375,12 +576,17 @@ async function checkPhoneRow(
     ['picker', parts.picker],
     ['back', want.back ? parts.back : null],
     ['title', parts.title],
+    ['horizon', want.horizon ? parts.horizon : null],
     ...parts.tabs.map((t, i): [string, Box | null] => [`tab ${i + 1}`, t])
   ]
   const present = items.filter((i): i is [string, Box] => i[1] !== null)
   check(parts.rows === 1, `${label}: one view row (${parts.rows})`)
   check(!!parts.picker && !!parts.title, `${label}: the row has the picker and the title`)
   check(want.back ? !!parts.back : !parts.back, `${label}: ${want.back ? 'a Back control' : 'no Back control'}`)
+  check(
+    want.horizon ? !!parts.horizon : !parts.horizon,
+    `${label}: ${want.horizon ? 'the horizon dropdown is in the row' : 'no horizon dropdown'}`
+  )
   check(
     want.tabs ? parts.tabs.length === 2 : parts.tabs.length === 0,
     `${label}: ${want.tabs ? 'the Review / Graph diff tabs are in the row' : 'no tabs'}`
@@ -405,6 +611,145 @@ async function checkPhoneRow(
     gap !== null && gap >= -1 && gap <= 4,
     `${label}: no second header row above the content (gap ${gap?.toFixed(1)}px)`
   )
+}
+
+const graphText = async (page: Page): Promise<string> => (await page.locator(UI.row).allTextContents()).join('\n')
+
+/** Back to the PR list: the phone's graph screen has a Back, the desktop shows both at once. */
+async function toList(page: Page, phone: boolean): Promise<void> {
+  if (phone && !(await page.locator(UI.prs).isVisible()))
+    await page.getByRole('button', { name: 'Back' }).first().click()
+  await page.locator(UI.prs).waitFor({ state: 'visible' })
+}
+
+const choose = (page: Page, n: number) => page.locator(UI.pr(n)).locator('button[aria-pressed]').click()
+
+/**
+ * The time horizon, the Parked group, the stack and the scoped graph: switching the horizon changes the rows, the
+ * choice survives a reload, Parked opens and closes, a stack opens as its own list and Back returns, the graph draws
+ * only what is chosen (or listed), and merges of the base fold into one row.
+ */
+async function checkHorizons(page: Page, size: string, phone: boolean): Promise<void> {
+  await toList(page, phone)
+  const today = [HOLD.number, COUNT.number, MERGED.number]
+  const week = [...today, SYNC.number]
+
+  // This week: #19 comes in, and two PRs are left out.
+  await setHorizon(page, 'week')
+  await expectRows(page, `${size}: This week`, week, 1)
+  check(
+    (await hiddenText(page)).startsWith('2 PRs are outside this week'),
+    `${size}: This week hides 2 PRs, and says so (${await hiddenText(page)})`
+  )
+  await shoot(page, 'week', size)
+
+  // This month: #14 comes in, but Parked is closed, so only its count shows.
+  await setHorizon(page, 'month')
+  await expectRows(page, `${size}: This month, Parked closed`, week, 1)
+  check(
+    ((await page.locator(UI.parked).textContent()) ?? '').includes('Parked · 1'),
+    `${size}: This month has "Parked · 1"`
+  )
+  check(
+    (await hiddenText(page)).startsWith('1 PR is outside this month'),
+    `${size}: This month hides 1 PR (${await hiddenText(page)})`
+  )
+  await page.locator(UI.parked).click()
+  await expectRows(page, `${size}: This month, Parked open`, [...week, PARKED.number], 1)
+  await page.locator(UI.parked).evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  await shoot(page, 'parked', size)
+  await page.locator(UI.parked).click()
+  await expectRows(page, `${size}: This month, Parked closed again`, week, 1)
+
+  // All: nothing is left out, and the old PR is parked too.
+  await setHorizon(page, 'all')
+  await expectRows(page, `${size}: All, Parked closed`, week, 1)
+  check(
+    ((await page.locator(UI.parked).textContent()) ?? '').includes('Parked · 2') && (await hiddenText(page)) === '',
+    `${size}: All has "Parked · 2" and no hidden line`
+  )
+  await page.locator(UI.parked).click()
+  await expectRows(page, `${size}: All, Parked open`, [...week, OLD.number, PARKED.number], 1)
+  await page.locator(UI.parked).evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  await shoot(page, 'all', size)
+  await page.locator(UI.parked).click()
+
+  // The choice survives a reload (Parked closed, horizon All).
+  await page.reload({ waitUntil: 'load' })
+  await page.locator(UI.prs).waitFor({ state: 'visible' })
+  check(await pressed(page, 'all'), `${size}: the horizon All is still chosen after a reload`)
+  await expectRows(page, `${size}: after the reload, All`, week, 1)
+
+  // The hidden line is a way to All.
+  await setHorizon(page, 'today')
+  await expectRows(page, `${size}: back on Today`, today, 1)
+  await page.locator(UI.hidden).click()
+  check(await pressed(page, 'all'), `${size}: the hidden line switches to All`)
+  await setHorizon(page, 'week')
+  await expectRows(page, `${size}: This week again`, week, 1)
+
+  // Two merges of main into #19 fold into one row.
+  await choose(page, SYNC.number)
+  const folded = await until(async () => (await graphText(page)).includes('main merged 2×'), 15_000)
+  const text = await graphText(page)
+  check(folded, `${size}: the two merges of main into #19 are one row, "main merged 2×"`)
+  check(
+    text.split('merged 2×').length === 2 && !text.includes('Merge main into'),
+    `${size}: no separate merge rows are left for them`
+  )
+  check(!text.includes(HOLD.branch), `${size}: the graph of #19 draws no other PR's lane`)
+  await shoot(page, 'fold', size)
+  await toList(page, phone)
+  if (!phone) await choose(page, SYNC.number)
+
+  // The stack: one row on Today, its own list when opened, and Back returns.
+  await setHorizon(page, 'today')
+  await expectRows(page, `${size}: Today before the stack`, today, 1)
+  await page.locator(UI.stack).first().click()
+  await expectRows(
+    page,
+    `${size}: the opened stack`,
+    STACK.map((p) => p.number),
+    0
+  )
+  if (phone) {
+    await checkPhoneRow(page, size, 'stack', {
+      back: true,
+      tabs: false,
+      horizon: true,
+      title: STACK[0]!.title,
+      content: UI.prs
+    })
+  } else {
+    check(
+      ((await page.locator(UI.stackBack).textContent()) ?? '').includes(STACK[0]!.title),
+      `${size}: the stack list has a back control with the stack's title`
+    )
+  }
+  await shoot(page, 'stack', size)
+  // The graph of an opened stack: its three branches. On the phone the graph is one PR's, so it is #16's.
+  if (phone) await choose(page, STACK[1]!.number)
+  const stackDrawn = await until(async () => (await graphText(page)).includes(STACK[1]!.commit), 15_000)
+  const stackGraph = await graphText(page)
+  check(stackDrawn, `${size}: the graph draws the stack's commits`)
+  check(
+    !stackGraph.includes(HOLD.branch) && !stackGraph.includes(COUNT.branch),
+    `${size}: the stack's graph draws no lane of another PR`
+  )
+  if (!phone) {
+    check(
+      STACK.every((p) => stackGraph.includes(p.commit)),
+      `${size}: the graph of the stack has all three PRs' commits`
+    )
+  }
+  await shoot(page, 'stack-graph', size)
+  if (phone) await toList(page, true)
+  if (phone) await page.getByRole('button', { name: 'Back' }).first().click()
+  else await page.locator(UI.stackBack).click()
+  await expectRows(page, `${size}: back from the stack`, today, 1)
+
+  // Today again, as a new visitor finds it.
+  check(await pressed(page, 'today'), `${size}: Back leaves the horizon on Today`)
 }
 
 async function lane(browser: Browser, threadId: string | null, width: number, height: number): Promise<void> {
@@ -441,10 +786,23 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
   if (await shown(page, UI.review, `${size}: the Review view opens`)) {
     await checkList(page, size, 'live')
     if (phone)
-      await checkPhoneRow(page, size, 'PR list', { back: false, tabs: false, title: 'Pull requests', content: UI.prs })
+      await checkPhoneRow(page, size, 'PR list', {
+        back: false,
+        tabs: false,
+        horizon: true,
+        title: 'Pull requests',
+        content: UI.prs
+      })
     await shoot(page, 'live', size)
     await graphReady(page, size, 'live', phone)
-    if (phone) await checkPhoneRow(page, size, 'graph', { back: true, tabs: false, title: REPO, content: UI.graphs })
+    if (phone)
+      await checkPhoneRow(page, size, 'graph', {
+        back: true,
+        tabs: false,
+        horizon: false,
+        title: REPO,
+        content: UI.graphs
+      })
     await shoot(page, 'graph', size)
 
     // A commit shows its diff.
@@ -462,6 +820,7 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
         await checkPhoneRow(page, size, 'commit', {
           back: true,
           tabs: false,
+          horizon: false,
           title: 'Hold stock while an order is placed',
           content: UI.detail
         })
@@ -503,6 +862,7 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
         await checkPhoneRow(page, size, 'PR review', {
           back: true,
           tabs: true,
+          horizon: false,
           title: `#${HOLD.number} ${HOLD.title}`,
           content: UI.forge
         })
@@ -523,6 +883,7 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
     await checkList(page, size, 'after a reload')
     await graphReady(page, size, 'after a reload', phone)
     await shoot(page, 'reloaded', size)
+    if (!legacy) await checkHorizons(page, size, phone)
   }
   await ctx.close()
 }
@@ -533,9 +894,7 @@ async function run(): Promise<void> {
   let threadId: string | null = null
   if (!baseline) {
     const shas = await fixtureShas()
-    console.log(
-      `  fixture: main ${shas.main.slice(0, 9)}, hold ${shas.hold.slice(0, 9)}, count ${shas.count.slice(0, 9)}`
-    )
+    console.log(`  fixture: main ${shas.main!.slice(0, 9)}, ${ALL_PRS.length} branches`)
     threadId = await seed(shas)
     await checkApi(threadId)
   }

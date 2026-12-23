@@ -3,6 +3,21 @@ import type { ScmGraph, ScmWorktree } from '../scm/types.js'
 import type { ReviewPr, ReviewRepo } from './api.js'
 import {
   aheadBehind,
+  buildStacks,
+  DAY_MS,
+  foldBaseMerges,
+  foldLabel,
+  graphBranches,
+  groupItems,
+  groupOf,
+  horizonStart,
+  inHorizon,
+  isStack,
+  lastActivity,
+  listedPrs,
+  listItems,
+  stackItems,
+  withinHorizon,
   dirtyWorktrees,
   graphLanes,
   graphRows,
@@ -39,6 +54,9 @@ const pr = (number: number, tip: string, mergeBase: string, worktree: ScmWorktre
   checks: null,
   head: `f${number}`,
   base: 'main',
+  updatedAt: null,
+  mergeable: null,
+  reviewState: null,
   nodeId: null,
   membrane: null,
   branch: {
@@ -129,5 +147,285 @@ describe('labels', () => {
     expect(refPills({ ...commit('y'), refs: [{ name: 'origin/f1', kind: 'remote' as const }] }, [])).toEqual([
       { name: 'origin/f1', kind: 'remote' }
     ])
+  })
+})
+
+// ── Time horizon, groups, stacks, base merges ──
+
+const NOW = new Date(2026, 11, 23, 15, 0, 0).getTime()
+const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString()
+const daysAgo = (d: number) => hoursAgo(d * 24)
+const mk = (number: number, extra: Partial<ReviewPr> = {}): ReviewPr => ({
+  ...pr(number, `t${number}`, 'base', null),
+  head: `f${number}`,
+  base: 'main',
+  ...extra
+})
+const dirtyWt = wt('W', '/work/w', 'x', 2)
+
+describe('horizon', () => {
+  it('starts Today at local midnight, This week 7 days back, This month 30 days back, All never', () => {
+    expect(horizonStart('today', NOW)).toBe(new Date(2026, 11, 23).getTime())
+    expect(horizonStart('week', NOW)).toBe(NOW - 7 * DAY_MS)
+    expect(horizonStart('month', NOW)).toBe(NOW - 30 * DAY_MS)
+    expect(horizonStart('all', NOW)).toBe(-Infinity)
+  })
+
+  it('takes the last activity as the update time, or now with uncommitted changes', () => {
+    expect(lastActivity(mk(1, { updatedAt: hoursAgo(2) }), NOW)).toBe(NOW - 2 * 3_600_000)
+    expect(lastActivity(mk(1, { updatedAt: daysAgo(40), worktree: dirtyWt }), NOW)).toBe(NOW)
+    expect(lastActivity(mk(1, { updatedAt: daysAgo(40), worktree: wt('C', '/c', 'x', 0) }), NOW)).toBe(
+      NOW - 40 * DAY_MS
+    )
+    expect(lastActivity(mk(1), NOW)).toBeNull()
+    expect(lastActivity(mk(1, { updatedAt: 'not a date' }), NOW)).toBeNull()
+  })
+
+  it('puts a PR inside the horizon when its activity is; unknown activity only inside All', () => {
+    expect(inHorizon(NOW - 3_600_000, 'today', NOW)).toBe(true)
+    expect(inHorizon(NOW - 20 * 3_600_000, 'today', NOW)).toBe(false)
+    expect(inHorizon(NOW - 6 * DAY_MS, 'week', NOW)).toBe(true)
+    expect(inHorizon(NOW - 8 * DAY_MS, 'week', NOW)).toBe(false)
+    expect(inHorizon(NOW - 29 * DAY_MS, 'month', NOW)).toBe(true)
+    expect(inHorizon(NOW - 31 * DAY_MS, 'month', NOW)).toBe(false)
+    expect(inHorizon(null, 'month', NOW)).toBe(false)
+    expect(inHorizon(null, 'all', NOW)).toBe(true)
+  })
+
+  it('counts the PRs it hides, stack members included', () => {
+    const stack = [
+      mk(1, { head: 'a', updatedAt: daysAgo(40) }),
+      mk(2, { head: 'b', base: 'a', updatedAt: daysAgo(40) })
+    ]
+    const r: ReviewRepo = {
+      ...repo,
+      prs: [...stack, mk(3, { updatedAt: hoursAgo(1) }), mk(4, { updatedAt: daysAgo(3) })]
+    }
+    const { shown, hidden } = withinHorizon(listItems([r], NOW), 'today', NOW)
+    expect(shown.map((i) => i.key)).toEqual(['acme/app#3'])
+    expect(hidden).toBe(3)
+    expect(withinHorizon(listItems([r], NOW), 'all', NOW).hidden).toBe(0)
+  })
+})
+
+describe('groupOf', () => {
+  const recent = hoursAgo(5)
+  it('needs you: CI failing, changes requested, or conflicts', () => {
+    expect(groupOf(mk(1, { checks: 'failing', updatedAt: recent }), NOW)).toBe('needs-you')
+    expect(groupOf(mk(1, { reviewState: 'changes_requested' }), NOW)).toBe('needs-you')
+    expect(groupOf(mk(1, { mergeable: false }), NOW)).toBe('needs-you')
+    expect(groupOf(mk(1, { mergeable: null }), NOW)).not.toBe('needs-you')
+  })
+  it('needs you wins over waiting and in progress', () => {
+    expect(groupOf(mk(1, { checks: 'failing', reviewState: 'pending', worktree: dirtyWt }), NOW)).toBe('needs-you')
+  })
+  it('waits on a pending review or pending CI', () => {
+    expect(groupOf(mk(1, { reviewState: 'pending' }), NOW)).toBe('waiting')
+    expect(groupOf(mk(1, { checks: 'pending', worktree: dirtyWt }), NOW)).toBe('waiting')
+  })
+  it('is in progress with a worktree, or lately moved', () => {
+    expect(groupOf(mk(1, { worktree: wt('C', '/c', 'x', 0), updatedAt: daysAgo(90) }), NOW)).toBe('in-progress')
+    expect(groupOf(mk(1, { updatedAt: daysAgo(2) }), NOW)).toBe('in-progress')
+  })
+  it('is done when merged or closed, whatever CI said', () => {
+    expect(groupOf(mk(1, { state: 'merged', checks: 'failing' }), NOW)).toBe('done')
+    expect(groupOf(mk(1, { state: 'closed', worktree: dirtyWt }), NOW)).toBe('done')
+  })
+  it('parks an open PR with no worktree and no activity for 7 days (or none known)', () => {
+    expect(groupOf(mk(1, { updatedAt: daysAgo(8) }), NOW)).toBe('parked')
+    expect(groupOf(mk(1), NOW)).toBe('parked')
+    expect(groupOf(mk(1, { updatedAt: daysAgo(6) }), NOW)).toBe('in-progress')
+  })
+})
+
+describe('buildStacks', () => {
+  const nums = (stacks: ReviewPr[][]) => stacks.map((s) => s.map((p) => p.number))
+
+  it('nests a PR under the PR whose head is its base, root first', () => {
+    const prs = [mk(3, { head: 'c', base: 'b' }), mk(1, { head: 'a', base: 'main' }), mk(2, { head: 'b', base: 'a' })]
+    expect(nums(buildStacks(prs))).toEqual([[1, 2, 3]])
+  })
+
+  it('keeps PRs on their own as lists of one, in order', () => {
+    expect(nums(buildStacks([mk(5), mk(4)]))).toEqual([[5], [4]])
+  })
+
+  it('makes one stack of a fork: two PRs on one parent', () => {
+    const prs = [
+      mk(1, { head: 'a' }),
+      mk(2, { head: 'b', base: 'a' }),
+      mk(3, { head: 'c', base: 'a' }),
+      mk(4, { head: 'd', base: 'c' })
+    ]
+    expect(nums(buildStacks(prs))).toEqual([[1, 2, 3, 4]])
+  })
+
+  it('does not nest under a merged or closed PR, and leaves those PRs single', () => {
+    const prs = [mk(1, { head: 'a', state: 'merged' }), mk(2, { head: 'b', base: 'a' })]
+    expect(nums(buildStacks(prs))).toEqual([[1], [2]])
+  })
+
+  it('breaks a loop of bases at its lowest number, and never nests a PR under itself', () => {
+    const loop = [mk(2, { head: 'b', base: 'a' }), mk(1, { head: 'a', base: 'b' })]
+    expect(nums(buildStacks(loop))).toEqual([[1, 2]])
+    expect(nums(buildStacks([mk(7, { head: 'x', base: 'x' })]))).toEqual([[7]])
+    const tail = [mk(1, { head: 'a', base: 'b' }), mk(2, { head: 'b', base: 'a' }), mk(3, { head: 'c', base: 'b' })]
+    expect(nums(buildStacks(tail))).toEqual([[1, 2, 3]])
+  })
+
+  it('picks the lower number when two PRs have the same head', () => {
+    const prs = [mk(1, { head: 'a' }), mk(2, { head: 'a' }), mk(3, { head: 'c', base: 'a' })]
+    expect(nums(buildStacks(prs))).toEqual([[1, 3], [2]])
+  })
+})
+
+describe('list items', () => {
+  const stackRepo: ReviewRepo = {
+    ...repo,
+    prs: [
+      mk(1, { head: 'a', title: 'Root', updatedAt: daysAgo(20) }),
+      mk(2, { head: 'b', base: 'a', updatedAt: hoursAgo(1), checks: 'failing' }),
+      mk(3, { head: 'c', base: 'b', updatedAt: daysAgo(20) }),
+      mk(4, { head: 'solo', updatedAt: hoursAgo(2), worktree: dirtyWt })
+    ]
+  }
+
+  it('makes a stack one item with the most urgent group and the latest activity of its members', () => {
+    const [stack, solo] = listItems([stackRepo], NOW)
+    expect(stack).toMatchObject({ key: 'acme/app#1', group: 'needs-you', activity: NOW - 3_600_000 })
+    expect(isStack(stack)).toBe(true)
+    expect(stack.prs.map((p) => p.number)).toEqual([1, 2, 3])
+    expect(solo).toMatchObject({ key: 'acme/app#4', group: 'in-progress' })
+    expect(isStack(solo)).toBe(false)
+  })
+
+  it('brings an old stack into the horizon through its newest member', () => {
+    expect(withinHorizon(listItems([stackRepo], NOW), 'today', NOW).shown.map((i) => i.key)).toEqual([
+      'acme/app#1',
+      'acme/app#4'
+    ])
+  })
+
+  it('opens a stack as one item per member, each in its own group', () => {
+    const [stack] = listItems([stackRepo], NOW)
+    expect(stackItems(stack, NOW).map((i) => [i.key, i.group])).toEqual([
+      ['acme/app#1', 'parked'],
+      ['acme/app#2', 'needs-you'],
+      ['acme/app#3', 'parked']
+    ])
+  })
+
+  it('groups in order, drops empty groups, and sorts a group by latest activity', () => {
+    const r: ReviewRepo = {
+      ...repo,
+      prs: [
+        mk(1, { updatedAt: daysAgo(9) }),
+        mk(2, { state: 'merged', updatedAt: hoursAgo(1) }),
+        mk(3, { worktree: dirtyWt, updatedAt: hoursAgo(9) }),
+        mk(4, { updatedAt: hoursAgo(3), reviewState: 'pending' }),
+        mk(5, { updatedAt: hoursAgo(2), reviewState: 'pending' })
+      ]
+    }
+    const groups = groupItems(listItems([r], NOW))
+    expect(groups.map((g) => [g.id, g.label, g.items.map((i) => i.prs[0].number)])).toEqual([
+      ['waiting', 'Waiting', [5, 4]],
+      ['in-progress', 'In progress', [3]],
+      ['done', 'Done', [2]],
+      ['parked', 'Parked', [1]]
+    ])
+  })
+
+  it('lists the PRs a list shows: Parked only when open, a stack as all its members', () => {
+    const r: ReviewRepo = { ...stackRepo, prs: [...stackRepo.prs, mk(9, { updatedAt: daysAgo(30) })] }
+    const groups = groupItems(listItems([r], NOW))
+    expect(listedPrs(groups, false).map((p) => p.number)).toEqual([1, 2, 3, 4])
+    expect(listedPrs(groups, true).map((p) => p.number)).toEqual([1, 2, 3, 4, 9])
+  })
+
+  it('asks the graph for each PR branch with a tip once', () => {
+    const noTip = mk(6, { branch: null })
+    expect(graphBranches([mk(1), mk(1), noTip, mk(2, { base: null })])).toEqual([{ head: 'f1', base: 'main' }])
+  })
+
+  it('asks for a stacked PR against the base of the bottom one, so no member loses its commits', () => {
+    const a = mk(1)
+    const b = mk(2, { base: 'f1' })
+    const c = mk(3, { base: 'f2' })
+    expect(graphBranches([c, b, a])).toEqual([
+      { head: 'f3', base: 'main' },
+      { head: 'f2', base: 'main' },
+      { head: 'f1', base: 'main' }
+    ])
+    // Alone, a member keeps the base it has: its parent is not in the list.
+    expect(graphBranches([c])).toEqual([{ head: 'f3', base: 'f2' }])
+  })
+
+  it('stops at a loop of bases', () => {
+    const a = mk(1, { base: 'f2' })
+    const b = mk(2, { base: 'f1' })
+    expect(graphBranches([a, b]).map((x) => x.head)).toEqual(['f1', 'f2'])
+  })
+})
+
+describe('foldBaseMerges', () => {
+  const own = (sha: string, ...parents: string[]) => commit(sha, ...parents)
+  const feat = (tip: string, mergeBase: string) => {
+    const p = mk(1, { base: 'dev' })
+    return { ...p, branch: { ...p.branch!, tip, mergeBase } }
+  }
+  const shas = (out: ReturnType<typeof foldBaseMerges>) => out.map((o) => o.commit.sha)
+
+  it('folds a run of base merges into one row and leads it to the commit below the run', () => {
+    // f1 ← M1 (+m1) ← M2 (+m2) ← M3 (+m3); m3 is the merge base, the last row
+    const commits = [
+      own('M3', 'M2', 'm3'),
+      own('M2', 'M1', 'm2'),
+      own('M1', 'f1', 'm1'),
+      own('f1', 'm0'),
+      own('m3', 'm2')
+    ]
+    const out = foldBaseMerges(commits, [feat('M3', 'm3')])
+    expect(shas(out)).toEqual(['M3', 'f1', 'm3'])
+    expect(out[0].fold).toEqual({ count: 3, base: 'dev' })
+    expect(out[0].commit.parents).toEqual(['f1'])
+    expect(foldLabel(out[0].fold!)).toBe('dev merged 3×')
+  })
+
+  it('does not fold a single merge, or merges that work separates', () => {
+    const commits = [own('M2', 'f2', 'm2'), own('f2', 'M1'), own('M1', 'f1', 'm1'), own('f1', 'm0'), own('m2', 'm1')]
+    const out = foldBaseMerges(commits, [feat('M2', 'm2')])
+    expect(shas(out)).toEqual(['M2', 'f2', 'M1', 'f1', 'm2'])
+    expect(out.every((o) => !o.fold)).toBe(true)
+  })
+
+  it('does not count a merge of another branch of the PR as a base merge', () => {
+    // Y is a commit on the PR's own branch: merging it brings in work, not the base
+    const commits = [own('M2', 'M1', 'm2'), own('M1', 'f1', 'Y'), own('Y', 'f1'), own('f1', 'm0'), own('m2', 'm1')]
+    const out = foldBaseMerges(commits, [feat('M2', 'm2')])
+    expect(out.every((o) => !o.fold)).toBe(true)
+    expect(shas(out)).toEqual(['M2', 'M1', 'Y', 'f1', 'm2'])
+  })
+
+  it('keeps a merge that another commit builds on, one with a branch name, and a worktree head', () => {
+    const base = [own('M2', 'M1', 'm2'), own('M1', 'f1', 'm1'), own('f1', 'm0'), own('m2', 'm1')]
+    const withChild = [...base, own('other', 'M1')]
+    expect(shas(foldBaseMerges(withChild, [feat('M2', 'm2')]))).toContain('M1')
+    const named = base.map((c) => (c.sha === 'M1' ? { ...c, refs: [{ name: 'x', kind: 'branch' as const }] } : c))
+    expect(shas(foldBaseMerges(named, [feat('M2', 'm2')]))).toContain('M1')
+    expect(shas(foldBaseMerges(base, [feat('M2', 'm2')], ['M1']))).toContain('M1')
+  })
+
+  it('is how graphRows draws the run: one row, and the uncommitted row still hangs off its commit', () => {
+    const p = { ...feat('M3', 'm3'), worktree: wt('W', '/w', 'f1', 2) }
+    const r: ReviewRepo = { ...repo, worktrees: [p.worktree], prs: [p] }
+    const g: ScmGraph = {
+      checkout: 'M',
+      truncated: false,
+      commits: [own('M3', 'M2', 'm3'), own('M2', 'M1', 'm2'), own('M1', 'f1', 'm1'), own('f1', 'm0'), own('m3', 'm2')]
+    }
+    const rows = graphRows(r, g)
+    expect(rows.map((x) => x.id)).toEqual(['wt:W', 'M3', 'f1', 'm3'])
+    expect(rows[1]).toMatchObject({ fold: { count: 3 } })
+    expect(graphLanes(rows).rows.map((l) => l.id)).toEqual(['wt:W', 'M3', 'f1', 'm3'])
   })
 })
