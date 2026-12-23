@@ -185,4 +185,49 @@ describe('forge meta store', () => {
     second.dispose()
     fresh.dispose()
   })
+
+  it('keeps actions through AD4M: written while down, replayed, read back whole from the links', async () => {
+    const ad4m = createFakeAd4m()
+    ad4m.down()
+    const dir = tempDir()
+    const first = open(dir, ad4m)
+    await first.settled()
+    const full = first.putAction({
+      id: 'forge-action://coasys/a1',
+      membrane: 'coasys',
+      what: 'Rotate the "signing" key',
+      why: 'Expires Friday.\nSecond line',
+      how: '1. Generate\n2. Deploy',
+      source: { kind: 'thread', ref: 'thread-a', label: 'Keys thread' },
+      group: 'Keys',
+      threadId: 'thread-a',
+      status: 'done',
+      note: 'Done in review',
+      createdAt: '2026-10-30T01:00:00.000Z',
+      doneAt: '2026-10-30T02:00:00.000Z',
+      createdBy: 'user'
+    })
+    const bare = first.putAction({
+      id: 'forge-action://home/a2',
+      membrane: 'home',
+      what: 'Paint the shed',
+      why: '',
+      how: '',
+      status: 'open',
+      createdAt: '2026-10-30T00:00:00.000Z'
+    })
+    expect(() => first.putAction({ ...bare, what: '' })).toThrow(/what/)
+    first.dispose()
+
+    ad4m.up()
+    const second = open(dir, ad4m)
+    await until(() => second.status().pending === 0 && second.status().loadedFromBackend)
+    const fresh = open(tempDir(), ad4m)
+    await fresh.settled()
+    expect(fresh.listActions()).toEqual([bare, full])
+    expect(fresh.listActions('coasys')).toEqual([full])
+    expect(fresh.getAction(bare.id)).toEqual(bare)
+    second.dispose()
+    fresh.dispose()
+  })
 })

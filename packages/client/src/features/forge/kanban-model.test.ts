@@ -235,6 +235,7 @@ describe('parseForgeMode', () => {
     expect(parseForgeMode('kanban')).toBe('kanban')
     expect(parseForgeMode('graph')).toBe('graph')
     expect(parseForgeMode('decisions')).toBe('decisions')
+    expect(parseForgeMode('actions')).toBe('actions')
     expect(parseForgeMode(null)).toBe('graph')
     expect(parseForgeMode('other')).toBe('graph')
   })

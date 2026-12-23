@@ -22,7 +22,7 @@ export class DecisionError extends Error {
   }
 }
 
-const bad = (message: string) => new DecisionError(message, 400)
+export const bad = (message: string) => new DecisionError(message, 400)
 
 export interface DecisionInput {
   question: string
@@ -83,8 +83,8 @@ export function newDecisionId(membrane: string): string {
 }
 
 /** One line: whitespace runs, newlines included, become one space. */
-const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim()
-const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
+export const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim()
+export const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
 
 export function cleanOptions(options: unknown): string[] {
   if (options === undefined || options === null) return []

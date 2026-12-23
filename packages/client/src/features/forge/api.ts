@@ -1,6 +1,9 @@
 // Forge HTTP client. Every call takes a fetch, so tests pass their own.
 
 import type {
+  Action,
+  ActionDelivery,
+  ActionStatus,
   AgentOverlay,
   CanvasPosition,
   ConceptRef,
@@ -185,7 +188,36 @@ export function createForgeApi(f: Fetch = (...a) => fetch(...a)) {
       membrane: string
       items: Array<{ id: string; resolution: string }>
     }): Promise<{ resolved: Decision[]; deliveries: DecisionDelivery[] }> =>
-      json(await send('/api/forge/decisions/resolve', 'POST', body))
+      json(await send('/api/forge/decisions/resolve', 'POST', body)),
+    /** The membrane's actions; `status` 'all' gives every status. */
+    actions: async (membrane: string, status: ActionStatus | 'all' = 'all'): Promise<Action[]> =>
+      (await json<{ actions: Action[] }>(await f(`/api/forge/actions?membrane=${enc(membrane)}&status=${enc(status)}`)))
+        .actions ?? [],
+    /**
+     * Add an action. With a thread, why and how may be empty; `fill` then asks that thread to fill them in
+     * (the answer's `delivery` says whether it got the message).
+     */
+    addAction: async (
+      membrane: string,
+      body: { what: string; why?: string; how?: string; threadId?: string; group?: string; fill?: boolean }
+    ): Promise<Action & { delivery?: ActionDelivery }> =>
+      json(await send('/api/forge/actions', 'POST', { membrane, ...body })),
+    /** Change an action's what, why, how, group or thread (null clears group and thread). */
+    updateAction: async (
+      membrane: string,
+      id: string,
+      patch: Partial<Record<'what' | 'why' | 'how' | 'group' | 'threadId', string | null>>
+    ): Promise<Action> => json(await send(`/api/forge/actions/${enc(id)}`, 'PATCH', { membrane, ...patch })),
+    /** Mark an action done or dropped; nothing is sent. */
+    closeAction: async (membrane: string, id: string, status: 'done' | 'dropped', note?: string): Promise<Action> =>
+      json(await send(`/api/forge/actions/${enc(id)}/close`, 'POST', { membrane, status, ...(note ? { note } : {}) })),
+    /** Ask the action's thread a question about it. */
+    askAction: async (
+      membrane: string,
+      id: string,
+      question: string
+    ): Promise<{ action: Action; delivery: ActionDelivery }> =>
+      json(await send(`/api/forge/actions/${enc(id)}/ask`, 'POST', { membrane, question }))
   }
 }
 

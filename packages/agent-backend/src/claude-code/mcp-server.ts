@@ -5,6 +5,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk'
+import { actionTools, type ActionMcpDeps } from './action-tools.js'
 import { decisionTools, type DecisionMcpDeps } from './decision-tools.js'
 import { CALL_TILE, TILE_ACTIONS, callTile } from '../call-tile.js'
 import { CALL_TOOL_SCHEMAS, SAY, createCallToolExecutor, type CallToolsDeps } from '../local-llm/tools/call.js'
@@ -134,6 +135,8 @@ export interface SovereignToolDeps {
   forge?: ForgeMcpDeps
   /** Forge decisions. When bound, registers decision_open / decision_close in every thread. */
   decisions?: DecisionMcpDeps
+  /** Forge actions. When bound, registers action_open / action_update / action_done in every thread. */
+  actions?: ActionMcpDeps
   /** Video tiles of call threads. When bound, registers `call_tile`. */
   callTiles?: { tileOf(threadId: string): string | undefined }
   /** Local image generation. `image_generate` is always registered when bound; each call reads config `imageGen` and answers that it is disabled when it is off. */
@@ -1189,6 +1192,8 @@ export function createSovereignMcpServer(
   tools.push(...forgeTools(deps.forge, caller ? bareThreadKey(caller) : undefined))
   // ── Decisions (every thread) ──────────────────────────────────────────
   tools.push(...decisionTools(deps.decisions, caller ? bareThreadKey(caller) : undefined))
+  // ── Actions (every thread) ────────────────────────────────────────────
+  tools.push(...actionTools(deps.actions, caller ? bareThreadKey(caller) : undefined))
 
   const filteredTools = opts?.include ? tools.filter((t) => opts.include!.includes(t.name)) : tools
 

@@ -16,11 +16,13 @@ import {
   type Component,
   type JSX
 } from 'solid-js'
-import type { AgentOverlay, Decision, ForgeView as ForgeViewDef } from '@sovereign/core'
+import type { Action, AgentOverlay, Decision, ForgeView as ForgeViewDef } from '@sovereign/core'
 import ForgePanel from './ForgePanel.js'
 import MobileBar, { MenuItem } from './MobileBar.js'
 import MobileSheet from './MobileSheet.js'
 import { createNarrow, panelsToShow, type DecisionControls, type PanelControls } from './mobile.js'
+import ActionsView from './ActionsView.js'
+import { loadActionsAcross, openActionCount } from './actions-model.js'
 import DecisionsView from './DecisionsView.js'
 import { loadDecisionsAcross, openCount } from './decisions-model.js'
 import MembraneSelect from './MembraneSelect.js'
@@ -112,8 +114,13 @@ const ForgeView: Component = () => {
   /** What a graph panel draws in the current mode (Decisions has no panel). */
   const panelMode = (): PanelMode => {
     const m = mode()
-    return m === 'decisions' ? 'graph' : m
+    return m === 'decisions' || m === 'actions' ? 'graph' : m
   }
+  // Actions: loaded like the decisions, so the tab shows the open count.
+  const [actions, setActions] = createSignal<Action[]>([])
+  const [actionsLoading, setActionsLoading] = createSignal(false)
+  const [actionsError, setActionsError] = createSignal<string | null>(null)
+  const openActions = createMemo(() => openActionCount(actions()))
   // Decisions: loaded for the scope whatever the mode, so the button shows the open count.
   const [decisions, setDecisions] = createSignal<Decision[]>([])
   const [decisionsLoading, setDecisionsLoading] = createSignal(false)
@@ -220,13 +227,20 @@ const ForgeView: Component = () => {
       return
     }
     setDecisionsLoading(true)
-    const res = await loadDecisionsAcross(ids, (m) => api.decisions(m), membraneName)
+    setActionsLoading(true)
+    const [res, acts] = await Promise.all([
+      loadDecisionsAcross(ids, (m) => api.decisions(m), membraneName),
+      loadActionsAcross(ids, (m) => api.actions(m, 'all'), membraneName)
+    ])
     if (scopeKey(scope()) !== key) return
     batch(() => {
       // Nothing loaded: keep this scope's last list (a scope change has already cleared it).
       if (res.decisions.length || !res.error) setDecisions(res.decisions)
       setDecisionsError(res.error)
       setDecisionsLoading(false)
+      if (acts.actions.length || !acts.error) setActions(acts.actions)
+      setActionsError(acts.error)
+      setActionsLoading(false)
     })
   })
   // On a scope change (the old scope's list goes at once) and on every forge.updated.
@@ -235,6 +249,8 @@ const ForgeView: Component = () => {
       if (!prev || prev[0] !== key) {
         setDecisions([])
         setDecisionsError(null)
+        setActions([])
+        setActionsError(null)
       }
       void loadDecisions()
     })
@@ -350,13 +366,17 @@ const ForgeView: Component = () => {
   const [panelControls, setPanelControls] = createSignal<PanelControls | null>(null)
   const [decisionControls, setDecisionControls] = createSignal<DecisionControls | null>(null)
   const [graphsSheet, setGraphsSheet] = createSignal(false)
+  /** Decisions and Actions are lists, not graph panels: no panel controls. */
+  const listMode = (): boolean => mode() === 'decisions' || mode() === 'actions'
+  // The Actions list keeps its filters in the list itself.
+  const modeControls = () =>
+    mode() === 'actions' ? null : mode() === 'decisions' ? decisionControls() : panelControls()
   const mobileFilterCount = (): number | null => {
-    const c = mode() === 'decisions' ? decisionControls() : panelControls()
+    const c = modeControls()
     return c ? c.filterCount() : null
   }
   const openMobileFilters = (): void => {
-    const c = mode() === 'decisions' ? decisionControls() : panelControls()
-    c?.openFilters()
+    modeControls()?.openFilters()
   }
   const rethinkBusy = (): boolean => rethinkPhase().phase === 'starting' || rethinkPhase().phase === 'running'
 
@@ -450,7 +470,7 @@ const ForgeView: Component = () => {
     }
     return (
       <>
-        <Show when={mode() !== 'decisions' ? panelControls() : null}>
+        <Show when={!listMode() ? panelControls() : null}>
           {(c) => (
             <div
               class="px-4 pt-2 pb-1 text-xs"
@@ -474,7 +494,7 @@ const ForgeView: Component = () => {
             testid="forge-graphs"
           />
         </Show>
-        <Show when={mode() !== 'decisions' ? panelControls() : null}>
+        <Show when={!listMode() ? panelControls() : null}>
           {(c) => (
             <>
               <MenuItem label={`◆ ${c().treeLabel()}`} onClick={run(c().openTree)} testid="forge-tree-toggle" />
@@ -530,6 +550,7 @@ const ForgeView: Component = () => {
           mode={mode()}
           onMode={pickMode}
           openDecisions={openDecisions()}
+          openActions={openActions()}
           membranes={membranes()}
           scope={scope()}
           onMembrane={choose}
@@ -608,12 +629,17 @@ const ForgeView: Component = () => {
                   mode: 'decisions' as const,
                   label: (): string => `Decisions (${openDecisions()} open)`,
                   title: 'Questions agents left for you; resolve several at once'
+                },
+                {
+                  mode: 'actions' as const,
+                  label: (): string => `Actions (${openActions()} open)`,
+                  title: 'Things to do that agents or you left here'
                 }
               ]}
             >
               {(m, i) => (
                 <button
-                  class={`border px-2 py-0.5 text-xs transition-colors hover:bg-[var(--c-hover-bg)] ${i() === 0 ? 'rounded-l' : ''} ${i() === 3 ? 'rounded-r' : ''} ${i() > 0 ? '-ml-px' : ''}`}
+                  class={`border px-2 py-0.5 text-xs transition-colors hover:bg-[var(--c-hover-bg)] ${i() === 0 ? 'rounded-l' : ''} ${i() === 4 ? 'rounded-r' : ''} ${i() > 0 ? '-ml-px' : ''}`}
                   style={{
                     ...btnStyle,
                     ...(mode() === m.mode
@@ -704,22 +730,40 @@ const ForgeView: Component = () => {
         }
       >
         <Show
-          when={mode() !== 'decisions'}
+          when={!listMode()}
           fallback={
-            <DecisionsView
-              all={scope().kind === 'all'}
-              membranes={membranes()}
-              api={api}
-              decisions={decisions()}
-              loading={decisionsLoading()}
-              error={decisionsError()}
-              reload={loadDecisions}
-              threads={threadsForPicker}
-              onOpenThread={openThread}
-              onSelectNode={selectNode}
-              narrow={narrow()}
-              onMobileControls={(c) => setDecisionControls(() => c)}
-            />
+            <Show
+              when={mode() === 'actions'}
+              fallback={
+                <DecisionsView
+                  all={scope().kind === 'all'}
+                  membranes={membranes()}
+                  api={api}
+                  decisions={decisions()}
+                  loading={decisionsLoading()}
+                  error={decisionsError()}
+                  reload={loadDecisions}
+                  threads={threadsForPicker}
+                  onOpenThread={openThread}
+                  onSelectNode={selectNode}
+                  narrow={narrow()}
+                  onMobileControls={(c) => setDecisionControls(() => c)}
+                />
+              }
+            >
+              <ActionsView
+                all={scope().kind === 'all'}
+                membranes={membranes()}
+                api={api}
+                actions={actions()}
+                loading={actionsLoading()}
+                error={actionsError()}
+                reload={loadDecisions}
+                threads={threadsForPicker}
+                onOpenThread={openThread}
+                membrane={membrane()}
+              />
+            </Show>
           }
         >
           <Show

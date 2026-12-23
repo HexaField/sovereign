@@ -35,6 +35,7 @@ SHACL subject classes, registered when the perspective is first opened (`ad4m-pe
 | `RelatedEdge` | `forge-edge://<uuid>` | from, to (work-graph node ids), kind (default `related`), accepted, reason, confidence, source (`sync` \| `rethink` \| `user`), membrane, createdAt |
 | `ForgeView` | `forge-view://<membrane>/<view id>` | membrane, title, repo (many), filters (JSON), height, position |
 | `NodeCategory` | `forge-category://<membrane>/<source>/<node id>` (encoded) | membrane, node, category, source (`rethink` \| `user`), reason, createdAt |
+| `Action` | `forge-action://<membrane>/<uuid>` (membrane encoded) | membrane, what, why, how, origin (the source, JSON), group, threadId, actionStatus, note, done, createdBy, created (see `packages/work-graph/src/AGENTS.md`, Actions) |
 | `Decision` | `forge-decision://<membrane>/<uuid>` (membrane encoded) | membrane, question, context, options (JSON), origin (the source, JSON), group, threadId, decisionStatus (`open` \| `resolved`), resolution, resolved, createdBy, createdAt |
 
 Subtasks are one `forge://subtask` link per pair, parent → child. Values are AD4M string literals. The perspective is found by the uuid cached in `<dataDir>/tasks/forge-perspective.json`, else by name, else created. A cached uuid that the executor does not list is treated as not loaded yet for `missGraceMs` (2 minutes): `connect()` throws and the durable stores retry. Right after a restart the executor lists perspectives it has not loaded yet as missing, and creating one then orphaned the real store (2026-10-31, after a power cut).

@@ -44,6 +44,7 @@ import { applyView, buildGraph, searchGraph, windowGraph, type BuiltGraph } from
 import { createRepoCacheStore, readJson, writeJsonAtomic } from './cache.js'
 import { isWorkCategory } from './category.js'
 import { createConceptLoader } from './concepts.js'
+import { createActionService, type ActionService } from './actions.js'
 import { createDecisionService, type DecisionService } from './decisions.js'
 import { buildDigest, createEventLog, forgeEventLine, safeSegment, triage, type EventLog } from './events.js'
 import { milestoneTags, userPlaceFields } from './place.js'
@@ -284,6 +285,8 @@ export interface ForgeService {
   changeOf(repo: string, number: number): Change | undefined
   /** Open decisions for the user, per membrane; resolving sends one message per receiving thread (`threads.sendToThread`). */
   readonly decisions: DecisionService
+  /** Actions for the user, per membrane; asking about one sends the question to its thread (`threads.sendToThread`). */
+  readonly actions: ActionService
 }
 
 interface MembraneState {
@@ -1344,8 +1347,16 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     now
   })
 
+  const actions = createActionService({
+    tasks: deps.tasks,
+    send: (threadId, text) => deps.threads.sendToThread(threadId, text),
+    changed: (membrane) => emit('forge.updated', { membrane }),
+    now
+  })
+
   const api: ForgeService = {
     decisions,
+    actions,
     changeForBranch(checkoutPath, branch) {
       const r = primaryRepo(checkoutPath, deps.hosts)
       if (!r || !branch) return undefined

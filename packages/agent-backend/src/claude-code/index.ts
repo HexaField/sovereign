@@ -14,6 +14,13 @@ export {
 } from './mcp-server.js'
 export { forgeTools, type ForgeMcpDeps } from './forge-tools.js'
 export { decisionTools, DECISION_TOOLS, type DecisionMcpDeps, type DecisionOpenInput } from './decision-tools.js'
+export {
+  actionTools,
+  ACTION_TOOLS,
+  type ActionMcpDeps,
+  type ActionOpenInput,
+  type ActionUpdateInput
+} from './action-tools.js'
 export { ensureAd4mSkill } from './personality.js'
 export { createPersonalityCompiler } from './personality-compiler.js'
 export type { PersonalityCompiler, PersonalityCompilerOptions, PersonalityManifest } from './personality-compiler.js'
