@@ -12,6 +12,9 @@ const pr = (number: number, extra: Partial<ReviewPr> = {}): ReviewPr => ({
   checks: null,
   head: `feat-${number}`,
   base: 'main',
+  updatedAt: null,
+  mergeable: null,
+  reviewState: null,
   nodeId: null,
   membrane: null,
   branch: {
@@ -230,5 +233,58 @@ describe('createReviewStore', () => {
     f.emit('task.updated')
     await vi.advanceTimersByTimeAsync(50)
     expect(f.api.review).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('createReviewStore graph scope', () => {
+  const one = [{ head: 'feat-2', base: 'main' }]
+
+  it('asks for the scoped branches only, and nothing for a repo the scope leaves out', async () => {
+    const f = fakes([repo([pr(1), pr(2)])])
+    const store = createReviewStore(f)
+    store.setScope({ 'acme/app': one })
+    store.open('th', null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.api.graph).toHaveBeenCalledTimes(1)
+    expect(f.api.graph).toHaveBeenCalledWith('co', one, expect.anything())
+    store.setScope({})
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.api.graph).toHaveBeenCalledTimes(1)
+    expect(store.data()!.graphs).toEqual({})
+  })
+
+  it('reads the graph again when the scope changes, without reading the review again', async () => {
+    const f = fakes([repo([pr(1), pr(2)])])
+    const store = createReviewStore(f)
+    store.setScope({})
+    store.open('th', null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.api.graph).not.toHaveBeenCalled()
+    store.setScope({ 'acme/app': one })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.api.review).toHaveBeenCalledTimes(1)
+    expect(f.api.graph).toHaveBeenCalledWith('co', one, expect.anything())
+    expect(Object.keys(store.data()!.graphs)).toEqual(['acme/app'])
+    // The same scope again reads nothing
+    store.setScope({ 'acme/app': [...one] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.api.graph).toHaveBeenCalledTimes(1)
+  })
+
+  it('never shows the graph of a wider scope after a narrower one is asked for', async () => {
+    const f = fakes([repo([pr(1), pr(2)])])
+    const store = createReviewStore(f)
+    store.open('th', null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(Object.keys(store.data()!.graphs)).toEqual(['acme/app'])
+    let release: (g: ScmGraph) => void = () => {}
+    ;(f.api.graph as ReturnType<typeof vi.fn>).mockImplementationOnce(() => new Promise<ScmGraph>((r) => (release = r)))
+    store.setScope({ 'acme/app': one })
+    expect(store.graphsLoading()).toBe(true)
+    expect(store.data()!.graphs).toEqual({})
+    release({ checkout: 'co', commits: [], truncated: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.graphsLoading()).toBe(false)
+    expect(Object.keys(store.data()!.graphs)).toEqual(['acme/app'])
   })
 })

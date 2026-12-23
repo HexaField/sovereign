@@ -70,8 +70,8 @@ RUN fixture=/app/.wt-fixtures/forge-review && url=https://github.com/acme-labs/p
     git fetch -q origin && \
     /app/packages/graphcoder-server/node_modules/.bin/codegraph init .
 
-# Review view fixture (src/ui/review-view-shots.ts): two pull request branches
-# with a worktree each (wind-tunnel/fixtures/review-view/build-repo.sh). Same
+# Review view fixture (src/ui/review-view-shots.ts): nine pull request branches,
+# two with a worktree (wind-tunnel/fixtures/review-view/build-repo.sh). Same
 # origin trick as above; the worktrees sit in work/, beside the org folder.
 RUN fixture=/app/.wt-fixtures/review-view && url=https://github.com/acme-labs/basket.git && \
     bash wind-tunnel/fixtures/review-view/build-repo.sh $fixture && \

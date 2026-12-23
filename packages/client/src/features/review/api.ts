@@ -13,6 +13,12 @@ export interface ReviewPr {
   checks: 'pending' | 'passing' | 'failing' | 'unknown' | null
   head: string | null
   base: string | null
+  /** When the PR last changed on the forge (ISO); null while it is not synced */
+  updatedAt: string | null
+  /** false = conflicts with the base; null = unknown */
+  mergeable: boolean | null
+  /** Where the reviews stand; null = none asked or given */
+  reviewState: 'approved' | 'changes_requested' | 'pending' | null
   /** The Forge node of the PR and the membrane to read it in; null while the PR is not synced */
   nodeId: string | null
   membrane: string | null

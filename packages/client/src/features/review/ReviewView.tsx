@@ -1,6 +1,7 @@
 // The IDE's Review view: the thread's PRs on the left, the commit graph of their branches in the middle, and under it
 // what a chosen commit or worktree changed, or the Forge review of a PR. On a phone the three are screens:
-// PRs → graph → detail.
+// PRs → graph → detail. The PR list is a few live pieces of work (a time horizon, groups by next action, stacks as
+// one row) and the graph draws only what the list or the selection names: a PR, a stack, or the PRs the list shows.
 
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Component } from 'solid-js'
 import { createDesktopLayout } from '../../lib/media-query.js'
@@ -8,13 +9,27 @@ import { scm } from '../scm/index.js'
 import { threadKey } from '../threads/store.js'
 import { activeWorkspace } from '../workspace/store.js'
 import type { ReviewPr, ReviewRepo } from './api.js'
+import type { ListItem } from './review-model.js'
 import { CommitDetail } from './CommitDetail.js'
 import { GitGraph } from './GitGraph.js'
 import { review } from './index.js'
 import { setPhoneHeader, setPrTab } from './PhoneHeader.js'
 import { PrList } from './PrList.js'
 import { PrReview } from './PrReview.js'
-import { graphLanes, graphRows, owned, shortSha, type GraphRow } from './review-model.js'
+import { reviewPrefs } from './prefs.js'
+import {
+  graphBranches,
+  graphLanes,
+  graphRows,
+  groupItems,
+  isStack,
+  listedPrs,
+  listItems,
+  shortSha,
+  stackItems,
+  withinHorizon,
+  type GraphRow
+} from './review-model.js'
 
 type Detail = { kind: 'row'; repo: ReviewRepo; row: GraphRow } | { kind: 'pr'; pr: ReviewPr }
 type Screen = 'prs' | 'graph' | 'detail'
@@ -30,18 +45,53 @@ export const ReviewView: Component = () => {
   const [chosen, setChosen] = createSignal<Set<string>>(new Set())
   const [detail, setDetail] = createSignal<Detail | null>(null)
   const [screen, setScreen] = createSignal<Screen>('prs')
+  const prefs = reviewPrefs
+  /** The stack whose list is open (an item key); null = the main list */
+  const [stackKey, setStackKey] = createSignal<string | null>(null)
+  const [now, setNow] = createSignal(Date.now())
+  const tick = setInterval(() => setNow(Date.now()), 60_000)
+  onCleanup(() => clearInterval(tick))
+  createEffect(() => {
+    if (review.data()) setNow(Date.now())
+  })
 
   createEffect(() => {
     const id = threadKey()
     if (!id) return
     setChosen(new Set<string>())
+    setStackKey(null)
     setDetail(null)
     setScreen('prs')
     onCleanup(review.open(id, activeWorkspace()?.orgId ?? null))
   })
 
   const repos = () => review.data()?.repos ?? []
-  const chosenPrs = (repo: ReviewRepo) => repo.prs.filter((p) => chosen().has(p.taskId))
+  const items = createMemo(() => listItems(repos(), now()))
+  const horizon = createMemo(() => withinHorizon(items(), prefs.horizon(), now()))
+  const openStack = createMemo(() => {
+    const key = stackKey()
+    return key ? items().find((i) => i.key === key && isStack(i)) : undefined
+  })
+  const groups = createMemo(() => groupItems(openStack() ? stackItems(openStack()!, now()) : horizon().shown))
+  const listed = createMemo(() => listedPrs(groups(), prefs.parkedOpen()))
+  /** The PRs the graph draws: the chosen ones, else the open stack, else what the list shows */
+  const scopePrs = createMemo(() => {
+    const pick = listed().filter((p) => chosen().has(p.taskId))
+    return pick.length ? pick : (openStack()?.prs ?? listed())
+  })
+  const scopeOf = (repo: ReviewRepo) => scopePrs().filter((p) => repo.prs.includes(p))
+  createEffect(() => {
+    review.setScope(Object.fromEntries(repos().map((r) => [r.repo, graphBranches(scopeOf(r))])))
+  })
+  onCleanup(() => review.setScope(null))
+  const openStackItem = (item: ListItem) => {
+    setChosen(new Set<string>())
+    setStackKey(item.key)
+  }
+  const closeStack = () => {
+    setChosen(new Set<string>())
+    setStackKey(null)
+  }
   const choose = (pr: ReviewPr) => {
     const next = new Set(chosen())
     if (!next.delete(pr.taskId)) next.add(pr.taskId)
@@ -70,9 +120,8 @@ export const ReviewView: Component = () => {
         )}
       >
         {(repo) => {
-          const rows = createMemo(() => graphRows(repo, review.data()?.graphs[repo.repo]))
+          const rows = createMemo(() => graphRows({ ...repo, prs: scopeOf(repo) }, review.data()?.graphs[repo.repo]))
           const lanes = createMemo(() => graphLanes(rows()))
-          const highlight = createMemo(() => owned(rows(), chosenPrs(repo)))
           return (
             <section>
               <Show when={desktop()}>
@@ -91,7 +140,7 @@ export const ReviewView: Component = () => {
                 rows={rows()}
                 lanes={lanes()}
                 worktrees={repo.worktrees}
-                highlight={highlight()}
+                highlight={null}
                 selected={selectedId()}
                 roomy={!desktop()}
                 onSelect={(id) => {
@@ -109,14 +158,29 @@ export const ReviewView: Component = () => {
       <Show
         when={!Object.keys(review.data()?.graphs ?? {}).length && !Object.keys(review.data()?.graphErrors ?? {}).length}
       >
-        <Empty text="No branches to draw yet." />
+        <Empty text={review.graphsLoading() ? 'Loading the graph…' : 'No branches to draw.'} />
       </Show>
     </div>
   )
 
   const list = (
     <div class="min-h-0 flex-1 overflow-auto">
-      <PrList repos={repos()} chosen={chosen()} onChoose={choose} onReview={openReview} />
+      <PrList
+        groups={groups()}
+        withRepo={repos().length > 1}
+        chosen={chosen()}
+        horizon={prefs.horizon()}
+        onHorizon={prefs.setHorizon}
+        hidden={horizon().hidden}
+        parkedOpen={prefs.parkedOpen()}
+        onParkedOpen={prefs.setParkedOpen}
+        onChoose={choose}
+        onReview={openReview}
+        onOpenStack={openStackItem}
+        stack={
+          openStack() ? { title: openStack()!.prs[0].title, onBack: closeStack, backInHeader: !desktop() } : undefined
+        }
+      />
     </div>
   )
 
@@ -125,7 +189,10 @@ export const ReviewView: Component = () => {
     if (desktop() || !repos().length) return setPhoneHeader(null)
     const d = detail()
     const s = screen()
-    if (s === 'prs') return setPhoneHeader({ title: 'Pull requests' })
+    if (s === 'prs') {
+      const stack = openStack()
+      return setPhoneHeader(stack ? { title: stack.prs[0].title, onBack: closeStack } : { title: 'Pull requests' })
+    }
     if (s === 'graph') {
       const names = repos().map((r) => r.repo)
       return setPhoneHeader({ title: names.join(', '), onBack: () => setScreen('prs') })

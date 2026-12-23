@@ -8,10 +8,10 @@ import path from 'node:path'
 import express from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Change } from '@sovereign/core'
+import type { Change, Review } from '@sovereign/core'
 import { createScmService } from '@sovereign/git'
 import type { OwnedItem } from '@sovereign/tasks'
-import { createThreadReviewRoutes } from './thread-review.js'
+import { createThreadReviewRoutes, reviewVerdict } from './thread-review.js'
 
 const g = (cwd: string, ...args: string[]): string =>
   execFileSync('git', args, {
@@ -137,5 +137,72 @@ describe('GET /api/threads/:id/review', () => {
     const appRepo = res.body.repos[0]
     expect(appRepo.worktrees.map((w: { branch: string }) => w.branch)).toEqual(['main', 'feat-a'])
     expect(appRepo.prs[0].worktree).toMatchObject({ branch: 'feat-a', uncommitted: 1 })
+  })
+})
+
+describe('reviewVerdict', () => {
+  const r = (state: Review['state'], login = 'sam'): Review => ({ login, state })
+  it('is null with no review that counts', () => {
+    expect(reviewVerdict(undefined)).toBeNull()
+    expect(reviewVerdict([])).toBeNull()
+    expect(reviewVerdict([r('commented'), r('dismissed')])).toBeNull()
+  })
+  it('ranks a change request over a pending ask over an approval', () => {
+    expect(reviewVerdict([r('approved'), r('changes_requested', 'kim')])).toBe('changes_requested')
+    expect(reviewVerdict([r('approved'), r('requested', 'kim')])).toBe('pending')
+    expect(reviewVerdict([r('approved'), r('commented', 'kim')])).toBe('approved')
+  })
+})
+
+describe('GET /api/threads/:id/review: what the cached change adds', () => {
+  function appWith(c: Partial<Change>, owned: Partial<OwnedItem> = {}) {
+    const a = express()
+    a.use(
+      createThreadReviewRoutes({
+        ownership: { listOwned: async () => [item(1, 'acme/app', owned)] },
+        membraneOf: async () => null,
+        changeOf: () => ({ ...change('acme/app', 1, 'feat-a'), ...c }) as Change,
+        checkoutPaths: () => [repo],
+        scm: createScmService({ threadRepos: () => undefined, orgProjects: () => undefined, roots: () => [] })
+      })
+    )
+    return a
+  }
+
+  it('carries updatedAt, mergeable and the review verdict', async () => {
+    const res = await request(
+      appWith({
+        updatedAt: '2026-12-20T10:00:00.000Z',
+        mergeable: false,
+        reviewers: [{ login: 'sam', state: 'changes_requested' }]
+      })
+    ).get('/api/threads/th/review')
+    expect(res.body.repos[0].prs[0]).toMatchObject({
+      updatedAt: '2026-12-20T10:00:00.000Z',
+      mergeable: false,
+      reviewState: 'changes_requested'
+    })
+  })
+
+  it('reports unknowns as null', async () => {
+    const res = await request(appWith({})).get('/api/threads/th/review')
+    expect(res.body.repos[0].prs[0]).toMatchObject({ updatedAt: null, mergeable: null, reviewState: null })
+  })
+
+  it('prefers the cached change state to the ownership state, and keeps the ownership state without a change', async () => {
+    const merged = await request(appWith({ state: 'merged' }, { state: 'open' })).get('/api/threads/th/review')
+    expect(merged.body.repos[0].prs[0].state).toBe('merged')
+    const a = express()
+    a.use(
+      createThreadReviewRoutes({
+        ownership: { listOwned: async () => [item(1, 'acme/app', { state: 'draft' })] },
+        membraneOf: async () => null,
+        changeOf: () => undefined,
+        checkoutPaths: () => [repo],
+        scm: createScmService({ threadRepos: () => undefined, orgProjects: () => undefined, roots: () => [] })
+      })
+    )
+    const none = await request(a).get('/api/threads/th/review')
+    expect(none.body.repos[0].prs[0].state).toBe('draft')
   })
 })
