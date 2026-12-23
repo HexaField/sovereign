@@ -35,6 +35,37 @@ describe('changeUnits: symbols', () => {
     ])
   })
 
+  it('gives a changed symbol its base range, and a moved one its base file and range', () => {
+    const was = sym('function', 'edit', 'src/a.ts', [1, 3])
+    const now = sym('function', 'edit', 'src/a.ts', [5, 9])
+    const [edit] = units(side([was]), side([now]), [changed('src/a.ts', [[1, 3, 5, 9]])]).filter(
+      (u) => u.kind === 'symbol'
+    )
+    expect(edit).toMatchObject({
+      status: 'changed',
+      line: 5,
+      endLine: 9,
+      baseFilePath: 'src/a.ts',
+      baseLine: 1,
+      baseEndLine: 3
+    })
+    const old = sym('function', 'f', 'src/old.ts', [2, 4])
+    const moved = sym('function', 'f', 'src/new.ts', [10, 12])
+    const [mv] = units(side([old]), side([moved]), [
+      changed('src/old.ts', [[2, 3, 0, 0]]),
+      changed('src/new.ts', [[9, 0, 10, 3]])
+    ]).filter((u) => u.kind === 'symbol')
+    expect(mv).toMatchObject({
+      status: 'moved',
+      path: 'src/new.ts',
+      baseFilePath: 'src/old.ts',
+      baseLine: 2,
+      baseEndLine: 4
+    })
+    const added = units(side([]), side([now]), [changed('src/a.ts', [[0, 0, 5, 5]])]).find((u) => u.kind === 'symbol')
+    expect(added).not.toHaveProperty('baseLine')
+  })
+
   it('adds @kind when two units of a file share an id, then ~n in line order', () => {
     const head = [
       sym('interface', 'User', 'src/a.ts', [1, 2]),

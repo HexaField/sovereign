@@ -402,31 +402,33 @@ describe('graph diff', () => {
     expect(document.activeElement).toBe(step('s0'))
   })
 
-  it('shows a clicked symbol’s file with its hunks marked, and a clicked file whole', async () => {
+  it('shows only a clicked symbol’s own lines, and a clicked file whole', async () => {
     await open()
     expect(q('[data-symbol="save"] title')!.textContent).toContain('− save(key: string): void')
     click(q('[data-symbol="save"]'))
-    await until(() => pane()?.querySelector('[data-hit]'))
+    await until(() => pane()?.querySelector('[data-hunk]'))
     expect(paneFiles()).toEqual(['src/store.ts'])
-    const hits = [...pane()!.querySelectorAll('[data-hit]')]
-    expect(hits).toHaveLength(1)
-    expect(hits[0].textContent).toContain('return this.put(key)')
+    const hunks = [...pane()!.querySelectorAll('[data-hunk]')]
+    expect(hunks).toHaveLength(1)
+    expect(hunks[0].textContent).toContain('return this.put(key)')
+    // The file's other changes (an import, the added `load`) are not `save`'s.
+    expect(pane()!.textContent).not.toContain('this.get(key)')
+    expect(pane()!.textContent).not.toContain("import b from 'b'")
+    click(q('[data-file="src/store.ts"]'))
+    await until(() => pane()!.querySelectorAll('[data-hunk]').length === 3)
     expect(pane()!.textContent).toContain('this.get(key)')
-    click(q('[data-file="src/util/text.ts"]'))
-    await until(() => paneFiles().join() === 'src/util/text.ts')
-    expect(pane()!.querySelector('[data-hit]')).toBeNull()
     click(q('[aria-label="Close diff"]'))
     expect(pane()).toBeNull()
   })
 
   it('shows the diff side by side when Split is picked: old lines left, new lines right, paired', async () => {
     await open()
-    click(q('[data-symbol="save"]'))
-    await until(() => pane()?.querySelector('[data-hit]'))
+    click(q('[data-file="src/store.ts"]'))
+    await until(() => pane()?.querySelector('[data-hunk]'))
     const mode = (name: string) => [...pane()!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!
     expect(pane()!.querySelector('[data-side]')).toBeNull()
     click(mode('Split'))
-    const hit = () => pane()!.querySelector('[data-hit]')!
+    const hit = () => [...pane()!.querySelectorAll('[data-hunk]')].find((h) => h.textContent!.includes('save(key)'))!
     const rows = (side: string) => [...hit().querySelectorAll(`[data-side="${side}"] > div`)].map((r) => r.textContent)
     // The deletion sits beside the addition that replaced it, each with its own line number.
     expect(rows('old')).toEqual(['10  save(key) {', '11    this.put(key)', '12  }'])

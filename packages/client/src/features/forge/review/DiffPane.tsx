@@ -1,5 +1,5 @@
-// The text diff beside the graph: the file of a picked symbol (its hunks marked
-// and scrolled to), a picked file, or the code of the selected review step.
+// The text diff beside the graph: the changed lines of a picked symbol (only its own lines), a picked file, or the
+// code of the selected review step.
 
 import { createEffect, createMemo, For, Match, Show, Switch, type Component } from 'solid-js'
 import type { ChangeStructure, DiffSymbol } from '@sovereign/graphcoder-core/contract'
@@ -10,12 +10,11 @@ import { ViewModeToggle } from '../../diff/ViewModeToggle.js'
 import { processMarkdown } from '../../../lib/markdown.js'
 import type { PatchResult } from '../../graphcoder/api.js'
 import {
-  hunkHits,
+  symbolFiles,
   parsePatch,
   patchOf,
   stepFiles,
   stepHunks,
-  symbolSpan,
   type PaneTarget,
   type ReviewStep,
   type StepFile
@@ -51,20 +50,15 @@ export const DiffPane: Component<DiffPaneProps> = (props) => {
   const sections = createMemo<Section[]>(() => {
     const t = props.target
     if (t.kind === 'file') return [{ path: t.path }]
-    if (t.kind === 'symbol') return symbol() ? [{ path: symbol()!.filePath }] : []
+    if (t.kind === 'symbol') return symbol() ? symbolFiles(symbol()!).map((part) => ({ path: part.path, part })) : []
     return stepFiles(props.structure.units, new Set(props.step?.units)).map((part) => ({ path: part.path, part }))
   })
   const files = () => (props.patch?.state === 'ready' ? props.patch.patch.files : undefined)
 
-  // A picked symbol: bring its first hunk to the top.
+  // A new target starts at the top.
   createEffect(() => {
     props.target
-    diffViewMode()
-    if (!files()) return
-    queueMicrotask(() => {
-      const hit = scroller.querySelector<HTMLElement>('[data-hit]')
-      scroller.scrollTop = hit ? Math.max(0, hit.offsetTop - 40) : 0
-    })
+    if (files()) queueMicrotask(() => (scroller.scrollTop = 0))
   })
 
   const FileSection: Component<{ section: Section }> = (p) => {
@@ -77,10 +71,6 @@ export const DiffPane: Component<DiffPaneProps> = (props) => {
       const d = parsed()
       if (!d) return []
       return p.section.part ? stepHunks(d.hunks, p.section.part) : d.hunks
-    })
-    const hits = createMemo(() => {
-      const s = symbol()
-      return new Set(s ? hunks().filter((h) => hunkHits(h, symbolSpan(s))) : [])
     })
     return (
       <section data-testid="diff-pane-file" data-path={p.section.path}>
@@ -114,15 +104,19 @@ export const DiffPane: Component<DiffPaneProps> = (props) => {
             <div class="gx-note">Binary file.</div>
           </Match>
           <Match when={parsed()}>
-            <Show when={symbol() && hits().size === 0}>
-              <div class="gx-note">
-                No line of {symbol()!.name} (lines {symbol()!.line}–{symbol()!.endLine}) changed.
-              </div>
-            </Show>
-            <Show when={hunks().length} fallback={<div class="gx-note">No changed lines to show.</div>}>
+            <Show
+              when={hunks().length}
+              fallback={
+                <div class="gx-note">
+                  {symbol()
+                    ? `No line of ${symbol()!.name} (lines ${symbol()!.line}–${symbol()!.endLine}) changed.`
+                    : 'No changed lines to show.'}
+                </div>
+              }
+            >
               <For each={hunks()}>
                 {(h) => (
-                  <div classList={{ 'gx-hit': hits().has(h) }} data-hit={hits().has(h) ? '' : undefined}>
+                  <div data-hunk>
                     <Show
                       when={diffViewMode() === 'split'}
                       fallback={<UnifiedHunks hunks={[h]} filePath={p.section.path} />}

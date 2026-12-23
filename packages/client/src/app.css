@@ -1307,7 +1307,3 @@ pre:hover .code-copy-btn {
   font-weight: 400;
   color: var(--st);
 }
-.gx-hit {
-  border-left: 3px solid var(--c-accent);
-  background: rgba(129, 140, 248, 0.12);
-}

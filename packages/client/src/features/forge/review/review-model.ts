@@ -261,78 +261,164 @@ export function statusCounts(graph: ChangeGraph, tests: boolean): Record<DiffSym
 /** What the diff pane shows: a symbol or a file picked in the graph, or the selected step's code. */
 export type PaneTarget = { kind: 'symbol'; id: string } | { kind: 'file'; path: string } | { kind: 'step' }
 
-/** Lines of one side of a file: the base side for removed code. */
-export interface Span {
+/** Lines of one side of a file */
+export interface Range {
   line: number
   endLine: number
-  side: 'old' | 'new'
 }
 
-export const symbolSpan = (s: { line: number; endLine: number; status: string }): Span => ({
-  line: s.line,
-  endLine: s.endLine,
-  side: s.status === 'removed' ? 'old' : 'new'
-})
-
-/** Whether a hunk touches a span's lines. */
-export function hunkHits(h: DiffHunk, span: Span): boolean {
-  const start = span.side === 'old' ? h.oldStart : h.newStart
-  const count = span.side === 'old' ? h.oldCount : h.newCount
-  return start <= span.endLine && start + Math.max(0, count - 1) >= span.line
+/**
+ * The lines a symbol or unit owns in one file: `head` on the new side (context and added lines), `base` on the old side
+ * (removed lines). `base` undefined: not known (a structure from before base ranges), so a removed line goes with the
+ * next new line; null: none in this file (an added symbol, or one moved from another file). `head` absent: the code is
+ * gone from this file (removed, or the old file of a moved symbol).
+ */
+export interface Scope {
+  head?: Range
+  base?: Range | null
 }
 
-/** Whether a hunk adds or removes a line that none of the spans holds. */
-function changesOutside(h: DiffHunk, spans: Span[]): boolean {
-  const within = (line: number, side: Span['side']) =>
-    spans.some((s) => s.side === side && line >= s.line && line <= s.endLine)
-  // Where the new side stands: a removed line sits before this line there.
-  let next = h.newStart
-  return h.lines.some((l) => {
-    if (l.newLine !== undefined) next = l.newLine + 1
-    if (l.type === 'add') return !within(l.newLine!, 'new')
-    if (l.type === 'del') return !within(l.oldLine!, 'old') && !within(next, 'new')
-    return false
+/** The place of a symbol or unit that `path` is the head file of (the base file for a removed one) */
+export interface Placed {
+  status: string
+  line?: number
+  endLine?: number
+  baseFilePath?: string
+  baseLine?: number
+  baseEndLine?: number
+}
+
+const rangeOf = (line: number, endLine: number | undefined): Range => ({ line, endLine: endLine ?? line })
+
+/** The scope of a symbol or unit in its own file (`path`); null when it has no line range */
+export function scopeOf(s: Placed, path: string): Scope | null {
+  if (s.line === undefined) return null
+  const here = rangeOf(s.line, s.endLine)
+  if (s.status === 'removed') return { base: here }
+  if (s.status === 'added') return { head: here, base: null }
+  if (s.baseLine === undefined) return { head: here }
+  const sameFile = (s.baseFilePath ?? path) === path
+  return { head: here, base: sameFile ? rangeOf(s.baseLine, s.baseEndLine) : null }
+}
+
+/** A moved symbol's scope in the file it left: its removed lines only; null for any other symbol */
+export function leftScopeOf(s: Placed, path: string): { path: string; scope: Scope } | null {
+  if (s.status !== 'moved' || s.baseLine === undefined || !s.baseFilePath || s.baseFilePath === path) return null
+  return { path: s.baseFilePath, scope: { base: rangeOf(s.baseLine, s.baseEndLine) } }
+}
+
+/** Whether a scope owns a line of a hunk; `nextNew` is the new line a removed line sits before */
+export function keeps(scope: Scope, l: DiffHunk['lines'][number], nextNew: number): boolean {
+  const within = (r: Range | null | undefined, n: number) => !!r && n >= r.line && n <= r.endLine
+  if (l.type === 'del') {
+    if (scope.base) return within(scope.base, l.oldLine!)
+    return scope.base === undefined && within(scope.head, nextNew)
+  }
+  return l.newLine !== undefined && within(scope.head, l.newLine)
+}
+
+/**
+ * A hunk cut to scopes: the added and context lines inside a scope's head range, and the removed lines inside its base
+ * range. Null when no added or removed line is left.
+ */
+export function clipHunk(h: DiffHunk, scopes: Scope[]): DiffHunk | null {
+  return cut(h, (l, nextNew) => scopes.some((s) => keeps(s, l, nextNew)))
+}
+
+/** A hunk cut to the lines `owns` keeps; a header line goes with the line before it */
+function cut(h: DiffHunk, owns: (l: DiffHunk['lines'][number], nextNew: number) => boolean): DiffHunk | null {
+  let nextNew = h.newStart
+  let keptLast = false
+  const lines = h.lines.filter((l) => {
+    const keep = l.type === 'header' ? keptLast : owns(l, nextNew)
+    if (l.newLine !== undefined) nextNew = l.newLine + 1
+    keptLast = keep
+    return keep
   })
+  if (!lines.some((l) => l.type === 'add' || l.type === 'del')) return null
+  const olds = lines.flatMap((l) => (l.oldLine === undefined ? [] : [l.oldLine]))
+  const news = lines.flatMap((l) => (l.newLine === undefined ? [] : [l.newLine]))
+  const oldStart = olds[0] ?? h.oldStart
+  const newStart = news[0] ?? h.newStart
+  // The pane writes the range from the counts; git's function context (`header`) names code the cut no longer shows.
+  return {
+    ...h,
+    header: '',
+    lines,
+    oldStart,
+    oldCount: olds.length,
+    newStart,
+    newCount: news.length
+  }
 }
 
-/** The code of a step in one file. */
+/** The files a picked symbol shows: its own, and for a moved symbol the file it left, with its removed lines */
+export function symbolFiles(s: Placed & { filePath: string }): StepFile[] {
+  const scope = scopeOf(s, s.filePath)
+  const files: StepFile[] = scope ? [{ path: s.filePath, scopes: [scope], outside: false, symbols: [] }] : []
+  const left = leftScopeOf(s, s.filePath)
+  if (left) files.push({ path: left.path, scopes: [left.scope], outside: false, symbols: [] })
+  return files
+}
+
+/** The code of a step (or a picked symbol) in one file. */
 export interface StepFile {
   path: string
-  /** The step's symbol units there; null when one has no line range, so the whole file shows */
-  spans: Span[] | null
+  /** The scopes of the step's symbol units there; null when one has no line range, so the whole file shows */
+  scopes: Scope[] | null
   /** The step has the file's unit: the changes outside every changed symbol */
   outside: boolean
   /** Every changed symbol of the file, whatever step it is in */
-  symbols: Span[]
+  symbols: Scope[]
 }
 
-const unitSpan = (u: ChangeUnit): Span | null =>
-  u.line === undefined ? null : symbolSpan({ line: u.line, endLine: u.endLine ?? u.line, status: u.status })
-
-/** A step's units by file, in the order of the change's units. */
+/** A step's units by file, in the order of the change's units; a moved unit is in both the file it went to and left. */
 export function stepFiles(units: ChangeUnit[], stepUnits: Set<string>): StepFile[] {
   const byPath = new Map<string, StepFile>()
+  const fileOf = (path: string): StepFile => {
+    let file = byPath.get(path)
+    if (!file) {
+      const symbols = units.flatMap((o) => {
+        if (o.kind !== 'symbol') return []
+        const left = leftScopeOf(o, o.path)
+        return [...(o.path === path ? [scopeOf(o, path)] : []), ...(left?.path === path ? [left.scope] : [])].flatMap(
+          (s) => s ?? []
+        )
+      })
+      byPath.set(path, (file = { path, scopes: [], outside: false, symbols }))
+    }
+    return file
+  }
   for (const u of units) {
     if (!stepUnits.has(u.id)) continue
-    let file = byPath.get(u.path)
-    if (!file) {
-      const symbols = units.flatMap((o) => (o.path === u.path && o.kind === 'symbol' ? (unitSpan(o) ?? []) : []))
-      byPath.set(u.path, (file = { path: u.path, spans: [], outside: false, symbols }))
+    const file = fileOf(u.path)
+    if (u.kind === 'file') {
+      file.outside = true
+      continue
     }
-    if (u.kind === 'file') file.outside = true
-    else {
-      const span = unitSpan(u)
-      if (span) file.spans?.push(span)
-      else file.spans = null
-    }
+    const scope = scopeOf(u, u.path)
+    if (scope) file.scopes?.push(scope)
+    else file.scopes = null
+    const left = leftScopeOf(u, u.path)
+    if (left) fileOf(left.path).scopes?.push(left.scope)
   }
   return [...byPath.values()]
 }
 
+/**
+ * A step's lines of a file: its symbols' lines (added, changed and removed ones, each by its own side's range) and, for
+ * the file's own unit, the lines outside every changed symbol.
+ */
 export function stepHunks(hunks: DiffHunk[], file: StepFile): DiffHunk[] {
-  const { spans } = file
-  if (!spans) return hunks
-  return hunks.filter((h) => spans.some((s) => hunkHits(h, s)) || (file.outside && changesOutside(h, file.symbols)))
+  const { scopes, outside, symbols } = file
+  if (!scopes) return hunks
+  return hunks.flatMap(
+    (h) =>
+      cut(
+        h,
+        (l, next) => scopes.some((s) => keeps(s, l, next)) || (outside && !symbols.some((s) => keeps(s, l, next)))
+      ) ?? []
+  )
 }
 
 export interface FilePatch {

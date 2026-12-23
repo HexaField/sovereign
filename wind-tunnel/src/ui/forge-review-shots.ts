@@ -86,6 +86,7 @@ const UI = {
   edgeTab: (name: 'steps' | 'graph' | 'diff') => `[data-testid="graph-diff-tab-${name}"]`
 }
 const STEP_ALL = ''
+const STEP_3_1 = 'g2.0' // bullet 3.1: formatReceipt moves to receipt.ts
 const STEP_1_1 = 'g0.0' // change-map bullet 1.1 of the body, the ledger class
 const SYMBOL = 'placeOrder' // the changed function whose diff the last graph shot opens
 /** The files of bullet 3.2, which the second description drops: neither has a changed symbol */
@@ -663,6 +664,41 @@ async function symbolIdOf(name: string): Promise<string> {
   return hit?.id ?? name
 }
 
+/**
+ * The step that holds the moved `formatReceipt` (bullet 3.1): its added lines show in receipt.ts and its removed lines
+ * in checkout.ts, the file it left, and nothing else of checkout.ts (not `placeOrder`'s changes, which are step 2.1).
+ */
+async function movedStepChecks(page: Page): Promise<void> {
+  await page.locator(UI.step(STEP_3_1)).first().click()
+  if (!(await visible(page.locator(UI.diffPane), 'the moved-symbol step opens the diff pane'))) return
+  const fileText = async (path: string): Promise<string | null> => {
+    const section = page.locator(`${UI.diffFile}[data-path="${path}"]`)
+    const found = await section
+      .first()
+      .waitFor({ timeout: 15_000 })
+      .then(
+        () => true,
+        () => false
+      )
+    return found ? section.first().innerText() : null
+  }
+  const receipt = await fileText('src/orders/receipt.ts')
+  const checkout = await fileText('src/orders/checkout.ts')
+  check(
+    receipt?.includes('export function formatReceipt') === true,
+    'the moved symbol’s step shows its added lines in receipt.ts'
+  )
+  check(
+    checkout !== null && checkout.includes('function formatReceipt') && checkout.includes('Total ${orderTotal'),
+    'the moved symbol’s step shows its removed lines in checkout.ts'
+  )
+  check(
+    checkout !== null && !checkout.includes('placeOrder') && !checkout.includes('ledger.reserve'),
+    'the moved symbol’s step shows nothing else of checkout.ts'
+  )
+  await shoot(page, 'graph-step-moved')
+}
+
 /** All changes, a change-map step, then a symbol with its diff in the right pane. */
 async function graphShots(page: Page, symbolId: string): Promise<void> {
   await visible(page.locator(UI.graphSvg), 'the graph is laid out')
@@ -675,6 +711,8 @@ async function graphShots(page: Page, symbolId: string): Promise<void> {
   if (!baseline)
     check((await page.locator(UI.otherStep).count()) === 0, 'a description that binds every unit has no Other changes')
   if (await visible(page.locator(UI.diffPane), 'selecting a step opens the diff pane')) await shoot(page, 'graph-step')
+
+  await movedStepChecks(page)
 
   await page.locator(UI.step(STEP_ALL)).first().click()
   const symbol = page.locator(`${UI.graphSvg} g[data-symbol="${symbolId}"]`)
@@ -697,6 +735,22 @@ async function graphShots(page: Page, symbolId: string): Promise<void> {
     )
     check(shown, 'the diff pane shows text for the symbol')
     await sleep(100)
+    // Only the symbol's own code: its changed lines, none of the removed `formatReceipt` (moved to receipt.ts, base
+    // lines 18–22 right above it), none of the imports, `orderTotal` or the Order types around it.
+    const text = await page.locator(UI.diffPane).innerText()
+    check(
+      text.includes('ledger.reserve(order.id') && text.includes('export function placeOrder'),
+      `the diff pane shows ${SYMBOL}'s changed lines`
+    )
+    for (const outside of [
+      'function formatReceipt',
+      'x ${line.sku}',
+      'Total ${orderTotal',
+      'import { ',
+      'export function orderTotal',
+      'interface Order'
+    ])
+      check(!text.includes(outside), `the diff pane for ${SYMBOL} leaves out \`${outside}\``)
     await shoot(page, 'graph-symbol')
   }
 }

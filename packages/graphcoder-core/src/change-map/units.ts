@@ -41,7 +41,9 @@ export function idText(text: string): string {
 }
 
 /** Turns a side's nodes into symbol units: id from the containers' names, test flag from the side's test code */
-function unitsOf(side: ChangeUnitsSide): (n: GraphNode, status: ChangeUnit['status']) => ChangeUnit {
+function unitsOf(
+  side: ChangeUnitsSide
+): (n: GraphNode, status: ChangeUnit['status'], previous?: GraphNode) => ChangeUnit {
   const byId = new Map(side.snapshot.nodes.map((n) => [n.id, n]))
   const containerOf = new Map<string, GraphNode>()
   for (const e of side.snapshot.edges) {
@@ -49,7 +51,7 @@ function unitsOf(side: ChangeUnitsSide): (n: GraphNode, status: ChangeUnit['stat
     if (e.kind === 'contains' && source && CONTAINER_KINDS.has(source.kind)) containerOf.set(e.target, source)
   }
   const isTest = testCodeOf(side.testRanges)
-  return (n, status) => {
+  return (n, status, previous) => {
     const chain = [n.name]
     const seen = new Set([n.id])
     for (let c = containerOf.get(n.id); c && !seen.has(c.id); c = containerOf.get(c.id)) {
@@ -66,6 +68,9 @@ function unitsOf(side: ChangeUnitsSide): (n: GraphNode, status: ChangeUnit['stat
       name: n.name,
       line: n.startLine,
       endLine: n.endLine,
+      ...(previous
+        ? { baseFilePath: previous.filePath, baseLine: previous.startLine, baseEndLine: previous.endLine }
+        : {}),
       ...(n.signature ? { signature: n.signature } : {})
     }
   }
@@ -98,7 +103,7 @@ export function changeUnits({ base, head, files }: ChangeUnitsInput): ChangeUnit
   const baseUnit = unitsOf(base)
   const symbols = [
     ...changes.added.map((n) => headUnit(n, 'added')),
-    ...changes.modified.map((m) => headUnit(m.head, m.base.filePath === m.head.filePath ? 'changed' : 'moved')),
+    ...changes.modified.map((m) => headUnit(m.head, m.base.filePath === m.head.filePath ? 'changed' : 'moved', m.base)),
     ...changes.removed.map((n) => baseUnit(n, 'removed'))
   ]
   makeIdsUnique(symbols)

@@ -107,6 +107,15 @@ describe('changeGraph', () => {
       expect.objectContaining({ name: 'f', status: 'moved', filePath: 'new.ts', line: 10, endLine: 12 })
     ])
     expect(g.symbols[0].unit).toBe('new.ts#f')
+    expect(g.symbols[0]).toMatchObject({ baseFilePath: 'old.ts', baseLine: 1, baseEndLine: 3 })
+  })
+
+  it('gives a changed symbol its base range, and an added or removed one none', () => {
+    const g = graph(base, head, files)
+    expect(symbol(g, 'edit')).toMatchObject({ filePath: 'a.ts', line: 1, endLine: 4 })
+    expect(symbol(g, 'edit')).toMatchObject({ baseFilePath: 'a.ts', baseLine: 1, baseEndLine: 3 })
+    expect(symbol(g, 'fresh')).not.toHaveProperty('baseLine')
+    expect(symbol(g, 'gone')).not.toHaveProperty('baseLine')
   })
 
   it('names the change unit of each changed symbol and of no other', () => {
