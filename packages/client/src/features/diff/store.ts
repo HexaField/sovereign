@@ -48,9 +48,9 @@ const VIEW_MODE_KEY = 'sovereign:diff-view-mode'
 
 function storedViewMode(): DiffViewMode {
   try {
-    return localStorage.getItem(VIEW_MODE_KEY) === 'split' ? 'split' : 'unified'
+    return localStorage.getItem(VIEW_MODE_KEY) === 'unified' ? 'unified' : 'split'
   } catch {
-    return 'unified'
+    return 'split'
   }
 }
 

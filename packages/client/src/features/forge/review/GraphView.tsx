@@ -7,6 +7,7 @@ import type { GraphLayout, LayoutBox } from './graph-layout.js'
 import type { PatchResult } from '../../graphcoder/api.js'
 import { hasOwnDiff, hintPlace, type PaneTarget } from './review-model.js'
 import { SymbolHint } from './SymbolHint.js'
+import { diffViewMode } from '../../diff/store.js'
 
 /** Symbol fills by kind (Graphcoder's light palette); the outline says what changed. */
 const KIND_FILL: Record<string, string> = {
@@ -47,7 +48,7 @@ const DRAG = 4
 /** A hint shows after the pointer rests on a symbol this long (ms), so crossing the graph flashes none */
 export const HINT_DELAY = 300
 /** The size a hint is capped to (px), and its distance from the pointer */
-const HINT_CAP = { w: 480, h: 320 }
+const HINT_CAP = { unified: { w: 480, h: 320 }, split: { w: 720, h: 320 } }
 const HINT_GAP = 12
 
 export interface GraphViewProps {
@@ -289,7 +290,12 @@ export const GraphView: Component<GraphViewProps> = (props) => {
       <Show when={hintFor()}>
         {(h) => {
           const place = () =>
-            hintPlace({ x: h().x, y: h().y }, { w: svg.clientWidth, h: svg.clientHeight }, HINT_CAP, HINT_GAP)
+            hintPlace(
+              { x: h().x, y: h().y },
+              { w: svg.clientWidth, h: svg.clientHeight },
+              HINT_CAP[diffViewMode()],
+              HINT_GAP
+            )
           return (
             <div
               class="gx-hint"

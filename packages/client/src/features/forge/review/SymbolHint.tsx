@@ -1,8 +1,10 @@
-// The hover hint of a graph symbol: its name, kind and status, then its own changed lines.
+// The hover hint of a graph symbol: its name, kind and status, then its own changed lines, split or unified as the
+// diff pane's Unified | Split switch is set.
 
-import { For, Match, Switch, type Component } from 'solid-js'
+import { For, Match, Show, Switch, type Component } from 'solid-js'
 import type { DiffSymbol } from '@sovereign/graphcoder-core/contract'
-import { UnifiedHunks } from '../../diff/DiffLines.js'
+import { SplitHunks, UnifiedHunks } from '../../diff/DiffLines.js'
+import { diffViewMode } from '../../diff/store.js'
 import type { PatchResult } from '../../graphcoder/api.js'
 import { symbolDiff } from './review-model.js'
 
@@ -30,7 +32,12 @@ export const SymbolHint: Component<{ symbol: DiffSymbol; patch: PatchResult | un
             {(file) => (
               <>
                 <div class="gx-hint-file">{file.path}</div>
-                <UnifiedHunks hunks={file.hunks} filePath={file.path} />
+                <Show
+                  when={diffViewMode() === 'split'}
+                  fallback={<UnifiedHunks hunks={file.hunks} filePath={file.path} />}
+                >
+                  <SplitHunks hunks={file.hunks} filePath={file.path} />
+                </Show>
               </>
             )}
           </For>

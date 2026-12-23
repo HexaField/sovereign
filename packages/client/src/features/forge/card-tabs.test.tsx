@@ -472,6 +472,20 @@ describe('graph diff', () => {
       await until(() => hint()?.textContent?.includes('return this.get(key)'))
       expect(hint()!.textContent).not.toContain('this.put(key)')
     })
+
+    it('is split or unified as the diff pane’s switch is set', async () => {
+      await open()
+      click(q('[data-symbol="load"]'))
+      await until(() => pane()?.querySelector('[data-hunk]'))
+      const mode = (name: string) =>
+        [...pane()!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!
+      click(mode('Split'))
+      enter(q('[data-symbol="save"]'))
+      await until(() => hint()?.querySelector('[data-side="old"]'))
+      click(mode('Unified'))
+      expect(hint()!.querySelector('[data-side]')).toBeNull()
+      expect(hint()!.textContent).toContain('return this.put(key)')
+    })
   })
 
   it('shows the diff side by side when Split is picked: old lines left, new lines right, paired', async () => {
@@ -479,6 +493,7 @@ describe('graph diff', () => {
     click(q('[data-file="src/store.ts"]'))
     await until(() => pane()?.querySelector('[data-hunk]'))
     const mode = (name: string) => [...pane()!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!
+    click(mode('Unified'))
     expect(pane()!.querySelector('[data-side]')).toBeNull()
     click(mode('Split'))
     const hit = () => [...pane()!.querySelectorAll('[data-hunk]')].find((h) => h.textContent!.includes('save(key)'))!

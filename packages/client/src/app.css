@@ -1087,7 +1087,7 @@ pre:hover .code-copy-btn {
   left: 8px;
   font-size: 11px;
 }
-/* The hover hint of a graph symbol: small, capped (480x320 in GraphView), never in the pointer's way */
+/* The hover hint of a graph symbol: small, capped (`HINT_CAP` in GraphView), never in the pointer's way */
 .gx-hint {
   position: absolute;
   z-index: 5;

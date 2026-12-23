@@ -787,14 +787,18 @@ async function hoverChecks(page: Page, symbol: Locator): Promise<void> {
     hint.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
   ])
   check(
-    !!box && box.width <= 481 && box.height <= 321,
-    `the hint is within 480x320 (${Math.round(box?.width ?? 0)}x${Math.round(box?.height ?? 0)})`
+    !!box && box.width <= 721 && box.height <= 321,
+    `the hint is within 720x320 (split) (${Math.round(box?.width ?? 0)}x${Math.round(box?.height ?? 0)})`
   )
   check(
     !!box && box.x >= area.x - 1 && box.y >= area.y - 1 && box.x + box.width <= area.x + area.width + 1,
     'the hint stays inside the graph'
   )
   check(size <= 12, `the hint's font is small (${size}px)`)
+  check(
+    (await hint.locator('[data-side="old"]').count()) > 0,
+    'the hint is side by side, as the diff pane is by default'
+  )
   await shoot(page, 'graph-hover')
   await page.mouse.move(2, 2)
   check((await page.locator(UI.hint).count()) === 0, 'the hint goes when the pointer leaves the symbol')
