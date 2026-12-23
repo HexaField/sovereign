@@ -1087,6 +1087,35 @@ pre:hover .code-copy-btn {
   left: 8px;
   font-size: 11px;
 }
+/* The hover hint of a graph symbol: small, capped (480x320 in GraphView), never in the pointer's way */
+.gx-hint {
+  position: absolute;
+  z-index: 5;
+  overflow: hidden;
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  background: var(--c-bg-raised);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.25);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  pointer-events: none;
+}
+.gx-hint .whitespace-pre {
+  font-size: 11px;
+  line-height: 15px;
+}
+.gx-hint-head,
+.gx-hint-note,
+.gx-hint-file {
+  padding: 3px 8px;
+}
+.gx-hint-head {
+  border-bottom: 1px solid var(--c-border);
+}
+.gx-hint-note,
+.gx-hint-file {
+  color: var(--c-text-muted);
+}
 .gx-note {
   padding: 8px 12px;
   color: var(--c-text-muted);

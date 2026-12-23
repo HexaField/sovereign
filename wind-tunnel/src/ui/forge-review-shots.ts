@@ -78,6 +78,7 @@ const UI = {
   otherStep: '[data-testid="graph-diff-steps"] [data-step="other"]',
   diffPane: '[data-testid="diff-pane"]',
   diffFile: '[data-testid="diff-pane-file"]',
+  hint: '[data-testid="graph-hint"]',
   steps: '[data-testid="graph-diff-steps"]',
   canvas: '.gx-canvas',
   paneBox: '.gx-pane-box',
@@ -726,6 +727,7 @@ async function graphShots(page: Page, symbolId: string): Promise<void> {
     )
   check(found, `the graph has a box for ${SYMBOL} (${symbolId})`)
   if (!found) return
+  await hoverChecks(page, symbol.first())
   await symbol.first().click()
   const pane = page.locator(UI.diffPane)
   if (await visible(pane, 'clicking a symbol opens the diff pane')) {
@@ -752,7 +754,50 @@ async function graphShots(page: Page, symbolId: string): Promise<void> {
     ])
       check(!text.includes(outside), `the diff pane for ${SYMBOL} leaves out \`${outside}\``)
     await shoot(page, 'graph-symbol')
+    // The symbol open in the diff pane has no hint: leave it and come back.
+    await page.mouse.move(2, 2)
+    await symbol.first().hover()
+    await sleep(HINT_WAIT)
+    check((await page.locator(UI.hint).count()) === 0, `the picked ${SYMBOL} shows no hover hint`)
   }
+}
+
+/** The longest a hint takes to show (its 300 ms pause, and the patch loading), ms; also how long to wait to see none */
+const HINT_WAIT = 700
+
+/** Hovering a changed symbol that no pane shows: a small hint with its own lines, inside its size cap. */
+async function hoverChecks(page: Page, symbol: Locator): Promise<void> {
+  await page.mouse.move(2, 2)
+  await symbol.hover()
+  const shown = await until(async () => (await page.locator(UI.hint).count()) > 0, 15_000)
+  check(shown, `hovering ${SYMBOL} shows a hint`)
+  if (!shown) return
+  const hint = page.locator(UI.hint)
+  await until(async () => (await hint.innerText()).includes('ledger.reserve(order.id'), 15_000)
+  const text = await hint.innerText()
+  check(
+    text.includes(SYMBOL) && text.includes('ledger.reserve(order.id') && text.includes('export function placeOrder'),
+    `the hint names ${SYMBOL} and shows its changed lines`
+  )
+  for (const outside of ['function formatReceipt', 'Total ${orderTotal', 'import { ', 'export function orderTotal'])
+    check(!text.includes(outside), `the hint for ${SYMBOL} leaves out \`${outside}\``)
+  const [box, area, size] = await Promise.all([
+    hint.boundingBox(),
+    boxOf(page, UI.graphSvg),
+    hint.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
+  ])
+  check(
+    !!box && box.width <= 481 && box.height <= 321,
+    `the hint is within 480x320 (${Math.round(box?.width ?? 0)}x${Math.round(box?.height ?? 0)})`
+  )
+  check(
+    !!box && box.x >= area.x - 1 && box.y >= area.y - 1 && box.x + box.width <= area.x + area.width + 1,
+    'the hint stays inside the graph'
+  )
+  check(size <= 12, `the hint's font is small (${size}px)`)
+  await shoot(page, 'graph-hover')
+  await page.mouse.move(2, 2)
+  check((await page.locator(UI.hint).count()) === 0, 'the hint goes when the pointer leaves the symbol')
 }
 
 // ── The resizable panels ───────────────────────────────────────────────

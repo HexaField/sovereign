@@ -340,7 +340,15 @@ const Loaded: Component<GraphDiffProps & { structure: ChangeStructure }> = (prop
                 <div class="gx-note">{emptyText()}</div>
               </Match>
               <Match when={result()?.layout}>
-                {(layout) => <GraphView layout={layout()} picked={target()} onPick={pickInGraph} />}
+                {(layout) => (
+                  <GraphView
+                    layout={layout()}
+                    picked={target()}
+                    onPick={pickInGraph}
+                    patch={props.data.patch()}
+                    needPatch={props.data.needPatch}
+                  />
+                )}
               </Match>
               <Match when={!result()}>
                 <div class="gx-note">Laying out {visible().symbols.length} symbols…</div>
