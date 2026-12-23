@@ -10,6 +10,9 @@ import {
   saveCardExpanded,
   newerHeadNote,
   clipHunk,
+  hasOwnDiff,
+  hintPlace,
+  symbolDiff,
   scopeOf,
   symbolFiles,
   parsePatch,
@@ -406,5 +409,61 @@ describe('diff hunks', () => {
     expect(patchOf(files, 'old.ts')).toBe(moved)
     expect(patchOf(files, 'big.ts')).toBeNull()
     expect(patchOf(files, 'other.ts')).toBeUndefined()
+  })
+})
+
+describe('the hover hint', () => {
+  const files = { 'src/store.ts': storePatch, 'src/util/text.ts': utilPatch }
+  const sym = (id: string) => symbols.find((s) => s.id === id)!
+  const text = (d: ReturnType<typeof symbolDiff>) =>
+    d.flatMap((f) => f.hunks.flatMap((h) => h.lines.map((l) => l.content)))
+
+  it('has a diff for a changed, added, moved or removed symbol, and none for an unchanged one or a container', () => {
+    expect(['changed', 'added', 'moved', 'removed'].map((status) => hasOwnDiff({ status }))).toEqual([
+      true,
+      true,
+      true,
+      true
+    ])
+    expect(hasOwnDiff(sym('clean'))).toBe(false)
+    expect(hasOwnDiff(sym('Store'))).toBe(false)
+  })
+
+  it('cuts the patch to a symbol’s own lines, by file', () => {
+    const save = symbolDiff(files, sym('save'))
+    expect(save.map((f) => f.path)).toEqual(['src/store.ts'])
+    expect(text(save)).toContain('    return this.put(key)')
+    expect(text(save)).not.toContain("import b from 'b'")
+    expect(text(save)).not.toContain('    return this.get(key)')
+    expect(text(symbolDiff(files, sym('trim')))).toContain('export function trim(s) {')
+  })
+
+  it('leaves out a file with no text, a too large one and a symbol whose lines did not change', () => {
+    expect(symbolDiff({}, sym('save'))).toEqual([])
+    expect(symbolDiff({ 'src/store.ts': null }, sym('save'))).toEqual([])
+    expect(symbolDiff(files, sym('clean'))).toEqual([])
+  })
+
+  it('puts a hint right of and below the point, and flips it left and up near the far edges', () => {
+    const area = { w: 1000, h: 600 }
+    const cap = { w: 480, h: 320 }
+    expect(hintPlace({ x: 100, y: 50 }, area, cap, 12)).toEqual({ left: 112, top: 62, maxWidth: 480, maxHeight: 320 })
+    expect(hintPlace({ x: 900, y: 500 }, area, cap, 12)).toEqual({
+      right: 112,
+      bottom: 112,
+      maxWidth: 480,
+      maxHeight: 320
+    })
+  })
+
+  it('keeps the hint inside a small area, on the side with more room', () => {
+    const place = hintPlace({ x: 150, y: 40 }, { w: 200, h: 600 }, { w: 480, h: 320 }, 12)
+    expect(place).toMatchObject({ right: 62, top: 52, maxWidth: 138, maxHeight: 320 })
+    expect(hintPlace({ x: 20, y: 10 }, { w: 200, h: 100 }, { w: 480, h: 320 }, 12)).toMatchObject({
+      left: 32,
+      top: 22,
+      maxWidth: 168,
+      maxHeight: 78
+    })
   })
 })

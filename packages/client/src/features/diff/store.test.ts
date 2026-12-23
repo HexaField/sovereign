@@ -124,13 +124,13 @@ describe('diffViewMode', () => {
     return import('./store.js')
   }
 
-  it('starts unified and remembers the choice for the next page load', async () => {
+  it('starts split and remembers the choice for the next page load', async () => {
     const stored: Record<string, string> = {}
     const first = await load(stored)
-    expect(first.diffViewMode()).toBe('unified')
-    first.setDiffViewMode('split')
+    expect(first.diffViewMode()).toBe('split')
+    first.setDiffViewMode('unified')
     const next = await load(stored)
-    expect(next.diffViewMode()).toBe('split')
+    expect(next.diffViewMode()).toBe('unified')
     vi.unstubAllGlobals()
   })
 })

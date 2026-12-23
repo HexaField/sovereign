@@ -404,7 +404,9 @@ describe('graph diff', () => {
 
   it('shows only a clicked symbol’s own lines, and a clicked file whole', async () => {
     await open()
-    expect(q('[data-symbol="save"] title')!.textContent).toContain('− save(key: string): void')
+    // A symbol with its own diff gets the hover hint, not the browser's tooltip; the others keep the tooltip.
+    expect(q('[data-symbol="save"] title')).toBeNull()
+    expect(q('[data-symbol="clean"] title')!.textContent).toContain('unchanged function clean')
     click(q('[data-symbol="save"]'))
     await until(() => pane()?.querySelector('[data-hunk]'))
     expect(paneFiles()).toEqual(['src/store.ts'])
@@ -421,11 +423,77 @@ describe('graph diff', () => {
     expect(pane()).toBeNull()
   })
 
+  describe('hover hint', () => {
+    const enter = (el: Element | null, pointerType = 'mouse') =>
+      el!.dispatchEvent(Object.assign(new MouseEvent('pointerenter', { clientX: 120, clientY: 80 }), { pointerType }))
+    const leave = (el: Element | null) => el!.dispatchEvent(new MouseEvent('pointerleave'))
+    const hint = () => id('graph-hint')
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+    it('shows a symbol’s own lines after a pause, and hides when the pointer leaves', async () => {
+      const { calls } = await open()
+      enter(q('[data-symbol="save"]'))
+      // Not at once: a pointer crossing the graph shows none.
+      expect(hint()).toBeNull()
+      await until(() => hint()?.textContent?.includes('return this.put(key)'))
+      expect(calls.filter((c) => c === '/api/graphcoder/patch')).toHaveLength(1)
+      expect(hint()!.textContent).toContain('save')
+      expect(hint()!.textContent).toContain('method · changed')
+      expect(hint()!.textContent).not.toContain("import b from 'b'")
+      expect(hint()!.textContent).not.toContain('this.get(key)')
+      leave(q('[data-symbol="save"]'))
+      expect(hint()).toBeNull()
+    })
+
+    it('shows none when the pointer leaves first, on Escape, on touch, or for an unchanged symbol or a container', async () => {
+      await open()
+      enter(q('[data-symbol="save"]'))
+      leave(q('[data-symbol="save"]'))
+      await wait(450)
+      expect(hint()).toBeNull()
+      enter(q('[data-symbol="save"]'))
+      await until(() => hint())
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(hint()).toBeNull()
+      enter(q('[data-symbol="load"]'), 'touch')
+      for (const name of ['clean', 'Store']) enter(q(`[data-symbol="${name}"]`))
+      await wait(450)
+      expect(hint()).toBeNull()
+    })
+
+    it('shows none for the symbol open in the diff pane, and one for another symbol', async () => {
+      await open()
+      click(q('[data-symbol="save"]'))
+      await until(() => pane()?.querySelector('[data-hunk]'))
+      enter(q('[data-symbol="save"]'))
+      await wait(450)
+      expect(hint()).toBeNull()
+      enter(q('[data-symbol="load"]'))
+      await until(() => hint()?.textContent?.includes('return this.get(key)'))
+      expect(hint()!.textContent).not.toContain('this.put(key)')
+    })
+
+    it('is split or unified as the diff pane’s switch is set', async () => {
+      await open()
+      click(q('[data-symbol="load"]'))
+      await until(() => pane()?.querySelector('[data-hunk]'))
+      const mode = (name: string) =>
+        [...pane()!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!
+      click(mode('Split'))
+      enter(q('[data-symbol="save"]'))
+      await until(() => hint()?.querySelector('[data-side="old"]'))
+      click(mode('Unified'))
+      expect(hint()!.querySelector('[data-side]')).toBeNull()
+      expect(hint()!.textContent).toContain('return this.put(key)')
+    })
+  })
+
   it('shows the diff side by side when Split is picked: old lines left, new lines right, paired', async () => {
     await open()
     click(q('[data-file="src/store.ts"]'))
     await until(() => pane()?.querySelector('[data-hunk]'))
     const mode = (name: string) => [...pane()!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!
+    click(mode('Unified'))
     expect(pane()!.querySelector('[data-side]')).toBeNull()
     click(mode('Split'))
     const hit = () => [...pane()!.querySelectorAll('[data-hunk]')].find((h) => h.textContent!.includes('save(key)'))!

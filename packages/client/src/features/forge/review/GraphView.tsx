@@ -4,7 +4,10 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type Component } from 'solid-js'
 import type { DiffSymbol } from '@sovereign/graphcoder-core/contract'
 import type { GraphLayout, LayoutBox } from './graph-layout.js'
-import type { PaneTarget } from './review-model.js'
+import type { PatchResult } from '../../graphcoder/api.js'
+import { hasOwnDiff, hintPlace, type PaneTarget } from './review-model.js'
+import { SymbolHint } from './SymbolHint.js'
+import { diffViewMode } from '../../diff/store.js'
 
 /** Symbol fills by kind (Graphcoder's light palette); the outline says what changed. */
 const KIND_FILL: Record<string, string> = {
@@ -42,12 +45,21 @@ const clip = (text: string, width: number): string => {
 
 /** Pointer travel that makes a press a drag, in px */
 const DRAG = 4
+/** A hint shows after the pointer rests on a symbol this long (ms), so crossing the graph flashes none */
+export const HINT_DELAY = 300
+/** The size a hint is capped to (px), and its distance from the pointer */
+const HINT_CAP = { unified: { w: 480, h: 320 }, split: { w: 720, h: 320 } }
+const HINT_GAP = 12
 
 export interface GraphViewProps {
   layout: GraphLayout
   picked: PaneTarget | null
   /** Null: the background */
   onPick: (target: PaneTarget | null) => void
+  /** The text diff, for the hover hint; undefined until loaded */
+  patch: PatchResult | undefined
+  /** Ask for the patch: the first hint needs it */
+  needPatch: () => void
 }
 
 export const GraphView: Component<GraphViewProps> = (props) => {
@@ -58,6 +70,39 @@ export const GraphView: Component<GraphViewProps> = (props) => {
   let press: { x: number; y: number; from: { x: number; y: number; k: number } } | null = null
   /** The last press moved: its click picks nothing */
   let moved = false
+
+  // ── Hover hint: the symbol's own diff, after a pause, never for the picked symbol or on touch ──
+  const [hint, setHint] = createSignal<{ id: string; x: number; y: number } | null>(null)
+  let hintTimer: ReturnType<typeof setTimeout> | undefined
+  const hideHint = (): void => {
+    clearTimeout(hintTimer)
+    setHint(null)
+  }
+  const hintFor = () => {
+    const h = hint()
+    const s = h && props.layout.boxes.find((b) => b.id === h.id)?.symbol
+    const p = props.picked
+    return h && s && !(p?.kind === 'symbol' && p.id === s.id) ? { ...h, symbol: s } : undefined
+  }
+  const watchHint = (e: PointerEvent, id: string): void => {
+    hideHint()
+    const s = props.layout.boxes.find((b) => b.id === id)?.symbol
+    if (e.pointerType === 'touch' || !s || !hasOwnDiff(s)) return
+    const r = svg.getBoundingClientRect()
+    const at = { x: e.clientX - r.left, y: e.clientY - r.top }
+    hintTimer = setTimeout(() => {
+      props.needPatch()
+      setHint({ id, ...at })
+    }, HINT_DELAY)
+  }
+  const onEscape = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') hideHint()
+  }
+  onMount(() => window.addEventListener('keydown', onEscape))
+  onCleanup(() => {
+    window.removeEventListener('keydown', onEscape)
+    clearTimeout(hintTimer)
+  })
 
   const fit = (): void => {
     const { width, height } = props.layout
@@ -93,6 +138,7 @@ export const GraphView: Component<GraphViewProps> = (props) => {
     const r = svg.getBoundingClientRect()
     const px = e.clientX - r.left
     const py = e.clientY - r.top
+    hideHint()
     const k = Math.min(4, Math.max(0.05, t.k * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015))))
     setView({ k, x: px - (px - t.x) * (k / t.k), y: py - (py - t.y) * (k / t.k) })
   }
@@ -117,12 +163,14 @@ export const GraphView: Component<GraphViewProps> = (props) => {
     // Captured only once it is a drag: a captured press would send the click to the svg, not the symbol.
     if (!moved) svg.setPointerCapture(e.pointerId)
     moved = true
+    hideHint()
     setDragging(true)
     setView({ k: press.from.k, x: press.from.x + dx, y: press.from.y + dy })
   }
 
   const pick = (e: MouseEvent, target: PaneTarget | null): void => {
     e.stopPropagation()
+    hideHint()
     if (!moved) props.onPick(target)
   }
   const isPicked = (b: LayoutBox): boolean => {
@@ -166,10 +214,19 @@ export const GraphView: Component<GraphViewProps> = (props) => {
         classList={{ 'gx-picked': isPicked(b) }}
         data-symbol={b.id}
         onClick={(e) => pick(e, { kind: 'symbol', id: b.id })}
-        onPointerEnter={() => setHovered(b.id)}
-        onPointerLeave={() => setHovered(null)}
+        onPointerEnter={(e) => {
+          setHovered(b.id)
+          watchHint(e, b.id)
+        }}
+        onPointerLeave={() => {
+          setHovered(null)
+          hideHint()
+        }}
       >
-        <title>{tooltip(s!)}</title>
+        {/* The hover hint replaces the browser's tooltip where there is a diff to show */}
+        <Show when={!hasOwnDiff(s!)}>
+          <title>{tooltip(s!)}</title>
+        </Show>
         {rect(
           b.type === 'holder' ? 9 : 5,
           b.type === 'symbol' && s!.status !== 'container' ? (KIND_FILL[s!.kind] ?? '#e2e8f0') : undefined
@@ -230,6 +287,34 @@ export const GraphView: Component<GraphViewProps> = (props) => {
           <For each={props.layout.boxes.filter((b) => b.type === 'symbol')}>{box}</For>
         </g>
       </svg>
+      <Show when={hintFor()}>
+        {(h) => {
+          const place = () =>
+            hintPlace(
+              { x: h().x, y: h().y },
+              { w: svg.clientWidth, h: svg.clientHeight },
+              HINT_CAP[diffViewMode()],
+              HINT_GAP
+            )
+          return (
+            <div
+              class="gx-hint"
+              role="tooltip"
+              data-testid="graph-hint"
+              style={{
+                left: place().left === undefined ? 'auto' : `${place().left}px`,
+                right: place().right === undefined ? 'auto' : `${place().right}px`,
+                top: place().top === undefined ? 'auto' : `${place().top}px`,
+                bottom: place().bottom === undefined ? 'auto' : `${place().bottom}px`,
+                'max-width': `${place().maxWidth}px`,
+                'max-height': `${place().maxHeight}px`
+              }}
+            >
+              <SymbolHint symbol={h().symbol} patch={props.patch} />
+            </div>
+          )
+        }}
+      </Show>
       <Show when={props.layout.boxes.length}>
         <button class="gx-fit" onClick={fit} data-testid="graph-diff-fit">
           Fit

@@ -453,3 +453,67 @@ export function patchOf(files: Record<string, string | null>, path: string): str
   if (Object.prototype.hasOwnProperty.call(files, path)) return files[path]
   return Object.values(files).find((t) => t?.split(/^@@ /m)[0].includes(`\nrename from ${path}\n`))
 }
+
+// ── The hover hint ──────────────────────────────────────────────────────
+
+/** A symbol's own changed lines in one file */
+export interface SymbolDiff {
+  path: string
+  hunks: DiffHunk[]
+}
+
+/** Whether a symbol has lines of its own to show: an unchanged symbol and a container have none */
+export const hasOwnDiff = (s: { status: string }): boolean => s.status !== 'unchanged' && s.status !== 'container'
+
+/**
+ * A symbol's changed lines by file (its own file, and the file a moved symbol left), cut to its own lines. Files with no
+ * text, too large ones, binary ones and files where none of its lines changed are left out.
+ */
+export function symbolDiff(files: Record<string, string | null>, s: Placed & { filePath: string }): SymbolDiff[] {
+  return symbolFiles(s).flatMap((part) => {
+    const text = patchOf(files, part.path)
+    if (typeof text !== 'string') return []
+    const parsed = parsePatch(text)
+    const hunks = parsed.binary ? [] : stepHunks(parsed.hunks, part)
+    return hunks.length ? [{ path: part.path, hunks }] : []
+  })
+}
+
+/** Where a floating hint sits: CSS offsets from the area's edges, and the room left for it on that side */
+export interface HintPlace {
+  left?: number
+  right?: number
+  top?: number
+  bottom?: number
+  maxWidth: number
+  maxHeight: number
+}
+
+/**
+ * A hint near a point inside an area: right of and below the point, flipped to the left and above when the cap size does
+ * not fit there and the other side has more room. A flipped hint is anchored to the far edge, so it stays next to the
+ * point whatever size it ends up.
+ */
+export function hintPlace(
+  at: { x: number; y: number },
+  area: { w: number; h: number },
+  cap: { w: number; h: number },
+  gap: number
+): HintPlace {
+  const axis = (p: number, size: number, max: number) => {
+    const after = size - p - gap
+    const before = p - gap
+    const flip = max > after && before > after
+    return flip
+      ? { start: undefined, end: size - p + gap, room: Math.max(0, before) }
+      : { start: p + gap, end: undefined, room: Math.max(0, after) }
+  }
+  const x = axis(at.x, area.w, cap.w)
+  const y = axis(at.y, area.h, cap.h)
+  return {
+    ...(x.start === undefined ? { right: x.end } : { left: x.start }),
+    ...(y.start === undefined ? { bottom: y.end } : { top: y.start }),
+    maxWidth: Math.min(cap.w, x.room),
+    maxHeight: Math.min(cap.h, y.room)
+  }
+}
