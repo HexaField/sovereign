@@ -6,6 +6,7 @@ import path from 'node:path'
 import express from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { runGit } from '@sovereign/primitives'
 import { createScmRoutes } from './routes.js'
 import { createScmService, GRAPH_BRANCHES_MAX, parseBranchSpecs, type ScmService } from './service.js'
 import { checkoutIdOf, ScmError } from './types.js'
@@ -81,6 +82,24 @@ describe('review: a repo of branches', () => {
     expect(gone).toMatchObject({ tip: null, mergeBase: null, ahead: 0, behind: 0, worktree: null })
   })
 
+  it('resolves every branch with one git call, then two per branch that exists', async () => {
+    const calls: string[] = []
+    const counted = createScmService({
+      threadRepos: () => undefined,
+      orgProjects: () => undefined,
+      roots: () => [],
+      git: (cwd, args, opts) => {
+        calls.push(args.find((a) => !a.startsWith('-')) ?? '')
+        return runGit(cwd, args, opts)
+      }
+    })
+    const specs = ['feat-a', 'feat-b', 'lonely', 'gone'].map((head) => ({ head, base: 'main' }))
+    await counted.review(repo, specs)
+    const perBranch = calls.filter((c) => c !== 'worktree' && c !== 'rev-parse' && c !== 'status')
+    // for-each-ref once; merge-base and rev-list for the three branches that exist; nothing for `gone`
+    expect(perBranch.sort()).toEqual(['for-each-ref', ...Array(3).fill('merge-base'), ...Array(3).fill('rev-list')])
+  })
+
   it('lists and status-checks only the main checkout and the worktrees that hold an asked branch', async () => {
     const wtC = path.join(root, 'app-c')
     g(repo, 'worktree', 'add', '-q', '-b', 'unrelated', wtC, 'main')
@@ -101,6 +120,63 @@ describe('review: a repo of branches', () => {
     const app = express()
     app.use('/api/scm', createScmRoutes(scm))
     expect((await request(app).get(`/api/scm/${checkoutIdOf(wtC)}/changes`)).status).toBe(404)
+  })
+
+  describe('repeat reads', () => {
+    const specs = ['feat-a', 'feat-b', 'lonely'].map((head) => ({ head, base: 'main' }))
+    function counting() {
+      const calls: string[] = []
+      const service = createScmService({
+        threadRepos: () => undefined,
+        orgProjects: () => undefined,
+        roots: () => [],
+        git: (cwd, args, opts) => {
+          calls.push(args.find((a) => !a.startsWith('-')) ?? '')
+          return runGit(cwd, args, opts)
+        }
+      })
+      return { calls, service }
+    }
+
+    it('a second review of unchanged refs makes no merge-base or rev-list call', async () => {
+      const { calls, service } = counting()
+      const first = await service.review(repo, specs)
+      calls.length = 0
+      const second = await service.review(repo, specs)
+      expect(second!.branches).toEqual(first!.branches)
+      expect(calls.filter((c) => c === 'merge-base' || c === 'rev-list')).toEqual([])
+    })
+
+    it('after a commit on one branch, only that branch is recomputed', async () => {
+      const { calls, service } = counting()
+      await service.review(repo, specs)
+      write(wtA, 'a3.txt', 'a3\n')
+      commitAll(wtA, 'a three')
+      calls.length = 0
+      const again = await service.review(repo, specs)
+      expect(calls.filter((c) => c === 'merge-base')).toHaveLength(1)
+      expect(calls.filter((c) => c === 'rev-list')).toHaveLength(1)
+      expect(again!.branches[0]).toMatchObject({ ahead: 3, behind: 1 })
+      expect(again!.branches[1]).toMatchObject({ ahead: 3, behind: 1 })
+    })
+
+    it('a second graph with unchanged tips makes no log call, and a commit shows up', async () => {
+      const { calls, service } = counting()
+      await service.review(repo, specs)
+      const id = checkoutIdOf(repo)
+      const first = await service.graph(id, ['feat-a:main', 'feat-b:main'])
+      calls.length = 0
+      const second = await service.graph(id, ['feat-a:main', 'feat-b:main'])
+      expect(calls.filter((c) => c === 'log')).toEqual([])
+      expect(second).toEqual(first)
+      write(wtA, 'a3.txt', 'a3\n')
+      commitAll(wtA, 'a three')
+      calls.length = 0
+      const third = await service.graph(id, ['feat-a:main', 'feat-b:main'])
+      expect(calls.filter((c) => c === 'log')).toHaveLength(1)
+      expect(third.commits.map((c) => c.subject)).toContain('a three')
+      expect(second.commits.map((c) => c.subject)).not.toContain('a three')
+    })
   })
 
   it('graphs 60 branches in one call and refuses more than the cap', async () => {

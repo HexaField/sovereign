@@ -30,6 +30,7 @@ import {
   type ScmCheckout,
   type ScmFileDiff,
   type ScmGraph,
+  type ScmGraphCommit,
   type ScmPr,
   type ScmRepoReview,
   type ScmWorktree,
@@ -115,6 +116,10 @@ const DIFF_OPTS = ['--no-color', '--no-ext-diff', '--no-textconv']
 /** The most commits a graph answers with. */
 const GRAPH_COMMITS_MAX = 300
 
+/** Bounds of the commit-keyed caches: (tip, base) answers of a review, and parsed `git log` outputs of a graph. */
+const PAIR_CACHE_MAX = 4000
+const LOG_CACHE_MAX = 48
+
 /**
  * At most this many branches in one graph: a thread's PRs fit (one has ~100), and the argv stays small (each branch
  * adds two 41-byte revisions to `git log`, 200 branches is about 17 kB of a 2 MB limit). The commit cap bounds the
@@ -178,6 +183,23 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
   /** Real paths some scope listed: a checkout outside the roots resolves once a scope has shown it. */
   const issued = new Set<string>()
   const emptyTrees = new Map<string, Promise<string>>()
+  /**
+   * Answers that are pure functions of immutable commits, so they never go stale and need no invalidation: keyed by
+   * commit shas, the in-flight promise is shared and a failure is dropped. Oldest entries go first past the bound.
+   */
+  const pairCache = new Map<string, Promise<{ mergeBase: string | null; ahead: number; behind: number }>>()
+  const logCache = new Map<string, Promise<ScmGraphCommit[]>>()
+  function memo<T>(cache: Map<string, Promise<T>>, key: string, max: number, compute: () => Promise<T>): Promise<T> {
+    const hit = cache.get(key)
+    if (hit) return hit
+    const p = compute()
+    cache.set(key, p)
+    p.catch(() => {
+      if (cache.get(key) === p) cache.delete(key)
+    })
+    while (cache.size > max) cache.delete(cache.keys().next().value as string)
+    return p
+  }
 
   const trim = (s: string) => s.replace(/\n$/, '')
 
@@ -542,8 +564,24 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
     return { changes: await range(r, parent, sha), base: parent, from: parent, to: sha }
   }
 
-  const verify = (cwd: string, ref: string): Promise<string | null> =>
-    git(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).then(trim, () => null)
+  /**
+   * The commit of every local branch and origin branch, by ref name, in one git call. A review asks about dozens of
+   * branches, and every git call waits in the shared four-slot limiter, so one call per ref made a read take seconds.
+   */
+  const branchRefs = (cwd: string): Promise<Map<string, string>> =>
+    git(cwd, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads', 'refs/remotes/origin']).then(
+      (out) =>
+        new Map(
+          out
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => {
+              const at = line.indexOf(' ')
+              return [line.slice(at + 1), line.slice(0, at)] as const
+            })
+        ),
+      () => new Map()
+    )
 
   /**
    * A repo's worktrees that are on disk, main checkout first. Each is issued, so its id resolves. `only` (branch
@@ -584,11 +622,15 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
   }
 
   /** Where a branch is, against the branch it is compared with. */
-  async function branchReview(cwd: string, spec: ScmBranchSpec, wts: ScmWorktree[]): Promise<ScmBranchReview> {
-    const local = await verify(cwd, `refs/heads/${spec.head}`)
-    const tip = local ?? (await verify(cwd, `refs/remotes/origin/${spec.head}`))
-    const base =
-      (await verify(cwd, `refs/remotes/origin/${spec.base}`)) ?? (await verify(cwd, `refs/heads/${spec.base}`))
+  async function branchReview(
+    cwd: string,
+    spec: ScmBranchSpec,
+    wts: ScmWorktree[],
+    refs: Map<string, string>
+  ): Promise<ScmBranchReview> {
+    const local = refs.get(`refs/heads/${spec.head}`) ?? null
+    const tip = local ?? refs.get(`refs/remotes/origin/${spec.head}`) ?? null
+    const base = refs.get(`refs/remotes/origin/${spec.base}`) ?? refs.get(`refs/heads/${spec.base}`) ?? null
     const res: ScmBranchReview = {
       ...spec,
       tip,
@@ -599,15 +641,16 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
       worktree: wts.find((w) => w.branch === spec.head)?.id ?? null
     }
     if (!tip || !base) return res
-    res.mergeBase = await git(cwd, ['merge-base', '--end-of-options', tip, base]).then(trim, () => null)
-    const counts = await git(cwd, ['rev-list', '--left-right', '--count', '--end-of-options', `${base}...${tip}`]).then(
-      trim,
-      () => ''
-    )
-    const [behind, ahead] = counts.split(/\s+/).map(Number)
-    res.behind = behind || 0
-    res.ahead = ahead || 0
-    return res
+    // Keyed by the two commits, per repo: the same shas in a fork answer the same, but the object store may differ.
+    const answer = await memo(pairCache, `${cwd}\0${tip}\0${base}`, PAIR_CACHE_MAX, async () => {
+      const [mergeBase, counts] = await Promise.all([
+        git(cwd, ['merge-base', '--end-of-options', tip, base]).then(trim, () => null),
+        git(cwd, ['rev-list', '--left-right', '--count', '--end-of-options', `${base}...${tip}`]).then(trim, () => '')
+      ])
+      const [behind, ahead] = counts.split(/\s+/).map(Number)
+      return { mergeBase, behind: behind || 0, ahead: ahead || 0 }
+    })
+    return Object.assign(res, answer)
   }
 
   return {
@@ -622,7 +665,9 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
         checkout: main.id,
         path: main.path,
         worktrees,
-        branches: await Promise.all(branches.map((b) => branchReview(main.path, b, worktrees)))
+        branches: await branchRefs(main.path).then((refs) =>
+          Promise.all(branches.map((b) => branchReview(main.path, b, worktrees, refs)))
+        )
       }
     },
 
@@ -630,26 +675,33 @@ export function createScmService(deps: ScmServiceDeps): ScmService {
       const specs = parseBranchSpecs(branchesRaw)
       const r = await resolveCheckout(checkoutId)
       const wts = await worktreesOfRepo(r.dirs.repoRoot, false, new Set(specs.map((s) => s.head)))
-      const states = await Promise.all(specs.map((s) => branchReview(r.path, s, wts)))
+      const known = await branchRefs(r.path)
+      const states = await Promise.all(specs.map((s) => branchReview(r.path, s, wts, known)))
       const tips = [...new Set(states.flatMap((s) => (s.tip ? [s.tip] : [])))]
       if (!tips.length) return { checkout: r.id, commits: [], truncated: false }
       // Each merge base's parents are the stop: the merge base itself is the last row of its branch.
       const stops = [...new Set(states.flatMap((s) => (s.mergeBase ? [s.mergeBase] : [])))].map((s) => `^${s}^@`)
-      const [log, refs] = await Promise.all([
-        git(r.path, [
-          'log',
-          '-z',
-          '--topo-order',
-          `--format=${LOG_FORMAT}`,
-          '-n',
-          String(limit + 1),
-          '--end-of-options',
-          ...tips,
-          ...stops
-        ]),
+      // The log of a set of commits is immutable; only the ref pills below are read live.
+      const [logged, refs] = await Promise.all([
+        memo(logCache, [r.path, limit, ...tips, '|', ...stops].join('\0'), LOG_CACHE_MAX, async () =>
+          parseLog(
+            await git(r.path, [
+              'log',
+              '-z',
+              '--topo-order',
+              `--format=${LOG_FORMAT}`,
+              '-n',
+              String(limit + 1),
+              '--end-of-options',
+              ...tips,
+              ...stops
+            ])
+          )
+        ),
         git(r.path, ['for-each-ref', `--format=${REF_FORMAT}`, 'refs/heads', 'refs/remotes'])
       ])
-      const commits = parseLog(log)
+      // Copies: the cached commits are shared, and refs are attached per read.
+      const commits = logged.map((c) => ({ ...c }))
       const truncated = commits.length > limit
       if (truncated) commits.length = limit
       const refsBySha = parseRefs(refs, (b) => wts.find((w) => w.branch === b)?.id)
