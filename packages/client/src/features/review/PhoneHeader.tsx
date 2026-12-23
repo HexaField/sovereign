@@ -5,6 +5,7 @@
 import { createSignal, Show, type Component } from 'solid-js'
 import type { CardTab } from '../forge/review/review-model.js'
 import { ViewModeToggle } from '../diff/ViewModeToggle.js'
+import { HorizonSelect } from './HorizonSelect.js'
 
 export interface PhoneHeader {
   title: string
@@ -13,6 +14,8 @@ export interface PhoneHeader {
   tabs?: boolean
   /** The commit screen: the diff's split / unified toggle */
   viewMode?: boolean
+  /** The PR list screen: the time horizon dropdown */
+  horizon?: boolean
 }
 
 const [phoneHeader, setPhoneHeader] = createSignal<PhoneHeader | null>(null)
@@ -52,6 +55,9 @@ export const PhoneHeaderContent: Component = () => (
         <span class="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--c-text)]" data-testid="review-title">
           {h().title}
         </span>
+        <Show when={h().horizon}>
+          <HorizonSelect />
+        </Show>
         <Show when={h().tabs}>
           <TabButton id="review" label="Review" />
           <TabButton id="graph" label="Graph diff" />

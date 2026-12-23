@@ -14,6 +14,7 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
  */
 export const SOLID_RENDER_TEST_FILES = [
   here('./src/features/review/GitGraph.tsx'),
+  here('./src/features/review/HorizonSelect.tsx'),
   here('./src/features/review/PrList.tsx'),
   here('./src/features/review/PhoneHeader.tsx'),
   here('./src/features/review/review-render.test.tsx'),

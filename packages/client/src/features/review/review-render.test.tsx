@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 // The Review view's two lists: the PRs of a thread and the commit graph of their branches.
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'solid-js/web'
 import type { ScmGraph, ScmWorktree } from '../scm/types.js'
 import type { ReviewPr, ReviewRepo } from './api.js'
 import { GitGraph } from './GitGraph.js'
 import { PhoneHeaderContent, prTab, setPhoneHeader, setPrTab } from './PhoneHeader.js'
+import { HorizonSelect } from './HorizonSelect.js'
+import { HORIZON_KEY, reviewPrefs } from './prefs.js'
 import { PrList } from './PrList.js'
 import { graphLanes, graphRows, groupItems, listItems, owned } from './review-model.js'
 
@@ -98,17 +100,22 @@ const listProps = (over: Partial<Parameters<typeof PrList>[0]> = {}): Parameters
 })
 
 describe('PrList', () => {
-  it('shows each PR with its branch, worktree, uncommitted count, CI and ahead/behind', () => {
+  it('shows each PR with its branch, uncommitted count, CI and ahead/behind, and no worktree line', () => {
     const root = mount(() => <PrList {...listProps({ chosen: new Set(['t1']) })} />)
     const one = root.querySelector('[data-pr="1"]')!
     const two = root.querySelector('[data-pr="2"]')!
     expect(one.textContent).toContain('#1')
     expect(one.textContent).toContain('feat-a')
-    expect(one.textContent).toContain('…/work/app-a')
+    expect(one.textContent).not.toContain('…/work/app-a')
     expect(one.textContent).toContain('3 uncommitted')
+    // the branch line holds the branch, the uncommitted count and the Review button
+    const line = one.querySelector('code')!.parentElement!
+    expect(line.textContent).toContain('3 uncommitted')
+    expect(line.querySelector('button')?.textContent).toBe('Review')
     expect(one.textContent).toContain('↑2 ↓1')
     expect(one.querySelector('[data-ci]')?.getAttribute('data-ci')).toBe('passing')
-    expect(two.textContent).toContain('No worktree')
+    expect(root.textContent).not.toContain('No worktree')
+    expect(root.querySelector('[data-worktree]')).toBeNull()
     expect(two.querySelector('[data-ci]')?.getAttribute('data-ci')).toBe('failing')
   })
 
@@ -133,18 +140,11 @@ describe('PrList', () => {
     expect(onReview).toHaveBeenCalledWith(repo, prs[0])
   })
 
-  it('changes the horizon with one click and says what it hides', () => {
+  it('has no horizon bar of its own and says what the horizon hides', () => {
     const onHorizon = vi.fn()
     const root = mount(() => <PrList {...listProps({ horizon: 'today', hidden: 12, onHorizon })} />)
-    expect(root.querySelector('[data-horizon="today"]')?.getAttribute('aria-pressed')).toBe('true')
-    expect([...root.querySelectorAll('[data-horizon]')].map((b) => b.textContent)).toEqual([
-      'Today',
-      'This week',
-      'This month',
-      'All'
-    ])
-    ;(root.querySelector('[data-horizon="week"]') as HTMLButtonElement).click()
-    expect(onHorizon).toHaveBeenLastCalledWith('week')
+    expect(root.querySelector('[data-testid="review-horizon"]')).toBeNull()
+    expect(root.querySelector('[data-horizon]')).toBeNull()
     const hidden = root.querySelector('[data-testid="review-hidden"]') as HTMLButtonElement
     expect(hidden.textContent).toBe('12 PRs are outside today. Show all')
     hidden.click()
@@ -200,6 +200,47 @@ describe('PrList', () => {
   it('leaves the back control to the phone header', () => {
     const root = mount(() => <PrList {...listProps({ stack: { title: 'PR 2', onBack: noop, backInHeader: true } })} />)
     expect(root.querySelector('[data-testid="review-stack-back"]')).toBeNull()
+  })
+})
+
+describe('HorizonSelect', () => {
+  const store = new Map<string, string>()
+  beforeEach(() => {
+    store.clear()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v)
+    })
+    reviewPrefs.setHorizon('today')
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('offers the four horizons, starts on Today and is labelled', () => {
+    const root = mount(() => <HorizonSelect />)
+    const select = root.querySelector('select') as HTMLSelectElement
+    expect(select.getAttribute('aria-label')).toBe('Time horizon')
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Today', 'This week', 'This month', 'All'])
+    expect(select.value).toBe('today')
+  })
+
+  it('changes the horizon and keeps it in storage', () => {
+    const root = mount(() => <HorizonSelect />)
+    const select = root.querySelector('select') as HTMLSelectElement
+    select.value = 'month'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(reviewPrefs.horizon()).toBe('month')
+    expect(store.get(HORIZON_KEY)).toBe('month')
+    expect(select.value).toBe('month')
+  })
+
+  it('shows in the phone header on the PR list screen only', () => {
+    setPhoneHeader({ title: 'Pull requests', horizon: true })
+    const root = mount(() => <PhoneHeaderContent />)
+    expect(root.querySelector('[data-testid="review-horizon"]')).not.toBeNull()
+    setPhoneHeader({ title: '#1 PR 1', onBack: noop, tabs: true })
+    expect(root.querySelector('[data-testid="review-horizon"]')).toBeNull()
   })
 })
 

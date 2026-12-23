@@ -3,6 +3,7 @@ import type { Component } from 'solid-js'
 import { setWorkspaceView, workspaceView, WORKSPACE_VIEWS } from './store.js'
 import { ChatSplit } from './ChatSplit.js'
 import { ViewPicker } from './ViewPicker.js'
+import { HorizonSelect } from '../review/HorizonSelect.js'
 import { PhoneHeaderContent } from '../review/PhoneHeader.js'
 
 // Chat imports — lazy-loaded for progressive rendering
@@ -105,6 +106,11 @@ const ViewSwitch: Component = () => (
         </button>
       )}
     </For>
+    <Show when={workspaceView() === 'review'}>
+      <div class="ml-auto">
+        <HorizonSelect />
+      </div>
+    </Show>
   </div>
 )
 

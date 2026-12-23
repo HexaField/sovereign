@@ -59,7 +59,7 @@ const UI = {
   uncommitted: '[data-testid="review-graph"] [data-kind="uncommitted"]',
   detail: '[data-testid="review-detail"]',
   file: '[data-testid="review-files"] [data-file]',
-  horizon: (h: string) => `[data-testid="review-horizon"] [data-horizon="${h}"]`,
+  horizon: '[data-testid="review-horizon"]',
   hidden: '[data-testid="review-hidden"]',
   parked: '[data-testid="review-parked"]',
   stack: '[data-testid="review-prs"] [data-stack]',
@@ -391,8 +391,12 @@ async function expectRows(page: Page, what: string, numbers: number[], stacks: n
 const hiddenText = async (page: Page): Promise<string> =>
   (await page.locator(UI.hidden).count()) ? ((await page.locator(UI.hidden).textContent()) ?? '') : ''
 
+/** The horizon dropdown shows this choice */
 const pressed = async (page: Page, h: string): Promise<boolean> =>
-  (await page.locator(UI.horizon(h)).getAttribute('aria-pressed')) === 'true'
+  (await page.locator(UI.horizon).first().inputValue()) === h
+
+/** Choose a horizon in the header's dropdown */
+const setHorizon = (page: Page, h: string) => page.locator(UI.horizon).first().selectOption(h)
 
 /** The PR list and the graph of the Review view, on the default horizon (Today). */
 async function checkList(page: Page, size: string, when: string): Promise<void> {
@@ -402,6 +406,10 @@ async function checkList(page: Page, size: string, when: string): Promise<void> 
   }
   await expectRows(page, `${size}: ${when}, Today`, [HOLD.number, COUNT.number, MERGED.number], 1)
   check(await pressed(page, 'today'), `${size}: ${when}, the horizon is Today`)
+  check(
+    (await page.locator(UI.horizon).count()) === 1 && (await page.locator(UI.horizon).isVisible()),
+    `${size}: ${when}, one horizon dropdown shows in the header row`
+  )
   check(
     (await hiddenText(page)).startsWith('3 PRs are outside today'),
     `${size}: ${when}, a line says 3 PRs are outside today (${await hiddenText(page)})`
@@ -420,13 +428,41 @@ async function checkList(page: Page, size: string, when: string): Promise<void> 
   const hold = await text(HOLD.number)
   const count = await text(COUNT.number)
   check(
-    hold.includes(HOLD.branch) && hold.includes(HOLD.work) && hold.includes('2 uncommitted'),
-    `${size}: ${when}, #11 shows its branch, worktree and uncommitted count (${hold})`
+    hold.includes(HOLD.branch) && hold.includes('2 uncommitted') && !hold.includes('…/'),
+    `${size}: ${when}, #11 shows its branch and uncommitted count, no worktree path (${hold})`
   )
   check(
-    count.includes(COUNT.branch) && count.includes(COUNT.work),
-    `${size}: ${when}, #12 shows its branch and worktree (${count})`
+    count.includes(COUNT.branch) && !count.includes('…/'),
+    `${size}: ${when}, #12 shows its branch, no worktree path (${count})`
   )
+  const rowTexts = await page.locator(UI.prs).locator('[data-pr]').allTextContents()
+  check(
+    rowTexts.length > 0 && rowTexts.every((t) => !t.includes('No worktree') && !t.includes('No checkout')),
+    `${size}: ${when}, no PR row says "No worktree" (${rowTexts.length} rows)`
+  )
+  // Review and the uncommitted count sit on the branch line, with the branch
+  const line = await page.locator(UI.pr(HOLD.number)).evaluate((el) => {
+    // tsx wraps named inner functions in `__name`, which the page does not have
+    ;(globalThis as { __name?: <T>(f: T) => T }).__name ??= (f) => f
+    const code = el.querySelector('code')
+    const l = code?.parentElement
+    const r = (n: Element | null | undefined) => n?.getBoundingClientRect()
+    const btn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Review')
+    return {
+      same: !!l && !!btn && l.contains(btn),
+      dirty: l?.textContent?.includes('2 uncommitted') ?? false,
+      codeRight: r(code)?.right ?? 0,
+      btnLeft: r(btn)?.left ?? 0,
+      lineRight: r(l)?.right ?? 0,
+      btnRight: r(btn)?.right ?? 0,
+      lines: el.children.length
+    }
+  })
+  check(
+    line.same && line.dirty && line.codeRight <= line.btnLeft + 0.5 && line.btnRight <= line.lineRight + 0.5,
+    `${size}: ${when}, #11's branch line holds the branch, the uncommitted count and Review, with no overlap (${JSON.stringify(line)})`
+  )
+  check(line.lines === 2, `${size}: ${when}, a PR row is two lines (${line.lines})`)
   // No CI dot here: it comes from the PR watch (`gh`), which the container has not.
 }
 
@@ -501,7 +537,7 @@ async function checkPhoneRow(
   page: Page,
   size: string,
   screen: string,
-  want: { back: boolean; tabs: boolean; title: string; content: string }
+  want: { back: boolean; tabs: boolean; horizon: boolean; title: string; content: string }
 ): Promise<void> {
   const parts = await page.evaluate(
     ({ ui, tabs }) => {
@@ -521,6 +557,7 @@ async function checkPhoneRow(
         picker: box(document.querySelector(ui.viewPicker)),
         back: q('button[aria-label="Back"]'),
         title: q('[data-testid="review-title"]'),
+        horizon: q('select[data-testid="review-horizon"]'),
         titleText: header?.querySelector('[data-testid="review-title"]')?.textContent ?? '',
         tabs: tabEls.map((b) => box(b)),
         rows: document.querySelectorAll(ui.viewRow).length,
@@ -539,12 +576,17 @@ async function checkPhoneRow(
     ['picker', parts.picker],
     ['back', want.back ? parts.back : null],
     ['title', parts.title],
+    ['horizon', want.horizon ? parts.horizon : null],
     ...parts.tabs.map((t, i): [string, Box | null] => [`tab ${i + 1}`, t])
   ]
   const present = items.filter((i): i is [string, Box] => i[1] !== null)
   check(parts.rows === 1, `${label}: one view row (${parts.rows})`)
   check(!!parts.picker && !!parts.title, `${label}: the row has the picker and the title`)
   check(want.back ? !!parts.back : !parts.back, `${label}: ${want.back ? 'a Back control' : 'no Back control'}`)
+  check(
+    want.horizon ? !!parts.horizon : !parts.horizon,
+    `${label}: ${want.horizon ? 'the horizon dropdown is in the row' : 'no horizon dropdown'}`
+  )
   check(
     want.tabs ? parts.tabs.length === 2 : parts.tabs.length === 0,
     `${label}: ${want.tabs ? 'the Review / Graph diff tabs are in the row' : 'no tabs'}`
@@ -593,7 +635,7 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
   const week = [...today, SYNC.number]
 
   // This week: #19 comes in, and two PRs are left out.
-  await page.locator(UI.horizon('week')).click()
+  await setHorizon(page, 'week')
   await expectRows(page, `${size}: This week`, week, 1)
   check(
     (await hiddenText(page)).startsWith('2 PRs are outside this week'),
@@ -602,7 +644,7 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
   await shoot(page, 'week', size)
 
   // This month: #14 comes in, but Parked is closed, so only its count shows.
-  await page.locator(UI.horizon('month')).click()
+  await setHorizon(page, 'month')
   await expectRows(page, `${size}: This month, Parked closed`, week, 1)
   check(
     ((await page.locator(UI.parked).textContent()) ?? '').includes('Parked · 1'),
@@ -620,7 +662,7 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
   await expectRows(page, `${size}: This month, Parked closed again`, week, 1)
 
   // All: nothing is left out, and the old PR is parked too.
-  await page.locator(UI.horizon('all')).click()
+  await setHorizon(page, 'all')
   await expectRows(page, `${size}: All, Parked closed`, week, 1)
   check(
     ((await page.locator(UI.parked).textContent()) ?? '').includes('Parked · 2') && (await hiddenText(page)) === '',
@@ -639,11 +681,11 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
   await expectRows(page, `${size}: after the reload, All`, week, 1)
 
   // The hidden line is a way to All.
-  await page.locator(UI.horizon('today')).click()
+  await setHorizon(page, 'today')
   await expectRows(page, `${size}: back on Today`, today, 1)
   await page.locator(UI.hidden).click()
   check(await pressed(page, 'all'), `${size}: the hidden line switches to All`)
-  await page.locator(UI.horizon('week')).click()
+  await setHorizon(page, 'week')
   await expectRows(page, `${size}: This week again`, week, 1)
 
   // Two merges of main into #19 fold into one row.
@@ -661,7 +703,7 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
   if (!phone) await choose(page, SYNC.number)
 
   // The stack: one row on Today, its own list when opened, and Back returns.
-  await page.locator(UI.horizon('today')).click()
+  await setHorizon(page, 'today')
   await expectRows(page, `${size}: Today before the stack`, today, 1)
   await page.locator(UI.stack).first().click()
   await expectRows(
@@ -674,6 +716,7 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
     await checkPhoneRow(page, size, 'stack', {
       back: true,
       tabs: false,
+      horizon: true,
       title: STACK[0]!.title,
       content: UI.prs
     })
@@ -743,10 +786,23 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
   if (await shown(page, UI.review, `${size}: the Review view opens`)) {
     await checkList(page, size, 'live')
     if (phone)
-      await checkPhoneRow(page, size, 'PR list', { back: false, tabs: false, title: 'Pull requests', content: UI.prs })
+      await checkPhoneRow(page, size, 'PR list', {
+        back: false,
+        tabs: false,
+        horizon: true,
+        title: 'Pull requests',
+        content: UI.prs
+      })
     await shoot(page, 'live', size)
     await graphReady(page, size, 'live', phone)
-    if (phone) await checkPhoneRow(page, size, 'graph', { back: true, tabs: false, title: REPO, content: UI.graphs })
+    if (phone)
+      await checkPhoneRow(page, size, 'graph', {
+        back: true,
+        tabs: false,
+        horizon: false,
+        title: REPO,
+        content: UI.graphs
+      })
     await shoot(page, 'graph', size)
 
     // A commit shows its diff.
@@ -764,6 +820,7 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
         await checkPhoneRow(page, size, 'commit', {
           back: true,
           tabs: false,
+          horizon: false,
           title: 'Hold stock while an order is placed',
           content: UI.detail
         })
@@ -805,6 +862,7 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
         await checkPhoneRow(page, size, 'PR review', {
           back: true,
           tabs: true,
+          horizon: false,
           title: `#${HOLD.number} ${HOLD.title}`,
           content: UI.forge
         })

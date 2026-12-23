@@ -191,7 +191,11 @@ export const ReviewView: Component = () => {
     const s = screen()
     if (s === 'prs') {
       const stack = openStack()
-      return setPhoneHeader(stack ? { title: stack.prs[0].title, onBack: closeStack } : { title: 'Pull requests' })
+      return setPhoneHeader(
+        stack
+          ? { title: stack.prs[0].title, onBack: closeStack, horizon: true }
+          : { title: 'Pull requests', horizon: true }
+      )
     }
     if (s === 'graph') {
       const names = repos().map((r) => r.repo)

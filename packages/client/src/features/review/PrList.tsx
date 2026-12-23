@@ -1,6 +1,7 @@
-// The thread's PRs as a few live pieces of work: a time horizon on top, then groups by what each PR waits on (Needs
-// you, Waiting, In progress, Done, and Parked behind a count). A row is one PR: number and title, CI, its branch,
-// where its worktree is, what is uncommitted there and how far the branch is from its base. PRs built on one another
+// The thread's PRs as a few live pieces of work: groups by what each PR waits on (Needs you, Waiting, In progress,
+// Done, and Parked behind a count) inside a time horizon (chosen in the header row: HorizonSelect). A row is two
+// lines: number, title and CI, then the branch, how far it is from its base, its labels, what is uncommitted and
+// the Review button. PRs built on one another
 // are one row, "Stack of N", that opens as a list of its own. A click on a PR chooses it (the graph draws its branch);
 // Review opens the Forge review of it.
 
@@ -12,40 +13,11 @@ import {
   CI_LABEL,
   HORIZONS,
   isStack,
-  shortPath,
   STATE_COLOR,
   type Horizon,
   type ItemGroup,
   type ListItem
 } from './review-model.js'
-
-/** The segmented control of the horizon: one click to change it. */
-export const HorizonPicker: Component<{ value: Horizon; onChange: (h: Horizon) => void }> = (props) => (
-  <div
-    class="flex min-w-0 shrink-0 rounded border border-[var(--c-border)] p-px text-[11px]"
-    role="group"
-    aria-label="Time horizon"
-    data-testid="review-horizon"
-  >
-    <For each={HORIZONS}>
-      {(h) => (
-        <button
-          type="button"
-          class="min-w-0 flex-auto cursor-pointer truncate rounded-sm border-none px-1.5 py-0.5"
-          style={{
-            background: props.value === h.id ? 'var(--c-accent)' : 'transparent',
-            color: props.value === h.id ? '#fff' : 'var(--c-text-muted)'
-          }}
-          aria-pressed={props.value === h.id}
-          data-horizon={h.id}
-          onClick={() => props.onChange(h.id)}
-        >
-          {h.label}
-        </button>
-      )}
-    </For>
-  </div>
-)
 
 const muted = { color: 'var(--c-text-muted)' }
 
@@ -59,7 +31,6 @@ const PrRow: Component<{
   onOpenStack: (item: ListItem) => void
 }> = (props) => {
   const root = () => props.item.prs[0]
-  const hasCheckout = () => !!props.item.repo.checkout
   return (
     <Show
       when={!isStack(props.item)}
@@ -113,29 +84,35 @@ const PrRow: Component<{
                 />
               </Show>
             </button>
-            <div class="flex min-w-0 flex-wrap items-center gap-x-2" style={muted}>
+            <div class="flex min-w-0 items-center gap-x-2" style={muted}>
               <Show when={props.withRepo}>
                 <span class="shrink-0">{props.item.repo.repo}</span>
               </Show>
-              <code class="truncate" title={pr.head ?? undefined}>
+              <code class="min-w-0 truncate" title={pr.head ?? undefined}>
                 {pr.head ?? 'branch unknown'}
               </code>
               <Show when={aheadBehind(pr.branch)}>
-                <span title="Ahead of and behind the base">{aheadBehind(pr.branch)}</span>
+                <span class="shrink-0" title="Ahead of and behind the base">
+                  {aheadBehind(pr.branch)}
+                </span>
               </Show>
               <Show when={pr.mergeable === false}>
-                <span style={{ color: 'var(--c-danger, #f85149)' }}>Conflicts</span>
+                <span class="shrink-0" style={{ color: 'var(--c-danger, #f85149)' }}>
+                  Conflicts
+                </span>
               </Show>
               <Show when={pr.reviewState === 'changes_requested'}>
-                <span style={{ color: 'var(--c-danger, #f85149)' }}>Changes requested</span>
+                <span class="shrink-0" style={{ color: 'var(--c-danger, #f85149)' }}>
+                  Changes requested
+                </span>
               </Show>
-            </div>
-            <div class="flex min-w-0 items-center gap-2" style={muted}>
-              <span class="min-w-0 flex-1 truncate" title={pr.worktree?.path} data-worktree>
-                {pr.worktree ? shortPath(pr.worktree.path) : hasCheckout() ? 'No worktree' : 'No checkout of this repo'}
-              </span>
+              <span class="min-w-0 flex-1" />
               <Show when={pr.worktree && pr.worktree.uncommitted > 0}>
-                <span style={{ color: 'var(--c-warning, #d29922)' }} title="Files with uncommitted changes">
+                <span
+                  class="shrink-0"
+                  style={{ color: 'var(--c-warning, #d29922)' }}
+                  title="Files with uncommitted changes"
+                >
                   {pr.worktree!.uncommitted} uncommitted
                 </span>
               </Show>
@@ -185,7 +162,7 @@ export const PrList: Component<{
   )
   return (
     <div class="text-xs" data-testid="review-prs">
-      <Show when={!props.stack?.backInHeader}>
+      <Show when={props.stack && !props.stack.backInHeader}>
         <div
           class="sticky top-0 z-10 flex flex-col gap-1 px-3 py-2"
           style={{ background: 'var(--c-bg)', 'border-bottom': '1px solid var(--c-border)' }}
@@ -202,9 +179,6 @@ export const PrList: Component<{
               <span aria-hidden="true">‹</span>
               <span class="min-w-0 flex-1 truncate font-semibold">{props.stack!.title}</span>
             </button>
-          </Show>
-          <Show when={!props.stack}>
-            <HorizonPicker value={props.horizon} onChange={props.onHorizon} />
           </Show>
         </div>
       </Show>
