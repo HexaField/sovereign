@@ -24,7 +24,13 @@ function tools(d: SovereignToolDeps): Record<string, any> {
   return (createSovereignMcpServer(d) as any).instance?._registeredTools ?? {}
 }
 
+const LISTED = [
+  { id: 'forge-action://acme/2', what: 'Renew domain', threadId: 'thread-b', group: 'Ops', status: 'open' },
+  { id: 'forge-action://acme/1', what: 'Rotate key', threadId: THREAD, status: 'open' }
+]
+
 const bound = () => ({
+  list: vi.fn(async () => LISTED as any),
   open: vi.fn(async (input: any) => ({ id: 'forge-action://acme/1', membrane: input.membrane ?? 'acme', ...input })),
   update: vi.fn(async (input: any) => ({ ...input, status: 'open' }) as any),
   done: vi.fn(async (id: string, status: string, note?: string) => ({ id, status, note }) as any)
@@ -90,6 +96,20 @@ describe('action MCP tools', () => {
     expect(schema.safeParse({ what: 'w', why: 'y', how: '' }).success).toBe(false)
     expect(schema.safeParse({ what: ' ', why: 'y', how: 'h' }).success).toBe(false)
     expect(schema.safeParse({ what: 'w', why: 'y', how: 'h', source: { kind: 'chat', ref: 'x' } }).success).toBe(false)
+  })
+
+  it('action_list lists open actions of the calling thread’s membrane, filtered by thread and group', async () => {
+    const d = bound()
+    const t = tools(deps(THREAD, d))
+    const ids = async (args: Record<string, unknown>) =>
+      JSON.parse((await call(t, 'action_list', args)).content[0].text).map((a: { id: string }) => a.id)
+    expect(await ids({})).toEqual(['forge-action://acme/2', 'forge-action://acme/1'])
+    expect(d.list).toHaveBeenLastCalledWith({ status: 'open', calledBy: THREAD })
+    expect(await ids({ threadId: THREAD })).toEqual(['forge-action://acme/1'])
+    expect(await ids({ group: 'Ops' })).toEqual(['forge-action://acme/2'])
+    await ids({ status: 'all', membrane: ' beta ' })
+    expect(d.list).toHaveBeenLastCalledWith({ status: 'all', membrane: 'beta', calledBy: THREAD })
+    expect(t.action_list.inputSchema.safeParse({ status: 'closed' }).success).toBe(false)
   })
 
   it('action_update sends only the fields given, and needs at least one', async () => {

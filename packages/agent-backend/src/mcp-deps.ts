@@ -75,7 +75,7 @@ export interface SovereignMcpDepsInput {
   forge?: ForgeMcpDeps
   /** decision_open / decision_close, in every thread once bound. */
   decisions?: DecisionMcpDeps
-  /** action_open / action_update / action_done, in every thread once bound. */
+  /** action_list / action_open / action_update / action_done, in every thread once bound. */
   actions?: ActionMcpDeps
   /** image_generate, in every thread; each call checks config imageGen.enabled. */
   imageGen?: ImageGenToolDeps

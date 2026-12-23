@@ -551,7 +551,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const forgeMcpDeps: ForgeMcpDeps = {}
   // decision_open / decision_close: bound once the forge service exists.
   const decisionMcpDeps: DecisionMcpDeps = {}
-  // action_open / action_update / action_done: bound once the forge service exists.
+  // action_list / action_open / action_update / action_done: bound once the forge service exists.
   const actionMcpDeps: ActionMcpDeps = {}
   // image_generate: one queue, one job at a time. The result enters the asking thread like a PR watch
   // message: queued, never interrupting a turn, shown as a system card. Config is read at each call and again when a job starts.
@@ -1085,6 +1085,11 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   decisionMcpDeps.close = (id, resolution) => forgeService.decisions.close(id, resolution)
   // Actions: the same membrane default as decisions. An action id names its membrane, so update and
   // done need only the id; asking about one reaches its thread through the same sendToThread.
+  actionMcpDeps.list = async (input) => {
+    const membrane = input.membrane ?? membraneOfThread(input.calledBy)
+    if (!membrane) throw new Error('This thread has no membrane: pass `membrane` (a membrane id) to action_list.')
+    return forgeService.actions.list(membrane, input.status)
+  }
   actionMcpDeps.open = async (input) => {
     const membrane = input.membrane ?? membraneOfThread(input.createdBy)
     if (!membrane) throw new Error('This thread has no membrane: pass `membrane` (a membrane id) to action_open.')
