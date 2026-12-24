@@ -519,3 +519,53 @@ describe('sessions.send', () => {
     expect(sendMessage).toHaveBeenCalledWith('local-llm:abc', 'hi')
   })
 })
+
+describe('threads.create (thread_create)', () => {
+  const CALLER = '11111111-1111-4111-8111-111111111111'
+  function setupCreate() {
+    const sendMessage = vi.fn(async () => {})
+    const created: any[] = []
+    const threadManager = {
+      get: (id: string) => (id === CALLER ? { id, membraneId: 'coasys' } : created.find((t) => t.id === id)),
+      list: () => created,
+      create: vi.fn((o: any) => {
+        const t = { id: `22222222-2222-4222-8222-22222222222${created.length}`, ...o }
+        created.push(t)
+        return t
+      })
+    }
+    const backend = { sendMessage }
+    const deps = buildSovereignMcpDeps({
+      routing: { forSession: () => backend, registry: { getByThread: () => undefined, getBySession: () => undefined } },
+      threadManager
+    } as any)
+    return { deps, threadManager, sendMessage }
+  }
+
+  it('takes the calling thread membrane when none is named', async () => {
+    const { deps, threadManager } = setupCreate()
+    const made = await deps.threads!.create({ label: 'Child', calledBy: CALLER })
+    expect(threadManager.create).toHaveBeenCalledWith({ label: 'Child', membraneId: 'coasys' })
+    expect(made).toMatchObject({ label: 'Child', membraneId: 'coasys' })
+  })
+
+  it('a named membrane wins over the caller one', async () => {
+    const { deps, threadManager } = setupCreate()
+    await deps.threads!.create({ label: 'Child', membrane: 'other', calledBy: CALLER })
+    expect(threadManager.create).toHaveBeenCalledWith({ label: 'Child', membraneId: 'other' })
+  })
+
+  it('delivers the prompt to the new thread like sessions_send, and sends nothing without one', async () => {
+    const { deps, sendMessage } = setupCreate()
+    const made = await deps.threads!.create({ label: 'Quiet', calledBy: CALLER })
+    expect(sendMessage).not.toHaveBeenCalled()
+    const talked = await deps.threads!.create({ label: 'Talk', prompt: 'start here', calledBy: CALLER })
+    expect(sendMessage).toHaveBeenCalledWith(talked.id, 'start here')
+    expect(talked.id).not.toBe(made.id)
+  })
+
+  it('is not bound without a thread manager', () => {
+    const deps = buildSovereignMcpDeps({ routing: {} } as any)
+    expect(deps.threads).toBeUndefined()
+  })
+})

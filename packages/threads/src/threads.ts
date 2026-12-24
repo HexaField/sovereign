@@ -142,7 +142,14 @@ function projectToV2(raw: any, orgToMembrane: Map<string, string>): ThreadInfo {
   }
 }
 
-export function createThreadManager(bus: EventBus, dataDir: string): ThreadManager {
+export function createThreadManager(
+  bus: EventBus,
+  dataDir: string,
+  managerOpts?: {
+    /** A membrane's workspace ids: what a new thread of that membrane gets when the caller names none. */
+    membraneWorkspaceIds?: (membraneId: string) => string[] | undefined
+  }
+): ThreadManager {
   const threadsPath = path.join(dataDir, 'threads.json')
   const eventsPath = path.join(dataDir, 'threads', 'events.json')
   const legacyRegistryPath = path.join(dataDir, 'threads', 'registry.json')
@@ -262,8 +269,12 @@ export function createThreadManager(bus: EventBus, dataDir: string): ThreadManag
         )
       }
     }
+    // Named ids win, then the membrane's, then the first entity's org.
+    const membraneWorkspaces = opts.membraneId ? managerOpts?.membraneWorkspaceIds?.(opts.membraneId) : undefined
     const derivedWorkspaceIds =
-      opts.workspaceIds ?? (opts.entities && opts.entities.length > 0 ? [opts.entities[0].orgId] : [])
+      opts.workspaceIds ??
+      (membraneWorkspaces?.length ? [...membraneWorkspaces] : undefined) ??
+      (opts.entities && opts.entities.length > 0 ? [opts.entities[0].orgId] : [])
 
     const now = Date.now()
     const thread: ThreadInfo = {

@@ -114,3 +114,30 @@ describe('sovereign tools: notifications', () => {
     })
   })
 })
+
+describe('sovereign_thread_create', () => {
+  it('is listed with the other sessions tools and requires a label', async () => {
+    const { SOVEREIGN_TOOL_SCHEMAS } = await import('./sovereign.js')
+    const schema = SOVEREIGN_TOOL_SCHEMAS.find((s) => s.function.name === 'sovereign_thread_create')
+    expect((schema!.function.parameters as any).required).toEqual(['label'])
+  })
+
+  it('creates through deps.threads with the caller and returns id, label and membrane', async () => {
+    const create = vi.fn().mockResolvedValue({ id: 'n1', label: 'Child', membraneId: 'coasys' })
+    const execute = createSovereignToolExecutor({
+      ...makeDeps(),
+      threads: { create },
+      currentSessionKey: () => 'agent:main:thread:t1'
+    })
+    const result = await execute('sovereign_thread_create', { label: ' Child ', prompt: 'go' })
+    expect(create).toHaveBeenCalledWith({ label: 'Child', membrane: undefined, prompt: 'go', calledBy: 't1' })
+    expect(JSON.parse(result.content)).toEqual({ id: 'n1', label: 'Child', membrane: 'coasys' })
+  })
+
+  it('refuses a missing label', async () => {
+    const create = vi.fn()
+    const execute = createSovereignToolExecutor({ ...makeDeps(), threads: { create } })
+    expect((await execute('sovereign_thread_create', {})).error).toContain('label')
+    expect(create).not.toHaveBeenCalled()
+  })
+})

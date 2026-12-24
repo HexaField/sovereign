@@ -10,6 +10,10 @@ After a Sovereign rebuild, old Claude CLI subprocesses survive as orphans (repar
 
 **Betas removed:** The `context-1m-2025-08-07` beta was previously passed for sessions with context windows > 200 k, but Sovereign uses Claude.ai OAuth exclusively, which does not support custom betas. The CLI ignored it and logged a warning on every session start. betas is now always empty.
 
+## `thread_create`: agents make threads
+
+The MCP tool `thread_create` (`label` required; `membrane` default the calling thread's; `prompt` optional, delivered like `sessions_send`) and the local-llm `sovereign_thread_create` call `deps.threads.create` (`mcp-deps.ts`, bound when a thread manager exists). It uses `threadManager.create`, the same create as `POST /api/threads`, so a membrane thread gets the membrane's workspaces (`packages/threads/AGENTS.md`). The new thread has no backend binding: its first message goes to the default backend, as for a thread with no session yet. It returns `{id, label, membrane}`. Not in `SUBAGENT_SOVEREIGN_TOOLS`. Tests: `mcp-server.test.ts`, `mcp-deps.test.ts` (`threads.create`), `local-llm/tools/sovereign.test.ts`.
+
 ## One session per thread: MCP `sessions_*` resolve to the bare thread id
 
 A thread's session key is its bare id: the chat module and the UI use it. `resolveSessionKey` in `agent-backend/src/mcp-deps.ts` (behind `sessions_send` / `sessions_history`) maps a bare id, a legacy `agent:main:thread:<id>` key, or a registry record naming either form to that bare id. Only a registry record naming a different key (local-llm) wins. Before this, a bare id with no registry record fell back to the legacy prefixed key. For a new thread the backend then started a second session the UI never shows. A later send by the bare id reached the visible session, and two agents worked the same task. Tests: `mcp-deps.test.ts` (`sessions.send`).

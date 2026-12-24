@@ -34,7 +34,7 @@ function setup(opts: { bound?: Record<string, string>; harness?: string } = {}) 
       create(o) {
         const id = `t${++n}`
         threads.set(id, { label: o.label, harness: o.harness, membraneId: o.membraneId })
-        calls.push(`thread.create ${o.label} ${o.membraneId} ${o.workspaceIds.join(',')} ${o.harness}`)
+        calls.push(`thread.create ${o.label} ${o.membraneId} ${o.harness}`)
         return { id }
       },
       get: (id) => threads.get(id),
@@ -73,7 +73,7 @@ describe('forge rethink threads', () => {
     await rt.fresh(id)
     await rt.fresh(id)
     expect(calls).toEqual([
-      'thread.create forge-rethink acme nope,acme-org devin',
+      'thread.create forge-rethink acme devin',
       'acp.create t1 devin /w/acme seed=0',
       'bind t1 acp',
       'acp.reset t1',

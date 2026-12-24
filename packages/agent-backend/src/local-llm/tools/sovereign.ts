@@ -29,6 +29,15 @@ export interface SovereignToolsDeps {
     send(sessionKey: string, text: string): Promise<void>
     history(sessionKey: string, limit?: number): Promise<Array<{ role: string; content: string }>>
   }
+  /** Bound when the server has a thread manager; without it `sovereign_thread_create` answers an error. */
+  threads?: {
+    create(opts: {
+      label: string
+      membrane?: string
+      prompt?: string
+      calledBy?: string
+    }): Promise<{ id: string; label: string; membraneId?: string }>
+  }
   agents: {
     list(parentKey?: string): Promise<Array<{ sessionKey: string; label: string; status: string; task?: string }>>
     spawn(
@@ -197,6 +206,25 @@ const sessionsSendSchema: ToolSchema = {
       properties: {
         sessionKey: { type: 'string', description: 'Target session key or bare thread name.' },
         text: { type: 'string' }
+      },
+      additionalProperties: false
+    }
+  }
+}
+
+const threadCreateSchema: ToolSchema = {
+  type: 'function',
+  function: {
+    name: 'sovereign_thread_create',
+    description:
+      "Create a new Sovereign thread, under a membrane (default: this thread's) with an optional first message. Returns its id, label and membrane.",
+    parameters: {
+      type: 'object',
+      required: ['label'],
+      properties: {
+        label: { type: 'string', description: 'Display name of the new thread.' },
+        membrane: { type: 'string', description: "Membrane id; default this thread's membrane." },
+        prompt: { type: 'string', description: 'First message to deliver to the new thread.' }
       },
       additionalProperties: false
     }
@@ -553,6 +581,7 @@ export const SOVEREIGN_TOOL_SCHEMAS: ToolSchema[] = [
   cronDeleteSchema,
   sessionsListSchema,
   sessionsSendSchema,
+  threadCreateSchema,
   sessionsHistorySchema,
   // agentsSpawnSchema — disabled; local-LLM subagents unreliable
   agentsListSchema,
@@ -632,6 +661,19 @@ export function createSovereignToolExecutor(
         case 'sovereign_sessions_send': {
           await deps.sessions.send(String(input.sessionKey), String(input.text))
           return okText(`Sent to ${input.sessionKey}.`)
+        }
+        case 'sovereign_thread_create': {
+          const label = typeof input.label === 'string' ? input.label.trim() : ''
+          if (!label) return { content: '', error: 'sovereign_thread_create: label is required' }
+          if (!deps.threads) return { content: '', error: 'sovereign_thread_create: no thread manager is bound' }
+          const current = deps.currentSessionKey?.()
+          const thread = await deps.threads.create({
+            label,
+            membrane: typeof input.membrane === 'string' ? input.membrane : undefined,
+            prompt: typeof input.prompt === 'string' ? input.prompt : undefined,
+            calledBy: current ? bareThreadKey(current) : undefined
+          })
+          return ok({ id: thread.id, label: thread.label, membrane: thread.membraneId ?? null })
         }
         case 'sovereign_sessions_history': {
           const limit = typeof input.limit === 'number' ? input.limit : 20

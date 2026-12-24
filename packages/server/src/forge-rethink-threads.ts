@@ -21,7 +21,7 @@ export interface RethinkThreadsDeps {
   /** `agentBackend.harnesses`, read per call. */
   profiles(): Record<string, { adapter: string }>
   threads: {
-    create(opts: { label: string; membraneId: string; workspaceIds: string[]; harness: string }): { id: string }
+    create(opts: { label: string; membraneId: string; harness: string }): { id: string }
     get(id: string): { label: string; harness?: string; membraneId?: string } | undefined
     update(id: string, patch: { harness: string }): unknown
   }
@@ -78,12 +78,7 @@ export function createRethinkThreads(deps: RethinkThreadsDeps) {
   return {
     async create(membrane: string, label: string): Promise<string> {
       const { harness } = acp()
-      const id = deps.threads.create({
-        label,
-        membraneId: membrane,
-        workspaceIds: deps.workspaceIds(membrane),
-        harness
-      }).id
+      const id = deps.threads.create({ label, membraneId: membrane, harness }).id
       await bind(id, label, membrane, [])
       return id
     },
