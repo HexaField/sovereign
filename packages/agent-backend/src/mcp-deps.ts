@@ -162,6 +162,29 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
     return out
   }
 
+  async function sendToSession(sessionKey: string, text: string): Promise<void> {
+    const key = resolveSessionKey(sessionKey)
+    // This bypasses the chat queue: say who sent it, so the turn it starts reads as
+    // started by another thread (the chat module holds it until the session goes busy).
+    bus?.emit({
+      type: 'chat.message.injected',
+      timestamp: new Date().toISOString(),
+      source: 'agent-backend',
+      payload: { sessionKey: key, via: 'agent', preview: text.slice(0, 200) }
+    })
+    await routing.forSession(key).sendMessage(key, text)
+  }
+
+  /** A new thread by the same manager create as POST /api/threads: with a membrane (named, else the
+   *  caller's) the manager gives it the membrane's workspaces. The prompt goes in like sessions_send. */
+  async function createThread(opts: { label: string; membrane?: string; prompt?: string; calledBy?: string }) {
+    const threads = input.threadManager!
+    const membraneId = opts.membrane || (opts.calledBy ? threads.get(opts.calledBy)?.membraneId : undefined)
+    const thread = threads.create({ label: opts.label, ...(membraneId ? { membraneId } : {}) })
+    if (opts.prompt?.trim()) await sendToSession(thread.id, opts.prompt)
+    return { id: thread.id, label: thread.label, membraneId: thread.membraneId }
+  }
+
   return {
     callTiles: { tileOf: (id) => tileOfThread(input.threadManager, id) },
     cron: {
@@ -183,24 +206,14 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
         }
         return out
       },
-      async send(sessionKey, text) {
-        const key = resolveSessionKey(sessionKey)
-        // This bypasses the chat queue: say who sent it, so the turn it starts reads as
-        // started by another thread (the chat module holds it until the session goes busy).
-        bus?.emit({
-          type: 'chat.message.injected',
-          timestamp: new Date().toISOString(),
-          source: 'agent-backend',
-          payload: { sessionKey: key, via: 'agent', preview: text.slice(0, 200) }
-        })
-        await routing.forSession(key).sendMessage(key, text)
-      },
+      send: sendToSession,
       async history(sessionKey, limit) {
         const key = resolveSessionKey(sessionKey)
         const { turns } = await routing.forSession(key).getHistory(key)
         return turns.slice(-(limit ?? 20)).map((t: any) => ({ role: t.role, content: t.content }))
       }
     },
+    ...(input.threadManager ? { threads: { create: createThread } } : {}),
     agents: {
       list: listAgents,
       async spawn(parentKey, opts) {

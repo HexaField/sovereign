@@ -118,6 +118,16 @@ export interface SovereignToolDeps {
     }>
     close(sessionId: string): Promise<void>
   }
+  /** New threads. When bound, registers `thread_create` (not in the subagent tool set). */
+  threads?: {
+    /** `membrane` undefined: the calling thread's membrane. `prompt`: delivered like `sessions_send`. */
+    create(opts: {
+      label: string
+      membrane?: string
+      prompt?: string
+      calledBy?: string
+    }): Promise<{ id: string; label: string; membraneId?: string }>
+  }
   /** Used by `sovereign.sessions_send` source attribution; optional. */
   currentSessionKey?(): string | undefined
   /** Presence-system integration. When set, registers the presence_reply_*
@@ -466,6 +476,33 @@ export function createSovereignMcpServer(
         return okText(`Sent to ${args.sessionKey}.`)
       }
     ),
+    ...(deps.threads
+      ? [
+          tool(
+            'thread_create',
+            "Create a new Sovereign thread. `membrane` defaults to this thread's membrane, and the thread shows under that membrane's workspaces. An optional `prompt` is delivered to the new thread as its first message, like sessions_send. Returns the new thread's id, label and membrane.",
+            {
+              label: z.string().min(1).describe('Display name of the new thread.'),
+              membrane: z.string().optional().describe("Membrane id; default this thread's membrane."),
+              prompt: z.string().optional().describe('First message to deliver to the new thread.')
+            },
+            async (args) => {
+              const current = deps.currentSessionKey?.()
+              try {
+                const thread = await deps.threads!.create({
+                  label: args.label,
+                  membrane: args.membrane,
+                  prompt: args.prompt,
+                  calledBy: current ? bareThreadKey(current) : undefined
+                })
+                return okJson({ id: thread.id, label: thread.label, membrane: thread.membraneId ?? null })
+              } catch (err) {
+                return { ...okText((err as Error).message), isError: true }
+              }
+            }
+          )
+        ]
+      : []),
     tool(
       'sessions_history',
       'Read recent turns from another Sovereign thread for context.',

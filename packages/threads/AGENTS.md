@@ -43,3 +43,7 @@ The thread list (REST `GET /api/threads`, WS `thread.updated`) is the user's ove
 # Model lock
 
 `GET /api/model-locks` lists `{locks: [{model, baseUrl, holder, blocked}]}`. `POST /api/threads/:key/take-model` is the user's confirmed take-over for that thread. Every route that moves a thread onto a held local model (`PATCH /:key`, `PUT /:key/routes`, `PATCH /:key/backend`, `PATCH /:key/model`, `POST` switch-model) answers **409** `{code: 'model_locked', model, holder}` unless the body holds `takeOver: true`. A new route that changes a thread's harness, model or route needs the same check (`refusedHeld`, then `takeIfAsked` after the save). `POST /api/threads` is not refused: such a thread is blocked at its first turn. The lock rules are in `packages/agent-backend/AGENTS.md` (Model lock).
+
+## A membrane thread gets the membrane's workspaces
+
+`createThreadManager(bus, dataDir, { membraneWorkspaceIds })` (bootstrap passes the membrane manager's lookup) makes `create()` the one place of the rule: when `workspaceIds` is not given and `membraneId` is, the thread takes that membrane's `workspaceIds` (then the first entity's org, else `[]`). Before this only the Forge rethink caller filled them, so `POST /api/threads {label, membraneId}` left `workspaceIds: []` and the client showed the thread under the global workspace. Every creator shares it: the POST route, the `thread_create` MCP tool, the rethink and membrane threads. Tests: `routes.test.ts` ("a membrane thread takes the membrane workspaces").

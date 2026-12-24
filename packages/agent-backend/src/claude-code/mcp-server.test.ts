@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { createSovereignMcpServer, type SovereignToolDeps } from './mcp-server.js'
+import { createSovereignMcpServer, SUBAGENT_SOVEREIGN_TOOLS, type SovereignToolDeps } from './mcp-server.js'
 
 /**
  * Tests for the Sovereign MCP server wiring. We bypass the SDK transport
@@ -391,6 +391,60 @@ describe('claude-code/mcp-server', () => {
       const result = await invoke(tools, 'sessions_send', { sessionKey: 'target-thread', text: 'hello there' })
       expect(deps.sessions.send).toHaveBeenCalledWith('target-thread', 'hello there')
       expect(result.content[0].text).toContain('target-thread')
+    })
+  })
+
+  describe('thread_create', () => {
+    const threads = () => ({
+      create: vi.fn().mockResolvedValue({ id: 'new-1', label: 'Child', membraneId: 'coasys' })
+    })
+
+    it('passes label, membrane and prompt with the caller and returns id, label and membrane', async () => {
+      const deps = makeDeps({ threads: threads() })
+      const tools = getTools(deps)
+      const result = await invoke(tools, 'thread_create', { label: 'Child', membrane: 'coasys', prompt: 'go' })
+      expect(deps.threads!.create).toHaveBeenCalledWith({
+        label: 'Child',
+        membrane: 'coasys',
+        prompt: 'go',
+        calledBy: 't1'
+      })
+      expect(parseResult(result)).toEqual({ id: 'new-1', label: 'Child', membrane: 'coasys' })
+    })
+
+    it('leaves membrane and prompt undefined for the dep to default', async () => {
+      const deps = makeDeps({ threads: threads() })
+      await invoke(getTools(deps), 'thread_create', { label: 'Child' })
+      expect(deps.threads!.create).toHaveBeenCalledWith({
+        label: 'Child',
+        membrane: undefined,
+        prompt: undefined,
+        calledBy: 't1'
+      })
+    })
+
+    it('requires a label', () => {
+      const tool = getTools(makeDeps({ threads: threads() })).thread_create as any
+      expect(tool.inputSchema.safeParse({}).success).toBe(false)
+      expect(tool.inputSchema.safeParse({ label: '' }).success).toBe(false)
+      expect(tool.inputSchema.safeParse({ label: 'x' }).success).toBe(true)
+    })
+
+    it('returns the error of a failed create', async () => {
+      const deps = makeDeps({ threads: { create: vi.fn().mockRejectedValue(new Error('no such membrane')) } })
+      const result = await invoke(getTools(deps), 'thread_create', { label: 'x' })
+      expect(result.isError).toBe(true)
+      expect(result.content[0].text).toContain('no such membrane')
+    })
+
+    it('is registered for threads when bound, not unbound, and never for subagents', () => {
+      expect(getTools(makeDeps({ threads: threads() }))).toHaveProperty('thread_create')
+      expect(getTools(makeDeps())).not.toHaveProperty('thread_create')
+      expect(SUBAGENT_SOVEREIGN_TOOLS).not.toContain('thread_create')
+      const sub = createSovereignMcpServer(makeDeps({ threads: threads() }), {
+        include: SUBAGENT_SOVEREIGN_TOOLS
+      }) as any
+      expect(Object.keys(sub.instance._registeredTools)).not.toContain('thread_create')
     })
   })
 

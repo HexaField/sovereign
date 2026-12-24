@@ -836,3 +836,30 @@ describe('Thread Routes — call threads (toolProfile, ephemeral)', () => {
     expect(aborted).toEqual([])
   })
 })
+
+describe('Thread Routes — a membrane thread takes the membrane workspaces', () => {
+  let app: ReturnType<typeof express>
+
+  beforeEach(() => {
+    const dataDir = makeTmpDir()
+    const workspaces: Record<string, string[]> = { team: ['org-a', 'org-b'] }
+    const tm = createThreadManager(createEventBus(dataDir), dataDir, { membraneWorkspaceIds: (id) => workspaces[id] })
+    app = express()
+    app.use(express.json())
+    app.use(createThreadRoutes(tm, forwardHandler as any, {}))
+  })
+
+  it('POST /api/threads {label, membraneId} fills workspaceIds from the membrane', async () => {
+    const res = await request(app).post('/api/threads').send({ label: 'm', membraneId: 'team' })
+    expect(res.status).toBe(201)
+    expect(res.body.thread.membraneId).toBe('team')
+    expect(res.body.thread.workspaceIds).toEqual(['org-a', 'org-b'])
+  })
+
+  it('keeps the workspaceIds the body names', async () => {
+    const res = await request(app)
+      .post('/api/threads')
+      .send({ label: 'm', membraneId: 'team', workspaceIds: ['org-b'] })
+    expect(res.body.thread.workspaceIds).toEqual(['org-b'])
+  })
+})

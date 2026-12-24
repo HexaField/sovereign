@@ -310,7 +310,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       personalityCompiler.setManifest({ files: next.files, separator: next.separator })
     })
   }
-  const threadManager = createThreadManager(bus, dataDir)
+  const threadManager = createThreadManager(bus, dataDir, {
+    membraneWorkspaceIds: (id) => membraneManager.getMembrane(id)?.workspaceIds
+  })
 
   // Timeline: one line per thing that happened (forge, CI, turns, subagents,
   // scheduler), from the bus. Started this early so boot-time turns (resume) land too.
@@ -941,11 +943,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     return t && !t.archived ? t : undefined
   }
   const createMembraneThread = (membrane: string, label: string) =>
-    threadManager.create({
-      label,
-      membraneId: membrane,
-      workspaceIds: membraneManager.getMembrane(membrane)?.workspaceIds ?? []
-    }).id
+    threadManager.create({ label, membraneId: membrane }).id
   // Rethink threads run on forge.rethink.harness (ACP, Devin by default), a new session per run.
   const rethinkThreads = createRethinkThreads({
     harness: () => forgeConfig()?.rethink?.harness ?? 'devin',
