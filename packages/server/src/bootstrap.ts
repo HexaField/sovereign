@@ -31,13 +31,8 @@ import { createFileRouter } from '@sovereign/files'
 import { registerFilesChannel } from '@sovereign/files'
 import { createMultiRootFileWatcher } from '@sovereign/files'
 import { createGitCli } from '@sovereign/git'
-import { createGitService } from '@sovereign/git'
-import { createGitRoutes } from '@sovereign/git'
-import { createThreadGitRoutes, createRepoTracker, GitProjectNotFoundError } from '@sovereign/git'
+import { createThreadGitRoutes, createRepoTracker } from '@sovereign/git'
 import { createScmService, createScmRoutes, registerScmChannel, type ScmPr } from '@sovereign/git'
-import { createTerminalManager } from '@sovereign/terminal'
-import { createTerminalRoutes } from '@sovereign/terminal'
-import { registerTerminalChannel } from '@sovereign/terminal'
 import { createWorktreeManager } from '@sovereign/worktrees'
 import { createCodeIndex, createCodeIndexRouter } from '@sovereign/code-index'
 import { mountGraphcoder } from './graphcoder.js'
@@ -46,11 +41,9 @@ import { createWorktreeRouter } from '@sovereign/worktrees'
 import { createConfigRouter } from '@sovereign/config'
 import type { ConfigStore, SovereignConfig } from '@sovereign/config'
 import { createIssueTracker } from '@sovereign/issues'
-import { createIssueRouter } from '@sovereign/issues'
 import { createRadicleManager } from '@sovereign/radicle'
 import { createRadicleRouter } from '@sovereign/radicle'
 import { createPlanningService } from '@sovereign/planning'
-import { createPlanningRouter } from '@sovereign/planning'
 import { createDraftStore } from '@sovereign/drafts'
 import { createDraftRouter } from '@sovereign/drafts'
 import { serverOrigin, wireAgentBackend } from '@sovereign/agent-backend'
@@ -78,10 +71,6 @@ import { createVoiceModule, createVoiceResponse, createSpeakRoute, spokenSummary
 import { createVoiceRoutes } from '@sovereign/voice'
 import { registerVoiceStreamChannel } from '@sovereign/voice'
 import { createConversationSummary, createConversationSummaryRoutes } from '@sovereign/voice'
-import { createRecordingsService } from '@sovereign/recordings'
-import { registerRecordingRoutes } from '@sovereign/recordings'
-import { createTranscriptionQueue } from '@sovereign/recordings'
-import { createVoiceTranscriptionProvider } from '@sovereign/voice'
 import { createSystemModule } from '@sovereign/system'
 import { createSystemRoutes, registerEventsChannel } from '@sovereign/system'
 import { createHealthHistory } from '@sovereign/system'
@@ -134,11 +123,6 @@ import {
 } from '@sovereign/tasks'
 import { createDashboardRoutes } from './dashboard/routes.js'
 import { createMeetingsService } from '@sovereign/meetings'
-import { createSpeakerService } from '@sovereign/meetings'
-import { createSummarizationPipeline } from '@sovereign/meetings'
-import { makeFetchSummarizer } from '@sovereign/meetings'
-import { createImportHandler } from '@sovereign/meetings'
-import { registerMeetingRoutes } from '@sovereign/meetings'
 import { wireStatusAggregator } from './status/wiring.js'
 import { createWsHandler } from '@sovereign/primitives'
 
@@ -233,20 +217,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use(createCodeIndexRouter(codeIndex, authMiddleware))
   codeIndex.start().catch((err: any) => console.error('[code-index] failed to start:', err?.message ?? err))
 
-  // Git runs only in a registered project. An unknown id used to fall back to
-  // <dataDir>/projects/<org>/<project>, a path built from the URL.
-  const resolveProject = (orgId: string, projectId: string, _w?: string) => {
-    const p = orgManager.getProject(orgId, projectId)
-    if (!p) throw new GitProjectNotFoundError(`Project not found: ${orgId}/${projectId}`)
-    return { repoPath: p.repoPath, defaultBranch: p.defaultBranch ?? 'main' }
-  }
-  const gitService = createGitService(bus, createGitCli(), resolveProject)
-  app.use('/api/git', createGitRoutes(gitService, authMiddleware))
-
-  const terminalManager = createTerminalManager(bus, { validateCwd: () => true, gracePeriodMs: 10_000 })
-  app.use('/api/terminal', createTerminalRoutes(terminalManager))
-  registerTerminalChannel(wsHandler, bus, terminalManager)
-
   const worktreeManager = createWorktreeManager(bus, dataDir, {
     getProject: (orgId, projectId) => {
       const p = orgManager.getProject(orgId, projectId)
@@ -269,7 +239,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use('/api/config', createConfigRouter(configStore))
   const getRemotes = (orgId: string, projectId: string) => getProjectRemotes(orgManager, orgId, projectId)
   const issueTracker = createIssueTracker(bus, dataDir, getRemotes)
-  app.use(createIssueRouter(issueTracker))
   const radicleManager = createRadicleManager(bus, dataDir)
   app.use('/api/radicle', createRadicleRouter(radicleManager))
 
@@ -280,7 +249,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     listOrgIds: () => orgManager.listOrgs().map((o: any) => o.id),
     draftStore
   })
-  app.use(createPlanningRouter(planningService))
   app.use(createDraftRouter(draftStore, { issueTracker, getRemotes }))
 
   // Personality compiler — assembles `~/.claude/CLAUDE.md` as an exact
@@ -365,28 +333,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     })
   )
 
-  const recordingsService = createRecordingsService(dataDir)
-  app.use(registerRecordingRoutes(recordingsService))
   const meetingsService = createMeetingsService(bus, dataDir)
-  const speakerService = createSpeakerService(dataDir)
-  const transcriptionQueue = createTranscriptionQueue(createVoiceTranscriptionProvider(voiceModule))
-  const summarizationPipeline = createSummarizationPipeline({
-    bus,
-    meetings: meetingsService,
-    dataDir,
-    onSummarize: makeFetchSummarizer({ getUrl: () => configStore.get<string>('meetings.summarizeUrl') })
-  })
-  const importHandler = createImportHandler({ bus, meetings: meetingsService })
-  app.use(
-    registerMeetingRoutes({
-      meetings: meetingsService,
-      speakers: speakerService,
-      importHandler,
-      summarization: summarizationPipeline,
-      recordings: recordingsService,
-      transcriptionQueue
-    })
-  )
 
   // System / events / notifications / browser
   const logsChannel = registerLogsChannel(wsHandler, bus, dataDir)
@@ -1827,7 +1774,6 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       fileWatcher.stop()
       codeIndex.stop()
       scheduler.destroy()
-      terminalManager.dispose()
       cronMonitor.stop()
       // Flush active-sessions FIRST, then freeze it so the async teardown
       // from disconnectAll cannot overwrite the flushed entries on disk.

@@ -210,7 +210,7 @@ describe('Notifications', () => {
     expect(notifs._pushManager.getSubscription('dev2')).toEqual(sub2)
   })
 
-  // MUST support marking as read, dismissing, and bulk operations
+  // MUST support marking as read and bulk operations
   it('marks notifications as read', async () => {
     writeRules(dataDir, [sampleRule])
     notifs = createNotifications(bus, dataDir)
@@ -246,22 +246,6 @@ describe('Notifications', () => {
     expect(ids.length).toBe(2)
     notifs.markRead(ids)
     expect(notifs.unreadCount()).toBe(0)
-  })
-
-  it('dismisses notifications', async () => {
-    writeRules(dataDir, [sampleRule])
-    notifs = createNotifications(bus, dataDir)
-    bus.emit({
-      type: 'webhook.received',
-      timestamp: new Date().toISOString(),
-      source: 'github',
-      payload: { action: 'push', repo: 'test' }
-    })
-    await tick()
-    const id = notifs.list()[0].id
-    notifs.dismiss([id])
-    // Dismissed notifications are filtered from list
-    expect(notifs.list().length).toBe(0)
   })
 
   // MUST expose listing with filters and unread count

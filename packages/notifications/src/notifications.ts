@@ -32,7 +32,6 @@ export interface Notifications {
   listGrouped(): Array<{ entityId: string; entityType?: string; unreadCount: number; notifications: Notification[] }>
   unreadCount(): number
   markRead(ids: string[]): void
-  dismiss(ids: string[]): void
   pushSubscribe(deviceId: string, subscription: PushSubscription): void
   pushUnsubscribe(deviceId: string): void
   dispose(): void
@@ -189,14 +188,6 @@ export const createNotifications = (bus: EventBus, dataDir: string, config?: Not
     if (newlyRead.length) announce('notification.read', { ids: newlyRead.map((n) => n.id) })
   }
 
-  const dismiss = (ids: string[]): void => {
-    const idSet = new Set(ids)
-    for (const n of notifications) {
-      if (idSet.has(n.id)) n.dismissed = true
-    }
-    persist()
-  }
-
   const pushSubscribe = (deviceId: string, sub: PushSubscription): void => {
     pushManager.subscribe(deviceId, sub)
   }
@@ -218,7 +209,6 @@ export const createNotifications = (bus: EventBus, dataDir: string, config?: Not
     listGrouped,
     unreadCount,
     markRead,
-    dismiss,
     pushSubscribe,
     pushUnsubscribe,
     dispose,

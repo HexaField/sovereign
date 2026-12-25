@@ -22,10 +22,6 @@
     "@sovereign/core": "workspace:*",
     "@sovereign/drafts": "workspace:*",
     "@sovereign/issues": "workspace:*",
-    "@sovereign/primitives": "workspace:*",
-    "express": "^5.2.1"
-  },
-  "devDependencies": {
-    "@types/express": "^5.0.6"
+    "@sovereign/primitives": "workspace:*"
   }
 }

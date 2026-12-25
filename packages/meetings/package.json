@@ -19,15 +19,6 @@
     "test": "vitest run --root ../.. packages/meetings/"
   },
   "dependencies": {
-    "@sovereign/core": "workspace:*",
-    "@sovereign/primitives": "workspace:*",
-    "express": "^5.2.1",
-    "multer": "^2.1.1"
-  },
-  "devDependencies": {
-    "@types/express": "^5.0.6",
-    "@types/multer": "^2.1.0",
-    "@types/supertest": "^7.2.0",
-    "supertest": "^7.2.2"
+    "@sovereign/core": "workspace:*"
   }
 }

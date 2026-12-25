@@ -331,9 +331,6 @@ export interface SovereignConfig {
       conversationSummarySystem: string
     }
   }
-  meetings: {
-    summarizeUrl: string
-  }
   /**
    * Adjacent LAN/tailnet services (e.g. AD4M dapp launcher, WE web launcher)
    * that Sovereign should surface in the Service Health dropdown. Each entry

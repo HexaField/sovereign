@@ -83,6 +83,7 @@ Sovereign never deletes recorded data. These paths were written by modules that 
 - `<dataDir>/summaries/*.json` — written by `@sovereign/summary` (`summary-service.ts`), removed; the voice conversation summary owns the `/api/threads/:id/summary` route.
 - `<dataDir>/presence/presence-digest.json` — written by `presence/src/digest.ts`, removed.
 - `<dataDir>/presence/task-digest.json` — written by `tasks/src/task-digest.ts` (TaskDigest), removed: it fed the internal presence thread tokens nothing used.
+- `<dataDir>/recordings/<org>/` and `<dataDir>/meetings/<org>/speakers.json` — written by `@sovereign/recordings` (audio upload, transcription queue, transcript search) and the meetings import, summary and speaker-label code, all removed with their `/api/orgs/:orgId/recordings*` and `/api/orgs/:orgId/meetings*` routes. `@sovereign/meetings` keeps only the meetings store that the `meetings` agent tools read.
 - `<dataDir>/reviews/` — written by `@sovereign/review` (`<org>/<proj>/reviews.json`, `meta.json`) and `@sovereign/diff` (`<id>.json` changesets), both removed.
 
 # PDF export (`packages/server/src/routes/export-pdf.ts`)

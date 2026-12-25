@@ -9,8 +9,6 @@ import { createEventBus } from '@sovereign/core'
 import { createOrgManager } from '@sovereign/orgs'
 import { createWorktreeManager } from '@sovereign/worktrees'
 import { createFileService, PathTraversalError } from '@sovereign/files'
-import { createGitCli } from '@sovereign/git'
-import { createGitService } from '@sovereign/git'
 import { createStatusAggregator } from '../status/status.js'
 import { createNotifications } from '@sovereign/notifications'
 import { createAuth } from '@sovereign/auth'
@@ -46,7 +44,7 @@ describe('Phase 2 Integration: Org → Project → Worktree → Files → Git', 
     cleanup(tmpDir)
   })
 
-  it('creates org, adds project, creates worktree, reads files, makes git commit', async () => {
+  it('creates org, adds project, creates worktree, reads files', async () => {
     const bus = createEventBus(dataDir)
     const orgMgr = createOrgManager(bus, dataDir)
 
@@ -77,17 +75,6 @@ describe('Phase 2 Integration: Org → Project → Worktree → Files → Git', 
     await fileService.writeFile(wt.path, 'hello.txt', 'hello world')
     const content = await fileService.readFile(wt.path, 'hello.txt')
     expect(content.content).toBe('hello world')
-
-    // Make a git commit via git service
-    const gitCli = createGitCli()
-    const gitService = createGitService(bus, gitCli, (_oId, _pId, _wtId) => ({
-      repoPath: wt.path,
-      defaultBranch: 'main'
-    }))
-
-    await gitService.stage(org.id, project.id, ['hello.txt'], wt.id)
-    const commitInfo = await gitService.commit(org.id, project.id, 'add hello', wt.id)
-    expect(commitInfo.message).toBe('add hello')
   })
 
   it('worktree creation emits event that status aggregator reflects', async () => {
@@ -169,50 +156,6 @@ describe('Phase 2 Integration: Org → Project → Worktree → Files → Git', 
 
     await expect(fileService.readFile(repoRoot, '../../etc/passwd')).rejects.toThrow(PathTraversalError)
     await expect(fileService.readFile(repoRoot, '../../../etc/shadow')).rejects.toThrow('outside the project')
-  })
-
-  it('git push to protected branch is rejected', async () => {
-    const bus = createEventBus(dataDir)
-    const gitCli = createGitCli()
-
-    // resolveProject always returns main as default branch, and we'll be on main
-    const repoPath = path.join(tmpDir, 'repo')
-    initGitRepo(repoPath)
-
-    const gitService = createGitService(bus, gitCli, () => ({
-      repoPath,
-      defaultBranch: 'main'
-    }))
-
-    await expect(gitService.push('o', 'p')).rejects.toThrow("Push to protected branch 'main' is not allowed")
-  })
-
-  it('terminal session starts in correct worktree cwd', async () => {
-    // Two halves: validateCwd rejection (always testable) and a real spawn
-    // (depends on node-pty being able to spawn in this environment — vitest
-    // workers on macOS Tahoe currently fail `posix_spawnp`). We assert the
-    // validation half unconditionally and skip the spawn half when the
-    // environment can't spawn PTYs.
-    const bus = createEventBus(dataDir)
-    const allowedPaths = [path.join(tmpDir, 'repo')]
-
-    const { createTerminalManager } = await import('@sovereign/terminal')
-    const termMgr = createTerminalManager(bus, {
-      validateCwd: (cwd) => allowedPaths.some((p) => cwd.startsWith(p))
-    })
-
-    expect(() => termMgr.create({ cwd: '/tmp/evil' })).toThrow('cwd not allowed')
-
-    fs.mkdirSync(allowedPaths[0], { recursive: true })
-    try {
-      const session = termMgr.create({ cwd: allowedPaths[0] })
-      expect(session.cwd).toBe(allowedPaths[0])
-    } catch (err) {
-      const msg = (err as Error).message ?? ''
-      if (!msg.includes('posix_spawnp')) throw err
-      // Environment can't spawn PTYs — validation half already asserted.
-    }
-    termMgr.dispose()
   })
 
   it('auth middleware protects all Phase 2 API endpoints', async () => {

@@ -12,7 +12,6 @@ import { createRadicleManager } from '@sovereign/radicle'
 import * as radCli from '@sovereign/radicle/cli'
 import { createAuth } from '@sovereign/auth'
 import { createAuthMiddleware } from '@sovereign/auth'
-import { createIssueRouter } from '@sovereign/issues'
 import { createRadicleRouter } from '@sovereign/radicle'
 import { createWsHandler, type WsLike } from '@sovereign/primitives'
 
@@ -477,13 +476,6 @@ describe('Phase 4 Integration', () => {
       const auth = createAuth(bus, dataDir, { tokenExpiry: '1h', trustedProxies: [] })
       const middleware = createAuthMiddleware(auth)
 
-      const mockIssueProvider = makeMockIssueProvider()
-      const remotes: Remote[] = [{ name: 'origin', provider: 'github', repo: 'owner/repo' }]
-      const tracker = createIssueTracker(bus, dataDir, () => remotes, {
-        createProvider: () => mockIssueProvider
-      })
-      const issueRouter = createIssueRouter(tracker)
-
       // Mock radicle CLI to avoid real calls
       vi.spyOn(radCli, 'isRadAvailable').mockResolvedValue(true)
       vi.spyOn(radCli, 'radStatus').mockResolvedValue({ running: true, peers: 0 })
@@ -494,25 +486,11 @@ describe('Phase 4 Integration', () => {
       app = express()
       app.use(express.json())
       // All routes behind auth
-      app.use(middleware, issueRouter)
       app.use('/api/radicle', middleware, radicleRouter)
     })
 
     afterEach(() => {
       vi.restoreAllMocks()
-    })
-
-    it('issue endpoints require authentication', async () => {
-      const res1 = await request(app).get('/api/orgs/org1/issues')
-      expect(res1.status).toBe(401)
-
-      const res2 = await request(app)
-        .post('/api/orgs/org1/projects/proj1/issues')
-        .send({ remote: 'origin', title: 'test' })
-      expect(res2.status).toBe(401)
-
-      const res3 = await request(app).post('/api/orgs/org1/projects/proj1/issues/sync')
-      expect(res3.status).toBe(401)
     })
 
     it('radicle endpoints require authentication', async () => {

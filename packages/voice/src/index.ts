@@ -1,6 +1,5 @@
 export * from './voice.js'
 export * from './routes.js'
-export * from './provider.js'
 export * from './voice-response.js'
 export * from './speech-scheduler.js'
 export * from './speak-route.js'

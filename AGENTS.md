@@ -26,11 +26,10 @@ The SDK API changes, the mention waker and the wake text are in `packages/ad4m/A
 
 ### A new git worktree of this repo
 
-A fresh `git worktree add` lacks three untracked pieces that the build and tests need:
+A fresh `git worktree add` lacks two untracked pieces that the build and tests need:
 
 - **The submodule.** `git submodule update --init --reference <main-checkout>/.git/modules/vendor/coasys/ad4m vendor/coasys/ad4m` borrows objects from the main checkout instead of cloning ad4m.
 - **Dev TLS certs.** `ln -s <main-checkout>/.certs .certs` — the client build reads `.certs/localhost.key`.
-- **node-pty's native binary.** pnpm 10 skips install scripts, so copy `node_modules/.pnpm/node-pty@*/node_modules/node-pty/build/` from the main checkout. Without it the terminal tests and every test that imports `bootstrapServer` fail on `pty.node`.
 
 Then `pnpm install && pnpm run build`.
 
