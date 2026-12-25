@@ -7,6 +7,10 @@ The workspace header (`nav/Header.tsx` → `workspace/WorkspaceHeaderContent.tsx
 - **Do not make `WorkspaceHeaderContent` lazy.** Its chunk pulled four more chunks in turn, and the header was blank until the last arrived.
 - **Never read `resource.latest` before the first answer in a view that has to stay visible.** It suspends the nearest `<Suspense>` (Solid's `latest` calls the resource's read until it resolved). `createThreadGitContext` (`diff/store.ts`) reads it only in the `ready`/`refreshing` state, so the header's `<Suspense>` no longer waits for the thread's slow git context. Pinned by `diff/thread-git-context.test.tsx`; wind-tunnel UI script `header-while-loading`.
 
+## The header's thread picker
+
+The panel is `fixed`, placed under the trigger on open (`WorkspaceHeaderContent.tsx`), and `clampPickerLeft` (`workspace/thread-picker-position.ts`) pulls its left edge back so it ends `PICKER_MARGIN` (8 px) inside the viewport. It is placed again on window resize and when the panel's own size changes (a `ResizeObserver`). Its width is at most `min(360px, 100vw - 16px)`. Inside, the list (`data-testid="thread-picker-list"`) scrolls both ways: rows and subagent labels do not truncate or wrap, so a row wider than the panel is read by scrolling sideways. The "+ New Thread" footer sits outside the list and stays visible. Do not go back to `absolute left-0` on the trigger's wrapper: on a phone the trigger is mid-header and the panel ran off the right edge. Pinned by `workspace/thread-picker-position.test.ts` and the wind-tunnel script `thread-picker-bounds-shots`.
+
 ## Dictation: the draft bubble
 
 While speech-to-text streams, the transcript shows in the thread as an outlined user bubble with a recording dot (`chat/VoiceDraftBubble.tsx`), not in the input bar, so the chat area is room to read it. `InputArea` publishes the draft through `chat/voice-draft-store.ts`; `ChatView` renders it for its own thread and routes edits back. Tap the bubble to pause the mic and edit in place; blur resumes; Enter sends.
