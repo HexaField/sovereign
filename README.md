@@ -20,7 +20,7 @@ Multi-org workspace with shared context across projects. Each org contains git r
 
 ### Code
 
-File explorer, git integration, embedded terminal, and worktree lifecycle management. Diff engine with text, file, and semantic diffing (JSON/YAML/TOML). Cross-project worktree sync for multi-repo PRs.
+File explorer, git integration, and worktree lifecycle management. Cross-project worktree sync for multi-repo PRs.
 
 ### Issues & Reviews
 
@@ -90,10 +90,9 @@ packages/
 ├── config/      Runtime config store (config.json) + hot-reload + secrets
 ├── agent-backend/  Native Claude Code agent core, MCP server, session resume
 ├── primitives/  Session registry and shared low-level utilities
-└── orgs · files · git · worktrees · diff · issues · review · radicle ·
-    planning · drafts · threads · chat · voice · presence · recordings ·
-    meetings · notifications · scheduler · terminal · system · browser ·
-    auth · ad4m
+└── orgs · files · git · worktrees · issues · radicle · planning · drafts ·
+    threads · chat · voice · presence · meetings · notifications ·
+    scheduler · system · browser · auth · ad4m
 ```
 
 ## Quick Start

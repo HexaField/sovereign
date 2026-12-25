@@ -209,9 +209,6 @@ export const defaults: SovereignConfig = {
       ].join('\n')
     }
   },
-  meetings: {
-    summarizeUrl: ''
-  },
   services: {
     external: []
   },

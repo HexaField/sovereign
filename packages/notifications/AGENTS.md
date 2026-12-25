@@ -23,4 +23,3 @@ A browser tab and a desktop voice node use the same one. A client outside a brow
 - `notification.read {ids}`: the ids that just became read.
 - Mark read: `PATCH /api/notifications/read {ids}`.
 - `GET /api/notifications/unread-count` → `{count}`: read it on connect.
-- `PATCH /api/notifications/dismiss {ids}` also lowers the count, with no WS message.

@@ -68,16 +68,6 @@ export function createNotificationRoutes(notifications: Notifications, pushManag
     res.json({ ok: true })
   })
 
-  router.patch('/api/notifications/dismiss', (req, res) => {
-    const { ids } = req.body as { ids: string[] }
-    if (!Array.isArray(ids)) {
-      res.status(400).json({ error: 'ids must be an array' })
-      return
-    }
-    notifications.dismiss(ids)
-    res.json({ ok: true })
-  })
-
   router.get('/api/notifications/unread-count', (_req, res) => {
     res.json({ count: notifications.unreadCount() })
   })

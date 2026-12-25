@@ -386,13 +386,6 @@ export const schema = {
       },
       additionalProperties: false
     },
-    meetings: {
-      type: 'object',
-      properties: {
-        summarizeUrl: { type: 'string' }
-      },
-      additionalProperties: false
-    },
     services: {
       type: 'object',
       properties: {

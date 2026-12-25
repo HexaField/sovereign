@@ -56,7 +56,7 @@ SOVEREIGN_URL="${SOVEREIGN_URL:-}"
 SUBMODULE=vendor/coasys/ad4m
 
 # The repo is the checkout this script lives in; the main checkout owns the
-# shared .git directory, the dev certs and the built node-pty.
+# shared .git directory and the dev certs.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 COMMON_GIT="$(cd "$REPO" && cd "$(git rev-parse --git-common-dir)" && pwd)"
@@ -202,13 +202,6 @@ build_sdk() {
 install_deps() {
   cd "$WT"
   pnpm install
-  # pnpm skips install scripts: node-pty's native binary comes from the main checkout.
-  local src dst
-  src="$(ls -d "$MAIN"/node_modules/.pnpm/node-pty@*/node_modules/node-pty 2>/dev/null | head -n 1)"
-  dst="$(ls -d "$WT"/node_modules/.pnpm/node-pty@*/node_modules/node-pty 2>/dev/null | head -n 1)"
-  [ -d "$src/build" ] || { echo "no node-pty build in the main checkout" >&2; exit 1; }
-  [ -n "$dst" ] || { echo "no node-pty in the worktree" >&2; exit 1; }
-  cp -R "$src/build" "$dst/"
 }
 
 build_all() { cd "$WT" && pnpm run build; }

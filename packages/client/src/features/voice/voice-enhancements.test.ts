@@ -1,6 +1,4 @@
 import { describe, it, expect } from 'vitest'
-import * as fs from 'node:fs'
-import * as path from 'node:path'
 
 describe('§P.7 Voice Enhancements', () => {
   it('§P.7 voice store exposes state transitions for transcription progress', async () => {
@@ -10,18 +8,5 @@ describe('§P.7 Voice Enhancements', () => {
     setVoiceState('processing')
     expect(voiceState()).toBe('processing')
     setVoiceState('idle')
-  })
-
-  it('§P.7 SHOULD implement transcription progress polling', () => {
-    // Verify server-side: RecordingMeta now includes transcriptionProgress and processing status
-    const recordingsSrc = fs.readFileSync(
-      path.resolve(__dirname, '..', '..', '..', '..', '..', 'packages', 'recordings', 'src', 'recordings.ts'),
-      'utf-8'
-    )
-    expect(recordingsSrc).toContain('transcriptionProgress')
-    expect(recordingsSrc).toContain("'processing'")
-    // Verify the transcribe method updates progress
-    expect(recordingsSrc).toContain('transcriptionProgress = 0')
-    expect(recordingsSrc).toContain('transcriptionProgress = 100')
   })
 })

@@ -128,17 +128,6 @@ describe('Notification Routes', () => {
     })
   })
 
-  describe('PATCH /api/notifications/dismiss', () => {
-    it('dismisses notifications', async () => {
-      await fireAndWait()
-      const items = notifs.list()
-      const id = items[0].id
-      notifs.dismiss([id])
-      const items2 = notifs.list()
-      expect(items2.find((n) => n.id === id)).toBeUndefined()
-    })
-  })
-
   describe('GET /api/notifications/unread-count', () => {
     it('returns count', async () => {
       await fireAndWait()

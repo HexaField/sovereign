@@ -24,18 +24,6 @@ export function registerDefaultModules(system: SystemModule): void {
     publishes: ['file.created', 'file.changed', 'file.deleted']
   })
   system.registerModule({
-    name: 'git',
-    status: 'healthy',
-    subscribes: [],
-    publishes: ['git.commit', 'git.push', 'git.pull', 'git.branch.created', 'git.branch.switched']
-  })
-  system.registerModule({
-    name: 'terminal',
-    status: 'healthy',
-    subscribes: [],
-    publishes: ['terminal.created', 'terminal.closed']
-  })
-  system.registerModule({
     name: 'worktrees',
     status: 'healthy',
     subscribes: [],
@@ -75,16 +63,10 @@ export function registerDefaultModules(system: SystemModule): void {
   system.registerModule({ name: 'threads', status: 'healthy', subscribes: [], publishes: [] })
   system.registerModule({ name: 'voice', status: 'healthy', subscribes: [], publishes: [] })
   system.registerModule({
-    name: 'recordings',
-    status: 'healthy',
-    subscribes: [],
-    publishes: ['recording.created', 'recording.deleted']
-  })
-  system.registerModule({
     name: 'meetings',
     status: 'healthy',
-    subscribes: ['meeting.transcript.completed'],
-    publishes: ['meeting.created', 'meeting.updated', 'meeting.deleted', 'meeting.summary.completed']
+    subscribes: [],
+    publishes: ['meeting.created', 'meeting.updated', 'meeting.deleted']
   })
   system.registerModule({
     name: 'notifications',
