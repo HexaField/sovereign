@@ -13,6 +13,7 @@ import { startNotificationPolling } from '../notifications/store.js'
 import { ExpandIcon, CollapseIcon } from '../../ui/icons.js'
 import { createThreadGitContext, loadGitContext } from '../diff/store.js'
 import { startVisiblePoll } from '../../lib/visible-poll.js'
+import { PICKER_MARGIN, clampPickerLeft } from './thread-picker-position.js'
 
 interface OrgListItem {
   id: string
@@ -332,7 +333,7 @@ function SubagentTree(props: {
                 <Show when={isSelected()}>
                   <span class="text-[10px]">●</span>
                 </Show>
-                <span class="min-w-0 flex-1 truncate">{sa.label}</span>
+                <span class="min-w-0 flex-1 whitespace-nowrap">{sa.label}</span>
                 <Show when={isActive()}>
                   <span class="shrink-0 text-[10px]" style={{ color: 'var(--c-warning, #f59e0b)' }}>
                     {sa.status}
@@ -359,6 +360,7 @@ function SubagentTree(props: {
 export function WorkspaceHeaderContent() {
   const ws = () => activeWorkspace()
   const [threadPickerOpen, setThreadPickerOpen] = createSignal(false)
+  let threadPickerTrigger: HTMLButtonElement | undefined
   const [newThreadInput, setNewThreadInput] = createSignal(false)
   const [newThreadLabel, setNewThreadLabel] = createSignal('')
   const [moveThreadKey, setMoveThreadKey] = createSignal<string | null>(null)
@@ -610,6 +612,7 @@ export function WorkspaceHeaderContent() {
               onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--c-hover-bg)')}
               onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
               title="Switch thread (double-click to rename)"
+              ref={threadPickerTrigger}
             >
               <span class="overflow-hidden text-ellipsis whitespace-nowrap">{activeThreadLabel()}</span>
               <ModelLockBadge threadId={threadKey()} />
@@ -675,144 +678,165 @@ export function WorkspaceHeaderContent() {
         <Show when={threadPickerOpen()}>
           <div class="fixed inset-0 z-[199]" onClick={() => setThreadPickerOpen(false)} />
           <div
-            class="absolute top-full left-0 z-[200] mt-1 flex min-w-[240px] flex-col overflow-hidden rounded-lg shadow-lg"
+            class="fixed z-[200] flex min-w-[240px] flex-col overflow-hidden rounded-lg shadow-lg"
+            data-testid="thread-picker-panel"
             style={{
               background: 'var(--c-bg-raised)',
               border: '1px solid var(--c-border)',
               width: 'max-content',
-              'max-width': 'min(360px, calc(100vw - 1.5rem))',
+              'max-width': `min(360px, calc(100vw - ${2 * PICKER_MARGIN}px))`,
               'max-height': 'min(70vh, calc(100dvh - 5rem))'
             }}
+            ref={(el) => {
+              // Fixed under the trigger, then clamped into the viewport; redone when the panel or the window resizes.
+              const place = () => {
+                if (!threadPickerTrigger) return
+                const rect = threadPickerTrigger.getBoundingClientRect()
+                el.style.top = `${rect.bottom + 4}px`
+                el.style.left = `${clampPickerLeft(rect.left, el.offsetWidth, window.innerWidth)}px`
+              }
+              place()
+              window.addEventListener('resize', place)
+              const ro = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place)
+              ro?.observe(el)
+              onCleanup(() => {
+                window.removeEventListener('resize', place)
+                ro?.disconnect()
+              })
+            }}
           >
-            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-testid="thread-picker-list">
-              <For
-                each={threads()
-                  .filter((t) => t.id)
-                  .sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))}
-              >
-                {(t) => (
-                  <>
-                    <div
-                      class="group relative flex w-full items-center text-left text-sm transition-colors"
-                      style={{
-                        color: t.id === threadKey() ? 'var(--c-accent)' : 'var(--c-text)',
-                        background: t.id === threadKey() ? 'var(--c-hover-bg)' : undefined
-                      }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--c-hover-bg)')}
-                      onMouseLeave={(e) =>
-                        (e.currentTarget.style.background = t.id === threadKey() ? 'var(--c-hover-bg)' : '')
-                      }
-                      onContextMenu={(e) => {
-                        setMoveThreadKey(null)
-                        actions.onContextMenu(t.id, e)
-                      }}
-                    >
-                      <Show
-                        when={actions.isRenaming(t.id)}
-                        fallback={
-                          <a
-                            class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 no-underline"
-                            href={`?view=workspace${ws()?.orgId && ws()?.orgId !== '_global' ? `&workspace=${ws()?.orgId}` : ''}#thread=${t.id}`}
-                            style={{ color: 'inherit' }}
-                            onClick={(e) => {
-                              if (e.metaKey || e.ctrlKey) return
-                              e.preventDefault()
-                              switchThread(t.id)
-                              setThreadPickerOpen(false)
-                            }}
-                          >
-                            <Show when={t.id === threadKey()}>
-                              <span class="text-xs">●</span>
-                            </Show>
-                            <span class="truncate">{t.label ?? t.id}</span>
-                            <span class="ml-auto flex shrink-0 items-center gap-2 text-[10px]">
-                              <ModelLockBadge threadId={t.id} />
-                              <Show when={isWorking(t.agentStatus)}>
-                                <WorkingBadge />
-                              </Show>
-                              <Show when={t.lastActivity}>
-                                <span style={{ color: 'var(--c-text-muted)' }}>
-                                  {t.lastActivity ? formatRelativeTime(t.lastActivity, nowTick()) : ''}
-                                </span>
-                              </Show>
-                            </span>
-                          </a>
+            {/* Scrolls both ways: a row wider than the panel keeps its full text, count and time. */}
+            <div class="min-h-0 flex-1 overflow-auto overscroll-contain" data-testid="thread-picker-list">
+              <div style={{ width: 'max-content', 'min-width': '100%' }}>
+                <For
+                  each={threads()
+                    .filter((t) => t.id)
+                    .sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))}
+                >
+                  {(t) => (
+                    <>
+                      <div
+                        class="group relative flex w-full items-center text-left text-sm transition-colors"
+                        style={{
+                          color: t.id === threadKey() ? 'var(--c-accent)' : 'var(--c-text)',
+                          background: t.id === threadKey() ? 'var(--c-hover-bg)' : undefined
+                        }}
+                        onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--c-hover-bg)')}
+                        onMouseLeave={(e) =>
+                          (e.currentTarget.style.background = t.id === threadKey() ? 'var(--c-hover-bg)' : '')
                         }
-                      >
-                        <div class="flex min-w-0 flex-1 px-2 py-1">
-                          <ThreadRenameInput
-                            initial={t.label ?? ''}
-                            onSave={(label) => actions.saveRename(t.id, label)}
-                            onDone={actions.stopRename}
-                          />
-                        </div>
-                      </Show>
-                      <button
-                        class="shrink-0 px-2 py-2 text-sm font-bold opacity-80 transition-opacity hover:!opacity-100"
-                        style={{ color: 'var(--c-accent)' }}
-                        title="Move to workspace"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          const open = moveThreadKey() === t.id
-                          closeThreadMenu()
-                          setMoveThreadKey(open ? null : t.id)
+                        onContextMenu={(e) => {
+                          setMoveThreadKey(null)
+                          actions.onContextMenu(t.id, e)
                         }}
                       >
-                        ⇄
-                      </button>
-                      <ThreadActionsButton
-                        actions={actions}
-                        threadId={t.id}
-                        onToggle={() => setMoveThreadKey(null)}
-                        class="shrink-0 cursor-pointer border-none bg-transparent py-2 pr-2 pl-1 text-sm font-bold opacity-80 transition-opacity hover:!opacity-100"
-                      />
-                    </div>
-                    <Show when={moveThreadKey() === t.id}>
-                      <div
-                        class="mx-2 mb-1 overflow-hidden rounded-md"
-                        style={{ background: 'var(--c-bg)', border: '1px solid var(--c-border)' }}
-                      >
-                        <div
-                          class="px-3 py-1.5 text-[10px] font-semibold tracking-wide uppercase"
-                          style={{ color: 'var(--c-text-muted)' }}
-                        >
-                          Move to…
-                        </div>
-                        <For each={orgList().filter((o) => o.id !== t.workspaceIds?.[0])}>
-                          {(org) => (
-                            <button
-                              class="flex w-full items-center px-3 py-1.5 text-left text-xs transition-colors"
-                              style={{ color: 'var(--c-text)' }}
-                              onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--c-hover-bg)')}
-                              onMouseLeave={(e) => (e.currentTarget.style.background = '')}
-                              onClick={() => {
-                                moveThread(t.id, org.id)
-                                setMoveThreadKey(null)
+                        <Show
+                          when={actions.isRenaming(t.id)}
+                          fallback={
+                            <a
+                              class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 no-underline"
+                              href={`?view=workspace${ws()?.orgId && ws()?.orgId !== '_global' ? `&workspace=${ws()?.orgId}` : ''}#thread=${t.id}`}
+                              style={{ color: 'inherit' }}
+                              onClick={(e) => {
+                                if (e.metaKey || e.ctrlKey) return
+                                e.preventDefault()
+                                switchThread(t.id)
                                 setThreadPickerOpen(false)
                               }}
                             >
-                              {org.name}
-                            </button>
-                          )}
-                        </For>
+                              <Show when={t.id === threadKey()}>
+                                <span class="text-xs">●</span>
+                              </Show>
+                              <span class="whitespace-nowrap">{t.label ?? t.id}</span>
+                              <span class="ml-auto flex shrink-0 items-center gap-2 text-[10px]">
+                                <ModelLockBadge threadId={t.id} />
+                                <Show when={isWorking(t.agentStatus)}>
+                                  <WorkingBadge />
+                                </Show>
+                                <Show when={t.lastActivity}>
+                                  <span style={{ color: 'var(--c-text-muted)' }}>
+                                    {t.lastActivity ? formatRelativeTime(t.lastActivity, nowTick()) : ''}
+                                  </span>
+                                </Show>
+                              </span>
+                            </a>
+                          }
+                        >
+                          <div class="flex min-w-0 flex-1 px-2 py-1">
+                            <ThreadRenameInput
+                              initial={t.label ?? ''}
+                              onSave={(label) => actions.saveRename(t.id, label)}
+                              onDone={actions.stopRename}
+                            />
+                          </div>
+                        </Show>
+                        <button
+                          class="shrink-0 px-2 py-2 text-sm font-bold opacity-80 transition-opacity hover:!opacity-100"
+                          style={{ color: 'var(--c-accent)' }}
+                          title="Move to workspace"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            const open = moveThreadKey() === t.id
+                            closeThreadMenu()
+                            setMoveThreadKey(open ? null : t.id)
+                          }}
+                        >
+                          ⇄
+                        </button>
+                        <ThreadActionsButton
+                          actions={actions}
+                          threadId={t.id}
+                          onToggle={() => setMoveThreadKey(null)}
+                          class="shrink-0 cursor-pointer border-none bg-transparent py-2 pr-2 pl-1 text-sm font-bold opacity-80 transition-opacity hover:!opacity-100"
+                        />
                       </div>
-                    </Show>
-                    <ThreadActionsMenu actions={actions} thread={t} />
-                    <Show when={(activeSubagents()[t.id] || []).length > 0}>
-                      <SubagentTree
-                        subagents={activeSubagents()[t.id]}
-                        allSubagents={activeSubagents()}
-                        depth={1}
-                        activeKey={threadKey()}
-                        onSelect={(key) => {
-                          switchThread(key)
-                          setThreadPickerOpen(false)
-                        }}
-                      />
-                    </Show>
-                  </>
-                )}
-              </For>
+                      <Show when={moveThreadKey() === t.id}>
+                        <div
+                          class="mx-2 mb-1 overflow-hidden rounded-md"
+                          style={{ background: 'var(--c-bg)', border: '1px solid var(--c-border)' }}
+                        >
+                          <div
+                            class="px-3 py-1.5 text-[10px] font-semibold tracking-wide uppercase"
+                            style={{ color: 'var(--c-text-muted)' }}
+                          >
+                            Move to…
+                          </div>
+                          <For each={orgList().filter((o) => o.id !== t.workspaceIds?.[0])}>
+                            {(org) => (
+                              <button
+                                class="flex w-full items-center px-3 py-1.5 text-left text-xs transition-colors"
+                                style={{ color: 'var(--c-text)' }}
+                                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--c-hover-bg)')}
+                                onMouseLeave={(e) => (e.currentTarget.style.background = '')}
+                                onClick={() => {
+                                  moveThread(t.id, org.id)
+                                  setMoveThreadKey(null)
+                                  setThreadPickerOpen(false)
+                                }}
+                              >
+                                {org.name}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <ThreadActionsMenu actions={actions} thread={t} />
+                      <Show when={(activeSubagents()[t.id] || []).length > 0}>
+                        <SubagentTree
+                          subagents={activeSubagents()[t.id]}
+                          allSubagents={activeSubagents()}
+                          depth={1}
+                          activeKey={threadKey()}
+                          onSelect={(key) => {
+                            switchThread(key)
+                            setThreadPickerOpen(false)
+                          }}
+                        />
+                      </Show>
+                    </>
+                  )}
+                </For>
+              </div>
             </div>
 
             <div class="mx-2 my-1 border-t" style={{ 'border-color': 'var(--c-border)' }} />
