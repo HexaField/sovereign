@@ -81,33 +81,52 @@ export function subtrees(streams: WorkStream[]): Map<string, Set<string>> {
   return out
 }
 
+/** A stream's counted leaves, by state. `blocked` is a subset of `open`. */
+export interface StreamLeaves {
+  done: WorkNode[]
+  open: WorkNode[]
+  blocked: WorkNode[]
+}
+
+/** Every stream's counted leaves over its subtree (cancelled ones and PRs that ride on a leaf issue left out). */
+export function streamLeaves(streams: WorkStream[], nodes: WorkNode[], edges: WorkEdge[]): Map<string, StreamLeaves> {
+  const leaves = nodes.filter((n) => n.workstreams.length && leafState(n) !== undefined)
+  const blocked = blockedLeaves(nodes, edges, streams)
+  const closes = new Map<string, string[]>() // change → issues it closes
+  for (const e of edges) if (e.kind === 'closes') closes.set(e.from, [...(closes.get(e.from) ?? []), e.to])
+
+  const out = new Map<string, StreamLeaves>()
+  for (const [id, tree] of subtrees(streams)) {
+    const inTree = leaves.filter((n) => n.workstreams.some((w) => tree.has(w)))
+    const ids = new Set(inTree.map((n) => n.id))
+    const l: StreamLeaves = { done: [], open: [], blocked: [] }
+    for (const n of inTree) {
+      if (n.kind === 'change' && closes.get(n.id)?.some((i) => ids.has(i))) continue
+      const s = leafState(n)
+      if (s === 'cancelled') continue
+      if (s === 'done') l.done.push(n)
+      else {
+        l.open.push(n)
+        if (blocked.has(n.id)) l.blocked.push(n)
+      }
+    }
+    out.set(id, l)
+  }
+  return out
+}
+
 /** Every stream's progress over its subtree. */
 export function streamProgress(
   streams: WorkStream[],
   nodes: WorkNode[],
   edges: WorkEdge[]
 ): Map<string, StreamProgress> {
-  const leaves = nodes.filter((n) => n.workstreams.length && leafState(n) !== undefined)
-  const blocked = blockedLeaves(nodes, edges, streams)
-  const closes = new Map<string, string[]>() // change → issues it closes
-  for (const e of edges) if (e.kind === 'closes') closes.set(e.from, [...(closes.get(e.from) ?? []), e.to])
-
-  const out = new Map<string, StreamProgress>()
-  for (const [id, tree] of subtrees(streams)) {
-    const inTree = leaves.filter((n) => n.workstreams.some((w) => tree.has(w)))
-    const ids = new Set(inTree.map((n) => n.id))
-    const p: StreamProgress = { done: 0, total: 0, blocked: 0 }
-    for (const n of inTree) {
-      if (n.kind === 'change' && closes.get(n.id)?.some((i) => ids.has(i))) continue
-      const s = leafState(n)
-      if (s === 'cancelled') continue
-      p.total++
-      if (s === 'done') p.done++
-      else if (blocked.has(n.id)) p.blocked++
-    }
-    out.set(id, p)
-  }
-  return out
+  return new Map(
+    [...streamLeaves(streams, nodes, edges)].map(([id, l]) => [
+      id,
+      { done: l.done.length, total: l.done.length + l.open.length, blocked: l.blocked.length }
+    ])
+  )
 }
 
 /** The streams with their `progress` set. */

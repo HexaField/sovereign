@@ -1,6 +1,7 @@
 // Forge meta store — saved Forge views, the `related` edges agents add
 // between work-graph nodes, node categories set by rethink or the user, and
-// the decisions (decision_open) and actions (action_open) agents open for the user.
+// the decisions (decision_open) and actions (action_open) agents open for the user,
+// and the goal-state feed's goal items and assessments.
 // Same resilience as the task store (durable.ts): memory for reads, AD4M for
 // writes, outbox while AD4M is down, snapshot for restarts. Files:
 // <dir>/meta-outbox.jsonl, <dir>/meta-snapshot.json.
@@ -10,7 +11,22 @@ import {
   ACTION_STATUSES,
   DECISION_SOURCE_KINDS,
   DECISION_STATUSES,
+  GOAL_ANCHOR_KINDS,
+  GOAL_DRIFT_LEVELS,
+  GOAL_DRIFT_VERDICT_LEVELS,
+  GOAL_SOURCE_KINDS,
+  GOAL_STATUSES,
+  ASSESSMENT_DEFAULT_LIMIT,
+  ASSESSMENT_MAX_LIMIT,
   type Action,
+  type AssessmentQuery,
+  type GoalAnchor,
+  type GoalAssessment,
+  type GoalBlocker,
+  type GoalDriftVerdict,
+  type GoalItem,
+  type GoalQuestion,
+  type GoalSource,
   type ConceptRef,
   WORK_CATEGORIES,
   type Decision,
@@ -86,6 +102,9 @@ export interface ForgeMeta {
   places: Map<string, StoredPlace>
   decisions: Map<string, Decision>
   actions: Map<string, Action>
+  goals: Map<string, GoalItem>
+  /** By assessment id. Append-only: many records per goal. The newest is the goal's current assessment. */
+  assessments: Map<string, GoalAssessment>
 }
 
 export type ForgeMetaOp =
@@ -99,6 +118,9 @@ export type ForgeMetaOp =
   | { type: 'place.delete'; id: string }
   | { type: 'decision.put'; decision: Decision }
   | { type: 'action.put'; action: Action }
+  | { type: 'goal.put'; goal: GoalItem }
+  | { type: 'goal.delete'; id: string }
+  | { type: 'goalAssessment.put'; assessment: GoalAssessment }
 
 const EDGE_SOURCES: readonly RelatedEdgeSource[] = ['sync', 'rethink', 'user']
 const CATEGORY_SOURCES: readonly CategorySource[] = ['rethink', 'user']
@@ -132,7 +154,9 @@ export function emptyForgeMeta(): ForgeMeta {
     categories: new Map(),
     places: new Map(),
     decisions: new Map(),
-    actions: new Map()
+    actions: new Map(),
+    goals: new Map(),
+    assessments: new Map()
   }
 }
 
@@ -171,6 +195,15 @@ export function applyMetaOp(m: ForgeMeta, op: ForgeMetaOp): void {
       return
     case 'action.put':
       m.actions.set(op.action.id, structuredClone(op.action))
+      return
+    case 'goal.put':
+      m.goals.set(op.goal.id, structuredClone(op.goal))
+      return
+    case 'goal.delete':
+      m.goals.delete(op.id)
+      return
+    case 'goalAssessment.put':
+      m.assessments.set(op.assessment.id, structuredClone(op.assessment))
       return
   }
 }
@@ -293,6 +326,87 @@ export function reviveAction(raw: any): Action | undefined {
   }
 }
 
+function reviveGoalSource(raw: any): GoalSource | undefined {
+  return raw && GOAL_SOURCE_KINDS.includes(raw.kind) && text(raw.ref) ? { kind: raw.kind, ref: raw.ref } : undefined
+}
+
+function reviveGoalAnchor(raw: any): GoalAnchor | undefined {
+  return raw && GOAL_ANCHOR_KINDS.includes(raw.kind) && text(raw.ref) ? { kind: raw.kind, ref: raw.ref } : undefined
+}
+
+function reviveVerdict(raw: any): GoalDriftVerdict | undefined {
+  return raw && GOAL_DRIFT_VERDICT_LEVELS.includes(raw.level) && text(raw.at)
+    ? { level: raw.level, at: raw.at, basisHash: String(raw.basisHash ?? '') }
+    : undefined
+}
+
+const strings = (raw: unknown): string[] =>
+  Array.isArray(raw) ? raw.filter((s): s is string => text(s) !== undefined) : []
+
+function reviveBlockers(raw: unknown): GoalBlocker[] {
+  return (Array.isArray(raw) ? raw : [])
+    .filter((b) => text(b?.text))
+    .map((b) => ({ text: b.text as string, evidence: strings(b.evidence) }))
+}
+
+function reviveQuestions(raw: unknown): GoalQuestion[] {
+  return (Array.isArray(raw) ? raw : [])
+    .filter((q) => text(q?.text))
+    .map((q) => ({ text: q.text as string, ...(text(q.decisionId) ? { decisionId: q.decisionId as string } : {}) }))
+}
+
+export function reviveGoal(raw: any): GoalItem | undefined {
+  const anchor = reviveGoalAnchor(raw?.anchor)
+  const source = reviveGoalSource(raw?.intentionSource)
+  if (!raw || typeof raw.id !== 'string' || !text(raw.membrane) || !anchor || !source) return undefined
+  const verdict = reviveVerdict(raw.driftVerdict)
+  return {
+    id: raw.id,
+    membrane: raw.membrane,
+    anchor,
+    intentionSource: source,
+    ...(text(raw.parent) ? { parent: raw.parent } : {}),
+    targetConcepts: strings(raw.targetConcepts),
+    ...(verdict ? { driftVerdict: verdict } : {}),
+    createdBy: String(raw.createdBy ?? ''),
+    createdAt: String(raw.createdAt ?? new Date(0).toISOString())
+  }
+}
+
+/** Newest first: the later `assessedAt`, then the greater `id`. */
+function newestFirst(a: GoalAssessment, b: GoalAssessment): number {
+  return a.assessedAt === b.assessedAt ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.assessedAt < b.assessedAt ? 1 : -1
+}
+
+export function reviveAssessment(raw: any): GoalAssessment | undefined {
+  if (!raw || !text(raw.id) || !text(raw.goal) || !text(raw.membrane)) return undefined
+  if (typeof raw.stateLine !== 'string' || typeof raw.stateText !== 'string') return undefined
+  if (!GOAL_STATUSES.includes(raw.status)) return undefined
+  const count = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.floor(Number(v)) : 0)
+  const drift = raw.drift
+  const confidence = Number(raw.confidence)
+  return {
+    id: raw.id,
+    goal: raw.goal,
+    membrane: raw.membrane,
+    title: String(raw.title ?? ''),
+    status: raw.status,
+    progressDone: count(raw.progressDone),
+    progressTotal: count(raw.progressTotal),
+    progressBlocked: count(raw.progressBlocked),
+    stateLine: raw.stateLine,
+    stateText: raw.stateText,
+    ...(drift && GOAL_DRIFT_LEVELS.includes(drift.level)
+      ? { drift: { level: drift.level, text: String(drift.text ?? ''), evidence: strings(drift.evidence) } }
+      : {}),
+    openQuestions: reviveQuestions(raw.openQuestions),
+    blockers: reviveBlockers(raw.blockers),
+    confidence: Number.isFinite(confidence) ? Math.min(1, Math.max(0, confidence)) : 0,
+    basisHash: String(raw.basisHash ?? ''),
+    assessedAt: String(raw.assessedAt ?? new Date(0).toISOString())
+  }
+}
+
 function clampConfidence(n: number): number {
   if (!Number.isFinite(n)) return 0
   return Math.min(1, Math.max(0, n))
@@ -326,10 +440,19 @@ export function reviveMetaOp(raw: unknown): ForgeMetaOp | undefined {
       const action = reviveAction(op.action)
       return action ? { type: 'action.put', action } : undefined
     }
+    case 'goal.put': {
+      const goal = reviveGoal(op.goal)
+      return goal ? { type: 'goal.put', goal } : undefined
+    }
+    case 'goalAssessment.put': {
+      const assessment = reviveAssessment(op.assessment)
+      return assessment ? { type: 'goalAssessment.put', assessment } : undefined
+    }
     case 'view.delete':
     case 'edge.delete':
     case 'category.delete':
     case 'place.delete':
+    case 'goal.delete':
       return typeof op.id === 'string' ? { type: op.type, id: op.id } : undefined
     default:
       return undefined
@@ -443,10 +566,56 @@ export function metaOpMutations(op: ForgeMetaOp): { add: LinkTriple[]; removeMat
       opt(P.createdBy, a.createdBy)
       return { add, removeMatching: [{ source: a.id }] }
     }
+    case 'goal.put': {
+      const g = op.goal
+      const add: LinkTriple[] = [
+        { source: g.id, predicate: RDF_TYPE, target: T.GoalItem },
+        { source: g.id, predicate: P.membrane, target: toLiteral(g.membrane) },
+        { source: g.id, predicate: P.anchor, target: toLiteral(JSON.stringify(g.anchor)) },
+        { source: g.id, predicate: P.intentionSource, target: toLiteral(JSON.stringify(g.intentionSource)) },
+        { source: g.id, predicate: P.createdBy, target: toLiteral(g.createdBy) },
+        { source: g.id, predicate: P.createdAt, target: toLiteral(g.createdAt) },
+        ...[...new Set(g.targetConcepts)].map((c) => ({
+          source: g.id,
+          predicate: P.targetConcept,
+          target: toLiteral(c)
+        }))
+      ]
+      const opt = (predicate: string, value: string | undefined) => {
+        if (value) add.push({ source: g.id, predicate, target: toLiteral(value) })
+      }
+      opt(P.parent, g.parent)
+      opt(P.driftVerdict, g.driftVerdict ? JSON.stringify(g.driftVerdict) : undefined)
+      return { add, removeMatching: [{ source: g.id }] }
+    }
+    case 'goalAssessment.put': {
+      const a = op.assessment
+      const id = a.id
+      const add: LinkTriple[] = [
+        { source: id, predicate: RDF_TYPE, target: T.GoalAssessment },
+        { source: id, predicate: P.goal, target: toLiteral(a.goal) },
+        { source: id, predicate: P.membrane, target: toLiteral(a.membrane) },
+        { source: id, predicate: P.title, target: toLiteral(a.title) },
+        { source: id, predicate: P.goalStatus, target: toLiteral(a.status) },
+        { source: id, predicate: P.progressDone, target: toLiteral(String(a.progressDone)) },
+        { source: id, predicate: P.progressTotal, target: toLiteral(String(a.progressTotal)) },
+        { source: id, predicate: P.progressBlocked, target: toLiteral(String(a.progressBlocked)) },
+        { source: id, predicate: P.stateLine, target: toLiteral(a.stateLine) },
+        { source: id, predicate: P.stateText, target: toLiteral(a.stateText) },
+        { source: id, predicate: P.openQuestions, target: toLiteral(JSON.stringify(a.openQuestions)) },
+        { source: id, predicate: P.blockers, target: toLiteral(JSON.stringify(a.blockers)) },
+        { source: id, predicate: P.confidence, target: toLiteral(String(a.confidence)) },
+        { source: id, predicate: P.basisHash, target: toLiteral(a.basisHash) },
+        { source: id, predicate: P.assessedAt, target: toLiteral(a.assessedAt) }
+      ]
+      if (a.drift) add.push({ source: id, predicate: P.drift, target: toLiteral(JSON.stringify(a.drift)) })
+      return { add, removeMatching: [{ source: id }] }
+    }
     case 'view.delete':
     case 'edge.delete':
     case 'category.delete':
     case 'place.delete':
+    case 'goal.delete':
       return { add: [], removeMatching: [{ source: op.id }] }
   }
 }
@@ -459,6 +628,8 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
   const places = new Map<string, Record<string, any>>()
   const decisions = new Map<string, Record<string, any>>()
   const actions = new Map<string, Record<string, any>>()
+  const goals = new Map<string, Record<string, any>>()
+  const assessments = new Map<string, Record<string, any>>()
   for (const l of links) {
     if (l.predicate !== RDF_TYPE) continue
     if (l.target === T.ForgeView) views.set(l.source, { id: l.source, repos: [] })
@@ -467,6 +638,8 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
     else if (l.target === T.NodePlace) places.set(l.source, { id: l.source })
     else if (l.target === T.Decision) decisions.set(l.source, { id: l.source })
     else if (l.target === T.Action) actions.set(l.source, { id: l.source })
+    else if (l.target === T.GoalItem) goals.set(l.source, { id: l.source, targetConcepts: [] })
+    else if (l.target === T.GoalAssessment) assessments.set(l.source, { id: l.source })
   }
   for (const l of links) {
     const v = views.get(l.source)
@@ -555,6 +728,46 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
       else if (l.predicate === P.createdAt) d.createdAt = value
       continue
     }
+    const parseJson = (value: string): unknown => {
+      try {
+        return JSON.parse(value)
+      } catch {
+        return undefined
+      }
+    }
+    const g = goals.get(l.source)
+    if (g) {
+      const value = fromLiteral(l.target)
+      if (l.predicate === P.membrane) g.membrane = value
+      else if (l.predicate === P.anchor) g.anchor = parseJson(value)
+      else if (l.predicate === P.parent) g.parent = value
+      else if (l.predicate === P.targetConcept) g.targetConcepts.push(value)
+      else if (l.predicate === P.intentionSource) g.intentionSource = parseJson(value)
+      else if (l.predicate === P.driftVerdict) g.driftVerdict = parseJson(value)
+      else if (l.predicate === P.createdBy) g.createdBy = value
+      else if (l.predicate === P.createdAt) g.createdAt = value
+      continue
+    }
+    const as = assessments.get(l.source)
+    if (as) {
+      const value = fromLiteral(l.target)
+      if (l.predicate === P.goal) as.goal = value
+      else if (l.predicate === P.membrane) as.membrane = value
+      else if (l.predicate === P.title) as.title = value
+      else if (l.predicate === P.goalStatus) as.status = value
+      else if (l.predicate === P.progressDone) as.progressDone = value
+      else if (l.predicate === P.progressTotal) as.progressTotal = value
+      else if (l.predicate === P.progressBlocked) as.progressBlocked = value
+      else if (l.predicate === P.stateLine) as.stateLine = value
+      else if (l.predicate === P.stateText) as.stateText = value
+      else if (l.predicate === P.drift) as.drift = parseJson(value)
+      else if (l.predicate === P.openQuestions) as.openQuestions = parseJson(value)
+      else if (l.predicate === P.blockers) as.blockers = parseJson(value)
+      else if (l.predicate === P.confidence) as.confidence = value
+      else if (l.predicate === P.basisHash) as.basisHash = value
+      else if (l.predicate === P.assessedAt) as.assessedAt = value
+      continue
+    }
     const a = actions.get(l.source)
     if (a) {
       const value = fromLiteral(l.target)
@@ -600,6 +813,14 @@ export function forgeMetaFromLinks(links: LinkTriple[]): ForgeMeta {
   for (const raw of actions.values()) {
     const a = reviveAction(raw)
     if (a) m.actions.set(a.id, a)
+  }
+  for (const raw of goals.values()) {
+    const goal = reviveGoal(raw)
+    if (goal) m.goals.set(goal.id, goal)
+  }
+  for (const raw of assessments.values()) {
+    const assessment = reviveAssessment(raw)
+    if (assessment) m.assessments.set(assessment.id, assessment)
   }
   return m
 }
@@ -684,6 +905,19 @@ export interface ForgeMetaStore {
   getAction(id: string): Action | null
   /** Store an action whole: create, or replace the one with its id. */
   putAction(action: Action): Action
+  /** A membrane's goal items, oldest first. */
+  listGoals(membrane: string): GoalItem[]
+  getGoal(id: string): GoalItem | null
+  /** Store a goal item whole: create, or replace the one with its id. */
+  putGoal(goal: GoalItem): GoalItem
+  /** Remove a goal item; false when there is none. */
+  deleteGoal(id: string): boolean
+  /** The goal's newest assessment (`assessedAt`, then `id`). */
+  getAssessment(goalId: string): GoalAssessment | null
+  /** Append a record. Throws when its id is already stored: a record is never replaced. */
+  putAssessment(assessment: GoalAssessment): GoalAssessment
+  /** The membrane's records, newest first. `limit` defaults to 50 and is cut to 200. */
+  listAssessments(membrane: string, query?: AssessmentQuery): GoalAssessment[]
   status(): DurableStatus
   settled(): Promise<void>
   sync(): Promise<void>
@@ -720,7 +954,9 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       categories: [...m.categories.values()],
       places: [...m.places.values()],
       decisions: [...m.decisions.values()],
-      actions: [...m.actions.values()]
+      actions: [...m.actions.values()],
+      goals: [...m.goals.values()],
+      assessments: [...m.assessments.values()]
     }),
     deserialize: (raw: any) => {
       const m = emptyForgeMeta()
@@ -748,6 +984,14 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
         const action = reviveAction(a)
         if (action) m.actions.set(action.id, action)
       }
+      for (const g of raw?.goals ?? []) {
+        const goal = reviveGoal(g)
+        if (goal) m.goals.set(goal.id, goal)
+      }
+      for (const a of raw?.assessments ?? []) {
+        const assessment = reviveAssessment(a)
+        if (assessment) m.assessments.set(assessment.id, assessment)
+      }
       return m
     },
     reviveOp: reviveMetaOp,
@@ -757,7 +1001,9 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       ...[...m.categories.values()].map((category): ForgeMetaOp => ({ type: 'category.put', category })),
       ...[...m.places.values()].map((place): ForgeMetaOp => ({ type: 'place.put', place })),
       ...[...m.decisions.values()].map((decision): ForgeMetaOp => ({ type: 'decision.put', decision })),
-      ...[...m.actions.values()].map((action): ForgeMetaOp => ({ type: 'action.put', action }))
+      ...[...m.actions.values()].map((action): ForgeMetaOp => ({ type: 'action.put', action })),
+      ...[...m.goals.values()].map((goal): ForgeMetaOp => ({ type: 'goal.put', goal })),
+      ...[...m.assessments.values()].map((assessment): ForgeMetaOp => ({ type: 'goalAssessment.put', assessment }))
     ],
     isEmpty: (m) =>
       m.views.size === 0 &&
@@ -765,7 +1011,9 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       m.categories.size === 0 &&
       m.places.size === 0 &&
       m.decisions.size === 0 &&
-      m.actions.size === 0,
+      m.actions.size === 0 &&
+      m.goals.size === 0 &&
+      m.assessments.size === 0,
     retryMs: opts.retryMs,
     callTimeoutMs: opts.callTimeoutMs,
     snapshotDelayMs: opts.snapshotDelayMs,
@@ -943,6 +1191,58 @@ export function createForgeMetaStore(opts: ForgeMetaStoreOptions): ForgeMetaStor
       if (!action) throw new Error('An action needs an id, a membrane and a what')
       durable.write({ type: 'action.put', action })
       return structuredClone(action)
+    },
+    listGoals(membrane) {
+      return [...state().goals.values()]
+        .filter((g) => g.membrane === membrane)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .map((g) => structuredClone(g))
+    },
+    getGoal(id) {
+      const g = state().goals.get(id)
+      return g ? structuredClone(g) : null
+    },
+    putGoal(input) {
+      const goal = reviveGoal(input)
+      if (!goal) throw new Error('A goal needs an id, a membrane, an anchor and an intention source')
+      durable.write({ type: 'goal.put', goal })
+      return structuredClone(goal)
+    },
+    deleteGoal(id) {
+      if (!state().goals.has(id)) return false
+      durable.write({ type: 'goal.delete', id })
+      return true
+    },
+    getAssessment(goalId) {
+      let newest: GoalAssessment | undefined
+      for (const a of state().assessments.values())
+        if (a.goal === goalId && (!newest || newestFirst(a, newest) < 0)) newest = a
+      return newest ? structuredClone(newest) : null
+    },
+    putAssessment(input) {
+      const assessment = reviveAssessment(input)
+      if (!assessment)
+        throw new Error('An assessment needs an id, a goal, a membrane, a status, a state line and a state text')
+      if (state().assessments.has(assessment.id))
+        throw new Error(`Assessment ${assessment.id} already exists; a record is never replaced`)
+      durable.write({ type: 'goalAssessment.put', assessment })
+      return structuredClone(assessment)
+    },
+    listAssessments(membrane, query = {}) {
+      const limit =
+        query.limit && query.limit >= 1
+          ? Math.min(Math.floor(query.limit), ASSESSMENT_MAX_LIMIT)
+          : ASSESSMENT_DEFAULT_LIMIT
+      return [...state().assessments.values()]
+        .filter(
+          (a) =>
+            a.membrane === membrane &&
+            (query.goal === undefined || a.goal === query.goal) &&
+            (query.before === undefined || a.assessedAt < query.before)
+        )
+        .sort(newestFirst)
+        .slice(0, limit)
+        .map((a) => structuredClone(a))
     },
     status: durable.status,
     settled: durable.settled,

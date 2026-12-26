@@ -335,6 +335,13 @@ describe('Config Schema', () => {
       expect(invalidConfigPaths({ graphcoder: { enabled: true, repos: [] } })).toContain('/graphcoder/repos')
     })
 
+    it('accepts the goals flag, off by default, and rejects bad values', () => {
+      expect(defaults.goals).toEqual({ enabled: false })
+      expect(validate({ goals: { enabled: true } }).valid).toBe(true)
+      expect(validate({ goals: { enabled: 'yes' } }).valid).toBe(false)
+      expect(invalidConfigPaths({ goals: { enabled: true, repos: [] } })).toContain('/goals/repos')
+    })
+
     it('defaults the notes indexer to the five note sources and rejects malformed ones', () => {
       const idx = defaults.embeddings.index
       expect(idx.enabled).toBe(true)
