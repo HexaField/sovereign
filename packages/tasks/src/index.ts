@@ -74,6 +74,7 @@ export { createForgePersistence } from './bootstrap.js'
 
 export type { ForgeTaskPortDeps } from './forge-port.js'
 export { createForgeTaskPort, statusOf, withStatus, toPortTask } from './forge-port.js'
+export { createForgeGoalStore } from './goal-store.js'
 
 export type { ImportTarget, ImportInput, ImportOpts, ImportResult, TaskImporter, TaskImporterDeps } from './import.js'
 export { parseImportTarget, parseForgeUrl, createTaskImporter } from './import.js'

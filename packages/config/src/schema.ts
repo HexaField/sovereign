@@ -630,6 +630,11 @@ export const schema = {
       },
       additionalProperties: false
     },
+    goals: {
+      type: 'object',
+      properties: { enabled: { type: 'boolean' } },
+      additionalProperties: false
+    },
     embeddings: {
       type: 'object',
       properties: {
