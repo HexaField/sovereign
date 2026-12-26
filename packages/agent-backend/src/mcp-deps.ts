@@ -11,6 +11,7 @@ import type {
   SovereignToolDeps
 } from './claude-code/mcp-server.js'
 import type { ActionMcpDeps } from './claude-code/action-tools.js'
+import type { GoalMcpDeps } from './claude-code/goal-tools.js'
 import type { DecisionMcpDeps } from './claude-code/decision-tools.js'
 import type { ForgeMcpDeps } from './claude-code/forge-tools.js'
 import type { ImageGenToolDeps } from './image-gen/image-gen.js'
@@ -77,6 +78,8 @@ export interface SovereignMcpDepsInput {
   decisions?: DecisionMcpDeps
   /** action_list / action_open / action_update / action_done, in every thread once bound. */
   actions?: ActionMcpDeps
+  /** goal_list (read-only), in every thread once bound; bound only when goals.enabled. */
+  goals?: GoalMcpDeps
   /** image_generate, in every thread; each call checks config imageGen.enabled. */
   imageGen?: ImageGenToolDeps
   /** Harness profiles (config `agentBackend.harnesses`) and the runner for the
@@ -421,6 +424,7 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
     ...(input.forge ? { forge: input.forge } : {}),
     ...(input.decisions ? { decisions: input.decisions } : {}),
     ...(input.actions ? { actions: input.actions } : {}),
+    ...(input.goals ? { goals: input.goals } : {}),
     ...(input.imageGen ? { imageGen: input.imageGen } : {})
   }
 }
