@@ -56,6 +56,8 @@ export type GoalEntryOutcome =
   | 'unchanged'
   /** Behind, and the token budget stopped the call. */
   | 'budget'
+  /** The intention source could not be read. The goal waits for the next pass, so its hash does not flip. */
+  | 'unread'
 
 export interface GoalRunEntry {
   goalId: string
@@ -148,7 +150,22 @@ export function createGoalRunner(deps: GoalRunnerDeps): GoalRunner {
     const route: GoalRoute = routeGoalModel(deps.visibility(membrane), cfg, deps.endpoints())
     if (!route.ok) return skip(route.reason, route.text)
 
-    const facts = await deps.facts(membrane)
+    const read = await deps.facts(membrane)
+    // Each goal's intention text, read live, goes into the facts: an edit to it moves the goal's basis hash.
+    const intentionTexts = new Map<string, string>()
+    const unread = new Set<string>()
+    await Promise.all(
+      (await deps.goals.list(membrane, read)).map(async (v) => {
+        try {
+          const text = (await deps.intention.read(v.intentionSource))?.text
+          if (text) intentionTexts.set(v.id, text)
+        } catch (err) {
+          unread.add(v.id)
+          log(`${membrane}: intention of ${v.id}: ${(err as Error).message}`)
+        }
+      })
+    )
+    const facts: GoalReadFacts = { ...read, intentionTexts }
     const views = await deps.goals.list(membrane, { ...facts, changedConceptPages: undefined })
     const system = loadGoalPrompt(cfg.promptFile, log, warnedPrompts)
     const report: GoalRunReport = { membrane, status: 'done', route: route.route, tokens: 0, goals: [] }
@@ -157,6 +174,10 @@ export function createGoalRunner(deps: GoalRunnerDeps): GoalRunner {
     for (const base of views) {
       const entry = (outcome: GoalEntryOutcome, extra: Partial<GoalRunEntry> = {}) => {
         report.goals.push({ goalId: base.id, title: base.title, outcome, ...extra })
+      }
+      if (unread.has(base.id)) {
+        entry('unread')
+        continue
       }
 
       // Script: this goal's concept facts, and its basis hash from them.

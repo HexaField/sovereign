@@ -11,6 +11,7 @@ import {
   planTextFromDirs,
   resolveScope,
   startGoalTrigger,
+  type ConceptImpactPort,
   type EmbeddingPort,
   type ForgeService,
   type GoalEndpoints,
@@ -107,6 +108,29 @@ export function createFirstUserMessageReader(deps: {
   }
 }
 
+/**
+ * The local checkouts of a repo ("owner/name", any case), from the Forge scope of every membrane: the same discovery
+ * that the structure hook uses for a PR card. The first path that holds the repo's remote comes first.
+ */
+export function createRepoCheckouts(w: {
+  forge: Pick<ForgeService, 'membranes' | 'config'>
+  scope: ScopeSource
+}): (repo: string) => string[] {
+  return (repo) => {
+    const want = repo.toLowerCase()
+    const paths = new Set<string>()
+    for (const m of w.forge.membranes()) {
+      const c = w.forge.config()
+      const scope = resolveScope(w.scope, m, { planDirs: c.planDirs, repos: c.repos })
+      for (const r of scope?.repos ?? []) {
+        if (r.repo.toLowerCase() !== want) continue
+        for (const k of r.checkouts) paths.add(k.path)
+      }
+    }
+    return [...paths]
+  }
+}
+
 /** The job's facts: the whole membrane graph, not the 21-day window, and the open decisions. */
 export function goalFactsReader(
   forge: Pick<ForgeService, 'graph'> & { decisions: Pick<ForgeService['decisions'], 'list'> }
@@ -132,6 +156,13 @@ export interface GoalJobWiring {
   membranes: IntentionPorts['membranes'] & { getMembrane(id: string): { visibility: GoalVisibility } | undefined }
   firstUserMessage: IntentionPorts['threads']['firstUserMessage']
   embed: Parameters<typeof createGoalEmbeddingPort>[0]['embed']
+  /**
+   * The concept pages that a merged PR shifted (`createConceptImpactPort`). Pass it only when GraphCoder is on.
+   * Absent: the job runs without concept facts.
+   */
+  concepts?: ConceptImpactPort
+  /** The membrane of a task (`task.updated` names a task only). Absent: a task edit does not wake the job. */
+  taskMembrane?: (taskId: string) => Promise<string | undefined>
   log?: (msg: string) => void
 }
 
@@ -143,7 +174,7 @@ export interface GoalJob {
 /**
  * Builds the goal-state job, only when `goals.enabled` is true at start (a config change takes a restart; the model,
  * budget and debounce are read live). It owns no route, WebSocket channel or tool: the goal service is returned for
- * the routes that come after. The `ConceptImpactPort` is not wired: see `packages/work-graph/AGENTS.md`.
+ * the routes that come after. `w.concepts` is the `ConceptImpactPort`; without it the job has no concept facts.
  */
 export function startGoalJob(w: GoalJobWiring): GoalJob | undefined {
   const goals = () => w.config.get<GoalJobConfig & { debounceMs: number }>('goals')
@@ -179,6 +210,7 @@ export function startGoalJob(w: GoalJobWiring): GoalJob | undefined {
     goals: service,
     facts: goalFactsReader(w.forge),
     intention,
+    concepts: w.concepts,
     embeddings: createGoalEmbeddingPort({ embed: w.embed }),
     visibility: (m) => w.membranes.getMembrane(m)?.visibility,
     endpoints: () => w.config.get<GoalEndpoints>('agentBackend.endpoints'),
@@ -190,6 +222,7 @@ export function startGoalJob(w: GoalJobWiring): GoalJob | undefined {
     bus: w.bus as never,
     run: (m) => runner.run(m),
     membranes: () => w.forge.membranes(),
+    taskMembrane: w.taskMembrane,
     debounceMs: () => goals().debounceMs,
     log: w.log
   })

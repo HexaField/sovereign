@@ -35,6 +35,7 @@ const CHANGE_FIELDS = `number title body url state isDraft merged
         latestReviews(first: 20) { nodes { author { ${ACTOR} } state } }
         labels(first: 20) { nodes { name } }
         headRefName headRefOid baseRefName
+        mergeCommit { oid }
         headRepository { nameWithOwner }
         mergeable
         closingIssuesReferences(first: 20) { nodes { number repository { nameWithOwner } } }

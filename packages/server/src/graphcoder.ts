@@ -219,11 +219,18 @@ export interface MountGraphcoderOptions {
   requireAuth: (req: Request, res: Response, next: NextFunction) => void
 }
 
+export interface MountedGraphcoder {
+  /** The structure of a change, from the service's cache else computed: the work graph's PR cards and the goal job. */
+  structureOf: StructureOf
+  /** The git port the service runs on, so a caller can fetch a commit the checkout lacks, under the same limits. */
+  git: Pick<GitPort, 'fetch' | 'resolve'>
+}
+
 /**
- * Mounts Graphcoder's routes over Sovereign's ports when enabled; off, mounts nothing. Returns the structure of a
- * change for the work graph's PR cards (the Forge link), or undefined when off.
+ * Mounts Graphcoder's routes over Sovereign's ports when enabled; off, mounts nothing. Returns what the work graph
+ * and the goal job use (the Forge link), or undefined when off.
  */
-export function mountGraphcoder(app: Express, opts: MountGraphcoderOptions): StructureOf | undefined {
+export function mountGraphcoder(app: Express, opts: MountGraphcoderOptions): MountedGraphcoder | undefined {
   if (!opts.enabled) return undefined
   const dir = path.join(opts.dataDir, 'graphcoder')
   const git = createSovereignGitPort(createGitCli({ lane: 'background' }), path.join(dir, 'checkouts'))
@@ -233,5 +240,5 @@ export function mountGraphcoder(app: Express, opts: MountGraphcoderOptions): Str
     { cacheDir: dir, log: (msg) => console.log(`[graphcoder] ${msg}`) }
   )
   app.use(createGraphcoderRouter(service, opts.requireAuth))
-  return (repoPath, base, head) => service.structureOf(repoPath, base, head)
+  return { structureOf: (repoPath, base, head) => service.structureOf(repoPath, base, head), git }
 }

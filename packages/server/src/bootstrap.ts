@@ -82,7 +82,8 @@ import { registerDefaultModules } from '@sovereign/system'
 import { createLocalModels, createLocalModelsRoutes, registerLocalModelsWs } from '@sovereign/local-models'
 import { createNotifications } from '@sovereign/notifications'
 import { createEmbeddingsIndexer } from './embeddings-indexer.js'
-import { createFirstUserMessageReader, startGoalJob } from './goal-wiring.js'
+import { createConceptImpactPort } from './goal-concept-port.js'
+import { createFirstUserMessageReader, createRepoCheckouts, startGoalJob } from './goal-wiring.js'
 import { embedText } from '@sovereign/embeddings'
 import { createNotificationRoutes } from '@sovereign/notifications'
 import {
@@ -229,8 +230,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
 
   // Graphcoder: code structure over the code index. Behind `graphcoder.enabled`,
   // read at boot; off, nothing of it is mounted. On, the Forge gets the
-  // structure of each open PR through `graphcoderStructureOf`.
-  const graphcoderStructureOf = mountGraphcoder(app, {
+  // structure of each open PR through `graphcoder.structureOf`; the goal job reads the concept impact of merged PRs.
+  const graphcoder = mountGraphcoder(app, {
     enabled: cfg.graphcoder.enabled,
     codeIndex,
     dataDir,
@@ -1014,7 +1015,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
           ciWaiting: prWatchWantsCi(w.events) && (ciOnly(w) || !w.ciDone)
         }))
     },
-    ...(graphcoderStructureOf ? { structureOf: graphcoderStructureOf } : {})
+    ...(graphcoder ? { structureOf: graphcoder.structureOf } : {})
   })
   forgeServiceRef = forgeService
   app.use(createForgeRouter(forgeService, authMiddleware))
@@ -1067,6 +1068,19 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       history: async (sessionKey) => (await backend.getHistory(sessionKey)).turns
     }),
     embed: (text, prefix) => embedText(text, prefix),
+    taskMembrane: async (taskId) => (await taskService.get(taskId))?.membrane ?? undefined,
+    // Only with GraphCoder on: a merged PR's concept pages come from its structure of the merge commit.
+    ...(graphcoder
+      ? {
+          concepts: createConceptImpactPort({
+            change: (repo, number) => forgeService.changeOf(repo, number),
+            checkouts: createRepoCheckouts({ forge: forgeService, scope: forgeScope }),
+            git: graphcoder.git,
+            structureOf: graphcoder.structureOf,
+            log: (m) => console.log(`[goals] ${m}`)
+          })
+        }
+      : {}),
     log: (m) => console.log(`[goals] ${m}`)
   })
   void Promise.all([taskStore.settled(), forgePersistence.meta.settled()])
