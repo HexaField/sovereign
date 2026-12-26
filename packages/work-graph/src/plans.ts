@@ -139,6 +139,68 @@ export function parsePlan(
   }
 }
 
+/** A plan file larger than this is skipped. */
+const MAX_PLAN_BYTES = 2_000_000
+
+/**
+ * The text under the first `Goal` heading, trimmed, as it is in the file. It ends at the next heading of the same or a
+ * higher level; a deeper heading stays inside. A heading inside a code fence does not count. Undefined when there is no
+ * Goal heading or its section is empty. A plan's `## Goal` section and a membrane's `CONTEXT.md` use the same rule.
+ */
+export function goalSection(text: string): string | undefined {
+  const lines = text.split(/\r?\n/)
+  let fence = false
+  let level = 0
+  let start = -1
+  let end = lines.length
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s{0,3}(```|~~~)/.test(lines[i])) {
+      fence = !fence
+      continue
+    }
+    if (fence) continue
+    const m = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(lines[i])
+    if (!m) continue
+    if (start < 0) {
+      if (m[2].toLowerCase() === 'goal') {
+        start = i + 1
+        level = m[1].length
+      }
+    } else if (m[1].length <= level) {
+      end = i
+      break
+    }
+  }
+  if (start < 0) return undefined
+  const section = lines.slice(start, end).join('\n').trim()
+  return section || undefined
+}
+
+/**
+ * Reads the file a plan key names ("plan:<project>/<path in its plan dir>"), fresh on each call. `at` is the file's
+ * modification time. Undefined for an unknown project, a missing or oversized file, or a path outside the plan dir.
+ */
+export function planTextFromDirs(dirs: PlanDir[]): (planKey: string) => { text: string; at: string } | undefined {
+  return (planKey) => {
+    if (!planKey.startsWith('plan:')) return undefined
+    const rest = planKey.slice('plan:'.length)
+    for (const d of dirs) {
+      if (!rest.startsWith(`${d.project}/`)) continue
+      const rel = rest.slice(d.project.length + 1)
+      const file = path.resolve(d.dir, rel)
+      if (!file.startsWith(path.resolve(d.dir) + path.sep)) continue
+      try {
+        const stat = fs.statSync(file)
+        if (!stat.isFile() || stat.size > MAX_PLAN_BYTES) continue
+        return { text: fs.readFileSync(file, 'utf8'), at: stat.mtime.toISOString() }
+      } catch {
+        continue
+      }
+    }
+    return undefined
+  }
+}
+
 /** A plan becomes a work stream only while it names a forge item and is not done. */
 export function planMakesStream(p: Pick<Plan, 'refs' | 'status'>): boolean {
   return p.refs.length > 0 && p.status !== 'done'
@@ -175,7 +237,7 @@ export function scanPlans(dirs: PlanDir[], knownRepos: string[] = []): Plan[] {
       let stat: fs.Stats
       try {
         stat = fs.statSync(file)
-        if (stat.size > 2_000_000) continue
+        if (stat.size > MAX_PLAN_BYTES) continue
         text = fs.readFileSync(file, 'utf8')
       } catch {
         continue
