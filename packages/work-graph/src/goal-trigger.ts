@@ -1,0 +1,102 @@
+// What starts the goal-state job (plan goal-state-feed.md §4.2). Events, never a polling loop.
+//
+// Two bus events can change a goal's concept facts:
+//   - `forge.updated` { membrane }: the Forge emits it after every sync, task, stream or decision change
+//     (service.ts `emit('forge.updated', …)`). A merged PR reaches the work graph through it.
+//   - `goal.changed` { membrane }: the goal service emits it after a person sets target concepts, a drift
+//     verdict, or pins or unpins a goal (goal-service.ts `changed`).
+// `forge.updated` also fires for a PR state change that moves no concept. That costs one script pass and no model
+// call: the runner compares each goal's basis hash with its newest assessment (`goalMarkers`), and the hash holds
+// concept facts only. So the event filter is the hash, and the trigger stays small.
+//
+// A wake is debounced per membrane: a burst of changes starts one pass, `debounceMs` after the last one. A change
+// during a pass starts one more after it. The start looks at every membrane once, to catch a goal that was Behind
+// when the server stopped.
+
+import type { BusEvent, EventBus } from '@sovereign/core'
+import type { GoalRunReport } from './goal-job.js'
+
+/** Emitted by the goal service after a person's change to a goal item. Payload `{ membrane }`. */
+export const GOAL_CHANGED_EVENT = 'goal.changed'
+/** Emitted after each pass. Payload: the `GoalRunReport`. */
+export const GOAL_RUN_EVENT = 'goal.state.run'
+
+const WAKE_EVENTS = ['forge.updated', GOAL_CHANGED_EVENT] as const
+
+export interface GoalTriggerDeps {
+  bus: Pick<EventBus, 'on' | 'emit'>
+  run(membrane: string): Promise<GoalRunReport>
+  /** The membranes to look at once after the start. */
+  membranes(): string[]
+  /** Quiet time in ms; read per wake, so a config change takes effect at the next one. */
+  debounceMs: number | (() => number)
+  /** Look at every membrane once after the start. Default true. */
+  initial?: boolean
+  log?: (msg: string) => void
+}
+
+/** Start the trigger; returns the stop. */
+export function startGoalTrigger(deps: GoalTriggerDeps): () => void {
+  const log = deps.log ?? ((m: string) => console.log(`[goals] ${m}`))
+  const delay = () => (typeof deps.debounceMs === 'function' ? deps.debounceMs() : deps.debounceMs)
+  const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  const running = new Set<string>()
+  const again = new Set<string>()
+  let stopped = false
+
+  function wake(membrane: string) {
+    if (stopped) return
+    clearTimeout(timers.get(membrane))
+    const t = setTimeout(() => {
+      timers.delete(membrane)
+      void go(membrane)
+    }, delay())
+    t.unref?.()
+    timers.set(membrane, t)
+  }
+
+  async function go(membrane: string) {
+    if (stopped) return
+    if (running.has(membrane)) {
+      again.add(membrane)
+      return
+    }
+    running.add(membrane)
+    try {
+      const report = await deps.run(membrane)
+      if (!stopped)
+        deps.bus.emit({
+          type: GOAL_RUN_EVENT,
+          timestamp: new Date().toISOString(),
+          source: 'goals',
+          payload: report
+        })
+    } catch (err) {
+      log(`${membrane}: ${(err as Error).message}`)
+    } finally {
+      running.delete(membrane)
+      if (again.delete(membrane)) wake(membrane)
+    }
+  }
+
+  const offs = WAKE_EVENTS.map((type) =>
+    deps.bus.on(type, (e: BusEvent) => {
+      const membrane = (e.payload as { membrane?: unknown } | undefined)?.membrane
+      if (typeof membrane === 'string' && membrane) wake(membrane)
+    })
+  )
+  if (deps.initial !== false) {
+    try {
+      for (const m of deps.membranes()) wake(m)
+    } catch (err) {
+      log(`start: ${(err as Error).message}`)
+    }
+  }
+
+  return () => {
+    stopped = true
+    for (const t of timers.values()) clearTimeout(t)
+    timers.clear()
+    for (const off of offs) off()
+  }
+}

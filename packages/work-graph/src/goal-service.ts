@@ -113,6 +113,11 @@ export type GoalAssessmentWriter = Pick<GoalService, 'writeAssessment'>
 export interface GoalServiceDeps {
   store: GoalStore
   now?: () => number
+  /**
+   * Called with the membrane after a person's change to a goal item (pin, unpin, target concepts, drift verdict),
+   * never after `writeAssessment`. The goal job listens to it. A throw is logged and does not fail the change.
+   */
+  changed?: (membrane: string) => void
 }
 
 function cleanSource(source: unknown): GoalSource {
@@ -177,6 +182,14 @@ export function createGoalService(deps: GoalServiceDeps): GoalService {
   const { store } = deps
   const now = deps.now ?? Date.now
   const iso = () => new Date(now()).toISOString()
+  const changed = <T>(membrane: string, result: T): T => {
+    try {
+      deps.changed?.(membrane)
+    } catch (err) {
+      console.warn(`[goals] changed hook failed: ${(err as Error).message}`)
+    }
+    return result
+  }
 
   // One write at a time: a read, check and write of one goal must not interleave with another.
   let tail: Promise<unknown> = Promise.resolve()
@@ -292,22 +305,27 @@ export function createGoalService(deps: GoalServiceDeps): GoalService {
         // A root goal has no stored item, so its id is accepted by its form. It names a stream of the membrane's graph.
         if (input.parent !== undefined && !existing.some((g) => g.id === input.parent) && !rootTaskId(input.parent))
           throw bad(`parent ${input.parent} is not a goal of ${m}`)
-        return store.putGoal({
-          id: `goal://${randomUUID()}`,
-          membrane: m,
-          anchor,
-          intentionSource,
-          ...(input.parent ? { parent: input.parent } : {}),
-          targetConcepts,
-          createdBy: by,
-          createdAt: iso()
-        })
+        return changed(
+          m,
+          await store.putGoal({
+            id: `goal://${randomUUID()}`,
+            membrane: m,
+            anchor,
+            intentionSource,
+            ...(input.parent ? { parent: input.parent } : {}),
+            targetConcepts,
+            createdBy: by,
+            createdAt: iso()
+          })
+        )
       }),
 
     unpin: (id, actor) =>
       serial(async () => {
         person(actor, 'unpin a goal')
-        if (!(await store.deleteGoal(id))) throw new GoalError(`no stored goal ${id}`, 404)
+        const item = await store.getGoal(id)
+        if (!item || !(await store.deleteGoal(id))) throw new GoalError(`no stored goal ${id}`, 404)
+        changed(item.membrane, undefined)
       }),
 
     setTargetConcepts: (id, membrane, list, actor) =>
@@ -315,7 +333,7 @@ export function createGoalService(deps: GoalServiceDeps): GoalService {
         const by = person(actor, 'set target concepts')
         const targetConcepts = concepts(list)
         const item = await storedOrRoot(id, text(membrane, 'membrane'), by)
-        return store.putGoal({ ...item!, targetConcepts })
+        return changed(item!.membrane, await store.putGoal({ ...item!, targetConcepts }))
       }),
 
     setDriftVerdict: (id, membrane, level, actor) =>
@@ -328,10 +346,10 @@ export function createGoalService(deps: GoalServiceDeps): GoalService {
         const { driftVerdict: _old, ...rest } = item
         if (level === null) {
           if (!(await store.getGoal(id))) throw new GoalError(`goal ${id} has no stored item to clear`, 404)
-          return store.putGoal(rest)
+          return changed(m, await store.putGoal(rest))
         }
         const judged = (await store.getAssessment(id))?.basisHash ?? ''
-        return store.putGoal({ ...rest, driftVerdict: { level, at: iso(), basisHash: judged } })
+        return changed(m, await store.putGoal({ ...rest, driftVerdict: { level, at: iso(), basisHash: judged } }))
       }),
 
     history: async (membrane, query = {}) => {
