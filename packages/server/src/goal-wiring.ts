@@ -7,13 +7,17 @@ import {
   createGoalRunner,
   createGoalService,
   createIntentionReader,
+  GOAL_ASSESSED_EVENT,
   GOAL_CHANGED_EVENT,
+  goalCardOf,
   planTextFromDirs,
+  readGoalCards,
   resolveScope,
   startGoalTrigger,
   type ConceptImpactPort,
   type EmbeddingPort,
   type ForgeService,
+  type GoalCard,
   type GoalEndpoints,
   type GoalJobConfig,
   type GoalModelPort,
@@ -168,13 +172,17 @@ export interface GoalJobWiring {
 
 export interface GoalJob {
   service: GoalService
+  /** The membrane's cards, from the same read the job's pass uses (`readGoalCards`): intention, concept pages, Behind. */
+  cards(membrane: string): Promise<GoalCard[]>
+  /** Asks for a debounced pass of the membrane, as a bus event does. */
+  wake(membrane: string): void
   stop(): void
 }
 
 /**
  * Builds the goal-state job, only when `goals.enabled` is true at start (a config change takes a restart; the model,
- * budget and debounce are read live). It owns no route, WebSocket channel or tool: the goal service is returned for
- * the routes that come after. `w.concepts` is the `ConceptImpactPort`; without it the job has no concept facts.
+ * budget and debounce are read live). It owns no route, WebSocket channel or tool: it returns `cards`, `wake` and the
+ * service for the read-only routes, the `goals` channel and the `goal_list` tool that bootstrap binds. `w.concepts` is the `ConceptImpactPort`; without it the job has no concept facts.
  */
 export function startGoalJob(w: GoalJobWiring): GoalJob | undefined {
   const goals = () => w.config.get<GoalJobConfig & { debounceMs: number }>('goals')
@@ -206,11 +214,19 @@ export function startGoalJob(w: GoalJobWiring): GoalJob | undefined {
     threads: { firstUserMessage: w.firstUserMessage },
     membranes: w.membranes
   })
+  const facts = goalFactsReader(w.forge)
   const runner = createGoalRunner({
     goals: service,
-    facts: goalFactsReader(w.forge),
+    facts,
     intention,
     concepts: w.concepts,
+    written: (membrane, goalId) =>
+      w.bus.emit({
+        type: GOAL_ASSESSED_EVENT,
+        timestamp: new Date().toISOString(),
+        source: 'goals',
+        payload: { membrane, goalId }
+      }),
     embeddings: createGoalEmbeddingPort({ embed: w.embed }),
     visibility: (m) => w.membranes.getMembrane(m)?.visibility,
     endpoints: () => w.config.get<GoalEndpoints>('agentBackend.endpoints'),
@@ -218,7 +234,7 @@ export function startGoalJob(w: GoalJobWiring): GoalJob | undefined {
     model: createChatCompletionGoalModel({ getSecret: w.config.getSecret }),
     log: w.log
   })
-  const stop = startGoalTrigger({
+  const trigger = startGoalTrigger({
     bus: w.bus as never,
     run: (m) => runner.run(m),
     membranes: () => w.forge.membranes(),
@@ -226,5 +242,13 @@ export function startGoalJob(w: GoalJobWiring): GoalJob | undefined {
     debounceMs: () => goals().debounceMs,
     log: w.log
   })
-  return { service, stop }
+  return {
+    service,
+    cards: async (membrane) =>
+      (await readGoalCards({ goals: service, facts, intention, concepts: w.concepts, log: w.log }, membrane)).cards.map(
+        goalCardOf
+      ),
+    wake: (membrane) => trigger.wake(membrane),
+    stop: trigger
+  }
 }

@@ -13,7 +13,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { collectGoalConcepts, type ConceptImpactPort } from './goal-concepts.js'
+import type { ConceptImpactPort } from './goal-concepts.js'
 import type { EmbeddingPort } from './goal-drift.js'
 import { buildFactSheet, renderFactSheet } from './goal-fact-sheet.js'
 import {
@@ -29,7 +29,8 @@ import {
 import { checkAssessmentOutput } from './goal-output-check.js'
 import type { IntentionReader } from './goal-source.js'
 import type { GoalService } from './goal-service.js'
-import { goalMarkers, type GoalReadFacts } from './goal-state.js'
+import { readGoalCards } from './goal-read.js'
+import type { GoalReadFacts } from './goal-state.js'
 
 /** The scheduler-style job kind. The runner is driven by `startGoalTrigger` (goal-trigger.ts), not by cron. */
 export const GOAL_JOB_KIND = 'goal-state'
@@ -94,6 +95,8 @@ export interface GoalRunnerDeps {
   /** `config.goals`, read per run. */
   config(): GoalJobConfig
   model: GoalModelPort
+  /** Called after each record the run appends: the server turns it into the `goal.assessed` event. */
+  written?(membrane: string, goalId: string): void
   log?: (msg: string) => void
 }
 
@@ -150,46 +153,27 @@ export function createGoalRunner(deps: GoalRunnerDeps): GoalRunner {
     const route: GoalRoute = routeGoalModel(deps.visibility(membrane), cfg, deps.endpoints())
     if (!route.ok) return skip(route.reason, route.text)
 
-    const read = await deps.facts(membrane)
-    // Each goal's intention text, read live, goes into the facts: an edit to it moves the goal's basis hash.
-    const intentionTexts = new Map<string, string>()
-    const unread = new Set<string>()
-    await Promise.all(
-      (await deps.goals.list(membrane, read)).map(async (v) => {
-        try {
-          const text = (await deps.intention.read(v.intentionSource))?.text
-          if (text) intentionTexts.set(v.id, text)
-        } catch (err) {
-          unread.add(v.id)
-          log(`${membrane}: intention of ${v.id}: ${(err as Error).message}`)
-        }
-      })
+    // The same read the routes use, so the job and the card agree on Behind.
+    const { views, cards } = await readGoalCards(
+      { goals: deps.goals, facts: deps.facts, intention: deps.intention, concepts: deps.concepts, log },
+      membrane
     )
-    const facts: GoalReadFacts = { ...read, intentionTexts }
-    const views = await deps.goals.list(membrane, { ...facts, changedConceptPages: undefined })
     const system = loadGoalPrompt(cfg.promptFile, log, warnedPrompts)
     const report: GoalRunReport = { membrane, status: 'done', route: route.route, tokens: 0, goals: [] }
     let outOfBudget = false
 
-    for (const base of views) {
+    for (const card of cards) {
+      const base = card.base
       const entry = (outcome: GoalEntryOutcome, extra: Partial<GoalRunEntry> = {}) => {
         report.goals.push({ goalId: base.id, title: base.title, outcome, ...extra })
       }
-      if (unread.has(base.id)) {
+      if (card.unread) {
         entry('unread')
         continue
       }
+      const { view, concepts, facts: goalFacts } = card
 
-      // Script: this goal's concept facts, and its basis hash from them.
-      const concepts = deps.concepts
-        ? await collectGoalConcepts(facts.graph, base.anchor, deps.concepts)
-        : { prs: [] as never[] }
-      const goalFacts: GoalReadFacts = { ...facts, changedConceptPages: concepts.changedPages }
-      const view = concepts.changedPages
-        ? ((await deps.goals.list(membrane, goalFacts)).find((v) => v.id === base.id) ?? base)
-        : base
-
-      if (!goalMarkers({ assessment: view.assessment, currentHash: view.basisHash }).behind) {
+      if (!card.behind) {
         entry('current')
         continue
       }
@@ -249,6 +233,7 @@ export function createGoalRunner(deps: GoalRunnerDeps): GoalRunner {
         await deps.goals.writeAssessment(view.id, membrane, goalFacts, output)
         badOutput.delete(view.id)
         entry('written')
+        deps.written?.(membrane, view.id)
       } catch (err) {
         badOutput.set(view.id, view.basisHash)
         entry('failed', { reason: `refused: ${(err as Error).message}` })

@@ -61,6 +61,7 @@ export {
   type ActionMcpDeps,
   type ActionOpenInput,
   type ActionUpdateInput,
+  type GoalMcpDeps,
   usageSinceFromFile,
   type PersonalityCompiler,
   type PersonalityCompilerOptions,

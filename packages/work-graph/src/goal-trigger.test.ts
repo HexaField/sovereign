@@ -82,6 +82,20 @@ describe('goal trigger', () => {
     stop()
   })
 
+  it('wakes a membrane on a call to `wake`, debounced like an event, and not after the stop', async () => {
+    const stop = start({ initial: false })
+    stop.wake('acme')
+    stop.wake('acme')
+    await vi.advanceTimersByTimeAsync(999)
+    expect(runs).toEqual([])
+    await vi.advanceTimersByTimeAsync(2)
+    expect(runs).toEqual(['acme'])
+    stop()
+    stop.wake('acme')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(runs).toEqual(['acme'])
+  })
+
   it('wakes on a goal change (target concepts, drift verdict)', async () => {
     const stop = start({ initial: false })
     bus.emit(ev(GOAL_CHANGED_EVENT, 'acme'))

@@ -23,6 +23,8 @@ import type { GoalRunReport } from './goal-job.js'
 export const GOAL_CHANGED_EVENT = 'goal.changed'
 /** Emitted after each pass. Payload: the `GoalRunReport`. */
 export const GOAL_RUN_EVENT = 'goal.state.run'
+/** Emitted when the job appends an assessment record. Payload `{ membrane, goalId }`. It wakes no pass. */
+export const GOAL_ASSESSED_EVENT = 'goal.assessed'
 
 const WAKE_EVENTS = ['forge.updated', GOAL_CHANGED_EVENT] as const
 
@@ -43,8 +45,11 @@ export interface GoalTriggerDeps {
   log?: (msg: string) => void
 }
 
-/** Start the trigger; returns the stop. */
-export function startGoalTrigger(deps: GoalTriggerDeps): () => void {
+/** The stop function. `wake(membrane)` asks for a debounced pass, as a bus event does; it does nothing after the stop. */
+export type GoalTriggerHandle = (() => void) & { wake(membrane: string): void }
+
+/** Start the trigger; returns the stop, with `wake` on it. */
+export function startGoalTrigger(deps: GoalTriggerDeps): GoalTriggerHandle {
   const log = deps.log ?? ((m: string) => console.log(`[goals] ${m}`))
   const delay = () => (typeof deps.debounceMs === 'function' ? deps.debounceMs() : deps.debounceMs)
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -115,10 +120,11 @@ export function startGoalTrigger(deps: GoalTriggerDeps): () => void {
     }
   }
 
-  return () => {
+  const stop = () => {
     stopped = true
     for (const t of timers.values()) clearTimeout(t)
     timers.clear()
     for (const off of offs) off()
   }
+  return Object.assign(stop, { wake })
 }

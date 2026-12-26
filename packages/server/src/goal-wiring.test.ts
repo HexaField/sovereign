@@ -186,6 +186,69 @@ describe('startGoalJob', () => {
   })
 })
 
+describe('startGoalJob: read side', () => {
+  const make = (over: Record<string, unknown> = {}) => {
+    const emitted: Array<{ type: string; payload: any }> = []
+    const handlers: Record<string, Array<(e: unknown) => void>> = {}
+    const bus = {
+      on: (type: string, h: (e: unknown) => void) => {
+        ;(handlers[type] ??= []).push(h)
+        return () => undefined
+      },
+      emit: (e: { type: string; payload: any }) => emitted.push(e)
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-wiring-read-'))
+    const stream = { id: 'a', name: 'Login', membrane: 'acme', memberCount: 0, status: 'active' }
+    const job = startGoalJob({
+      bus,
+      meta: createForgeMetaStore({ dir, connect: null }),
+      config: {
+        get: (key: string) =>
+          key === 'goals'
+            ? { enabled: true, debounceMs: 10, tokenBudget: 100_000, maxOutputTokens: 100 }
+            : { hub: { baseUrl: 'http://10.20.30.5:8080/v1', local: true } },
+        getSecret: () => ''
+      },
+      forge: {
+        membranes: () => [],
+        config: () => ({ planDirs: [], repos: {} }),
+        graph: async () => ({ nodes: [], edges: [], workstreams: [stream] }),
+        decisions: { list: async () => [] }
+      },
+      scope: { getMembrane: () => undefined, listMembranes: () => [], getOrg: () => undefined, listProjects: () => [] },
+      tasks: { get: async () => ({ description: 'Let people sign in.', updatedAt: '2026-10-01T00:00:00Z' }) },
+      membranes: { getMembrane: () => undefined, renderContext: () => null },
+      firstUserMessage: async () => undefined,
+      embed: async () => ({ embedding: [1] }),
+      log: () => undefined,
+      ...over
+    } as never)!
+    return { job, emitted, dir }
+  }
+
+  it("returns cards with the live intention and Behind, from the job's own read", async () => {
+    const { job, dir } = make()
+    const cards = await job.cards('acme')
+    job.stop()
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toMatchObject({
+      title: 'Login',
+      behind: true,
+      intention: { text: 'Let people sign in.', source: { kind: 'stream', ref: 'a' } }
+    })
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('wake asks for one debounced pass of the membrane, and the pass emits goal.state.run', async () => {
+    const { job, emitted, dir } = make()
+    job.wake('acme')
+    await new Promise((r) => setTimeout(r, 80))
+    job.stop()
+    expect(emitted.filter((e) => e.type === 'goal.state.run').map((e) => e.payload.membrane)).toEqual(['acme'])
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+})
+
 describe('createRepoCheckouts', () => {
   it('lists the checkouts of a repo that the Forge scope of any membrane finds, by repo name in any case', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-checkouts-'))

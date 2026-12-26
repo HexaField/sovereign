@@ -92,7 +92,7 @@ const facts = async (): Promise<GoalReadFacts> => ({
   decisions: []
 })
 
-function runner() {
+function runner(over: Partial<Parameters<typeof createGoalRunner>[0]> = {}) {
   return createGoalRunner({
     goals,
     facts,
@@ -107,7 +107,8 @@ function runner() {
     endpoints: () => endpoints,
     config: () => config,
     model,
-    log: () => undefined
+    log: () => undefined,
+    ...over
   })
 }
 
@@ -138,6 +139,15 @@ describe('goal-state job', () => {
     expect(model.calls).toHaveLength(2) // no new call
     expect(second.goals.map((g) => g.outcome)).toEqual(['current', 'current'])
     expect(await records()).toHaveLength(2)
+  })
+
+  it('calls `written` once for each record it appends, and for no other outcome', async () => {
+    const written: string[] = []
+    const r = runner({ written: (m, id) => void written.push(`${m}:${id}`) })
+    await r.run('acme')
+    expect([...written].sort()).toEqual(['acme:goal://stream/a', 'acme:goal://stream/b'])
+    await r.run('acme')
+    expect(written).toHaveLength(2)
   })
 
   it('runs only the goal whose concepts changed', async () => {
