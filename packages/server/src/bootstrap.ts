@@ -56,6 +56,7 @@ import type {
   PrWatchMcpDeps,
   DecisionMcpDeps,
   ActionMcpDeps,
+  GoalMcpDeps,
   ForgeMcpDeps
 } from '@sovereign/agent-backend'
 import { usageSinceFromFile, createImageQueue } from '@sovereign/agent-backend'
@@ -108,7 +109,9 @@ import {
   createSystemOneClassifier,
   membraneOfActionId,
   projectOfRepo,
+  mountGoalRoutes,
   registerForgeChannel,
+  registerGoalChannel,
   startRethinkSchedule,
   type ForgeService,
   type ScopeSource
@@ -505,6 +508,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const decisionMcpDeps: DecisionMcpDeps = {}
   // action_list / action_open / action_update / action_done: bound once the forge service exists.
   const actionMcpDeps: ActionMcpDeps = {}
+  // goal_list (read-only): bound only when the goal job exists (goals.enabled at boot).
+  const goalMcpDeps: GoalMcpDeps = {}
   // image_generate: one queue, one job at a time. The result enters the asking thread like a PR watch
   // message: queued, never interrupting a turn, shown as a system card. Config is read at each call and again when a job starts.
   const imageGenConfig = () => configStore.get<SovereignConfig['imageGen']>('imageGen')
@@ -574,6 +579,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     forge: forgeMcpDeps,
     decisions: decisionMcpDeps,
     actions: actionMcpDeps,
+    goals: goalMcpDeps,
     imageGen: imageGenMcpDeps,
     presenceInternalFile,
     presenceGatewayFile,
@@ -1051,7 +1057,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   actionMcpDeps.update = ({ id, ...patch }) => forgeService.actions.update(actionMembrane(id), id, patch)
   actionMcpDeps.done = (id, status, note) => forgeService.actions.close(id, status, note)
   const stopRethinkSchedule = startRethinkSchedule({ scheduler, bus, service: () => forgeService })
-  // Goal-state job (goals.enabled; off by default). No route, channel or tool yet: the goal service is kept for them.
+  // Goal-state job (goals.enabled; off by default). With it: the read-only /api/goals routes, the `goals` WS channel and
+  // the goal_list tool. No write route, because nothing tells a person's request from an agent's yet.
   const goalJob = startGoalJob({
     bus,
     meta: forgePersistence.meta,
@@ -1083,6 +1090,24 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       : {}),
     log: (m) => console.log(`[goals] ${m}`)
   })
+  let stopGoalChannel: (() => void) | undefined
+  if (goalJob) {
+    mountGoalRoutes(
+      app,
+      {
+        history: (membrane, query) => goalJob.service.history(membrane, query),
+        cards: (membrane) => goalJob.cards(membrane),
+        wake: (membrane) => goalJob.wake(membrane)
+      },
+      authMiddleware
+    )
+    stopGoalChannel = registerGoalChannel(wsHandler, bus)
+    goalMcpDeps.list = async (input) => {
+      const membrane = input.membrane ?? membraneOfThread(input.calledBy)
+      if (!membrane) throw new Error('This thread has no membrane: pass `membrane` (a membrane id) to goal_list.')
+      return goalJob.cards(membrane)
+    }
+  }
   void Promise.all([taskStore.settled(), forgePersistence.meta.settled()])
     .then(() => forgeService.start())
     .catch((err) => console.warn('[forge] start failed:', (err as Error).message))
@@ -1802,6 +1827,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       stopTasksChannel()
       stopRethinkSchedule()
       goalJob?.stop()
+      stopGoalChannel?.()
       forgeRethink.stop()
       hazards.stop()
       teardownCallInput()

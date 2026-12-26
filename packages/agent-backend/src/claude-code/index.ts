@@ -21,6 +21,7 @@ export {
   type ActionOpenInput,
   type ActionUpdateInput
 } from './action-tools.js'
+export { goalTools, GOAL_TOOLS, type GoalMcpDeps, type GoalListInput, type GoalCardLike } from './goal-tools.js'
 export { ensureAd4mSkill } from './personality.js'
 export { createPersonalityCompiler } from './personality-compiler.js'
 export type { PersonalityCompiler, PersonalityCompilerOptions, PersonalityManifest } from './personality-compiler.js'
