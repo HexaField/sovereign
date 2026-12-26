@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,6 +10,7 @@ import {
   createChatCompletionGoalModel,
   createFirstUserMessageReader,
   createGoalEmbeddingPort,
+  createRepoCheckouts,
   goalFactsReader
 } from './goal-wiring.js'
 
@@ -160,6 +162,17 @@ describe('startGoalJob', () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
 
+  it('listens to task.updated only when the host can name the membrane of a task', () => {
+    const { handlers, deps, dir } = setup({ enabled: true, debounceMs: 60_000, tokenBudget: 1, maxOutputTokens: 1 })
+    startGoalJob(deps as never)!.stop()
+    expect(handlers['task.updated'] ?? []).toHaveLength(0)
+    const job = startGoalJob({ ...deps, taskMembrane: async () => 'acme' } as never)!
+    expect(handlers['task.updated']).toHaveLength(1)
+    job.stop()
+    expect(handlers['task.updated']).toHaveLength(0)
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
   it('listens to forge.updated and goal.changed when goals.enabled is true, and stops cleanly', () => {
     const { handlers, deps, dir } = setup({ enabled: true, debounceMs: 60_000, tokenBudget: 1, maxOutputTokens: 1 })
     const job = startGoalJob(deps as never)
@@ -170,5 +183,31 @@ describe('startGoalJob', () => {
     expect(handlers['forge.updated']).toHaveLength(0)
     expect(handlers['goal.changed']).toHaveLength(0)
     fs.rmSync(dir, { recursive: true, force: true })
+  })
+})
+
+describe('createRepoCheckouts', () => {
+  it('lists the checkouts of a repo that the Forge scope of any membrane finds, by repo name in any case', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-checkouts-'))
+    const repo = path.join(root, 'widget')
+    fs.mkdirSync(repo)
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme-labs/widget.git'], { cwd: repo })
+    const scope = {
+      getMembrane: (id: string) => (id === 'acme' ? { id, workspaceIds: ['org'] } : undefined),
+      listMembranes: () => [],
+      getOrg: () => ({ id: 'org', path: root }),
+      listProjects: () => [{ id: 'p', name: 'widget', repoPath: repo }]
+    }
+    const checkouts = createRepoCheckouts({
+      forge: {
+        membranes: () => ['acme', 'gone'],
+        config: () => ({ planDirs: [], repos: { acme: ['acme-labs/widget'] } })
+      },
+      scope
+    } as never)
+    expect(checkouts('Acme-Labs/Widget')).toEqual([repo])
+    expect(checkouts('acme-labs/other')).toEqual([])
+    fs.rmSync(root, { recursive: true, force: true })
   })
 })

@@ -217,6 +217,16 @@ describe('computeGoalState', () => {
       expect(seen.size).toBe(6)
     })
 
+    it('moves when the intention text changes, and not for the same text', () => {
+      const withText = (text?: string) =>
+        hash({ intentionTexts: new Map(text === undefined ? [] : [['goal://g', text]]) })
+      expect(withText('Let people sign in.')).toBe(withText('Let people sign in.'))
+      expect(withText('Let people sign in with a passkey.')).not.toBe(withText('Let people sign in.'))
+      expect(withText('Let people sign in.')).not.toBe(withText())
+      // The text of another goal does not move this goal's hash.
+      expect(hash({ intentionTexts: new Map([['goal://other', 'x']]) })).toBe(withText())
+    })
+
     it('does not depend on the order of the concepts or of the changed pages', () => {
       expect(
         hash({ goal: goalOf({ targetConcepts: ['b.md', 'a.md'] }), changedConceptPages: new Set(['y', 'x']) })

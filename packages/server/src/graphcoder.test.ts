@@ -228,7 +228,9 @@ describe('mountGraphcoder', () => {
       const app = express()
       const codeIndex = { status: () => ({ enabled: true, roots: [{ root: repo, state: 'ok' as const }] }) }
       const dataDir = path.join(tmp, 'data')
-      const structureOf = mountGraphcoder(app, { enabled: true, codeIndex, dataDir, requireAuth: allow })
+      const mounted = mountGraphcoder(app, { enabled: true, codeIndex, dataDir, requireAuth: allow })
+      const structureOf = mounted?.structureOf
+      expect(mounted?.git.fetch).toBeTypeOf('function')
       expect(structureOf).toBeTypeOf('function')
       expect((await request(app).get('/api/graphcoder/status')).body).toEqual({ enabled: true, repos: [repo] })
       const stats = await request(app).get('/api/graphcoder/repos/stats').query({ path: repo })

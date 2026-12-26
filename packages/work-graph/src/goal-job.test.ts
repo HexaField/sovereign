@@ -85,6 +85,7 @@ let visibility: GoalVisibility | undefined
 let nodes: WorkNode[]
 let concepts: ConceptImpactPort | undefined
 let intentionText: string | undefined
+let intentionFails = false
 
 const facts = async (): Promise<GoalReadFacts> => ({
   graph: { nodes, edges: [], workstreams: [stream('a', 'Login'), stream('b', 'Reports')] },
@@ -96,7 +97,10 @@ function runner() {
     goals,
     facts,
     intention: {
-      read: async (source) => (intentionText ? { text: intentionText, source } : undefined)
+      read: async (source) => {
+        if (intentionFails) throw new Error('source unreachable')
+        return intentionText ? { text: intentionText, source } : undefined
+      }
     },
     concepts,
     visibility: () => visibility,
@@ -116,6 +120,7 @@ beforeEach(() => {
   nodes = [leaf(1, 'a'), leaf(2, 'a'), leaf(3, 'b')]
   concepts = undefined
   intentionText = 'Let people sign in.'
+  intentionFails = false
 })
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
 
@@ -142,6 +147,37 @@ describe('goal-state job', () => {
     expect(model.calls).toHaveLength(3)
     expect(r.goals.find((g) => g.goalId === 'goal://stream/a')?.outcome).toBe('written')
     expect(r.goals.find((g) => g.goalId === 'goal://stream/b')?.outcome).toBe('current')
+  })
+
+  it('runs a goal again when the text of its intention changes, and not before', async () => {
+    await runner().run('acme')
+    expect(model.calls).toHaveLength(2)
+    await runner().run('acme')
+    expect(model.calls).toHaveLength(2)
+
+    intentionText = 'Let people sign in with a passkey.'
+    const r = await runner().run('acme')
+    expect(model.calls).toHaveLength(4)
+    expect(r.goals.map((g) => g.outcome)).toEqual(['written', 'written'])
+    expect(model.calls[2]!.prompt).toContain('with a passkey')
+
+    const again = await runner().run('acme')
+    expect(again.goals.map((g) => g.outcome)).toEqual(['current', 'current'])
+  })
+
+  it('skips a goal whose intention cannot be read, and runs nothing again when the read works', async () => {
+    await runner().run('acme')
+    expect(model.calls).toHaveLength(2)
+
+    intentionFails = true
+    const r = await runner().run('acme')
+    expect(r.goals.map((g) => g.outcome)).toEqual(['unread', 'unread'])
+    expect(model.calls).toHaveLength(2)
+
+    intentionFails = false
+    const again = await runner().run('acme')
+    expect(again.goals.map((g) => g.outcome)).toEqual(['current', 'current'])
+    expect(model.calls).toHaveLength(2)
   })
 
   it('does not run a goal again when a leaf or PR state changes', async () => {

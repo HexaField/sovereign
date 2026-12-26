@@ -32,6 +32,11 @@ export interface GoalReadFacts {
    * impact; the goal tree does not carry it. Absent: no concept data, so no concept progress.
    */
   changedConceptPages?: ReadonlySet<string>
+  /**
+   * The intention text of each goal, read live now (goal id → text). `basisHash` covers it, so an edit to the text
+   * makes the goal Behind. Absent for a goal: its source held no text, or the reader did not run.
+   */
+  intentionTexts?: ReadonlyMap<string, string>
 }
 
 export interface GoalFacts extends GoalReadFacts {
@@ -83,7 +88,7 @@ const NO_LEAVES: StreamLeaves = { done: [], open: [], blocked: [] }
  * A sub-goal that is blocked adds one blocker line that names how many.
  *
  * `basisHash` covers concept-level facts only: the target concepts, the changed concept pages, the intention
- * source and the drift verdict. It leaves out leaf, PR and decision state on purpose. The model assesses a goal
+ * source, a hash of the intention text and the drift verdict. It leaves out leaf, PR and decision state on purpose. The model assesses a goal
  * again when a mental-model event changes this hash, not when a PR changes state.
  */
 export function computeGoalState(facts: GoalFacts): GoalScriptState {
@@ -148,6 +153,9 @@ export function computeGoalState(facts: GoalFacts): GoalScriptState {
     target,
     changedPages,
     source: [goal.intentionSource.kind, goal.intentionSource.ref],
+    intention: facts.intentionTexts?.has(goal.id)
+      ? createHash('sha256').update(facts.intentionTexts.get(goal.id)!).digest('hex')
+      : null,
     verdict: goal.driftVerdict?.level ?? null
   }
   const basisHash = createHash('sha256').update(JSON.stringify(basis)).digest('hex')
