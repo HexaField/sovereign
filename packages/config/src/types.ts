@@ -538,6 +538,11 @@ export interface SovereignConfig {
       jobsFile?: Record<string, string>
     }
   }
+  /** The goal-state feed (packages/work-graph, goal-service.ts). */
+  goals: {
+    /** Run the goal feed. Off: no goal service is built, and the stored items stay inert. */
+    enabled: boolean
+  }
   /** Local model servers the UI turns on and off and loads (packages/local-models). */
   localModels: LocalModelsConfig
   /** Local semantic index over the user's notes (packages/embeddings). */

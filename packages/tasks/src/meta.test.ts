@@ -1,11 +1,37 @@
 // Forge meta store: saved views and related edges, persisted like tasks.
 
+import { ASSESSMENT_DEFAULT_LIMIT, ASSESSMENT_MAX_LIMIT } from '@sovereign/core'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createForgeMetaStore } from './meta.js'
 import type { FakeAd4m } from './testing/helpers.js'
 import { cleanupTempDirs, createFakeAd4m, quietLog, tempDir, until } from './testing/helpers.js'
 
 afterAll(cleanupTempDirs)
+
+const snap = {
+  membrane: 'coasys',
+  title: 'Stream one',
+  status: 'on_track' as const,
+  progressDone: 5,
+  progressTotal: 9,
+  progressBlocked: 1
+}
+
+function assessmentOf(id: string, goal: string, assessedAt: string, membrane = 'coasys') {
+  return {
+    ...snap,
+    membrane,
+    id: `goal-assessment://${id}`,
+    goal,
+    stateLine: `Line ${id}`,
+    stateText: `Text ${id}`,
+    openQuestions: [],
+    blockers: [{ text: 'Waits', evidence: ['n1'] }],
+    confidence: 0.5,
+    basisHash: `h-${id}`,
+    assessedAt
+  }
+}
 
 function open(dir: string, ad4m: FakeAd4m | null) {
   return createForgeMetaStore({
@@ -186,6 +212,63 @@ describe('forge meta store', () => {
     fresh.dispose()
   })
 
+  it('keeps goals and assessments through AD4M, read back whole from the links', async () => {
+    const ad4m = createFakeAd4m()
+    ad4m.down()
+    const dir = tempDir()
+    const first = open(dir, ad4m)
+    await first.settled()
+    const goal = first.putGoal({
+      id: 'goal://g1',
+      membrane: 'coasys',
+      anchor: { kind: 'stream', ref: 'task://stream-1' },
+      intentionSource: { kind: 'plan', ref: 'plan:acme/x.md' },
+      parent: 'goal://g0',
+      targetConcepts: ['agents/access.md', 'agents/identity.md'],
+      driftVerdict: { level: 'confirmed', at: '2026-12-02T00:00:00.000Z', basisHash: 'abc' },
+      createdBy: 'alex',
+      createdAt: '2026-12-01T00:00:00.000Z'
+    })
+    const gone = first.putGoal({
+      id: 'goal://g2',
+      membrane: 'coasys',
+      anchor: { kind: 'thread', ref: 'thread-a' },
+      intentionSource: { kind: 'thread', ref: 'thread-a' },
+      targetConcepts: [],
+      createdBy: 'alex',
+      createdAt: '2026-12-01T00:00:01.000Z'
+    })
+    const assessment = first.putAssessment({
+      ...snap,
+      id: 'goal-assessment://a1',
+      goal: goal.id,
+      stateLine: 'Half way',
+      stateText: 'Five of nine.',
+      drift: { level: 'possible', text: 'Odd leaves', evidence: ['n1'] },
+      openQuestions: [],
+      blockers: [],
+      confidence: 0.8,
+      basisHash: 'abc',
+      assessedAt: '2026-12-02T00:00:00.000Z'
+    })
+    expect(first.deleteGoal(gone.id)).toBe(true)
+    expect(first.deleteGoal(gone.id)).toBe(false)
+    first.dispose()
+
+    ad4m.up()
+    const second = open(dir, ad4m)
+    await until(() => second.status().pending === 0 && second.status().loadedFromBackend)
+    const fresh = open(tempDir(), ad4m)
+    await fresh.settled()
+    expect(fresh.listGoals('coasys')).toEqual([goal])
+    expect(fresh.getGoal(gone.id)).toBeNull()
+    expect(fresh.listGoals('home')).toEqual([])
+    expect(fresh.getAssessment(goal.id)).toEqual(assessment)
+    expect(fresh.listAssessments('coasys', {})).toEqual([assessment])
+    second.dispose()
+    fresh.dispose()
+  })
+
   it('keeps actions through AD4M: written while down, replayed, read back whole from the links', async () => {
     const ad4m = createFakeAd4m()
     ad4m.down()
@@ -229,5 +312,69 @@ describe('forge meta store', () => {
     expect(fresh.getAction(bare.id)).toEqual(bare)
     second.dispose()
     fresh.dispose()
+  })
+})
+
+describe('assessment history', () => {
+  it('appends one record per assessment, newest first, and keeps the history after a restart', async () => {
+    const dir = tempDir()
+    const first = open(dir, null)
+    const a = first.putAssessment(assessmentOf('a', 'goal://g1', '2026-12-01T00:00:00.000Z'))
+    const b = first.putAssessment(assessmentOf('b', 'goal://g1', '2026-12-02T00:00:00.000Z'))
+    const c = first.putAssessment(assessmentOf('c', 'goal://g2', '2026-12-03T00:00:00.000Z'))
+    const other = first.putAssessment(assessmentOf('d', 'goal://g3', '2026-12-04T00:00:00.000Z', 'home'))
+    expect(first.getAssessment('goal://g1')).toEqual(b)
+    expect(first.getAssessment('goal://none')).toBeNull()
+    expect(first.listAssessments('coasys', {})).toEqual([c, b, a])
+    expect(first.listAssessments('coasys', { goal: 'goal://g1' })).toEqual([b, a])
+    expect(first.listAssessments('home', {})).toEqual([other])
+    // A record that exists is never replaced.
+    expect(() => first.putAssessment({ ...a, stateLine: 'Changed' })).toThrow(/already/)
+    expect(first.listAssessments('coasys', { goal: 'goal://g1' })).toEqual([b, a])
+    first.dispose()
+
+    // Restart from the snapshot and the outbox.
+    const second = open(dir, null)
+    await second.settled()
+    expect(second.listAssessments('coasys', {})).toEqual([c, b, a])
+    expect(second.getAssessment('goal://g1')).toEqual(b)
+    second.dispose()
+  })
+
+  it('orders by assessedAt then id, pages with an exclusive before cursor, and bounds the limit', () => {
+    const meta = open(tempDir(), null)
+    const same = '2026-12-01T00:00:00.000Z'
+    meta.putAssessment(assessmentOf('a', 'goal://g', same))
+    meta.putAssessment(assessmentOf('b', 'goal://g', same))
+    meta.putAssessment(assessmentOf('c', 'goal://g', '2026-12-02T00:00:00.000Z'))
+    const ids = (rows: Array<{ id: string }>) => rows.map((r) => r.id.slice('goal-assessment://'.length))
+    expect(ids(meta.listAssessments('coasys', {}))).toEqual(['c', 'b', 'a'])
+    expect(meta.getAssessment('goal://g')?.id).toBe('goal-assessment://c')
+    expect(ids(meta.listAssessments('coasys', { limit: 1 }))).toEqual(['c'])
+    expect(ids(meta.listAssessments('coasys', { before: '2026-12-02T00:00:00.000Z' }))).toEqual(['b', 'a'])
+    expect(meta.listAssessments('coasys', { before: same })).toEqual([])
+    expect(ASSESSMENT_DEFAULT_LIMIT).toBe(50)
+    expect(ASSESSMENT_MAX_LIMIT).toBe(200)
+    for (let i = 0; i < 210; i++)
+      meta.putAssessment(
+        assessmentOf(
+          `x${i}`,
+          'goal://h',
+          `2027-01-01T00:00:${String(i % 60).padStart(2, '0')}.${String(i).padStart(3, '0')}Z`
+        )
+      )
+    expect(meta.listAssessments('coasys', { goal: 'goal://h' })).toHaveLength(50)
+    expect(meta.listAssessments('coasys', { goal: 'goal://h', limit: 1000 })).toHaveLength(200)
+    expect(meta.listAssessments('coasys', { goal: 'goal://h', limit: 0 })).toHaveLength(50)
+    meta.dispose()
+  })
+
+  it('refuses a record with no id, membrane or snapshot', () => {
+    const meta = open(tempDir(), null)
+    const good = assessmentOf('a', 'goal://g', '2026-12-01T00:00:00.000Z')
+    expect(() => meta.putAssessment({ ...good, id: '' })).toThrow()
+    expect(() => meta.putAssessment({ ...good, membrane: '' })).toThrow()
+    expect(() => meta.putAssessment({ ...good, status: 'weird' as never })).toThrow()
+    meta.dispose()
   })
 })

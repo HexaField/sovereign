@@ -128,6 +128,8 @@ describe('forge perspective (AD4M adapter)', () => {
       'Action',
       'Decision',
       'ForgeView',
+      'GoalAssessment',
+      'GoalItem',
       'NodeCategory',
       'NodePlace',
       'RelatedEdge',

@@ -1,6 +1,6 @@
 // Forge ontology — the `sovereign-forge` AD4M perspective.
 //
-// One namespace (`forge://`), six SHACL subject classes, registered when the
+// One namespace (`forge://`), eleven SHACL subject classes, registered when the
 // perspective is first opened (ad4m-perspective.ts):
 //
 //   Task         task://<uuid>        rdf://type forge://Task
@@ -11,6 +11,8 @@
 //   NodePlace    forge-place://<membrane>/<source>/<node or stream id>  rdf://type forge://NodePlace
 //   Decision     forge-decision://<membrane>/<uuid>  rdf://type forge://Decision
 //   Action       forge-action://<membrane>/<uuid>  rdf://type forge://Action
+//   GoalItem        goal://<uuid>, goal://stream/<task id>  rdf://type forge://GoalItem
+//   GoalAssessment  goal-assessment://<uuid>           rdf://type forge://GoalAssessment (many per goal)
 //
 // Subtasks are one link per pair, parent → child: `forge://subtask`.
 // Scalar values are AD4M string literals; provider and filters are JSON text
@@ -30,7 +32,9 @@ export const T = {
   NodeCategory: 'forge://NodeCategory',
   NodePlace: 'forge://NodePlace',
   Decision: 'forge://Decision',
-  Action: 'forge://Action'
+  Action: 'forge://Action',
+  GoalItem: 'forge://GoalItem',
+  GoalAssessment: 'forge://GoalAssessment'
 } as const
 
 export const P = {
@@ -85,7 +89,27 @@ export const P = {
   how: 'forge://how',
   actionStatus: 'forge://actionStatus',
   note: 'forge://note',
-  doneAt: 'forge://doneAt'
+  doneAt: 'forge://doneAt',
+  // GoalItem (also membrane, createdBy, createdAt); anchor, source and verdict are JSON text, targetConcept is many
+  anchor: 'forge://anchor',
+  parent: 'forge://parent',
+  targetConcept: 'forge://targetConcept',
+  intentionSource: 'forge://intentionSource',
+  driftVerdict: 'forge://driftVerdict',
+  // GoalAssessment
+  goalStatus: 'forge://goalStatus',
+  progressDone: 'forge://progressDone',
+  progressTotal: 'forge://progressTotal',
+  progressBlocked: 'forge://progressBlocked',
+  // GoalAssessment (also membrane, title, confidence)
+  blockers: 'forge://blockers',
+  openQuestions: 'forge://openQuestions',
+  basisHash: 'forge://basisHash',
+  goal: 'forge://goal',
+  stateLine: 'forge://stateLine',
+  stateText: 'forge://stateText',
+  drift: 'forge://drift',
+  assessedAt: 'forge://assessedAt'
 } as const
 
 /** Single-valued string literal property. */
@@ -222,6 +246,39 @@ export const FORGE_SHACL_CLASSES: Record<string, object> = {
       scalar('done', P.doneAt),
       scalar('createdBy', P.createdBy),
       scalar('created', P.createdAt, true)
+    ]
+  },
+  GoalItem: {
+    ...typed(T.GoalItem),
+    properties: [
+      scalar('membrane', P.membrane, true),
+      scalar('anchor', P.anchor, true),
+      scalar('intentionSource', P.intentionSource, true),
+      scalar('parent', P.parent),
+      collection('targetConcepts', P.targetConcept),
+      scalar('driftVerdict', P.driftVerdict),
+      scalar('createdBy', P.createdBy, true),
+      scalar('created', P.createdAt, true)
+    ]
+  },
+  GoalAssessment: {
+    ...typed(T.GoalAssessment),
+    properties: [
+      scalar('goal', P.goal, true),
+      scalar('membrane', P.membrane, true),
+      scalar('title', P.title, true),
+      scalar('status', P.goalStatus, true),
+      scalar('progressDone', P.progressDone, true),
+      scalar('progressTotal', P.progressTotal, true),
+      scalar('progressBlocked', P.progressBlocked, true),
+      scalar('stateLine', P.stateLine, true),
+      scalar('stateText', P.stateText, true),
+      scalar('drift', P.drift),
+      scalar('openQuestions', P.openQuestions),
+      scalar('blockers', P.blockers),
+      scalar('confidence', P.confidence, true),
+      scalar('basisHash', P.basisHash, true),
+      scalar('assessed', P.assessedAt, true)
     ]
   }
 }
