@@ -1,5 +1,6 @@
 import type { WorkNode } from '@sovereign/core'
 import { describe, expect, it } from 'vitest'
+import { MEASURED_PAIRS } from './goal-embedding-pairs.fixture.js'
 import {
   cosineSimilarity,
   DRIFT_OUTSIDE_SHARE,
@@ -97,7 +98,7 @@ describe('concept signal', () => {
 
 describe('embedding fallback', () => {
   // The vectors are made by hand, so this test pins the rule, not the value of the threshold on real text.
-  // DRIFT_SIMILARITY_MIN is set by test and unconfirmed: check it against real embeddings before PR 4 relies on it.
+  // The threshold on real text is pinned by 'DRIFT_SIMILARITY_MIN on measured nomic-embed-text pairs' below.
   const intention = [1, 0]
   const onTopic = [0.9, 0.436] // cosine 0.9
   const offTopic = [0.2, 0.98] // cosine about 0.2
@@ -159,5 +160,31 @@ describe('embedding fallback', () => {
   it('leaves the decision-model verdict unset: the script does not classify', async () => {
     const out = await driftCandidates({ prs: [{ node: node(1), pages: ['x', 'y'] }], target: ['auth'] })
     expect(out[0]).not.toHaveProperty('classification')
+  })
+})
+
+describe('DRIFT_SIMILARITY_MIN on measured nomic-embed-text pairs', () => {
+  const on = MEASURED_PAIRS.filter((p) => p.onTopic)
+  const off = MEASURED_PAIRS.filter((p) => !p.onTopic)
+  const flagged = (p: { similarity: number }) => p.similarity < DRIFT_SIMILARITY_MIN
+
+  it('has real measurements of both kinds', () => {
+    expect(on.length).toBeGreaterThanOrEqual(8)
+    expect(off.length).toBeGreaterThanOrEqual(8)
+  })
+
+  it('flags most off-topic titles', () => {
+    expect(off.filter(flagged).length / off.length).toBeGreaterThanOrEqual(0.8)
+  })
+
+  it('flags at most one on-topic title in ten', () => {
+    expect(on.filter(flagged).length / on.length).toBeLessThanOrEqual(0.1)
+  })
+
+  it('sits inside the measured band, between the on-topic floor and the off-topic ceiling', () => {
+    const onFloor = Math.min(...on.map((p) => p.similarity))
+    const offCeiling = Math.max(...off.map((p) => p.similarity))
+    expect(DRIFT_SIMILARITY_MIN).toBeGreaterThanOrEqual(onFloor)
+    expect(DRIFT_SIMILARITY_MIN).toBeLessThanOrEqual(offCeiling)
   })
 })

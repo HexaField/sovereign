@@ -82,6 +82,8 @@ import { registerDefaultModules } from '@sovereign/system'
 import { createLocalModels, createLocalModelsRoutes, registerLocalModelsWs } from '@sovereign/local-models'
 import { createNotifications } from '@sovereign/notifications'
 import { createEmbeddingsIndexer } from './embeddings-indexer.js'
+import { createFirstUserMessageReader, startGoalJob } from './goal-wiring.js'
+import { embedText } from '@sovereign/embeddings'
 import { createNotificationRoutes } from '@sovereign/notifications'
 import {
   createPresenceTracker,
@@ -1048,6 +1050,25 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   actionMcpDeps.update = ({ id, ...patch }) => forgeService.actions.update(actionMembrane(id), id, patch)
   actionMcpDeps.done = (id, status, note) => forgeService.actions.close(id, status, note)
   const stopRethinkSchedule = startRethinkSchedule({ scheduler, bus, service: () => forgeService })
+  // Goal-state job (goals.enabled; off by default). No route, channel or tool yet: the goal service is kept for them.
+  const goalJob = startGoalJob({
+    bus,
+    meta: forgePersistence.meta,
+    config: {
+      get: (key) => configStore.get(key) as never,
+      getSecret: (name) => configStore.getSecret(name)
+    },
+    forge: forgeService,
+    scope: forgeScope,
+    tasks: { get: async (id) => (await taskService.get(id)) ?? undefined },
+    membranes: membraneManager,
+    firstUserMessage: createFirstUserMessageReader({
+      sessionKeyOf: (threadId) => chatModule.getSessionKeyForThread(threadId),
+      history: async (sessionKey) => (await backend.getHistory(sessionKey)).turns
+    }),
+    embed: (text, prefix) => embedText(text, prefix),
+    log: (m) => console.log(`[goals] ${m}`)
+  })
   void Promise.all([taskStore.settled(), forgePersistence.meta.settled()])
     .then(() => forgeService.start())
     .catch((err) => console.warn('[forge] start failed:', (err as Error).message))
@@ -1766,6 +1787,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       stopItemOwnership()
       stopTasksChannel()
       stopRethinkSchedule()
+      goalJob?.stop()
       forgeRethink.stop()
       hazards.stop()
       teardownCallInput()

@@ -268,7 +268,7 @@ export const defaults: SovereignConfig = {
     windowDays: 21,
     rethink: { times: ['08:30', '17:30'], maxJobs: 6, tokenBudget: 200_000, harness: 'devin' }
   },
-  goals: { enabled: false },
+  goals: { enabled: false, tokenBudget: 200_000, maxOutputTokens: 1_500, debounceMs: 60_000 },
   embeddings: {
     index: {
       enabled: true,
