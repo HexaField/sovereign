@@ -108,7 +108,8 @@ describe('formatUptime', () => {
 })
 
 describe('formatRelativeTime', () => {
-  const now = Date.now()
+  // A fixed afternoon in local time: "3h ago" stays on the same day, whatever the hour the test runs.
+  const now = new Date(2026, 5, 15, 15, 0, 0).getTime()
 
   it("'friendly' (default) — Just now / Nm ago / Nh ago / Yesterday", () => {
     expect(formatRelativeTime(now - 30_000, now)).toBe('Just now')
