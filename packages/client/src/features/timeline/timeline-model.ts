@@ -116,17 +116,20 @@ const localDay = (ms: number) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-export interface DayGroup {
+export interface DayGroup<T extends { at: string } = TimelineEntry> {
   day: string
   label: string
-  entries: TimelineEntry[]
+  entries: T[]
 }
 
 /** Newest-first entries in local days: Today, Yesterday, then "Tue 20 Oct". */
-export function groupByDay(entries: readonly TimelineEntry[], now: number): DayGroup[] {
+export function groupByDay<T extends { at: string } = TimelineEntry>(
+  entries: readonly T[],
+  now: number
+): DayGroup<T>[] {
   const today = localDay(now)
   const yesterday = localDay(new Date(now).setDate(new Date(now).getDate() - 1))
-  const groups: DayGroup[] = []
+  const groups: DayGroup<T>[] = []
   for (const e of entries) {
     const ms = Date.parse(e.at)
     const day = localDay(ms)
