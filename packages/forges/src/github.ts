@@ -143,6 +143,8 @@ export function mapChange(ctx: MapContext, pr: any): Change {
 
   const extra: Record<string, unknown> = {}
   if (pr.mergedAt) extra.mergedAt = pr.mergedAt
+  // The commit the merge made on the base branch (a merge, squash or rebase commit). Null before the merge.
+  if (typeof pr.mergeCommit?.oid === 'string' && pr.mergeCommit.oid) extra.mergeCommit = pr.mergeCommit.oid
   if (headRepo && headRepo !== ctx.repo) extra.headRepo = headRepo
 
   return {

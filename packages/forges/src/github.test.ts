@@ -107,6 +107,15 @@ describe('mapChange', () => {
     expect(c.reviewers).toEqual([{ login: 'jo-maintainer', state: 'approved' }])
   })
 
+  it('keeps the merge commit of a merged PR in extra, and asks for it', () => {
+    const sha = 'a'.repeat(40)
+    const c = mapChange(ctx, { ...merged, mergeCommit: { oid: sha } })
+    expect(c.extra).toEqual({ mergedAt: '2026-02-28T11:58:00Z', mergeCommit: sha })
+    expect(mapChange(ctx, { ...merged, mergeCommit: null }).extra).toEqual({ mergedAt: '2026-02-28T11:58:00Z' })
+    expect(CHANGES_QUERY).toContain('mergeCommit { oid }')
+    expect(CHANGE_QUERY).toContain('mergeCommit { oid }')
+  })
+
   it('maps a closed PR, a dismissed review and a pending rollup; no commits → no checks', () => {
     const c = mapChange(ctx, closed)
     expect(c.state).toBe('closed')

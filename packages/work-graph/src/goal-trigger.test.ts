@@ -90,6 +90,31 @@ describe('goal trigger', () => {
     stop()
   })
 
+  it('wakes the membrane of a task whose description changed, when the host can name it', async () => {
+    const stop = start({
+      initial: false,
+      taskMembrane: async (taskId) => (taskId === 't1' ? 'acme' : undefined)
+    })
+    bus.emit({ type: 'task.updated', timestamp: 't', source: 'tasks', payload: { taskId: 'nope' } })
+    bus.emit({ type: 'task.updated', timestamp: 't', source: 'tasks', payload: { taskId: 't1' } })
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(runs).toEqual(['acme'])
+    stop()
+  })
+
+  it('does not listen to task events without a way to name the membrane', async () => {
+    const stop = start({ initial: false })
+    expect(bus.count('task.updated')).toBe(0)
+    stop()
+  })
+
+  it('stops listening to task events at the stop', async () => {
+    const stop = start({ initial: false, taskMembrane: async () => 'acme' })
+    expect(bus.count('task.updated')).toBe(1)
+    stop()
+    expect(bus.count('task.updated')).toBe(0)
+  })
+
   it('keeps membranes apart', async () => {
     const stop = start({ initial: false })
     bus.emit(ev('forge.updated', 'acme'))
