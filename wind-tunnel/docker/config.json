@@ -14,6 +14,9 @@
   "agentBackend": {
     "enabled": ["claude-code", "local-llm"],
     "default": "claude-code",
+    "endpoints": {
+      "mock": { "api": "openai", "baseUrl": "http://mock-llm:8900/v1", "local": true }
+    },
     "localLlm": {
       "baseUrl": "http://mock-llm:8900",
       "model": "default",
@@ -72,5 +75,10 @@
   },
   "graphcoder": {
     "enabled": true
+  },
+  "goals": {
+    "enabled": true,
+    "debounceMs": 1500,
+    "localModel": { "endpoint": "mock", "model": "default" }
   }
 }

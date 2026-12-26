@@ -2,12 +2,13 @@
 // Lines come from GET /api/timeline and the WS channel `timeline`; the
 // filter chips live in localStorage. Logic in timeline-model.ts.
 
-import { createMemo, createSignal, For, onCleanup, onMount, Show, type Component } from 'solid-js'
+import { createMemo, createSignal, For, lazy, onCleanup, onMount, Show, Suspense, type Component } from 'solid-js'
 import type { TimelineEntry, TimelineKind } from '@sovereign/core/timeline'
 import { TIMELINE_KINDS } from '@sovereign/core/timeline'
 import { wsStore } from '../../ws/index.js'
 import { setActiveView } from '../nav/store.js'
 import { switchThread } from '../threads/store.js'
+import { goalsAvailable, probeGoals } from '../goals/goals-api.js'
 import { fetchTimeline } from './api.js'
 import {
   FILTERS_KEY,
@@ -30,6 +31,22 @@ import {
 } from './timeline-model.js'
 
 const PAGE = 100
+const GoalsTimeline = lazy(() => import('../goals/GoalsTimeline.js'))
+const MODE_KEY = 'sovereign:timeline:mode'
+
+type Mode = 'events' | 'goals'
+const MODES: Array<{ id: Mode; label: string }> = [
+  { id: 'events', label: 'Events' },
+  { id: 'goals', label: 'Goals' }
+]
+
+function loadMode(): Mode {
+  try {
+    return localStorage.getItem(MODE_KEY) === 'goals' ? 'goals' : 'events'
+  } catch {
+    return 'events'
+  }
+}
 
 function loadFilters(): TimelineFilters {
   try {
@@ -70,6 +87,17 @@ export const TimelinePanel: Component = () => {
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
   const [now, setNow] = createSignal(Date.now())
+  const [mode, setMode] = createSignal<Mode>(loadMode())
+  /** The Goals setting exists only where the server has the goal routes. */
+  const goalsMode = () => mode() === 'goals' && goalsAvailable() === true
+  function pickMode(m: Mode): void {
+    setMode(m)
+    try {
+      localStorage.setItem(MODE_KEY, m)
+    } catch {
+      /* storage unavailable */
+    }
+  }
   let scroller: HTMLDivElement | undefined
   let generation = 0
 
@@ -120,6 +148,7 @@ export const TimelinePanel: Component = () => {
   }
 
   onMount(() => {
+    void probeGoals()
     void load(true)
     wsStore.subscribe(['timeline'])
     const off = wsStore.on('timeline.entry', (msg: Record<string, unknown>) => {
@@ -143,14 +172,38 @@ export const TimelinePanel: Component = () => {
           <h3 class="text-xs font-semibold" style={{ color: 'var(--c-text-heading)' }}>
             Timeline
           </h3>
-          <Show when={loading()}>
+          <Show when={loading() && !goalsMode()}>
             <span class="text-[10px]" style={{ color: 'var(--c-text-muted)' }}>
               loading…
             </span>
           </Show>
+          <Show when={goalsAvailable() === true}>
+            <div class="flex" role="tablist" data-testid="timeline-mode">
+              <For each={MODES}>
+                {(m, i) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode() === m.id}
+                    class={`min-h-7 cursor-pointer border px-3 text-[11px] ${i() === 0 ? 'rounded-l' : "-ml-px rounded-r"}`}
+                    style={{
+                      background: 'var(--c-bg)',
+                      color: mode() === m.id ? 'var(--c-accent)' : 'var(--c-text)',
+                      'border-color': mode() === m.id ? 'var(--c-accent)' : 'var(--c-border)',
+                      'z-index': mode() === m.id ? 1 : 0
+                    }}
+                    onClick={() => pickMode(m.id)}
+                    data-testid={`timeline-mode-${m.id}`}
+                  >
+                    {m.label}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
         </div>
         {/* One scrollable line on every screen size */}
-        <div class="scrollbar-none mt-2 flex gap-1 overflow-x-auto">
+        <div class="scrollbar-none mt-2 flex gap-1 overflow-x-auto" classList={{ hidden: goalsMode() }}>
           <For each={[...TIMELINE_KINDS]}>
             {(k: TimelineKind) => (
               <Chip
@@ -176,9 +229,15 @@ export const TimelinePanel: Component = () => {
         </div>
       </div>
 
+      <Show when={goalsMode()}>
+        <Suspense>
+          <GoalsTimeline />
+        </Suspense>
+      </Show>
       <div
         ref={(el) => (scroller = el)}
         class="min-h-0 flex-1 overflow-y-auto px-3 py-2"
+        classList={{ hidden: goalsMode() }}
         style={{ 'overflow-anchor': 'none' }}
       >
         <Show when={error()}>

@@ -1,4 +1,4 @@
-import { createMemo, Show, Suspense, lazy, onMount, onCleanup } from 'solid-js'
+import { createMemo, For, Show, Suspense, lazy, onMount, onCleanup } from 'solid-js'
 import { agentIcon, agentName } from '../../lib/identity.js'
 import {
   HealthPopover,
@@ -7,8 +7,10 @@ import {
   healthPopoverOpen,
   setHealthPopoverOpen
 } from '../connection/HealthPopover.js'
-import { activeView, toggleMode, activeAgentTab, setActiveAgentTab, type AgentTab } from '../nav/store.js'
+import { activeView, toggleMode, activeAgentTab, setActiveAgentTab } from '../nav/store.js'
 import { threadKey } from '../threads/store.js'
+import { goalsAvailable, probeGoals } from '../goals/goals-api.js'
+import { agentTabs } from './agent-tabs.js'
 // Not lazy: it is the org name and the thread picker, which must show from the first paint. A lazy chunk left them
 // blank while it and its four dependency chunks downloaded in turn (about 20 KB of its own).
 import { WorkspaceHeaderContent } from '../workspace/WorkspaceHeaderContent.js'
@@ -18,30 +20,28 @@ const ThreadDecisions = lazy(() => import('../forge/ThreadDecisions.js'))
 
 // ── Agent-context tab bar ───────────────────────────────────────────
 
-const AGENT_TAB_DEFS: Array<{ tab: AgentTab; label: string }> = [
-  { tab: 'overview', label: 'Overview' },
-  { tab: 'forge', label: 'Forge' },
-  { tab: 'system', label: 'System' }
-]
-
 function AgentHeaderContent() {
+  onMount(() => void probeGoals())
   return (
     <div class="scrollbar-none flex items-center gap-0.5 overflow-x-auto">
-      {AGENT_TAB_DEFS.map((item) => {
-        const active = () => activeAgentTab() === item.tab
-        return (
-          <button
-            class="shrink-0 rounded-md px-3 py-1 text-xs font-medium transition-colors"
-            style={{
-              background: active() ? 'var(--c-accent)' : 'transparent',
-              color: active() ? '#fff' : 'var(--c-text-muted)'
-            }}
-            onClick={() => setActiveAgentTab(item.tab)}
-          >
-            {item.label}
-          </button>
-        )
-      })}
+      <For each={agentTabs(goalsAvailable() === true)}>
+        {(item) => {
+          const active = () => activeAgentTab() === item.tab
+          return (
+            <button
+              class="shrink-0 rounded-md px-3 py-1 text-xs font-medium transition-colors"
+              style={{
+                background: active() ? 'var(--c-accent)' : 'transparent',
+                color: active() ? '#fff' : 'var(--c-text-muted)'
+              }}
+              onClick={() => setActiveAgentTab(item.tab)}
+              data-testid={`agent-tab-${item.tab}`}
+            >
+              {item.label}
+            </button>
+          )
+        }}
+      </For>
     </div>
   )
 }

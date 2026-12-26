@@ -110,6 +110,16 @@ A service can push a message into a thread as a user turn (an AD4M wake, a webho
 - **Missed events:** a restart or dropped socket loses patches, so the list and the threads store read again on `ws.reconnected` (the list also on tab return, unless a row menu or rename is open).
 - Ages re-render on a `CLOCK_MS` tick. `ThreadList.render.test.tsx` covers the live behaviour in jsdom.
 
+## Goals tab and Timeline Goals setting (`features/goals/`)
+
+- The routes `/api/goals` exist only when `goals.enabled` is true. `probeGoals()` (`goals-api.ts`) calls `GET /api/goals` with no project: 400 means present, 404 means absent. `goalsAvailable()` is `undefined` until the answer, then `true` or `false`. On `false`, `agentTabs()` (`nav/agent-tabs.ts`) leaves out the Goals tab, `AgentView` shows Overview for a stored `goals` tab, and the Timeline hides its Events/Goals toggle and shows Events. A network failure leaves the answer unknown. Do not make a placeholder for a missing route.
+- This is read-only. No write route exists, so do not add Pin goal, Confirm drift, Dismiss or target-concept editing until one does. Drift shows as text.
+- `goal-model.ts` holds the logic and has the unit tests. Card text must never list events: "since you looked" is one line that sets the newest record against the newest one at or before the seen time (`sinceYouLooked`).
+- The seen time is local: `localStorage` `sovereign:goals:seen:<goal id>`. Other keys: `sovereign:goals:view` (`goal` or `concept`), `sovereign:goals:membrane` (the project), `sovereign:timeline:mode` (`events` or `goals`).
+- Both views refetch on the `goal.changed` and `goal.assessed` events of the `goals` channel.
+- The drill-down is a side panel (`goal-panel`) and, below 640 px (`createNarrow`), a `MobileSheet` (`goal-sheet`).
+- Render tests (`goals.render.test.tsx`) are jsdom tests: stub `localStorage` with a Map (Node's own `localStorage` hides jsdom's) and list each new `.tsx` file in `SOLID_RENDER_TEST_FILES`. Wind tunnel: `wind-tunnel/src/ui/goal-feed-shots.ts`.
+
 ## File quick-open (Cmd+P / Ctrl+P)
 
 - **Key:** `isQuickOpenKey` in `hooks/useKeyboardShortcuts.ts` — Cmd+P on macOS (Ctrl+P stays "previous line" in text fields), Ctrl+P (or Cmd/Super+P) elsewhere, never inside the terminal (`.xterm`, Ctrl+P is the shell's previous command). Cmd+K and Cmd/Ctrl+P close each other's palette.
