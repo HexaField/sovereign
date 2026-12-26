@@ -336,10 +336,27 @@ describe('Config Schema', () => {
     })
 
     it('accepts the goals flag, off by default, and rejects bad values', () => {
-      expect(defaults.goals).toEqual({ enabled: false })
+      expect(defaults.goals).toEqual({
+        enabled: false,
+        tokenBudget: 200_000,
+        maxOutputTokens: 1_500,
+        debounceMs: 60_000
+      })
       expect(validate({ goals: { enabled: true } }).valid).toBe(true)
       expect(validate({ goals: { enabled: 'yes' } }).valid).toBe(false)
       expect(invalidConfigPaths({ goals: { enabled: true, repos: [] } })).toContain('/goals/repos')
+    })
+
+    it('accepts the goal-state model settings and rejects bad ones', () => {
+      const model = { endpoint: 'studio', model: 'qwen4' }
+      const goals = { ...defaults.goals, localModel: model, sharedModel: model, promptFile: '/p/goal.md' }
+      expect(validate({ goals }).valid).toBe(true)
+      expect(validate({ goals: { tokenBudget: -1 } }).valid).toBe(false)
+      expect(validate({ goals: { maxOutputTokens: 0 } }).valid).toBe(false)
+      expect(validate({ goals: { debounceMs: -5 } }).valid).toBe(false)
+      expect(validate({ goals: { localModel: { endpoint: 'studio' } } }).valid).toBe(false)
+      expect(validate({ goals: { localModel: { endpoint: '', model: 'm' } } }).valid).toBe(false)
+      expect(validate({ goals: { promptFile: '' } }).valid).toBe(false)
     })
 
     it('defaults the notes indexer to the five note sources and rejects malformed ones', () => {

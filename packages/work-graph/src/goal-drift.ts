@@ -19,10 +19,12 @@ export const DRIFT_OUTSIDE_SHARE = 0.5
 
 /**
  * The embedding fallback: a PR title with a cosine similarity to the intention below this value is a candidate.
- * Set by test, unconfirmed: the test uses hand-made vectors. Check it against real embeddings (`embedText`, nomic)
- * before the model step relies on it.
+ * Measured on 19 (intention, title) pairs with nomic-embed-text (`embedText`, `search_query:` on both sides;
+ * `goal-embedding-pairs.fixture.ts`): on-topic titles scored 0.517 to 0.924, off-topic 0.406 to 0.525. The classes
+ * overlap a little. At 0.52 the fallback flags 8 of 9 off-topic titles and 1 of 10 on-topic titles. A flagged title
+ * is only a candidate: a later step judges it. Measure again when the embedding model changes.
  */
-export const DRIFT_SIMILARITY_MIN = 0.4
+export const DRIFT_SIMILARITY_MIN = 0.52
 
 /** The answer of the later decision-model step for one candidate. `on` clears it; the rest goes to the model. */
 export type DriftClassification = 'on' | 'off' | 'unsure'

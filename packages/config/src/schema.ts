@@ -632,7 +632,25 @@ export const schema = {
     },
     goals: {
       type: 'object',
-      properties: { enabled: { type: 'boolean' } },
+      properties: {
+        enabled: { type: 'boolean' },
+        tokenBudget: { type: 'number', minimum: 0 },
+        maxOutputTokens: { type: 'integer', minimum: 1 },
+        debounceMs: { type: 'number', minimum: 0 },
+        localModel: {
+          type: 'object',
+          properties: { endpoint: { type: 'string', minLength: 1 }, model: { type: 'string', minLength: 1 } },
+          required: ['endpoint', 'model'],
+          additionalProperties: false
+        },
+        sharedModel: {
+          type: 'object',
+          properties: { endpoint: { type: 'string', minLength: 1 }, model: { type: 'string', minLength: 1 } },
+          required: ['endpoint', 'model'],
+          additionalProperties: false
+        },
+        promptFile: { type: 'string', minLength: 1 }
+      },
       additionalProperties: false
     },
     embeddings: {
