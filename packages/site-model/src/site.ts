@@ -29,6 +29,10 @@ export interface GateValues {
   depthSpread: number
   /** The best candidate must beat the runner-up by this factor in RMS. */
   runnerUpRatio: number
+  /** Triangulation: the widest angle between the rays of a point must reach this many degrees. */
+  minRayAngleDeg: number
+  /** Triangulation: a ray meets a surface at least this many degrees from the surface's plane. */
+  minGrazingDeg: number
 }
 
 export interface Manifest {
@@ -95,7 +99,9 @@ export const DEFAULT_GATES_METRES: GateValues = {
   seHeight: 0.05,
   sePosition: 0.1,
   depthSpread: 1.5,
-  runnerUpRatio: 1.3
+  runnerUpRatio: 1.3,
+  minRayAngleDeg: 2,
+  minGrazingDeg: 3
 }
 
 export interface Site {
@@ -268,7 +274,9 @@ export function loadSite(dir: string): Site {
     seHeight: g.seHeight !== undefined ? g.seHeight * s : DEFAULT_GATES_METRES.seHeight,
     sePosition: g.sePosition !== undefined ? g.sePosition * s : DEFAULT_GATES_METRES.sePosition,
     depthSpread: g.depthSpread ?? DEFAULT_GATES_METRES.depthSpread,
-    runnerUpRatio: g.runnerUpRatio ?? DEFAULT_GATES_METRES.runnerUpRatio
+    runnerUpRatio: g.runnerUpRatio ?? DEFAULT_GATES_METRES.runnerUpRatio,
+    minRayAngleDeg: g.minRayAngleDeg ?? DEFAULT_GATES_METRES.minRayAngleDeg,
+    minGrazingDeg: g.minGrazingDeg ?? DEFAULT_GATES_METRES.minGrazingDeg
   }
   const cam = manifest.camera ?? {}
   const settings: Settings = {

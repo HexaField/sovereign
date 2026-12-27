@@ -455,7 +455,7 @@ export interface ConflictReport {
   projected?: { photo: string; accepted: [number, number] | null; observed: [number, number] | null }
 }
 
-function cameraPose(site: Site, photoId: string): { pose: CameraPose; size: ImageSize } | undefined {
+export function cameraPose(site: Site, photoId: string): { pose: CameraPose; size: ImageSize } | undefined {
   const photo = site.photos[photoId]
   const c = photo?.camera as Record<string, unknown> | undefined
   if (!photo || !c) return undefined
