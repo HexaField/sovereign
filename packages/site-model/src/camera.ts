@@ -46,7 +46,11 @@ export function rotation(yaw: number, pitch: number, roll: number): number[][] {
 
 /** A world point in camera coordinates: x right, y forward (depth), z up. */
 export function toCamera(cam: CameraPose, p: readonly number[]): Vec3 {
-  const r = rotation(cam.yaw, cam.pitch, cam.roll)
+  return toCameraWith(rotation(cam.yaw, cam.pitch, cam.roll), cam, p)
+}
+
+/** `toCamera` with the rotation of `rotation(...)` computed once by the caller, for many points. */
+export function toCameraWith(r: number[][], cam: CameraPose, p: readonly number[]): Vec3 {
   const d = [p[0]! - cam.position[0], p[1]! - cam.position[1], p[2]! - cam.position[2]]
   return [0, 1, 2].map((c) => d[0]! * r[0]![c]! + d[1]! * r[1]![c]! + d[2]! * r[2]![c]!) as Vec3
 }
@@ -60,11 +64,15 @@ export interface Projection {
 
 /** Pixel of a world point. A point at or behind the camera plane (depth <= 0) has no pixel. */
 export function project(cam: CameraPose, size: ImageSize, p: readonly number[]): Projection {
-  const d = toCamera(cam, p)
-  const depth = d[1]
+  return projectCameraPoint(cam, size, toCamera(cam, p))
+}
+
+/** Pixel of a point that is already in camera coordinates (x right, y forward, z up). The one place `k1` acts. */
+export function projectCameraPoint(cam: CameraPose, size: ImageSize, d: readonly number[]): Projection {
+  const depth = d[1]!
   if (!(depth > 1e-9)) return { pixel: undefined, depth }
-  const u = d[0] / depth
-  const v = -d[2] / depth
+  const u = d[0]! / depth
+  const v = -d[2]! / depth
   const s = 1 + cam.k1 * (u * u + v * v)
   return { pixel: [size.widthPx / 2 + cam.focalPx * u * s, size.heightPx / 2 + cam.focalPx * v * s], depth }
 }

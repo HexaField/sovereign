@@ -45,6 +45,8 @@ export interface Manifest {
    * knows a tag only as text, so the manifest says which ones these are. Empty when absent: nothing combines.
    */
   photoSources?: string[]
+  /** Flat guide colours by material name or object kind, `#rrggbb`. Used by the renderer for primitives. */
+  materials?: Record<string, string>
   anchorMaxSigma?: number
   newItemMaxSigma?: number
   groundZ?: number
@@ -163,6 +165,14 @@ function parseManifest(raw: unknown): Manifest {
     }
     for (const t of raw.photoSources as string[]) {
       if (!tags.has(t)) throw new SiteError(`site.json: photoSources names "${t}", which is not in sources`)
+    }
+  }
+  if (raw.materials !== undefined) {
+    if (!isObject(raw.materials)) throw new SiteError('site.json: materials must be an object of name → #rrggbb')
+    for (const [name, hex] of Object.entries(raw.materials)) {
+      if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex)) {
+        throw new SiteError(`site.json: materials "${name}" must be a colour like #rrggbb`)
+      }
     }
   }
   return raw as unknown as Manifest

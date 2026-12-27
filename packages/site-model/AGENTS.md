@@ -21,7 +21,9 @@ A generic photo registration engine. It takes a site folder (anchors with known 
 - `ledger.ts` — the observation ledger: record validation (`parseLedger`), the pure rules (`difference`, `agrees`, `combine`, `rankAtOrAbove`, `decide`), the replay (`ledgerState`, accepted value per item field, open conflicts), `appendObservation`, `listConflicts`. See "Ledger".
 - `errors.ts` — `SiteError`, apart so the loader and the ledger share it without an import cycle.
 - `cli.ts` also has `observe add --site <dir> --file <obs.json>` and `observe list --site <dir> [--conflicts]` (see "Ledger").
-- `testing/synthetic-site.ts` — the synthetic room (Y-up metres or Z-up mm) used by the tests.
+- `png.ts` — PNG writer (`encodePng`, 8 or 16 bit, `node:zlib`). `gltf.ts` — GLB and `.gltf` parser in plain code. `geometry.ts` — `loadScene(site)`: glTF files and primitives to one triangle `Scene`. `raster.ts` — `rasterise`. `render.ts` — `renderScene`, `renderSite`, `parseSize`. See "Render".
+- `cli.ts` also has `render --site <dir> --photo <id> --size <w>x<h> --out <dir>` (`--size` defaults to the photo size).
+- `testing/synthetic-site.ts` — the synthetic room (Y-up metres or Z-up mm) used by the tests. `testing/glb-builder.ts`, `png-decode.ts`, `scene-builders.ts` — test helpers (a GLB writer, a PNG reader, a ray tracer to compare the rasteriser with). `testing/golden/room-ids.json` — the golden `ids.json` of the room; `UPDATE_GOLDEN=1` rewrites it.
 
 ## Site folder
 
@@ -53,10 +55,23 @@ A generic photo registration engine. It takes a site folder (anchors with known 
 - Gates: RMS, correspondence count, degrees of freedom, outlier (residual over 3× the median, the median floored at 1 px), standard error of camera height and position, depth spread (farthest ÷ nearest anchor), runner-up margin. Anchor sigma enters the fit as pixel noise: each observation has `σᵢ² = σpx² + (f·σanchor/depth)²` (the anchor sigma projected at its depth, `f` and depth from the fitted camera; a `top` uses its anchor's sigma, a ground anchor the same sigma for its horizontal position; an ineligible anchor, used only through shifts, counts as `σanchor = 0`) and its residual pair is weighted by `wᵢ = σpx/σᵢ` in the cost (Huber applies to the weighted length) and in the Jacobian `J`. The weights are held fixed in a fit: fit with equal weights, then refit twice with the weights of the camera found. The standard error is `s²(JᵀJ)⁻¹` with `s² = max(rssw/dof, σpx²)`, `rssw` the sum of the weighted squared residuals. The RMS and the per-point residuals stay in raw pixels, so the RMS and outlier gates do not see the anchor sigma; the standard-error gates do. A gate failing makes the result `ok: false` and drops the camera.
 - Do not tune a gate to pass a photo. Add anchors, nearer or further points, or a better lens profile, or accept the refusal.
 
+## Render
+
+`render` draws the site geometry from a registered camera, so a person or a model can compare the guide with the photo. The camera comes from the photo's `camera` record in `photos.json`; a photo with none is an error.
+
+- Geometry: `geometry/*.glb`, `geometry/*.gltf` and `geometry/primitives.json` (all optional). **glTF is always Y-up metres, whatever the site `up` says** (glTF 2.0 fixes this). The loader maps glTF `(x, y, z)` to the engine frame `[x, -z, y]` for every site. A file with `asset.extras.units` other than `m`, or `asset.extras.up` other than `y`, is a `SiteError` that names the file. `baseColorFactor` is linear; the loader converts it to sRGB bytes (default grey 204).
+- Object ids: the node name. An unnamed mesh node takes the nearest named ancestor, else `<file>#node<index>`. A duplicate id is a `SiteError` that names the files.
+- `replaces`: a primitive field or `node.extras.replaces` (a list of ids). An object is hidden when its id, or the name of any ancestor node, is in the list. `ids.json` lists `replaced` and `unmatchedReplaces` (ids that matched nothing), both sorted.
+- Primitives: `shape` (or `kind`) is `box`, `cylinder` or `prism`. The horizontal pair is `(x, y)` for a Z-up site and `(x, z)` for a Y-up site; `z` is the range along the site up axis; `rotationDeg` turns counter-clockwise seen from above. A cylinder has 32 segments. A prism cap is ear-clipped. Colour: `material`, then manifest `materials` (`name → #rrggbb`), then a glTF material of that name, then `kind` in `materials`, then grey 204.
+- Projection: only `projectCameraPoint` in `camera.ts`. The rasteriser clips each triangle in camera space against the near plane (0.01) and the four side planes **before** the `k1` distortion is applied, so a triangle that starts behind the camera cannot fold over the horizon. With `k1 ≠ 0` it then splits a triangle into four until the projected edges are within 0.1 px of straight (depth 6 at most). Fill: edge functions at pixel centres, both windings, 1/z interpolation, strict-nearer depth test; with `k1 ≠ 0` the inside test has 0.1 px of slack, because T-junctions between differently split neighbours leave one-pixel holes.
+- The image is drawn at the output size with focal × `max(W/w, H/h)` (a centre crop to cover). Outputs in `--out`: `guide.png` (RGBA flat colours, alpha 0 where nothing is drawn), `depth.png` (16-bit grey, z-depth along the view axis in site units, 0 = nothing; the scale is 0.001 for metres or 1 for millimetres, times 10 until the largest depth fits 65535), `ids.png` (RGB, one FNV-1a 24-bit colour per object, probed on a clash, never black), `lines.png` (black RGBA edge lines where a 4-neighbour is another object and this pixel is not farther), `ids.json` (`version`, `photo`, `size`, `background`, `depth {unit, scale, none, kind}`, `objects [{id, colour, pixels, bbox}]` only for objects with pixels, sorted by id, `colours`, `replaced`, `unmatchedReplaces`), `camera.json`.
+- The CLI prints `{photo, size, objects, files}`. Bad input is a `SiteError`, exit 1.
+- Tests use synthetic rooms. The rasteriser is checked against a ray tracer, pixel for pixel away from edges, with `k1` of 0 and ±0.1.
+
 ## Gotchas
 
 - A frontal plane (all anchors at one depth) can fit at a low RMS and still leave height, distance and focal tied together. The standard-error and depth-spread gates exist for that.
 - The start search runs a coarse grid of positions and headings, a short fit from the best 24, and a full fit from the best 3. A photo with a `prior` starts from it at the prior heading ±{0, 20, 40, 70}°.
 - Camera height is measured above the ground surface under the camera, not above `groundZ`.
-- `registrations/<photo>.json` holds the projected anchors with their residuals. This package loads no geometry yet.
+- `registrations/<photo>.json` holds the projected anchors with their residuals. Registration reads no geometry; only `render` does.
 - Not built yet: the observe step that computes positions from pixels (triangulation), sigma defaults by source tag, lens profile proposals from agreeing photos, the crop re-check of failed points.

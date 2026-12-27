@@ -2,6 +2,7 @@
 // `site-model register --site <folder> --photo <id> --correspondences <file> [--fix-focal] [--save]`
 // `site-model observe add --site <folder> --file <observation.json>`   append one observation, print its state
 // `site-model observe list --site <folder> [--conflicts]`
+// `site-model render --site <folder> --photo <id> [--size <w>x<h>] --out <folder>`   guide images of a registered photo
 //
 // Prints the result as JSON. Exit code 0: registered. 2: refused by a gate (the residuals and the reasons are in the
 // output, and there is no camera). 1: bad input. Writes into the site folder only with `--save` and only for a
@@ -11,6 +12,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { appendObservation, ledgerState, listConflicts, type ObservationInput } from './ledger.js'
 import { parseCorrespondences, register, RegisterError, reprojection } from './register.js'
+import { renderSite } from './render.js'
 import { loadSite, SiteError } from './site.js'
 
 interface Args {
@@ -43,7 +45,8 @@ function parseArgs(argv: string[]): Args {
 const USAGE = [
   'usage: site-model register --site <folder> --photo <id> --correspondences <file> [--fix-focal] [--save]',
   '       site-model observe add --site <folder> --file <observation.json>',
-  '       site-model observe list --site <folder> [--conflicts]'
+  '       site-model observe list --site <folder> [--conflicts]',
+  '       site-model render --site <folder> --photo <id> [--size <w>x<h>] --out <folder>'
 ].join('\n')
 
 /** `observe add` and `observe list`. Exit 0 for every state: the printed `state` says what happened. */
@@ -77,12 +80,23 @@ function observe(sub: string | undefined, flags: Map<string, string | true>, out
 export function run(argv: string[], out: (s: string) => void): number {
   const { command, sub, flags } = parseArgs(argv)
   if (command === 'observe') return observe(sub, flags, out)
-  if (command !== 'register') throw new RegisterError(USAGE)
   const need = (name: string): string => {
     const v = flags.get(name)
     if (typeof v !== 'string') throw new RegisterError(`--${name} is required. ${USAGE}`)
     return v
   }
+  if (command === 'render') {
+    const size = flags.get('size')
+    const summary = renderSite(
+      loadSite(resolve(need('site'))),
+      need('photo'),
+      typeof size === 'string' ? size : undefined,
+      resolve(need('out'))
+    )
+    out(JSON.stringify(summary, null, 2))
+    return 0
+  }
+  if (command !== 'register') throw new RegisterError(USAGE)
   const dir = resolve(need('site'))
   const photo = need('photo')
   const site = loadSite(dir)
