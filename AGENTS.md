@@ -128,6 +128,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `packages/server/src/hazards/AGENTS.md` — hazard monitor.
 - `packages/primitives/AGENTS.md` — git load.
 - `packages/server/src/pr-watch/AGENTS.md` — PR watch tools and polling.
+- `packages/site-model/AGENTS.md` — photo registration engine for a site model: site folder format, camera solver, gates, the `site-model` CLI.
 - `packages/system/AGENTS.md` — device file viewer, network map.
 - `packages/tasks/AGENTS.md` — holonic task system, stores, outbox, providers, MCP tools.
 - `packages/threads/AGENTS.md` — `POST /api/threads` model field.
