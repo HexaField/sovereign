@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // `site-model register --site <folder> --photo <id> --correspondences <file> [--fix-focal] [--save]`
+// `site-model observe add --site <folder> --file <observation.json>`   append one observation, print its state
+// `site-model observe list --site <folder> [--conflicts]`
 //
 // Prints the result as JSON. Exit code 0: registered. 2: refused by a gate (the residuals and the reasons are in the
 // output, and there is no camera). 1: bad input. Writes into the site folder only with `--save` and only for a
@@ -7,36 +9,74 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { appendObservation, ledgerState, listConflicts, type ObservationInput } from './ledger.js'
 import { parseCorrespondences, register, RegisterError, reprojection } from './register.js'
 import { loadSite, SiteError } from './site.js'
 
 interface Args {
   command?: string
+  /** The word after `observe`. */
+  sub?: string
   flags: Map<string, string | true>
 }
 
 function parseArgs(argv: string[]): Args {
-  const [command, ...rest] = argv
+  const [command, ...tail] = argv
+  const sub = command === 'observe' ? tail[0] : undefined
+  const rest = command === 'observe' ? tail.slice(1) : tail
   const flags = new Map<string, string | true>()
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!
     if (!a.startsWith('--')) throw new RegisterError(`unexpected argument "${a}"`)
     const name = a.slice(2)
     const next = rest[i + 1]
-    if (name === 'save' || name === 'fix-focal') flags.set(name, true)
+    if (name === 'save' || name === 'fix-focal' || name === 'conflicts') flags.set(name, true)
     else if (next === undefined || next.startsWith('--')) throw new RegisterError(`--${name} needs a value`)
     else {
       flags.set(name, next)
       i++
     }
   }
-  return { command, flags }
+  return { command, sub, flags }
 }
 
-const USAGE = 'usage: site-model register --site <folder> --photo <id> --correspondences <file> [--fix-focal] [--save]'
+const USAGE = [
+  'usage: site-model register --site <folder> --photo <id> --correspondences <file> [--fix-focal] [--save]',
+  '       site-model observe add --site <folder> --file <observation.json>',
+  '       site-model observe list --site <folder> [--conflicts]'
+].join('\n')
+
+/** `observe add` and `observe list`. Exit 0 for every state: the printed `state` says what happened. */
+function observe(sub: string | undefined, flags: Map<string, string | true>, out: (s: string) => void): number {
+  const need = (name: string): string => {
+    const v = flags.get(name)
+    if (typeof v !== 'string') throw new RegisterError(`--${name} is required. ${USAGE}`)
+    return v
+  }
+  const site = loadSite(resolve(need('site')))
+  if (sub === 'add') {
+    const input = JSON.parse(readFileSync(resolve(need('file')), 'utf8')) as ObservationInput
+    const r = appendObservation(site, input)
+    out(JSON.stringify({ state: r.outcome, record: r.record, accepted: r.accepted ?? null }, null, 2))
+    return 0
+  }
+  if (sub === 'list') {
+    if (flags.get('conflicts') === true) {
+      out(JSON.stringify({ conflicts: listConflicts(site) }, null, 2))
+      return 0
+    }
+    const accepted = ledgerState(site)
+      .acceptedValues()
+      .map((a) => ({ item: a.item, field: a.field, ...a.accepted }))
+    out(JSON.stringify({ observations: site.ledger, accepted, conflicts: listConflicts(site) }, null, 2))
+    return 0
+  }
+  throw new RegisterError(USAGE)
+}
 
 export function run(argv: string[], out: (s: string) => void): number {
-  const { command, flags } = parseArgs(argv)
+  const { command, sub, flags } = parseArgs(argv)
+  if (command === 'observe') return observe(sub, flags, out)
   if (command !== 'register') throw new RegisterError(USAGE)
   const need = (name: string): string => {
     const v = flags.get(name)
