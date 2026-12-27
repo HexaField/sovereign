@@ -408,3 +408,56 @@ describe('site loader', () => {
     ;[2000, 0, 2000].forEach((v, i) => expect(roomToSite(Z_UP_MM, [2, 2, 0])[i]!).toBeCloseTo(v, 9))
   })
 })
+
+describe('anchor sigma in the fit', () => {
+  const withSigma = (sigma: number, manifest: Record<string, unknown> = {}): Site =>
+    makeSite(Y_UP_METRES, {
+      anchors: ROOM_ANCHORS.map((a) => ({ ...a, sigma })),
+      manifest: { anchorMaxSigma: 0.05, ...manifest }
+    })
+  const run = (site: Site): RegisterResult =>
+    register(site, { photo: 'room-1', candidates: one(correspondences(ROOM_ANCHORS, 3, 7)) })
+
+  it('gives a larger standard error of camera height and position for anchors known to 50 mm than to 5 mm', () => {
+    const fine = run(withSigma(0.005)).registration
+    const coarse = run(withSigma(0.05)).registration
+    expect(coarse.standardError.height!).toBeGreaterThan(fine.standardError.height!)
+    for (let i = 0; i < 3; i++) {
+      expect(coarse.standardError.position[i]!).toBeGreaterThan(fine.standardError.position[i]!)
+    }
+    // The pixels and their noise are the same, so the RMS does not move
+    expect(coarse.rmsPx).toBeCloseTo(fine.rmsPx, 0)
+  })
+
+  it('lets a gate refuse the 50 mm site and pass the 5 mm site', () => {
+    const fine = run(withSigma(0.005)).registration.standardError
+    const coarse = run(withSigma(0.05)).registration.standardError
+    const limit = (fine.height! + coarse.height!) / 2
+    const gates = { seHeight: limit }
+    const a = run(withSigma(0.005, { gates }))
+    const b = run(withSigma(0.05, { gates }))
+    expect(gate(a, 'standard-error-height').pass).toBe(true)
+    expect(gate(b, 'standard-error-height').pass).toBe(false)
+    expect(b.ok).toBe(false)
+  })
+
+  it('pulls the camera less from a moved anchor with a large sigma than from one with a small sigma', () => {
+    const moved = 5
+    const relaxed = { gates: { rmsPx: 1e4, residualFactor: 1e4, seHeight: 10, sePosition: 10, depthSpread: 1 } }
+    const fit = (sigma: number, shift: number): number[] => {
+      const anchors = ROOM_ANCHORS.map((a, i) =>
+        i === moved
+          ? { ...a, sigma, p: [a.p[0] + shift, a.p[1], a.p[2]] as [number, number, number] }
+          : { ...a, sigma: 0.005 }
+      )
+      const s = makeSite(Y_UP_METRES, { anchors, manifest: { anchorMaxSigma: 0.05, ...relaxed } })
+      return run(s).camera!.position
+    }
+    const reference = fit(0.005, 0)
+    const pull = (p: number[]): number => Math.hypot(...p.map((v, i) => v - reference[i]!))
+    const small = pull(fit(0.005, 0.06))
+    const large = pull(fit(0.05, 0.06))
+    expect(small).toBeGreaterThan(0)
+    expect(large).toBeLessThan(small)
+  })
+})

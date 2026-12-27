@@ -309,21 +309,48 @@ function worldPoint(site: Site, model: Model, o: Observation, extra: number[]): 
   return p
 }
 
-/** Pixel residuals of every observation, plus the lens-prior terms, for the unknown vector `x`. */
-function residualsOf(site: Site, model: Model, layout: Layout, lens: LensPrior, size: ImageSize) {
+/**
+ * Pixel residuals of every observation, plus the lens-prior terms, for the unknown vector `x`. Each pair is scaled by
+ * its weight (`observationWeights`), which is held fixed while the residuals are differentiated and minimised.
+ */
+function residualsOf(
+  site: Site,
+  model: Model,
+  layout: Layout,
+  lens: LensPrior,
+  size: ImageSize,
+  weights?: readonly number[]
+) {
   const sigmaPx = site.settings.pixelSigmaPx
   return (x: number[]): Residuals => {
     const { pose, extra } = unpack(x, layout, lens)
-    const pairs: [number, number][] = model.observations.map((o) => {
+    const pairs: [number, number][] = model.observations.map((o, i) => {
       const proj = project(pose, size, worldPoint(site, model, o, extra))
       if (!proj.pixel) return [1e3, 1e3]
-      return [proj.pixel[0] - o.pixel[0], proj.pixel[1] - o.pixel[1]]
+      const w = weights?.[i] ?? 1
+      return [w * (proj.pixel[0] - o.pixel[0]), w * (proj.pixel[1] - o.pixel[1])]
     })
     const priors: number[] = []
     if (layout.focalFree) priors.push((sigmaPx * (pose.focalPx - lens.focalPx)) / lens.sigmaFocalPx)
     priors.push((sigmaPx * (pose.k1 - lens.k1)) / lens.sigmaK1)
     return { pairs, priors }
   }
+}
+
+/**
+ * Weight of each observation, `σpx / σᵢ`. The anchor's position sigma, seen from the camera, adds to the pixel noise:
+ * `σᵢ² = σpx² + (f · σanchor / depth)²`. An anchor that is not eligible is used only with every axis released by a
+ * shift, so its sigma does not count. The weights come from a given camera and stay fixed for a fit.
+ */
+function observationWeights(site: Site, model: Model, pose: CameraPose, extra: number[]): number[] {
+  const sigmaPx = site.settings.pixelSigmaPx
+  return model.observations.map((o) => {
+    if (!anchorEligible(site, o.anchor)) return 1
+    const depth = toCamera(pose, worldPoint(site, model, o, extra))[1]
+    if (!(depth > 0)) return 1
+    const projected = (pose.focalPx * o.anchor.sigma) / depth
+    return sigmaPx / Math.sqrt(sigmaPx * sigmaPx + projected * projected)
+  })
 }
 
 interface Fit {
@@ -335,6 +362,8 @@ interface Fit {
   rmsPx: number
   cost: number
   residuals: CorrespondenceResult[]
+  /** Weight of each observation: `σpx / σᵢ`, from the anchor sigma at the fitted camera. */
+  weights: number[]
   worldPoints: Vec3[]
   depths: number[]
 }
@@ -460,8 +489,22 @@ function fitCandidate(
     const r = levenbergMarquardt({ x0: s.x, residuals, project: project_, huberPx: settings.huberPx })
     if (!best || r.cost < best.cost) best = r
   }
-  const x = best!.x
+  // The weights need a camera: fit with equal weights first, then twice with the weights of the camera found
+  let x = best!.x
+  let weights: number[] = model.observations.map(() => 1)
+  for (let round = 0; round < 2; round++) {
+    const at = unpack(x, layout, lens)
+    weights = observationWeights(site, model, at.pose, at.extra)
+    best = levenbergMarquardt({
+      x0: x,
+      residuals: residualsOf(site, model, layout, lens, size, weights),
+      project: project_,
+      huberPx: settings.huberPx
+    })
+    x = best.x
+  }
   const { pose, extra } = unpack(x, layout, lens)
+  weights = observationWeights(site, model, pose, extra)
   const world = model.observations.map((o) => worldPoint(site, model, o, extra))
   const results: CorrespondenceResult[] = model.observations.map((o, i) => {
     const proj = project(pose, size, world[i]!)
@@ -478,6 +521,7 @@ function fitCandidate(
     rmsPx: rms,
     cost: best!.cost,
     residuals: results,
+    weights,
     worldPoints: world,
     depths: world.map((w) => toCamera(pose, w)[1])
   }
@@ -503,9 +547,10 @@ function standardErrors(
 ): { se: (number | null)[]; dof: number } {
   const n = fit.layout.size
   const sigmaPx = site.settings.pixelSigmaPx
-  const j = jacobian(residualsOf(site, fit.model, fit.layout, lens, imageSize), fit.x)
+  const j = jacobian(residualsOf(site, fit.model, fit.layout, lens, imageSize, fit.weights), fit.x)
   const dof = 2 * fit.model.observations.length - n
-  const rss = fit.residuals.reduce((s, r) => s + r.residualPx ** 2, 0)
+  // Weighted residuals have the noise σpx when the model is right, so s² has the units of σpx²
+  const rss = fit.residuals.reduce((s, r, i) => s + (fit.weights[i]! * r.residualPx) ** 2, 0)
   const s2 = Math.max(dof > 0 ? rss / dof : 0, sigmaPx * sigmaPx)
   const inv = invert(normalMatrix(j, n))
   if (!inv || dof <= 0) return { se: new Array<number | null>(n).fill(null), dof }
