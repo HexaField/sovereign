@@ -69,6 +69,48 @@ export function project(cam: CameraPose, size: ImageSize, p: readonly number[]):
   return { pixel: [size.widthPx / 2 + cam.focalPx * u * s, size.heightPx / 2 + cam.focalPx * v * s], depth }
 }
 
+export interface WorldRay {
+  /** The camera position. Engine frame, metres. */
+  origin: Vec3
+  /** A unit vector, engine frame. */
+  direction: Vec3
+}
+
+/**
+ * The world ray of a pixel: the inverse of `project`, with the radial term undone. The distorted radius `rd = r (1 + k1
+ * r²)` is solved for `r` by Newton's method. A pixel for which the model has no solution (`1 + 3 k1 r² <= 0`, past the
+ * turning point of the radial curve) has no ray: undefined.
+ */
+export function pixelRay(cam: CameraPose, size: ImageSize, pixel: readonly number[]): WorldRay | undefined {
+  const ud = (pixel[0]! - size.widthPx / 2) / cam.focalPx
+  const vd = (pixel[1]! - size.heightPx / 2) / cam.focalPx
+  const rd = Math.hypot(ud, vd)
+  let r = rd
+  if (cam.k1 !== 0) {
+    let converged = false
+    for (let i = 0; i < 60; i++) {
+      const f = r * (1 + cam.k1 * r * r) - rd
+      const df = 1 + 3 * cam.k1 * r * r
+      if (!(df > 1e-9)) return undefined
+      const step = f / df
+      r -= step
+      if (Math.abs(step) < 1e-14) {
+        converged = true
+        break
+      }
+    }
+    if (!converged || !(1 + 3 * cam.k1 * r * r > 1e-9) || r < 0) return undefined
+  }
+  const s = rd === 0 ? 1 : r / rd
+  const dc = [ud * s, 1, -vd * s]
+  const norm = Math.hypot(dc[0]!, dc[1]!, dc[2]!)
+  const rot = rotation(cam.yaw, cam.pitch, cam.roll)
+  const direction = [0, 1, 2].map(
+    (i) => (rot[i]![0]! * dc[0]! + rot[i]![1]! * dc[1]! + rot[i]![2]! * dc[2]!) / norm
+  ) as Vec3
+  return { origin: [cam.position[0], cam.position[1], cam.position[2]], direction }
+}
+
 /** Does the pixel lie inside the image? */
 export function inImage(size: ImageSize, pixel: readonly [number, number]): boolean {
   return pixel[0] >= 0 && pixel[0] <= size.widthPx && pixel[1] >= 0 && pixel[1] <= size.heightPx
