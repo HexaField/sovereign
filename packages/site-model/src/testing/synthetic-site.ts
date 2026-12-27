@@ -5,6 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { project, type CameraPose, type ImageSize } from '../camera.js'
+import { boxMesh, buildGlb } from './glb-builder.js'
 
 export interface Variant {
   units: 'm' | 'mm'
@@ -170,4 +171,95 @@ export function writeRoomSite(dir: string, v: Variant, opts: RoomSiteOptions = {
     },
     ...opts.photos
   })
+}
+
+/**
+ * The room's own geometry: the back wall, the right wall and the floor as one GLB (Y up, metres, which is also the
+ * room's own axes), and the door and window as `primitives.json` in the site's frame and units. The door is a box on
+ * the back wall (x 2..3, height 2); the window is a box on the right wall (z 1.2..2.4, y 1..1.9).
+ */
+export function writeRoomGeometry(dir: string, v: Variant): void {
+  mkdirSync(join(dir, 'geometry'), { recursive: true })
+  const slabs: [string, number[], number[]][] = [
+    ['wall-back', [0, 0, -0.1], [5, 2.6, 0]],
+    ['wall-right', [5, 0, 0], [5.1, 2.6, 4]],
+    ['floor', [0, -0.1, 0], [5, 0, 4]]
+  ]
+  const positions: number[][] = []
+  const indices: number[][] = []
+  for (const [, min, max] of slabs) {
+    const m = boxMesh(min!, max!)
+    positions.push(m.positions)
+    indices.push(m.indices)
+  }
+  writeFileSync(
+    join(dir, 'geometry', 'room.glb'),
+    buildGlb({
+      nodes: slabs.map(([name], i) => ({ name, mesh: i })),
+      meshes: slabs.map((_, i) => ({
+        primitives: [{ positions: positions[i]!, indices: indices[i]!, material: i === 2 ? 1 : 0 }]
+      })),
+      materials: [
+        { name: 'plaster', baseColorFactor: [0.8, 0.75, 0.65, 1] },
+        { name: 'boards', baseColorFactor: [0.4, 0.25, 0.12, 1] }
+      ],
+      roots: [0, 1, 2]
+    })
+  )
+  const unit = v.units === 'mm' ? 1000 : 1
+  const turn = (p: RoomPoint): RoomPoint => roomToSite(v, p)
+  const size = (p: RoomPoint): RoomPoint => {
+    // a size follows the axes of the site, not its origin
+    const [x, y, z] = [p[0] * unit, p[1] * unit, p[2] * unit]
+    return v.up === 'y' ? [x, y, z] : [x, z, y]
+  }
+  writeFileSync(
+    join(dir, 'geometry', 'primitives.json'),
+    JSON.stringify(
+      [
+        {
+          id: 'door',
+          kind: 'door',
+          shape: 'box',
+          material: 'door',
+          centre: turn([2.5, 1, 0.05]),
+          size: size([1, 2, 0.1]),
+          rotationDeg: 0
+        },
+        {
+          id: 'window',
+          kind: 'window',
+          shape: 'box',
+          material: 'glass',
+          centre: turn([5.05, 1.45, 1.8]),
+          size: size([0.1, 0.9, 1.2]),
+          rotationDeg: 0
+        }
+      ],
+      null,
+      2
+    )
+  )
+}
+
+/** `site.json` keys for the room's primitive colours. */
+export const ROOM_MATERIALS = { materials: { door: '#6b3a1e', glass: '#7fb4d6' } }
+
+/** The main test photo with its camera record in the site's frame and units (what `register --save` writes). */
+export function roomPhotoWithCamera(v: Variant): Record<string, unknown> {
+  return {
+    'room-1': {
+      image: 'photos/room-1.jpg',
+      sizePx: [IMAGE.widthPx, IMAGE.heightPx],
+      exif: { make: 'Acme', model: 'RoomCam 7', focalEquiv: 26 },
+      camera: {
+        position: roomToSite(v, ROOM_CAMERA.position),
+        yawDeg: ROOM_CAMERA.yawDeg,
+        pitchDeg: ROOM_CAMERA.pitchDeg,
+        rollDeg: ROOM_CAMERA.rollDeg,
+        focalPx: ROOM_CAMERA.focalPx,
+        k1: ROOM_CAMERA.k1
+      }
+    }
+  }
 }

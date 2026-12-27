@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "size": [400, 300],
+  "background": "#000000",
+  "depth": {
+    "unit": "m",
+    "scale": 0.001,
+    "none": 0,
+    "kind": "z"
+  },
+  "objects": [
+    {
+      "id": "door",
+      "colour": "#f5b729",
+      "pixels": 11444,
+      "bbox": [52, 99, 129, 267]
+    },
+    {
+      "id": "floor",
+      "colour": "#e70c1d",
+      "pixels": 22790,
+      "bbox": [0, 216, 399, 299]
+    },
+    {
+      "id": "wall-back",
+      "colour": "#1d5913",
+      "pixels": 28826,
+      "bbox": [0, 39, 210, 283]
+    },
+    {
+      "id": "wall-right",
+      "colour": "#d0b97a",
+      "pixels": 28318,
+      "bbox": [209, 50, 399, 249]
+    },
+    {
+      "id": "window",
+      "colour": "#72b7dd",
+      "pixels": 3675,
+      "bbox": [266, 109, 340, 171]
+    }
+  ],
+  "colours": {
+    "#f5b729": "door",
+    "#e70c1d": "floor",
+    "#1d5913": "wall-back",
+    "#d0b97a": "wall-right",
+    "#72b7dd": "window"
+  },
+  "replaced": [],
+  "unmatchedReplaces": [],
+  "photo": "room-1"
+}
