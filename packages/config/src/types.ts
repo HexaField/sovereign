@@ -542,6 +542,24 @@ export interface SovereignConfig {
   goals: {
     /** Run the goal feed. Off: no goal service is built, and the stored items stay inert. */
     enabled: boolean
+    /**
+     * Tokens one goal-state run (one membrane pass) may use: each model call's prompt and reply. A call that would
+     * pass it does not start. The one cap on model use; there is no cap on the number of runs.
+     */
+    tokenBudget: number
+    /** The most tokens one model reply may use. */
+    maxOutputTokens: number
+    /** Quiet time in ms after a change before a membrane's goals are looked at. Changes inside it count once. */
+    debounceMs: number
+    /**
+     * The model that assesses goals of a private membrane. `endpoint` names an `agentBackend.endpoints` entry, which
+     * must be `local: true`. Unset: private membranes get no assessment. There is no cloud route for them.
+     */
+    localModel?: { endpoint: string; model: string }
+    /** The model for shared and public membranes. Any `agentBackend.endpoints` entry. Unset: `localModel`. */
+    sharedModel?: { endpoint: string; model: string }
+    /** Markdown file that replaces the shipped goal-state prompt. Read on every run. */
+    promptFile?: string
   }
   /** Local model servers the UI turns on and off and loads (packages/local-models). */
   localModels: LocalModelsConfig

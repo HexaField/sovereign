@@ -56,6 +56,7 @@ import type {
   PrWatchMcpDeps,
   DecisionMcpDeps,
   ActionMcpDeps,
+  GoalMcpDeps,
   ForgeMcpDeps
 } from '@sovereign/agent-backend'
 import { usageSinceFromFile, createImageQueue } from '@sovereign/agent-backend'
@@ -82,6 +83,9 @@ import { registerDefaultModules } from '@sovereign/system'
 import { createLocalModels, createLocalModelsRoutes, registerLocalModelsWs } from '@sovereign/local-models'
 import { createNotifications } from '@sovereign/notifications'
 import { createEmbeddingsIndexer } from './embeddings-indexer.js'
+import { createConceptImpactPort } from './goal-concept-port.js'
+import { createFirstUserMessageReader, createRepoCheckouts, startGoalJob } from './goal-wiring.js'
+import { embedText } from '@sovereign/embeddings'
 import { createNotificationRoutes } from '@sovereign/notifications'
 import {
   createPresenceTracker,
@@ -105,7 +109,9 @@ import {
   createSystemOneClassifier,
   membraneOfActionId,
   projectOfRepo,
+  mountGoalRoutes,
   registerForgeChannel,
+  registerGoalChannel,
   startRethinkSchedule,
   type ForgeService,
   type ScopeSource
@@ -227,8 +233,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
 
   // Graphcoder: code structure over the code index. Behind `graphcoder.enabled`,
   // read at boot; off, nothing of it is mounted. On, the Forge gets the
-  // structure of each open PR through `graphcoderStructureOf`.
-  const graphcoderStructureOf = mountGraphcoder(app, {
+  // structure of each open PR through `graphcoder.structureOf`; the goal job reads the concept impact of merged PRs.
+  const graphcoder = mountGraphcoder(app, {
     enabled: cfg.graphcoder.enabled,
     codeIndex,
     dataDir,
@@ -502,6 +508,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const decisionMcpDeps: DecisionMcpDeps = {}
   // action_list / action_open / action_update / action_done: bound once the forge service exists.
   const actionMcpDeps: ActionMcpDeps = {}
+  // goal_list (read-only): bound only when the goal job exists (goals.enabled at boot).
+  const goalMcpDeps: GoalMcpDeps = {}
   // image_generate: one queue, one job at a time. The result enters the asking thread like a PR watch
   // message: queued, never interrupting a turn, shown as a system card. Config is read at each call and again when a job starts.
   const imageGenConfig = () => configStore.get<SovereignConfig['imageGen']>('imageGen')
@@ -571,6 +579,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     forge: forgeMcpDeps,
     decisions: decisionMcpDeps,
     actions: actionMcpDeps,
+    goals: goalMcpDeps,
     imageGen: imageGenMcpDeps,
     presenceInternalFile,
     presenceGatewayFile,
@@ -1012,7 +1021,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
           ciWaiting: prWatchWantsCi(w.events) && (ciOnly(w) || !w.ciDone)
         }))
     },
-    ...(graphcoderStructureOf ? { structureOf: graphcoderStructureOf } : {})
+    ...(graphcoder ? { structureOf: graphcoder.structureOf } : {})
   })
   forgeServiceRef = forgeService
   app.use(createForgeRouter(forgeService, authMiddleware))
@@ -1048,6 +1057,57 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   actionMcpDeps.update = ({ id, ...patch }) => forgeService.actions.update(actionMembrane(id), id, patch)
   actionMcpDeps.done = (id, status, note) => forgeService.actions.close(id, status, note)
   const stopRethinkSchedule = startRethinkSchedule({ scheduler, bus, service: () => forgeService })
+  // Goal-state job (goals.enabled; off by default). With it: the read-only /api/goals routes, the `goals` WS channel and
+  // the goal_list tool. No write route, because nothing tells a person's request from an agent's yet.
+  const goalJob = startGoalJob({
+    bus,
+    meta: forgePersistence.meta,
+    config: {
+      get: (key) => configStore.get(key) as never,
+      getSecret: (name) => configStore.getSecret(name)
+    },
+    forge: forgeService,
+    scope: forgeScope,
+    tasks: { get: async (id) => (await taskService.get(id)) ?? undefined },
+    membranes: membraneManager,
+    firstUserMessage: createFirstUserMessageReader({
+      sessionKeyOf: (threadId) => chatModule.getSessionKeyForThread(threadId),
+      history: async (sessionKey) => (await backend.getHistory(sessionKey)).turns
+    }),
+    embed: (text, prefix) => embedText(text, prefix),
+    taskMembrane: async (taskId) => (await taskService.get(taskId))?.membrane ?? undefined,
+    // Only with GraphCoder on: a merged PR's concept pages come from its structure of the merge commit.
+    ...(graphcoder
+      ? {
+          concepts: createConceptImpactPort({
+            change: (repo, number) => forgeService.changeOf(repo, number),
+            checkouts: createRepoCheckouts({ forge: forgeService, scope: forgeScope }),
+            git: graphcoder.git,
+            structureOf: graphcoder.structureOf,
+            log: (m) => console.log(`[goals] ${m}`)
+          })
+        }
+      : {}),
+    log: (m) => console.log(`[goals] ${m}`)
+  })
+  let stopGoalChannel: (() => void) | undefined
+  if (goalJob) {
+    mountGoalRoutes(
+      app,
+      {
+        history: (membrane, query) => goalJob.service.history(membrane, query),
+        cards: (membrane) => goalJob.cards(membrane),
+        wake: (membrane) => goalJob.wake(membrane)
+      },
+      authMiddleware
+    )
+    stopGoalChannel = registerGoalChannel(wsHandler, bus)
+    goalMcpDeps.list = async (input) => {
+      const membrane = input.membrane ?? membraneOfThread(input.calledBy)
+      if (!membrane) throw new Error('This thread has no membrane: pass `membrane` (a membrane id) to goal_list.')
+      return goalJob.cards(membrane)
+    }
+  }
   void Promise.all([taskStore.settled(), forgePersistence.meta.settled()])
     .then(() => forgeService.start())
     .catch((err) => console.warn('[forge] start failed:', (err as Error).message))
@@ -1766,6 +1826,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       stopItemOwnership()
       stopTasksChannel()
       stopRethinkSchedule()
+      goalJob?.stop()
+      stopGoalChannel?.()
       forgeRethink.stop()
       hazards.stop()
       teardownCallInput()

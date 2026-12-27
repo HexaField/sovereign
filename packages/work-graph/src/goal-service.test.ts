@@ -298,6 +298,43 @@ describe('drift verdict: a person confirms or dismisses; a model cannot', () => 
   })
 })
 
+describe('changed hook: a person change to a goal item wakes the goal job', () => {
+  it('fires for pin, set target concepts, drift verdict and unpin, never for a model assessment', async () => {
+    const seen: string[] = []
+    const hooked = createGoalService({ store, changed: (m) => seen.push(m) })
+    const item = await hooked.pin(
+      'acme',
+      { anchor: { kind: 'stream', ref: 'goal' }, intentionSource: planSource },
+      alex
+    )
+    expect(seen).toEqual(['acme'])
+    await hooked.setTargetConcepts(item.id, 'acme', ['Login'], alex)
+    await hooked.setDriftVerdict(item.id, 'acme', 'confirmed', alex)
+    expect(seen).toEqual(['acme', 'acme', 'acme'])
+    await hooked.writeAssessment(item.id, 'acme', open1(), ok)
+    expect(seen).toHaveLength(3)
+    await hooked.unpin(item.id, alex)
+    expect(seen).toEqual(['acme', 'acme', 'acme', 'acme'])
+  })
+
+  it('does not fire for a refused change', async () => {
+    const seen: string[] = []
+    const hooked = createGoalService({ store, changed: (m) => seen.push(m) })
+    await hooked.setTargetConcepts(root, 'acme', ['x'], { source: 'agent', by: 't' }).catch(() => undefined)
+    expect(seen).toEqual([])
+  })
+
+  it('a hook that throws does not fail the change', async () => {
+    const hooked = createGoalService({
+      store,
+      changed: () => {
+        throw new Error('bus down')
+      }
+    })
+    await expect(hooked.setTargetConcepts(root, 'acme', ['x'], alex)).resolves.toBeTruthy()
+  })
+})
+
 describe('the model path: writeAssessment writes only the GoalAssessment', () => {
   it('refuses any key outside the assessment, an intention among them, and writes nothing', async () => {
     const base = { ...ok }

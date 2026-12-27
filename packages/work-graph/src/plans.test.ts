@@ -2,7 +2,16 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { isPlanPath, planMakesStream, planRefs, planStatus, planTitle, scanPlans } from './plans.js'
+import {
+  goalSection,
+  isPlanPath,
+  planMakesStream,
+  planRefs,
+  planStatus,
+  planTextFromDirs,
+  planTitle,
+  scanPlans
+} from './plans.js'
 
 describe('plan parsing', () => {
   it('takes the title from the first heading, else the file name', () => {
@@ -125,5 +134,64 @@ describe('planMakesStream', () => {
         status: planStatus('Status: shipped')
       })
     ).toBe(false)
+  })
+})
+
+describe('goalSection', () => {
+  it('returns the text under the first ## Goal heading', () => {
+    const text = '# Plan\n\nStatus: building\n\n## Goal\n\nShip the sprocket.\nKeep it small.\n\n## Scope\n\nOther.'
+    expect(goalSection(text)).toBe('Ship the sprocket.\nKeep it small.')
+  })
+
+  it('returns nothing for a plan without a Goal section', () => {
+    expect(goalSection('# Plan\n\n## Scope\n\nText.')).toBeUndefined()
+    expect(goalSection('# Plan\n\n## Goals and more\n\nText.')).toBeUndefined()
+  })
+
+  it('returns nothing for an empty Goal section', () => {
+    expect(goalSection('## Goal\n\n## Next\n\nText.')).toBeUndefined()
+  })
+
+  it('keeps a deeper heading inside the section and ends at the next ## heading', () => {
+    const text = '## Goal\n\nFirst.\n\n### Detail\n\nMore.\n\n## After\n\nNo.'
+    expect(goalSection(text)).toBe('First.\n\n### Detail\n\nMore.')
+  })
+
+  it('ends at a heading of a higher level, and runs to the end of the file otherwise', () => {
+    expect(goalSection('## Goal\n\nA.\n\n# Top\n\nB.')).toBe('A.')
+    expect(goalSection('## Goal\n\nA.\n\n### Deep\n\nB.')).toBe('A.\n\n### Deep\n\nB.')
+  })
+
+  it('uses the first Goal heading only, and ignores headings inside code fences', () => {
+    expect(goalSection('## Goal\n\nOne.\n\n## Goal\n\nTwo.')).toBe('One.')
+    expect(goalSection('## Goal\n\n```\n## Not a heading\n```\n\nStill goal.')).toBe(
+      '```\n## Not a heading\n```\n\nStill goal.'
+    )
+    expect(goalSection('```\n## Goal\nfake\n```\n')).toBeUndefined()
+  })
+})
+
+describe('planTextFromDirs', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-text-'))
+    fs.mkdirSync(path.join(dir, 'sub'))
+    fs.writeFileSync(path.join(dir, 'sub', 'a.md'), '## Goal\n\nOne.')
+  })
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+  it('reads the file a plan key names, fresh on each call', () => {
+    const read = planTextFromDirs([{ dir, project: 'org/proj' }])
+    expect(read('plan:org/proj/sub/a.md')?.text).toBe('## Goal\n\nOne.')
+    fs.writeFileSync(path.join(dir, 'sub', 'a.md'), '## Goal\n\nTwo.')
+    expect(read('plan:org/proj/sub/a.md')?.text).toBe('## Goal\n\nTwo.')
+  })
+
+  it('returns nothing for an unknown project, a missing file, a bad key or a path outside the dir', () => {
+    const read = planTextFromDirs([{ dir, project: 'org/proj' }])
+    expect(read('plan:other/proj/sub/a.md')).toBeUndefined()
+    expect(read('plan:org/proj/sub/none.md')).toBeUndefined()
+    expect(read('org/proj/sub/a.md')).toBeUndefined()
+    expect(read('plan:org/proj/../../etc/passwd')).toBeUndefined()
   })
 })

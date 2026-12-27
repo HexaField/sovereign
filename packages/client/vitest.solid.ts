@@ -54,6 +54,8 @@ export const SOLID_RENDER_TEST_FILES = [
   here('./src/features/forge/StatusTip.tsx'),
   here('./src/features/forge/kanban-board.test.tsx'),
   here('./src/features/forge/review/') + '**/*.tsx',
+  here('./src/features/goals/') + '**/*.tsx',
+  here('./src/features/timeline/TimelinePanel.tsx'),
   here('./src/features/graphcoder/') + '**/*.tsx',
   here('./src/features/diff/DiffLines.tsx'),
   here('./src/features/diff/thread-git-context.test.tsx'),
