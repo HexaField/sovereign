@@ -4,18 +4,14 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { SiteError } from './errors.js'
+import { parseLedger, type Observation } from './ledger.js'
 import { fromInternal, lengthToInternal, toInternal, unitScale, type Frame, type Units, type UpAxis } from './frame.js'
 import { createGround, type Ground } from './ground.js'
 import type { Vec3 } from './linalg.js'
 import type { LensProfile, PhotoExif } from './lens.js'
 
-/** A problem in the site's data. The message names the file. */
-export class SiteError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'SiteError'
-  }
-}
+export { SiteError }
 
 export type AnchorKind = 'point' | 'vertical' | 'ground'
 
@@ -44,6 +40,11 @@ export interface Manifest {
   /** Source tags, highest rank first, each with one sentence of meaning. */
   sources: { tag: string; meaning: string }[]
   anchorSources: string[]
+  /**
+   * The source tags that are read off a photo. Agreeing observations of these combine by inverse variance. The engine
+   * knows a tag only as text, so the manifest says which ones these are. Empty when absent: nothing combines.
+   */
+  photoSources?: string[]
   anchorMaxSigma?: number
   newItemMaxSigma?: number
   groundZ?: number
@@ -106,6 +107,8 @@ export interface Site {
   ground: Ground
   lenses: LensProfile[]
   photos: Record<string, PhotoRecord>
+  /** `ledger.json`, in file order, in the site's units. */
+  ledger: Observation[]
   settings: Settings
 }
 
@@ -153,6 +156,14 @@ function parseManifest(raw: unknown): Manifest {
   }
   for (const t of raw.anchorSources as string[]) {
     if (!tags.has(t)) throw new SiteError(`site.json: anchorSources names "${t}", which is not in sources`)
+  }
+  if (raw.photoSources !== undefined) {
+    if (!Array.isArray(raw.photoSources) || !raw.photoSources.every((t) => typeof t === 'string')) {
+      throw new SiteError('site.json: photoSources must be a list of source tags')
+    }
+    for (const t of raw.photoSources as string[]) {
+      if (!tags.has(t)) throw new SiteError(`site.json: photoSources names "${t}", which is not in sources`)
+    }
   }
   return raw as unknown as Manifest
 }
@@ -239,6 +250,10 @@ export function loadSite(dir: string): Site {
   const anchors = parseAnchors(readJson(dir, 'anchors.json', false), manifest, frame)
   const lenses = parseLenses(readJson(dir, 'lenses.json', false))
   const photos = parsePhotos(readJson(dir, 'photos.json', false))
+  const ledger = parseLedger(
+    readJson(dir, 'ledger.json', false),
+    manifest.sources.map((s) => s.tag)
+  )
   // The manifest's groundZ is a height on the site's up axis, in site units
   const groundZ = lengthToInternal(frame, manifest.groundZ ?? 0)
   const ground = parseGround(readJson(dir, 'ground.json', false), frame, groundZ)
@@ -277,6 +292,7 @@ export function loadSite(dir: string): Site {
     ground,
     lenses,
     photos,
+    ledger,
     settings
   }
 }

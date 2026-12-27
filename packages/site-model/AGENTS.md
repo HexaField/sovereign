@@ -18,16 +18,33 @@ A generic photo registration engine. It takes a site folder (anchors with known 
 - `solver.ts` — Levenberg–Marquardt with a Huber loss, box projection, central-difference Jacobian.
 - `register.ts` — the model, the gates, the standard errors, `reprojection`.
 - `cli.ts` — `site-model register --site <dir> --photo <id> --correspondences <file> [--fix-focal] [--save]`. Exit 0 registered, 2 refused by a gate (JSON with residuals and reasons, no camera), 1 bad input. `--save` writes the camera and registration into `photos.json` and `registrations/<photo>.json`, only when registered.
+- `ledger.ts` — the observation ledger: record validation (`parseLedger`), the pure rules (`difference`, `agrees`, `combine`, `rankAtOrAbove`, `decide`), the replay (`ledgerState`, accepted value per item field, open conflicts), `appendObservation`, `listConflicts`. See "Ledger".
+- `errors.ts` — `SiteError`, apart so the loader and the ledger share it without an import cycle.
+- `cli.ts` also has `observe add --site <dir> --file <obs.json>` and `observe list --site <dir> [--conflicts]` (see "Ledger").
 - `testing/synthetic-site.ts` — the synthetic room (Y-up metres or Z-up mm) used by the tests.
 
 ## Site folder
 
 - `site.json` — `name`, `version`, `units` (`m`|`mm`), `up` (`y`|`z`), `sources` (`[{tag, meaning}]`, in rank order), `anchorSources` (tags allowed to fix a camera), `anchorMaxSigma`, `groundZ`, optional `camera` (`heightRange`, `pitchRange`, `rollRange`) and `gates` (`rmsPx` 20, `minCorrespondences` 8, `minDof` 10, `residualFactor` 3, `seHeight` 0.05 m, `sePosition` 0.10 m, `depthSpread` 1.5, `runnerUpRatio` 1.3, `pixelSigmaPx` 3, `huberPx` 10). Length values in `gates` and `anchorMaxSigma` are in site units; the defaults are 0.05 m and 0.10 m.
 - `anchors.json` — `[{id, position, source, sigma, kind: point|vertical|ground, heightAbove?}]`. Every anchor carries its own `sigma`; the engine has no sigma defaults by tag.
+- `site.json` also takes `photoSources` (the source tags that are read off a photo; the only place that says which tags combine; each must be in `sources`; default none) and `newItemMaxSigma` (site units; default 500 mm or 0.5 m).
+- `ledger.json` — `[{id, item, field, value, source, sigma, photo, by, date, state, method, note?, resolves?}]`, append-only.
 - `ground.json` — spots `[{x, y, z, source, sigma}]`.
 - `lenses.json` — `[{make, model, focalEquiv, focalPx, widthPx, k1, sigmaFocalFraction, sigmaK1}]`.
 - `photos.json` — `{<id>: {image, sizePx: [w, h], exif: {make, model, focalEquiv}, prior?: {position, yawDeg, pitchDeg}, camera?, registration?}}`.
 - Correspondence file: `{correspondences: [{anchor, pixel, top?, freeHeight?, shift?}]}`, or `{candidates: [{label, correspondences}]}` when a label is ambiguous. The engine fits each candidate, keeps the lowest RMS and reports the runner-up.
+
+## Ledger
+
+- Values and sigmas are in the site's units; the ledger is not converted to the engine frame. `value` is a number or a list of numbers (a position, a size), or null for an image-space record. `id` is `<date>-<running number>`, the number running per date.
+- The accepted value of each `(item, field)` is not stored. `ledgerState(site)` derives it by replaying the records in order. Each record's own `state` is history: replay keeps `rejected` and recomputes every other state, so `state` in the file never changes what the accepted value is.
+- Rules (`decide`), for one observation against the accepted value: no accepted value → `accepted` when sigma ≤ `newItemMaxSigma`, else `rejected`. `|difference| ≤ 3 sqrt(σA² + σB²)` (Euclidean distance for a list) → `supporting`; when both sources are in `photoSources`, the accepted value becomes the inverse-variance mean and the sigma drops. Otherwise the observation replaces the accepted value when its source ranks at or above the accepted value's source (list order of `sources`, highest first; one source ranks at or above itself), else a `conflict` opens and the accepted value stays. A tag the manifest does not list is an error. The rank, the photo tags and the sigma limit come only from the manifest; `ledger.test.ts` runs the same observations under two rank lists and gets different outcomes.
+- A person's decision is a new record with `resolves: <id of the conflict record>`. It needs a value, closes that conflict and sets the accepted value, whatever its source (outcome `resolved`). A conflict closes only this way: a later higher-ranked replacement leaves it open, and the item stays flagged until a person decides. A `resolves` that names no open conflict of the same item and field is an error.
+- An image-space record (value null, method `image-space`) is stored, never accepted; its state is `supporting` (the four states have no better fit).
+- `appendObservation(site, input)` fills `id`, `state` and (absent) `date`, applies the rules, and appends the record by text: every earlier byte of `ledger.json` stays, whatever its layout. It writes nothing when a check fails. The caller may give `state: "rejected"` (a person discarding a record); no other state is taken. A value of another size than the accepted one is an error.
+- `observe add` prints `{state, record, accepted}` where `state` is the outcome: `accepted` (new item), `supporting`, `replaced`, `conflict`, `resolved`, `rejected` or `image-space`. Exit 0 for each. `observe list` prints `{observations, accepted, conflicts}`; with `--conflicts` only `{conflicts}`.
+- `listConflicts` gives each open conflict: item, field, both values with source and sigma, the distance, and for a 3-value field with a registered camera for the photo (the conflict record's photo, else the accepted value's) both projected pixels in `projected` (null = behind the camera), in the photo's own pixels. The caller draws them on the photo: the engine has no image decoder. The engine never calls the Forge or any outside system; the caller opens the decision. It writes nothing into the site folder except `ledger.json` and `registrations/`.
+- The engine does not check that an `item` exists in the anchors or the geometry: it reads no geometry.
 
 ## Model and gates
 
@@ -42,4 +59,4 @@ A generic photo registration engine. It takes a site folder (anchors with known 
 - The start search runs a coarse grid of positions and headings, a short fit from the best 24, and a full fit from the best 3. A photo with a `prior` starts from it at the prior heading ±{0, 20, 40, 70}°.
 - Camera height is measured above the ground surface under the camera, not above `groundZ`.
 - `registrations/<photo>.json` holds the projected anchors with their residuals. This package loads no geometry yet.
-- Not built yet: sigma defaults by source tag, lens profile proposals from agreeing photos, the crop re-check of failed points.
+- Not built yet: the observe step that computes positions from pixels (triangulation), sigma defaults by source tag, lens profile proposals from agreeing photos, the crop re-check of failed points.
