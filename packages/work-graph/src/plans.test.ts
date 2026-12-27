@@ -19,6 +19,12 @@ describe('plan parsing', () => {
     expect(planTitle('no headings', 'fallback')).toBe('fallback')
   })
 
+  it('does not take a section heading (What, Why, How, Goal) for the title', () => {
+    expect(planTitle('### What\n\nText.\n\n### Why', 'we-04-maven')).toBe('we-04-maven')
+    expect(planTitle('## What\n\n# Real title\n', 'x')).toBe('Real title')
+    expect(planTitle("# What's next\n", 'x')).toBe("What's next")
+  })
+
   it('reads Status: lines in their usual shapes', () => {
     expect(planStatus('# P\n\nStatus: done')).toBe('done')
     expect(planStatus('*Plan, 2026-10-01. Status: shipped in v2.*')).toBe('done')
@@ -138,6 +144,11 @@ describe('planMakesStream', () => {
 })
 
 describe('goalSection', () => {
+  it('reads another named section: ### What of a plan body', () => {
+    expect(goalSection('### What\n\nBuild it.\n\n### Why\n\nx', 'what')).toBe('Build it.')
+    expect(goalSection('## Goal\n\nA.', 'what')).toBeUndefined()
+  })
+
   it('returns the text under the first ## Goal heading', () => {
     const text = '# Plan\n\nStatus: building\n\n## Goal\n\nShip the sprocket.\nKeep it small.\n\n## Scope\n\nOther.'
     expect(goalSection(text)).toBe('Ship the sprocket.\nKeep it small.')

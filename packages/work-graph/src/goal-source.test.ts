@@ -4,7 +4,7 @@ import { createIntentionReader, type IntentionPorts } from './goal-source.js'
 // Every port has read methods only. A write method on a port would be a type error in `IntentionPorts`, and the
 // spy below fails the test when the reader calls anything the port does not declare.
 function setup() {
-  const tasks = new Map<string, { description?: string; updatedAt?: string }>()
+  const tasks = new Map<string, { description?: string; updatedAt?: string; key?: string }>()
   const plans = new Map<string, { text: string; at?: string }>()
   const threads = new Map<string, { text: string; at?: string }>()
   const contexts = new Map<string, string>()
@@ -56,6 +56,34 @@ describe('intention reader', () => {
     expect(await s.reader.read({ kind: 'stream', ref: 't1' })).toBeUndefined()
     s.tasks.set('t1', { description: '  \n ' })
     expect(await s.reader.read({ kind: 'stream', ref: 't1' })).toBeUndefined()
+  })
+
+  it('reads the plan behind a stream that has no description of its own', async () => {
+    const s = setup()
+    s.tasks.set('t1', { key: 'plan:org/proj/a.md', updatedAt: '2026-12-01T00:00:00.000Z' })
+    s.plans.set('plan:org/proj/a.md', {
+      text: '# Plan\n\nStatus: plan.\n\n## What\n\nOne thing.\n\n## Why\n\nBecause.',
+      at: '2026-12-02T00:00:00.000Z'
+    })
+    expect(await s.reader.read({ kind: 'stream', ref: 't1' })).toEqual({
+      text: 'One thing.',
+      source: { kind: 'plan', ref: 'plan:org/proj/a.md' },
+      at: '2026-12-02T00:00:00.000Z'
+    })
+    // The stream's own description wins over its plan.
+    s.tasks.set('t1', { key: 'plan:org/proj/a.md', description: 'Mine.' })
+    expect((await s.reader.read({ kind: 'stream', ref: 't1' }))?.text).toBe('Mine.')
+    // A key that is not a plan's names nothing to read.
+    s.tasks.set('t2', { key: 'github:github.com/o/r#1' })
+    expect(await s.reader.read({ kind: 'stream', ref: 't2' })).toBeUndefined()
+  })
+
+  it('reads the ## What section of a plan that has no Goal section, and the Goal section first', async () => {
+    const s = setup()
+    s.plans.set('plan:p/w.md', { text: '# P\n\n## What\n\nBuild it.\n\n## Why\n\nx' })
+    expect((await s.reader.read({ kind: 'plan', ref: 'plan:p/w.md' }))?.text).toBe('Build it.')
+    s.plans.set('plan:p/g.md', { text: '# P\n\n## What\n\nBuild it.\n\n## Goal\n\nShip it.' })
+    expect((await s.reader.read({ kind: 'plan', ref: 'plan:p/g.md' }))?.text).toBe('Ship it.')
   })
 
   it('reads the ## Goal section of a plan', async () => {

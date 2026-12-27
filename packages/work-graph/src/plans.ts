@@ -52,10 +52,14 @@ export function planStatus(text: string): PlanStatus {
   return 'planned'
 }
 
+/** Headings that name a section of a plan, not the plan. A plan body that opens with `### What` has no title there. */
+const SECTION_HEADING = /^(what|why|how|goal)$/i
+
+/** The first heading that names the plan; a section heading (What, Why, How, Goal) does not. Else `fallback`. */
 export function planTitle(text: string, fallback: string): string {
   for (const line of text.split('\n')) {
     const m = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)
-    if (m) return m[1].trim()
+    if (m && !SECTION_HEADING.test(m[1].trim())) return m[1].trim()
   }
   return fallback
 }
@@ -147,7 +151,7 @@ const MAX_PLAN_BYTES = 2_000_000
  * higher level; a deeper heading stays inside. A heading inside a code fence does not count. Undefined when there is no
  * Goal heading or its section is empty. A plan's `## Goal` section and a membrane's `CONTEXT.md` use the same rule.
  */
-export function goalSection(text: string): string | undefined {
+export function goalSection(text: string, name = 'goal'): string | undefined {
   const lines = text.split(/\r?\n/)
   let fence = false
   let level = 0
@@ -162,7 +166,7 @@ export function goalSection(text: string): string | undefined {
     const m = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(lines[i])
     if (!m) continue
     if (start < 0) {
-      if (m[2].toLowerCase() === 'goal') {
+      if (m[2].toLowerCase() === name.toLowerCase()) {
         start = i + 1
         level = m[1].length
       }

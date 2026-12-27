@@ -376,6 +376,19 @@ describe('the model path: writeAssessment writes only the GoalAssessment', () =>
     expect(a.drift?.level).toBe('likely')
   })
 
+  it('drops a blank evidence ref instead of refusing the record, and still refuses a non-text one', async () => {
+    const a = await svc.writeAssessment(root, 'acme', open1(), {
+      ...ok,
+      drift: { level: 'none', text: '', evidence: [''] },
+      blockers: [{ text: 'Waits', evidence: [' ', 'e'] }]
+    })
+    expect(a.drift?.evidence).toEqual([])
+    expect(a.blockers).toEqual([{ text: 'Waits', evidence: ['e'] }])
+    expect(
+      await status(svc.writeAssessment(root, 'acme', open1(), { ...ok, blockers: [{ text: 'x', evidence: [3] }] }))
+    ).toBe(400)
+  })
+
   it('refuses a goal that does not exist (404), a pinned one included after unpin', async () => {
     const g = await svc.pin(
       'acme',

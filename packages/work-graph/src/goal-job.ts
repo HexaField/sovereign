@@ -129,6 +129,26 @@ export function loadGoalPrompt(file: string | undefined, log: (msg: string) => v
 /** A rough count of the tokens in a text (4 characters each), to decide before a call whether it fits the budget. */
 export const estimateTokens = (text: string) => Math.ceil(text.length / 4)
 
+/** The most distinct failure reasons a pass's log line names. */
+const SUMMARY_REASONS = 3
+
+/**
+ * One log line for a pass that had a failure: the count of each outcome and the first distinct reasons. The bus event
+ * carries every entry, but nothing reads it by hand, so a failing feed was silent. Undefined when no goal failed.
+ * `unchanged` (the memo of an earlier failure) counts as an outcome and is no new failure.
+ */
+export function passSummary(membrane: string, goals: GoalRunEntry[]): string | undefined {
+  if (!goals.some((g) => g.outcome === 'failed')) return undefined
+  const counts = new Map<GoalEntryOutcome, number>()
+  for (const g of goals) if (g.outcome !== 'current') counts.set(g.outcome, (counts.get(g.outcome) ?? 0) + 1)
+  const reasons = [...new Set(goals.flatMap((g) => (g.outcome === 'failed' && g.reason ? [g.reason] : [])))]
+  const more = reasons.length - SUMMARY_REASONS
+  return (
+    `${membrane}: ${[...counts].map(([o, n]) => `${o} ${n}`).join(', ')}. ` +
+    `Reasons: ${reasons.slice(0, SUMMARY_REASONS).join('; ')}${more > 0 ? ` (and ${more} more)` : ''}`
+  )
+}
+
 export function createGoalRunner(deps: GoalRunnerDeps): GoalRunner {
   const log = deps.log ?? ((m: string) => console.log(`[goals] ${m}`))
   const warnedPrompts = new Set<string>()
@@ -239,6 +259,8 @@ export function createGoalRunner(deps: GoalRunnerDeps): GoalRunner {
         entry('failed', { reason: `refused: ${(err as Error).message}` })
       }
     }
+    const summary = passSummary(membrane, report.goals)
+    if (summary) log(summary)
     return report
   }
 

@@ -49,6 +49,18 @@ describe('checkAssessmentOutput', () => {
       const r = checkAssessmentOutput({ ...good, openQuestions: [{ text: 'x', decisionId: 'dec-9' }] }, sheet)
       expect(codes(r)).toEqual(['unknown-evidence'])
     })
+    it('ignores a blank decision id and blank evidence refs: the model writes "" for none', () => {
+      const r = checkAssessmentOutput(
+        {
+          ...good,
+          drift: { level: 'none', text: '', evidence: [''] },
+          openQuestions: [{ text: 'What is it for?', decisionId: '' }],
+          blockers: [{ text: 'x', evidence: ['  ', 'leaf-1'] }]
+        },
+        sheet
+      )
+      expect(r).toEqual({ ok: true })
+    })
     it('accepts a child ref and a target concept', () => {
       const r = checkAssessmentOutput({ ...good, blockers: [{ text: 'x', evidence: ['kid', 'auth'] }] }, sheet)
       expect(r.ok).toBe(true)
