@@ -1,8 +1,11 @@
 // The file view's one header row: the drawer button, the open files, and the shown file's actions (download,
-// View/Edit, Save) — in the row on a desktop, behind one button on a phone.
+// View/Edit, Save) — in the row on a desktop, behind one button on a phone. On a desktop the view picker
+// (Files / Review) is the row's right-most item; on a phone it sits in the file drawer's header.
 import { Show, createSignal, type Component, type JSX } from 'solid-js'
 import { FilesIcon } from '../../../../ui/icons.js'
 import { FileTabs } from './FileTabs.js'
+import { ViewPicker } from '../../ViewPicker.js'
+import type { WorkspaceView } from '../../store.js'
 import { fileViewUrl } from '../../../../lib/file-view.js'
 import { fileName } from './file-kind.js'
 import type { FileData } from './api.js'
@@ -176,6 +179,8 @@ export const FileToolbar: Component<{
   onSelect: (path: string) => void
   onClose: (path: string) => void
   onMove: (path: string, before: string | null) => void
+  /** Desktop: the view picker's choice. */
+  onSwitchView: (view: WorkspaceView) => void
 }> = (props) => (
   <div
     class="flex h-10 shrink-0 items-stretch border-b"
@@ -207,6 +212,13 @@ export const FileToolbar: Component<{
       <Show when={props.desktop} fallback={<PhoneActions session={props.session} />}>
         <DesktopActions session={props.session} />
       </Show>
+    </Show>
+
+    {/* The picker's menu hangs under the row, in the file panel: this wrapper is not positioned. */}
+    <Show when={props.desktop}>
+      <div class="flex shrink-0 border-l" style={{ 'border-color': 'var(--c-border)' }}>
+        <ViewPicker align="right" onSelect={props.onSwitchView} />
+      </div>
     </Show>
   </div>
 )

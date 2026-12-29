@@ -1,4 +1,5 @@
-// The phone's view picker (Files, Review): a button naming the view, and its menu. The menu hangs under a
+// The view picker (Files, Review): a button naming the view, and its menu. It ends the file view's header row on a
+// desktop, and sits in the file drawer's header or the Review row on a phone. The menu hangs under a
 // header row of the nearest positioned ancestor and scrolls within it, so a short pane does not cut it off.
 import { For, Show, createSignal, type Component } from 'solid-js'
 import { WORKSPACE_VIEWS, workspaceView, type WorkspaceView } from './store.js'

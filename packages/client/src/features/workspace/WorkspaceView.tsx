@@ -1,9 +1,8 @@
-import { createSignal, createEffect, onCleanup, For, Show, lazy, onMount, Suspense, createMemo } from 'solid-js'
+import { createSignal, createEffect, onCleanup, Show, lazy, onMount, Suspense, createMemo } from 'solid-js'
 import type { Component } from 'solid-js'
-import { setWorkspaceView, workspaceView, WORKSPACE_VIEWS } from './store.js'
+import { setWorkspaceView, workspaceView } from './store.js'
 import { ChatSplit } from './ChatSplit.js'
 import { ViewPicker } from './ViewPicker.js'
-import { HorizonSelect } from '../review/HorizonSelect.js'
 import { PhoneHeaderContent } from '../review/PhoneHeader.js'
 
 // Chat imports — lazy-loaded for progressive rendering
@@ -81,64 +80,45 @@ const FilePanel = lazy(() => import('./panels/FilePanel.js'))
 const ReviewView = lazy(() => import('../review/ReviewView.js').then((m) => ({ default: m.ReviewView })))
 const DraftEditPanel = lazy(() => import('../../features/drafts/DraftEditPanel.js'))
 
-// The Files / Review switch of the desktop workspace
-const ViewSwitch: Component = () => (
-  <div
-    class="flex h-9 shrink-0 items-center gap-1 border-b px-2"
-    style={{ 'border-color': 'var(--c-border)', background: 'var(--c-bg-raised)' }}
-    role="tablist"
-    data-testid="view-switch"
-  >
-    <For each={WORKSPACE_VIEWS}>
-      {(view) => (
-        <button
-          class="cursor-pointer rounded px-3 py-1 text-xs transition-colors"
-          style={{
-            background: workspaceView() === view.key ? 'var(--c-accent)' : 'transparent',
-            color: workspaceView() === view.key ? '#fff' : 'var(--c-text-muted)'
-          }}
-          role="tab"
-          aria-selected={workspaceView() === view.key}
-          data-view={view.key}
-          onClick={() => setWorkspaceView(view.key)}
-        >
-          {view.label}
-        </button>
-      )}
-    </For>
-    <Show when={workspaceView() === 'review'}>
-      <div class="ml-auto">
-        <HorizonSelect />
-      </div>
-    </Show>
-  </div>
-)
-
 const Loading: Component = () => (
   <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
     Loading...
   </p>
 )
 
-// The view shown: the file view, or the review. A draft being edited takes the file view's place.
-const MainContentArea: Component = () => (
-  <div class="flex min-h-0 flex-1 flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
-    <Show
-      when={workspaceView() === 'review'}
-      fallback={
+// The view shown: the file view, or the review. A draft being edited takes the file view's place; on a desktop it
+// gets a slim row with the view picker, since the file view's header (which holds the picker) is not shown.
+// The file view and the review carry the picker in their own header rows.
+const MainContentArea: Component = () => {
+  const desktop = createDesktopLayout()
+  return (
+    <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
+      <Show
+        when={workspaceView() === 'review'}
+        fallback={
+          <Suspense fallback={<Loading />}>
+            <Show when={draftsStore.selectedDraftId()} fallback={<FilePanel />}>
+              <Show when={desktop()}>
+                <div
+                  class="flex h-10 shrink-0 items-center justify-end border-b"
+                  style={{ 'border-color': 'var(--c-border)', background: 'var(--c-bg-raised)' }}
+                  data-testid="draft-header"
+                >
+                  <ViewPicker align="right" onSelect={setWorkspaceView} />
+                </div>
+              </Show>
+              <DraftEditPanel />
+            </Show>
+          </Suspense>
+        }
+      >
         <Suspense fallback={<Loading />}>
-          <Show when={draftsStore.selectedDraftId()} fallback={<FilePanel />}>
-            <DraftEditPanel />
-          </Show>
+          <ReviewView />
         </Suspense>
-      }
-    >
-      <Suspense fallback={<Loading />}>
-        <ReviewView />
-      </Suspense>
-    </Show>
-  </div>
-)
+      </Show>
+    </div>
+  )
+}
 
 // §3.5 — The chat pane of the split
 
@@ -229,10 +209,10 @@ const MobileWorkspace: Component = () => (
   </div>
 )
 
-// §3.1 — The desktop workspace: the Files / Review switch over the view, left of the chat
+// §3.1 — The desktop workspace, left of the chat: the file view or the review, each with its own header row that
+// ends in the view picker
 const DesktopWorkspace: Component = () => (
   <div class="relative flex h-full flex-col overflow-hidden">
-    <ViewSwitch />
     <MainContentArea />
   </div>
 )

@@ -18,7 +18,7 @@
 //   <prefix>-review-view-fold-<size>.png       #19 chosen: its two merges of main are one row
 //   <prefix>-review-view-stack|stack-graph-<size>.png  the stack opened, and its graph
 //
-// The checks: the Files/Review switch exists and the old tabs (Git, Diff, Planning, Tasks, Notifications,
+// The checks: the Files/Review view picker exists and the old tabs (Git, Diff, Planning, Tasks, Notifications,
 // Terminal, Recordings, Meetings, Logs) are gone; the horizon is Today, with the rows, the groups, the stack row
 // and the "outside today" line it should have; the graph draws the listed PRs' commits in lanes with ref pills
 // and an uncommitted row; a commit shows its diff; Review opens the Forge review panel; then the horizons change
@@ -43,8 +43,7 @@ const exec = promisify(execFile)
 
 /** The client's test ids and attributes, in one place: adjust here when the client moves them. */
 const UI = {
-  viewSwitch: '[data-testid="view-switch"]',
-  viewTab: (view: 'files' | 'review') => `[data-testid="view-switch"] [data-view="${view}"]`,
+  topRow: '[data-testid="review-top-row"]',
   viewPicker: '[data-testid="view-picker"]',
   viewRow: '[data-testid="view-row"]',
   header: '[data-testid="review-header"]',
@@ -322,7 +321,7 @@ const shown = async (page: Page, selector: string, what: string, timeout = 20_00
   return ok
 }
 
-/** Opens the IDE on the thread, in the given view (the phone's picker, the desktop's switch). */
+/** Opens the IDE on the thread, in the given view (the view picker: in the file header or the review's top row). */
 async function openIde(page: Page, threadId: string, phone: boolean, view: 'files' | 'review'): Promise<void> {
   await page.goto(`${base}/?view=workspace#thread=${threadId}`, { waitUntil: 'load' })
   if (baseline) return
@@ -338,11 +337,19 @@ async function openIde(page: Page, threadId: string, phone: boolean, view: 'file
       await page.getByRole('menuitem', { name: view === 'review' ? 'Review' : 'Files' }).click()
     }
   } else {
-    await page.locator(UI.viewTab(view)).click()
+    // Files: the picker ends the file header; Review: the picker ends the review's top row.
+    const row = page.locator(UI.topRow)
+    const header = page.locator(UI.fileHeader)
+    await row.or(header).first().waitFor()
+    const current = (await row.count()) ? 'review' : 'files'
+    if (current !== view) {
+      await page.locator(UI.viewPicker).click()
+      await page.getByRole('menuitem', { name: view === 'review' ? 'Review' : 'Files' }).click()
+    }
   }
 }
 
-/** The IDE's chrome: the switch with Files and Review, and none of the old tabs. */
+/** The IDE's chrome: the view picker with Files and Review, and none of the old tabs. */
 async function checkChrome(page: Page, size: string, phone: boolean): Promise<void> {
   const chrome = page.locator('main')
   if (phone) {
@@ -353,8 +360,18 @@ async function checkChrome(page: Page, size: string, phone: boolean): Promise<vo
     )
     await page.getByRole('button', { name: 'Close drawer' }).click()
   } else {
-    check((await page.locator(UI.viewTab('files')).count()) === 1, `${size}: the switch has Files`)
-    check((await page.locator(UI.viewTab('review')).count()) === 1, `${size}: the switch has Review`)
+    const picker = page.locator(`${UI.fileHeader} ${UI.viewPicker}`)
+    check((await picker.count()) === 1, `${size}: the file header ends in the view picker`)
+    await picker.click()
+    check(
+      (await page.getByRole('menuitem', { name: 'Files', exact: true }).count()) === 1,
+      `${size}: the picker has Files`
+    )
+    check(
+      (await page.getByRole('menuitem', { name: 'Review', exact: true }).count()) === 1,
+      `${size}: the picker has Review`
+    )
+    await page.mouse.click(300, 600) // the menu's backdrop closes it
   }
   for (const name of OLD_TABS) {
     const n = await chrome.getByRole('button', { name, exact: true }).count()
@@ -777,7 +794,7 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
 
   // Files first: the view works as before, and the old tabs are gone.
   await openIde(page, threadId, phone, 'files')
-  await shown(page, phone ? UI.fileHeader : UI.viewSwitch, `${size}: the IDE opens`)
+  await shown(page, UI.fileHeader, `${size}: the IDE opens`)
   await checkChrome(page, size, phone)
   await shoot(page, 'files', size)
 

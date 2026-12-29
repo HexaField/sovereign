@@ -15,6 +15,7 @@ import { GitGraph } from './GitGraph.js'
 import { review } from './index.js'
 import { setPhoneHeader, setPrTab } from './PhoneHeader.js'
 import { PrList } from './PrList.js'
+import { ReviewHeader } from './ReviewHeader.js'
 import { PrReview } from './PrReview.js'
 import { reviewPrefs } from './prefs.js'
 import {
@@ -249,7 +250,10 @@ export const ReviewView: Component = () => {
   )
 
   return (
-    <div class="flex h-full min-h-0 min-w-0 flex-col bg-[var(--c-bg)]" data-testid="review-view">
+    <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-[var(--c-bg)]" data-testid="review-view">
+      <Show when={desktop()}>
+        <ReviewHeader />
+      </Show>
       {status}
       <Show when={!review.data() && !review.error()}>
         <Empty text="Loading…" />
