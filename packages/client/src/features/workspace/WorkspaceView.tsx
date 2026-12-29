@@ -92,7 +92,7 @@ const Loading: Component = () => (
 const MainContentArea: Component = () => {
   const desktop = createDesktopLayout()
   return (
-    <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
       <Show
         when={workspaceView() === 'review'}
         fallback={
