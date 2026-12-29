@@ -6,8 +6,9 @@
  * belong to the active thread (`../open-files.ts`), so every device shows the same tabs; the panel follows the
  * thread's shown file unless it holds unsaved edits.
  *
- * On a phone the actions sit behind one button, and the drawer's header carries the view picker that the
- * workspace shows as a row of its own above its other views.
+ * On a desktop the view picker (Files / Review) is the right-most item of the header row. On a phone the actions
+ * sit behind one button, and the drawer's header carries the view picker that the workspace shows as a row of
+ * its own above its other views.
  *
  * The parts live in `./files/`: api, session (loaded file, draft, last-open-wins), open-tabs (session and open
  * list together), tree-state, FileTree, FileToolbar, FileTabs, FileViewer, MonacoEditor.
@@ -55,7 +56,7 @@ const FilePanel: Component = () => {
   const wanted = createMemo(() => `${threadKey()}\n${openFiles().active ?? ''}`)
   createEffect(on(wanted, () => tabs.follow()))
 
-  /** Phone: another view replaces this panel, and its unsaved edits with it. */
+  /** Another view replaces this panel, and its unsaved edits with it. */
   const switchView = (view: WorkspaceView) => {
     if (view !== 'files' && !session.confirmLeave()) return
     setDrawerOpen(false)
@@ -116,6 +117,7 @@ const FilePanel: Component = () => {
           onSelect={showFile}
           onClose={tabs.close}
           onMove={moveFile}
+          onSwitchView={switchView}
         />
 
         {/* Error, loading, then the file in View or Edit mode. */}

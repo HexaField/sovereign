@@ -46,7 +46,7 @@ describe('WorkspaceView', () => {
       expect(chatPanelWidth()).toBe(360)
     })
 
-    it('§3.1 — the view switch has Files and Review, one shown at a time', () => {
+    it('§3.1 — the view picker has Files and Review, one shown at a time', () => {
       expect(WORKSPACE_VIEWS.map((v) => v.label)).toEqual(['Files', 'Review'])
       expect(workspaceView()).toBe('files')
       setWorkspaceView('review')

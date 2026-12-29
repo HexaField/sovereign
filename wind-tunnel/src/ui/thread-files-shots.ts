@@ -274,8 +274,36 @@ async function after(browser: Browser, thread: string, other: string): Promise<v
     `the thread holds the open files (${JSON.stringify(stored)})`
   )
   await expectOneRow(desktop, 'desktop')
-  await expectNoOverlap(desktop, ['file-drawer-toggle', 'file-tabs', 'file-actions'], 'desktop')
+  await expectNoOverlap(desktop, ['file-drawer-toggle', 'file-tabs', 'file-actions', 'view-picker'], 'desktop')
+  // The view picker ends the header row, inside it, at the right edge of the workspace.
+  const deskHeader = await box(desktop.page.getByTestId('file-header'))
+  const deskPicker = await box(desktop.page.getByTestId('view-picker'))
+  check(
+    deskPicker.x + deskPicker.width <= deskHeader.x + deskHeader.width + 0.5 &&
+      deskHeader.x + deskHeader.width - (deskPicker.x + deskPicker.width) <= 12,
+    'desktop: the view picker is the right-most item of the file header'
+  )
   await shoot(desktop.page, 'desktop')
+  await press(desktop, desktop.page.getByTestId('view-picker'))
+  check(
+    (await desktop.page.getByRole('menuitem', { name: 'Review', exact: true }).count()) === 1,
+    'desktop: the picker menu offers Review'
+  )
+  await shoot(desktop.page, 'desktop-view-menu')
+  await press(desktop, desktop.page.getByRole('menuitem', { name: 'Review', exact: true }))
+  check(await until(() => desktop.page.getByTestId('review-top-row').isVisible()), 'desktop: Review has a top row')
+  const topRow = await box(desktop.page.getByTestId('review-top-row'))
+  const reviewPicker = await box(desktop.page.getByTestId('view-picker'))
+  check(
+    Math.abs(topRow.height - deskHeader.height) <= 1 &&
+      topRow.x + topRow.width - (reviewPicker.x + reviewPicker.width) <= 12,
+    'desktop: the review top row is as high as the file header and ends in the view picker'
+  )
+  check((await desktop.page.getByTestId('file-header').count()) === 0, 'desktop: the Review view has no file header')
+  await shoot(desktop.page, 'desktop-review')
+  await press(desktop, desktop.page.getByTestId('view-picker'))
+  await press(desktop, desktop.page.getByRole('menuitem', { name: 'Files', exact: true }))
+  await expectFiles(desktop, OPENED, 'greeting.ts', 'back from Review')
 
   // ── Another device on the same thread. ──
   const phone = await openDevice(browser, 'phone', thread)
