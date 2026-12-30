@@ -3,7 +3,7 @@ import type { Component } from 'solid-js'
 import { setWorkspaceView, workspaceView } from './store.js'
 import { ChatSplit } from './ChatSplit.js'
 import { ViewPicker } from './ViewPicker.js'
-import { PhoneHeaderContent } from '../review/PhoneHeader.js'
+import { PhoneHeaderContent } from '../work/PhoneHeader.js'
 
 // Chat imports — lazy-loaded for progressive rendering
 const ChatView = lazy(() => import('../chat/ChatView.js').then((m) => ({ default: m.ChatView })))
@@ -77,7 +77,7 @@ function isViewingSubagent(): boolean {
 
 // Lazy-loaded views
 const FilePanel = lazy(() => import('./panels/FilePanel.js'))
-const ReviewView = lazy(() => import('../review/ReviewView.js').then((m) => ({ default: m.ReviewView })))
+const WorkView = lazy(() => import('../work/WorkView.js').then((m) => ({ default: m.WorkView })))
 const DraftEditPanel = lazy(() => import('../../features/drafts/DraftEditPanel.js'))
 
 const Loading: Component = () => (
@@ -86,15 +86,15 @@ const Loading: Component = () => (
   </p>
 )
 
-// The view shown: the file view, or the review. A draft being edited takes the file view's place; on a desktop it
+// The view shown: the file view, or the Work view. A draft being edited takes the file view's place; on a desktop it
 // gets a slim row with the view picker, since the file view's header (which holds the picker) is not shown.
-// The file view and the review carry the picker in their own header rows.
+// The file view and the Work view carry the picker in their own header rows.
 const MainContentArea: Component = () => {
   const desktop = createDesktopLayout()
   return (
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
       <Show
-        when={workspaceView() === 'review'}
+        when={workspaceView() === 'work'}
         fallback={
           <Suspense fallback={<Loading />}>
             <Show when={draftsStore.selectedDraftId()} fallback={<FilePanel />}>
@@ -113,7 +113,7 @@ const MainContentArea: Component = () => {
         }
       >
         <Suspense fallback={<Loading />}>
-          <ReviewView />
+          <WorkView />
         </Suspense>
       </Show>
     </div>
@@ -192,7 +192,7 @@ const ChatPane: Component = () => {
 }
 
 // §7.3 — Mobile workspace: one view at a time. The file view carries the view picker in its file drawer, so it
-// starts at the top of the pane; the review gets a row with the picker.
+// starts at the top of the pane; the Work view gets a row with the picker and its phone header.
 const MobileWorkspace: Component = () => (
   <div class="relative flex h-full flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
     <Show when={workspaceView() !== 'files'}>
@@ -209,7 +209,7 @@ const MobileWorkspace: Component = () => (
   </div>
 )
 
-// §3.1 — The desktop workspace, left of the chat: the file view or the review, each with its own header row that
+// §3.1 — The desktop workspace, left of the chat: the file view or the Work view, each with its own header row that
 // ends in the view picker
 const DesktopWorkspace: Component = () => (
   <div class="relative flex h-full flex-col overflow-hidden">

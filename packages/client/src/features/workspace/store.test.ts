@@ -36,8 +36,11 @@ import {
   setSplitState,
   chatPanelWidth,
   chatPanelRatio,
-  splitState
+  splitState,
+  loadWorkspaceView,
+  openWork
 } from './store.js'
+import { activeView, setActiveView } from '../nav/store.js'
 import { switchWorkspaceThreads, fetchThreadsForOrg, setActiveOrgIdForThreads } from '../threads/store.js'
 
 beforeEach(() => {
@@ -207,18 +210,39 @@ describe('Workspace Store', () => {
   })
 
   describe('Workspace view', () => {
-    it('has two views: Files and Review', () => {
-      expect(WORKSPACE_VIEWS.map((v) => v.key)).toEqual(['files', 'review'])
+    it('has two views: Files and Work', () => {
+      expect(WORKSPACE_VIEWS.map((v) => [v.key, v.label])).toEqual([
+        ['files', 'Files'],
+        ['work', 'Work']
+      ])
     })
 
     it('setWorkspaceView persists to localStorage', () => {
-      setWorkspaceView('review')
-      expect(workspaceView()).toBe('review')
-      expect(localStorageMock.getItem('sovereign:workspace-view')).toBe('review')
+      setWorkspaceView('work')
+      expect(workspaceView()).toBe('work')
+      expect(localStorageMock.getItem('sovereign:workspace-view')).toBe('work')
+    })
+
+    it("reads the stored 'review', the Work view's old name, as the Work view", () => {
+      localStorageMock.setItem('sovereign:workspace-view', 'review')
+      expect(loadWorkspaceView()).toBe('work')
+      localStorageMock.setItem('sovereign:workspace-view', 'work')
+      expect(loadWorkspaceView()).toBe('work')
+      localStorageMock.setItem('sovereign:workspace-view', 'nonsense')
+      expect(loadWorkspaceView()).toBe('files')
+    })
+
+    it('Open Work shows the workspace on the Work view', () => {
+      setSplitState('chat')
+      setActiveView('agent')
+      openWork()
+      expect(workspaceView()).toBe('work')
+      expect(splitState()).toBe('split')
+      expect(activeView()).toBe('workspace')
     })
 
     it('resetting the store shows Files again', () => {
-      setWorkspaceView('review')
+      setWorkspaceView('work')
       _resetWorkspaceStore()
       expect(workspaceView()).toBe('files')
       expect(localStorageMock.getItem('sovereign:workspace-view')).toBeNull()

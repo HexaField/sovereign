@@ -98,6 +98,7 @@ import { createBrowserService, BrowserUnavailableError } from '@sovereign/browse
 import { createExportRoutes } from './routes/export-pdf.js'
 import { createThreadItemRoutes, registerTasksChannel } from './routes/thread-items.js'
 import { createThreadReviewRoutes } from './routes/thread-review.js'
+import type { ForgeNodeDeps } from './routes/forge-node.js'
 import { createPrWatchService, ciOnly } from './pr-watch/service.js'
 import { createHazardService } from './hazards/service.js'
 import { createForgeRegistry } from '@sovereign/forges'
@@ -843,13 +844,15 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     label: (id) => threadManager.get(id)?.label
   })
   const stopItemOwnership = itemOwnership.start()
-  // The thread's Work tab: list, take, move, release; 'tasks' WS refreshes it. The forge starts later: ask it lazily.
-  app.use(
-    createThreadItemRoutes({
-      ownership: itemOwnership,
-      activity: (repo, number) => forgeServiceRef?.activityOf(repo, number)
-    })
-  )
+  /** Where an owned PR or issue sits in the Forge (`forgeNodeOf`), for the IDE's Work view. */
+  const itemForgeNode: ForgeNodeDeps = {
+    membraneOf: async (taskId, threadId) =>
+      (await taskService.get(taskId))?.membrane ?? membraneOfThread(threadId) ?? null,
+    changeOf: (repo, number) => forgeServiceRef?.changeOf(repo, number),
+    issueOf: (repo, number) => forgeServiceRef?.issueOf(repo, number)
+  }
+  // The Work view's take, move and release; 'tasks' WS refreshes it. Its list is the thread review route below.
+  app.use(createThreadItemRoutes({ ownership: itemOwnership }))
   const stopTasksChannel = registerTasksChannel(wsHandler, bus)
   prWatchMcpDeps.watch = async (opts) => {
     const result = await prWatch.watch(opts)
@@ -1531,9 +1534,9 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use(
     createThreadReviewRoutes({
       ownership: itemOwnership,
-      membraneOf: async (taskId, threadId) =>
-        (await taskService.get(taskId))?.membrane ?? membraneOfThread(threadId) ?? null,
-      changeOf: (repo, number) => forgeService.changeOf(repo, number),
+      ...itemForgeNode,
+      // The forge starts later: ask it lazily.
+      activity: (repo, number) => forgeServiceRef?.activityOf(repo, number),
       checkoutPaths: (threadId) => [
         ...(threadRepoView(threadId) ?? []),
         ...orgManager.listOrgs().flatMap((o) => orgManager.listProjects(o.id).map((p) => p.repoPath))

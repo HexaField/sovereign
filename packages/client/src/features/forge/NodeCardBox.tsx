@@ -17,6 +17,8 @@ import {
 export interface NodeCardBoxProps extends Omit<NodeCardProps, 'tab' | 'onTab' | 'sheet'> {
   /** Phone layout: a bottom sheet */
   narrow?: boolean
+  /** Fill the pane with any card, with no size button, whatever size was saved (the Work view's card has its pane to itself). */
+  expand?: boolean
 }
 
 /** Where a node or stream card opens: a side box on desktop, a bottom sheet on a phone. */
@@ -29,20 +31,21 @@ export const sideBoxStyle = (narrow?: boolean) =>
   narrow ? { background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' } : undefined
 
 export const NodeCardBox: Component<NodeCardBoxProps> = (props) => {
-  const [own, card] = splitProps(props, ['narrow'])
+  const [own, card] = splitProps(props, ['narrow', 'expand'])
   const [tab, setTab] = createSignal<CardTab>(loadCardTab())
   const choose = (next: CardTab): void => {
     setTab(next)
     saveCardTab(next)
   }
-  const [open, setOpen] = createSignal(loadCardExpanded())
+  const [open, setOpen] = createSignal(!!own.expand || loadCardExpanded())
   const expand = (next: boolean): void => {
     setOpen(next)
     saveCardExpanded(next)
   }
   const wide = () => open() && hasReviewTabs(props.node)
   const box = (): string => {
-    if (!wide()) return sideBoxClass(own.narrow)
+    // A held card fills its pane whatever its kind: an issue has no review tabs but must not sit as a side box there.
+    if (!wide() && !own.expand) return sideBoxClass(own.narrow)
     return own.narrow
       ? 'absolute inset-0 z-20 flex flex-col overflow-hidden border-t'
       : 'absolute inset-0 z-20 flex flex-col'
@@ -55,7 +58,14 @@ export const NodeCardBox: Component<NodeCardBoxProps> = (props) => {
       onKeyDown={(e) => wide() && e.key !== 'Escape' && e.stopPropagation()}
       data-testid="forge-card-box"
     >
-      <NodeCard {...card} sheet={own.narrow} tab={tab()} onTab={choose} expanded={wide()} onExpanded={expand} />
+      <NodeCard
+        {...card}
+        sheet={own.narrow}
+        tab={tab()}
+        onTab={choose}
+        expanded={wide()}
+        onExpanded={own.expand ? undefined : expand}
+      />
     </div>
   )
 }

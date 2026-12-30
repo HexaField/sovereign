@@ -46,11 +46,11 @@ describe('WorkspaceView', () => {
       expect(chatPanelWidth()).toBe(360)
     })
 
-    it('§3.1 — the view picker has Files and Review, one shown at a time', () => {
-      expect(WORKSPACE_VIEWS.map((v) => v.label)).toEqual(['Files', 'Review'])
+    it('§3.1 — the view picker has Files and Work, one shown at a time', () => {
+      expect(WORKSPACE_VIEWS.map((v) => v.label)).toEqual(['Files', 'Work'])
       expect(workspaceView()).toBe('files')
-      setWorkspaceView('review')
-      expect(workspaceView()).toBe('review')
+      setWorkspaceView('work')
+      expect(workspaceView()).toBe('work')
     })
 
     it('§3.1 — main content area supports multiple open tabs with tab bar', () => {
@@ -180,13 +180,13 @@ describe('WorkspaceView', () => {
   })
 
   describe('§7.3 — Mobile Workspace', () => {
-    it('§7.3 — the view picker lists Files and Review', () => {
+    it('§7.3 — the view picker lists Files and Work', () => {
       expect(WORKSPACE_VIEWS.length).toBe(2)
     })
 
     it('§7.3 — the shown view is kept across reloads', () => {
-      setWorkspaceView('review')
-      expect(localStorage.getItem('sovereign:workspace-view')).toBe('review')
+      setWorkspaceView('work')
+      expect(localStorage.getItem('sovereign:workspace-view')).toBe('work')
     })
 
     it('§7.3 — selecting thread updates active thread key', () => {

@@ -74,13 +74,13 @@ describe('FileToolbar view picker', () => {
     expect(picker!.textContent).toContain('Files')
   })
 
-  it('desktop: choosing Review calls onSwitchView', () => {
+  it('desktop: choosing Work calls onSwitchView', () => {
     const { root, switched } = mount(true)
     root.querySelector<HTMLElement>('[data-testid="view-picker"]')!.click()
     const items = [...root.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-    expect(items.map((i) => i.textContent)).toEqual(['Files', 'Review'])
+    expect(items.map((i) => i.textContent)).toEqual(['Files', 'Work'])
     items[1].click()
-    expect(switched).toEqual(['review'])
+    expect(switched).toEqual(['work'])
     expect(workspaceView()).toBe('files')
   })
 

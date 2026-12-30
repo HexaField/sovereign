@@ -1,5 +1,5 @@
 // The review of one change: the description's What, Why and How (Review) and the graph of the change (Graph diff).
-// The Forge card mounts it under its tabs and the IDE's Review view mounts it for a thread's PR. It reads what it
+// The Forge card mounts it under its tabs, in the Forge and in the IDE's Work view (a thread's item). It reads what it
 // shows once it is first needed and keeps it while mounted, so switching between its two tabs loads nothing again.
 
 import { createMemo, createSignal, Show, type Component } from 'solid-js'

@@ -5,7 +5,7 @@
 //
 // GraphQL: POST /graphql (or /api/graphql), dispatched by operation name:
 //   ForgeChanges, ForgeIssues, ForgeBranches, ForgeChange, ForgeIssue.
-// REST: GET /user; GET /repos/:o/:r/pulls/:n; GET …/commits/:ref;
+// REST: GET /user; GET /repos/:o/:r/pulls/:n; GET …/issues/:n; GET …/commits/:ref;
 //   GET …/commits/:sha/check-runs; GET …/commits/:sha/status;
 //   GET …/compare/:base...:head; GET …/issues/:n/comments; GET …/pulls/:n/comments;
 //   POST|DELETE …/issues/:n/assignees.
@@ -362,6 +362,17 @@ async function rest(method: string, url: URL, body: any): Promise<Reply> {
       behind_by: behind,
       total_commits: ahead,
       commits: []
+    })
+  }
+  if (method === 'GET' && (x = /^issues\/(\d+)$/.exec(rest))) {
+    // GitHub's issues endpoint answers for a PR too, with a `pull_request` key.
+    const t = model.findItem(r.repo, Number(x[1]))
+    if (!t) return json(404, { message: 'Not Found' })
+    const isPr = t.kind === 'pr'
+    return json(200, {
+      ...issueJson(r, t.item, isPr),
+      user: actor(t.item.author),
+      ...(isPr ? { pull_request: { html_url: `https://github.com/${r.repo}/pull/${t.item.number}` } } : {})
     })
   }
   if (method === 'GET' && (x = /^issues\/(\d+)\/comments$/.exec(rest))) {

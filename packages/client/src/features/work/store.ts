@@ -1,4 +1,4 @@
-// The Review view's data: the thread's PRs with their worktrees and, for each repo with a checkout, the commit
+// The Work view's data: the thread's PRs and issues, the PRs' worktrees and, for each repo with a checkout, the commit
 // graph of its PR branches. A read starts on open, on a thread switch and on a push; nothing polls while the
 // socket is up (the scm store's poll covers a down socket).
 //
@@ -6,18 +6,18 @@
 // workspace's org scope (a commit, a checkout, an edit in a worktree). Pushes within `settleMs` make one read. A push
 // during a read does not abort it: it marks the data stale and one more read follows when the current one settles,
 // so a busy thread (a push every few seconds, a read that takes longer) still completes reads. The PR list shows when
-// the review read answers; each repo's graph loads on its own and a failed one is an error for that repo only.
+// the items read answers; each repo's graph loads on its own and a failed one is an error for that repo only.
 
 import { createSignal, type Accessor } from 'solid-js'
 import { createLatest, isAbort } from '../../lib/latest.js'
 import type { ScmGraph, ScmScope } from '../scm/types.js'
-import type { ReviewApi, ReviewRepo } from './api.js'
-import { graphBranches } from './review-model.js'
+import type { WorkApi, WorkRepo } from './api.js'
+import { graphBranches } from './work-model.js'
 
 export const TASK_EVENTS = ['task.created', 'task.updated', 'task.reassigned', 'task.state_changed'] as const
 
 /** What the store needs from the WebSocket client (`wsStore` fits). */
-export interface ReviewSocket {
+export interface WorkSocket {
   on(type: string, handler: (msg: never) => void): () => void
   subscribe(channels: string[]): void
   unsubscribe(channels: string[]): void
@@ -26,24 +26,24 @@ export interface ReviewSocket {
 /** The branches to draw, by repo slug */
 export type GraphScope = Record<string, Array<{ head: string; base: string }>>
 
-export interface ReviewStoreDeps {
-  api: ReviewApi
-  ws: ReviewSocket
+export interface WorkStoreDeps {
+  api: WorkApi
+  ws: WorkSocket
   /** Keep scm scopes live while the store is open: the scm store's `watch` */
   watchScope: (scope: ScmScope) => () => void
   settleMs?: number
 }
 
-export interface ReviewData {
-  repos: ReviewRepo[]
+export interface WorkData {
+  repos: WorkRepo[]
   /** The graph of each repo's PR branches, by repo slug; absent while loading or without a checkout */
   graphs: Record<string, ScmGraph>
   /** Why a repo's graph could not be read, by repo slug; the rest of the view works */
   graphErrors: Record<string, string>
 }
 
-export interface ReviewStore {
-  data: Accessor<ReviewData | undefined>
+export interface WorkStore {
+  data: Accessor<WorkData | undefined>
   loading: Accessor<boolean>
   /** A graph read is in flight */
   graphsLoading: Accessor<boolean>
@@ -59,8 +59,8 @@ export interface ReviewStore {
   open(threadId: string, orgId: string | null): () => void
 }
 
-export function createReviewStore(deps: ReviewStoreDeps): ReviewStore {
-  const [data, setData] = createSignal<ReviewData | undefined>(undefined)
+export function createWorkStore(deps: WorkStoreDeps): WorkStore {
+  const [data, setData] = createSignal<WorkData | undefined>(undefined)
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
   const latest = createLatest()
@@ -104,7 +104,7 @@ export function createReviewStore(deps: ReviewStoreDeps): ReviewStore {
     const live = () => latest.isCurrent(token) && asked === thread
     setLoading(true)
     try {
-      const repos = await deps.api.review(asked, token.signal)
+      const repos = await deps.api.items(asked, token.signal)
       if (!live()) return
       // The PR list shows now; each graph arrives on its own
       setData({ repos, graphs: keepGraphs(repos), graphErrors: {} })
@@ -112,7 +112,7 @@ export function createReviewStore(deps: ReviewStoreDeps): ReviewStore {
       await loadGraphs(repos, live)
     } catch (err) {
       if (isAbort(err) || !live()) return
-      setError((err as Error).message || 'Could not read the review')
+      setError((err as Error).message || 'Could not read the items')
     } finally {
       if (live()) {
         setLoading(false)
@@ -123,11 +123,11 @@ export function createReviewStore(deps: ReviewStoreDeps): ReviewStore {
   }
 
   /** The branches of a repo the graph is asked for: the scope's, else every PR branch. */
-  const branchesOf = (r: ReviewRepo) => (scope ? (scope[r.repo] ?? []) : graphBranches(r.prs))
+  const branchesOf = (r: WorkRepo) => (scope ? (scope[r.repo] ?? []) : graphBranches(r.prs))
   const branchKey = (branches: unknown): string => JSON.stringify(branches)
 
   /** The graphs held now that were read for the branches asked for now: a narrower ask never shows a wider graph. */
-  function keepGraphs(repos: ReviewRepo[]): Record<string, ScmGraph> {
+  function keepGraphs(repos: WorkRepo[]): Record<string, ScmGraph> {
     const before = data()?.graphs ?? {}
     return Object.fromEntries(
       repos.flatMap((r) =>
@@ -137,7 +137,7 @@ export function createReviewStore(deps: ReviewStoreDeps): ReviewStore {
   }
 
   /** Read the graph of each repo with a checkout and branches in scope. A newer call replaces one in flight. */
-  async function loadGraphs(repos: ReviewRepo[], alive: () => boolean): Promise<void> {
+  async function loadGraphs(repos: WorkRepo[], alive: () => boolean): Promise<void> {
     const token = graphLatest.begin()
     const ok = () => alive() && graphLatest.isCurrent(token)
     const jobs = repos.flatMap((r) => {

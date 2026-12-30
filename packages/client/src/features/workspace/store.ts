@@ -1,7 +1,7 @@
 import { createSignal } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
 import { fetchThreadsForOrg, setActiveOrgIdForThreads, switchWorkspaceThreads } from '../threads/store.js'
-import { syncViewToUrl, activeView } from '../nav/store.js'
+import { syncViewToUrl, activeView, setActiveView } from '../nav/store.js'
 import { storedSplit, toggledSplit, type SplitState } from './split.js'
 
 export interface WorkspaceContext {
@@ -68,19 +68,20 @@ function writeSession(key: string, value: unknown): void {
   }
 }
 
-// The workspace's two views: the file view and the review of the thread's PRs. One signal for the desktop pane
-// and the phone; it survives a reload.
-export type WorkspaceView = 'files' | 'review'
+// The workspace's two views: the file view and the thread's work (its PRs and issues). One signal for the desktop
+// pane and the phone; it survives a reload.
+export type WorkspaceView = 'files' | 'work'
 export const WORKSPACE_VIEWS: ReadonlyArray<{ key: WorkspaceView; label: string }> = [
   { key: 'files', label: 'Files' },
-  { key: 'review', label: 'Review' }
+  { key: 'work', label: 'Work' }
 ]
 
 const WORKSPACE_VIEW_KEY = 'sovereign:workspace-view'
 
-function loadWorkspaceView(): WorkspaceView {
+/** The stored view; 'review', the Work view's old name, is the Work view. */
+export function loadWorkspaceView(): WorkspaceView {
   const v = readStorage<string>(WORKSPACE_VIEW_KEY, 'files', (s) => s)
-  return v === 'review' ? 'review' : 'files'
+  return v === 'work' || v === 'review' ? 'work' : 'files'
 }
 
 export const [workspaceView, _setWorkspaceView] = createSignal<WorkspaceView>(loadWorkspaceView())
@@ -119,6 +120,13 @@ export function toggleSplit(): void {
 /** Reopen the workspace if the chat covers it, e.g. to show a file. */
 export function showWorkspace(): void {
   if (splitState() === 'chat') setSplitState('split')
+}
+
+/** Thread settings' Open Work: the workspace on the Work view, shown when the chat covers it. */
+export function openWork(): void {
+  setWorkspaceView('work')
+  setActiveView('workspace')
+  showWorkspace()
 }
 
 // §3.5 — The chat's size in the split: a width on the desktop, a share of the height on the phone.

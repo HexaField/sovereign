@@ -103,8 +103,14 @@ describe('GET /api/threads/:id/review', () => {
     const [appRepo, other] = res.body.repos
     expect(appRepo.checkout.path).toBe(repo)
     expect(appRepo.worktrees).toHaveLength(2)
-    expect(appRepo.prs.map((p: { number: number }) => p.number)).toEqual([1, 2])
-    const [one, two] = appRepo.prs
+    expect(appRepo.prs.map((p: { number: number; kind: string }) => [p.number, p.kind])).toEqual([
+      [1, 'pr'],
+      [2, 'pr'],
+      [4, 'issue']
+    ])
+    const [one, two, issue] = appRepo.prs
+    // An issue has no branch or worktree
+    expect(issue).toMatchObject({ title: 'PR 4', head: null, branch: null, worktree: null })
     expect(one).toMatchObject({
       taskId: 'task://t1',
       title: 'PR 1',
@@ -205,5 +211,68 @@ describe('GET /api/threads/:id/review: what the cached change adds', () => {
     )
     const none = await request(a).get('/api/threads/th/review')
     expect(none.body.repos[0].prs[0].state).toBe('draft')
+  })
+})
+
+describe('GET /api/threads/:id/review: the Work view fields', () => {
+  it('asks for the finished items too, and carries status line, comments, times and issues', async () => {
+    const asked: unknown[] = []
+    const a = express()
+    a.use(
+      createThreadReviewRoutes({
+        ownership: {
+          listOwned: async (_thread, opts) => {
+            asked.push(opts)
+            return [
+              item(1, 'acme/app', { transientState: 'Rebasing', comments: 3, review: 'review_required' }),
+              item(9, 'acme/notes', { kind: 'issue', title: 'acme/notes#9: Old name', state: 'closed' })
+            ]
+          }
+        },
+        membraneOf: async () => 'm1',
+        changeOf: () => undefined,
+        issueOf: (r, n) =>
+          r === 'acme/notes' && n === 9
+            ? ({
+                ref: { forge: 'github', host: 'github.com', repo: r, kind: 'issue', id: '9' },
+                title: 'Spell the name',
+                updatedAt: '2026-12-01T00:00:00.000Z'
+              } as any)
+            : undefined,
+        activity: (_r, n) =>
+          n === 1
+            ? { updatedAt: '2026-12-02T00:00:00.000Z', ownActivityAt: '2026-12-01T12:00:00.000Z', mergeable: false }
+            : undefined,
+        checkoutPaths: () => [repo],
+        scm: createScmService({ threadRepos: () => undefined, orgProjects: () => undefined, roots: () => [] })
+      })
+    )
+    const res = await request(a).get('/api/threads/th/review')
+    expect(res.status).toBe(200)
+    expect(asked).toEqual([{ done: true }])
+    const [appRepo, notes] = res.body.repos
+    expect(appRepo.prs[0]).toMatchObject({
+      kind: 'pr',
+      transientState: 'Rebasing',
+      comments: 3,
+      // No cached change: the sync's activity and the poll's review decision stand in
+      updatedAt: '2026-12-02T00:00:00.000Z',
+      ownActivityAt: '2026-12-01T12:00:00.000Z',
+      mergeable: false,
+      reviewState: 'pending'
+    })
+    // A repo of issues only: no checkout read, the cached issue's title and time
+    expect(notes.checkout).toBeNull()
+    expect(notes.prs[0]).toMatchObject({
+      kind: 'issue',
+      state: 'closed',
+      title: 'Spell the name',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      ownActivityAt: null,
+      comments: null,
+      transientState: null,
+      nodeId: 'github:github.com/acme/notes#9',
+      membrane: 'm1'
+    })
   })
 })
