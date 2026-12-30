@@ -1,5 +1,6 @@
 import { createSignal, createEffect, Show, For, onCleanup } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
+import { uploadFailure } from './upload-failure.js'
 import type { AgentStatus } from '@sovereign/core'
 import { AttachIcon, CloseIcon, LoaderIcon } from '../../ui/icons.js'
 import { inputValue, setInputValue, sendMessage, clientOrigin, compacting, retryCountdownSeconds } from './store.js'
@@ -81,14 +82,6 @@ export function loadHistory(storage: { getItem: (key: string) => string | null }
   } catch {
     return []
   }
-}
-
-export function validateFile(file: File, maxSizeMB: number = 10): { valid: boolean; error?: string } {
-  const maxSize = maxSizeMB * 1024 * 1024
-  if (file.size > maxSize) {
-    return { valid: false, error: `File exceeds ${maxSizeMB}MB limit` }
-  }
-  return { valid: true }
 }
 
 export function canSend(text: string, attachments: File[]): boolean {
@@ -303,6 +296,12 @@ export function InputArea(props: InputAreaProps) {
         if (res.ok) {
           const data = (await res.json()) as { files: UploadedFile[] }
           serverFiles = data.files
+        } else {
+          // The server refused the batch (a file over `uploads.maxFileMb` answers
+          // 413 naming it) and kept none of it: attach nothing, show why.
+          setCommandStatus({ ok: false, text: await uploadFailure(res) })
+          setTimeout(() => setCommandStatus(null), 8000)
+          return
         }
       } catch {
         /* fall back to client-only preview */
@@ -729,7 +728,7 @@ export function InputArea(props: InputAreaProps) {
         </div>
       </Show>
 
-      {/* AD4M command feedback */}
+      {/* AD4M command feedback, and why an attached file was refused */}
       <Show when={commandStatus() !== null}>
         <div class="flex w-full items-center gap-2 px-0.5">
           <span

@@ -103,6 +103,9 @@ const server: http.Server | https.Server = useTls
       app
     )
   : http.createServer(app)
+// Node ends a request whose body has not arrived within 300 s; a chat upload of up to `uploads.maxFileMb` takes
+// longer on a slow link. `headersTimeout` (60 s) still cuts off a client that never finishes its headers.
+server.requestTimeout = 0
 const wss = new WebSocketServer({ server, path: '/ws', verifyClient: createWsOriginVerifier(guardOptions) })
 
 // ── Single-instance lockfile (R17) ──────────────────────────────────────

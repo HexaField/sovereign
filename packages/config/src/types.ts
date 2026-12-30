@@ -288,6 +288,11 @@ export interface SovereignConfig {
     /** A job's request is aborted after this long, in milliseconds. */
     timeoutMs: number
   }
+  /** Files attached in the chat input (`POST /api/uploads`, streamed to `<dataDir>/uploads`). */
+  uploads: {
+    /** Largest file one upload takes, in MiB; a larger one gets a 413 naming it. Read per request. Default 2048 (2 GiB). */
+    maxFileMb: number
+  }
   /** Call threads (`toolProfile: 'call'`): how lines reach them and when Hex answers. */
   calls: {
     /** Input mode of a call thread created without `listen.mode`: `stt` (a participant posts every line) or `waker` (Sovereign reads the call record in AD4M). Default `stt`. */

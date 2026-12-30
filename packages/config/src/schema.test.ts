@@ -14,6 +14,15 @@ describe('Config Schema', () => {
       expect(result.errors).toHaveLength(0)
     })
 
+    it('accepts uploads.maxFileMb: default 2 GiB, a positive integer, nothing else', () => {
+      expect(defaults.uploads.maxFileMb).toBe(2048)
+      const uploads = (value: unknown) => ({ uploads: value })
+      expect(invalidConfigPaths(uploads({ maxFileMb: 100 }))).toEqual([])
+      expect(validate(uploads({ maxFileMb: 0 })).valid).toBe(false)
+      expect(validate(uploads({ maxFileMb: 1.5 })).valid).toBe(false)
+      expect(validate(uploads({ maxFileMb: 100, extra: 1 })).valid).toBe(false)
+    })
+
     it("accepts ad4m.wake: defaults are today's text, a custom template and count validate, junk does not", () => {
       expect(defaults.ad4m.wake.contextMessages).toBe(5)
       expect(defaults.ad4m.wake.template).toContain('[AD4M] You were mentioned')
