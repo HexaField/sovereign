@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
-// The Review view's two lists: the PRs of a thread and the commit graph of their branches.
+// The Work view's two lists: the PRs and issues of a thread and the commit graph of their branches.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'solid-js/web'
 import type { ScmGraph, ScmWorktree } from '../scm/types.js'
-import type { ReviewPr, ReviewRepo } from './api.js'
+import type { ItemsApi, ReviewPr, ReviewRepo } from './api.js'
+import { AddItem } from './AddItem.js'
 import { GitGraph } from './GitGraph.js'
-import { PhoneHeaderContent, prTab, setPhoneHeader, setPrTab } from './PhoneHeader.js'
-import { HorizonSelect } from './HorizonSelect.js'
-import { HORIZON_KEY, reviewPrefs } from './prefs.js'
+import { PhoneHeaderContent, setPhoneHeader } from './PhoneHeader.js'
+import { HorizonSelect, SortSelect } from './HorizonSelect.js'
+import { HORIZON_KEY, reviewPrefs, SORT_KEY } from './prefs.js'
 import { PrList } from './PrList.js'
 import { graphLanes, graphRows, groupItems, listItems, owned } from './review-model.js'
 
@@ -18,7 +19,6 @@ afterEach(() => {
   dispose = undefined
   document.body.innerHTML = ''
   setPhoneHeader(null)
-  setPrTab('review')
 })
 const mount = (view: () => unknown) => {
   const root = document.createElement('div')
@@ -37,14 +37,18 @@ const wtA: ScmWorktree = {
 }
 const pr = (number: number, tip: string, worktree: ScmWorktree | null, checks: ReviewPr['checks']): ReviewPr => ({
   taskId: `t${number}`,
+  kind: 'pr',
   number,
   title: `PR ${number}`,
   url: '',
   state: 'open',
   checks,
+  transientState: null,
+  comments: null,
   head: `feat-${number === 1 ? 'a' : 'b'}`,
   base: 'main',
   updatedAt: null,
+  ownActivityAt: null,
   mergeable: null,
   reviewState: null,
   nodeId: null,
@@ -87,31 +91,34 @@ const noop = () => {}
 const listProps = (over: Partial<Parameters<typeof PrList>[0]> = {}): Parameters<typeof PrList>[0] => ({
   groups: groupItems(listItems([repo], NOW)),
   withRepo: false,
-  chosen: new Set(),
+  selected: null,
+  now: NOW,
   horizon: 'all',
   onHorizon: noop,
   hidden: 0,
-  parkedOpen: false,
-  onParkedOpen: noop,
-  onChoose: noop,
-  onReview: noop,
+  groupOpen: (g) => g !== 'parked' && g !== 'done',
+  onGroupOpen: noop,
+  onSelect: noop,
   onOpenStack: noop,
   ...over
 })
 
 describe('PrList', () => {
   it('shows each PR with its branch, uncommitted count, CI and ahead/behind, and no worktree line', () => {
-    const root = mount(() => <PrList {...listProps({ chosen: new Set(['t1']) })} />)
+    const root = mount(() => <PrList {...listProps({ selected: 't1' })} />)
     const one = root.querySelector('[data-pr="1"]')!
     const two = root.querySelector('[data-pr="2"]')!
     expect(one.textContent).toContain('#1')
     expect(one.textContent).toContain('feat-a')
     expect(one.textContent).not.toContain('…/work/app-a')
     expect(one.textContent).toContain('3 uncommitted')
-    // the branch line holds the branch, the uncommitted count and the Review button
+    // the branch line holds the branch and the uncommitted count; the row itself is the button that opens the card
     const line = one.querySelector('code')!.parentElement!
     expect(line.textContent).toContain('3 uncommitted')
-    expect(line.querySelector('button')?.textContent).toBe('Review')
+    expect(one.tagName).toBe('BUTTON')
+    expect(one.getAttribute('aria-pressed')).toBe('true')
+    expect(two.getAttribute('aria-pressed')).toBe('false')
+    expect(root.textContent).not.toContain('Review')
     expect(one.textContent).toContain('↑2 ↓1')
     expect(one.querySelector('[data-ci]')?.getAttribute('data-ci')).toBe('passing')
     expect(root.textContent).not.toContain('No worktree')
@@ -119,25 +126,91 @@ describe('PrList', () => {
     expect(two.querySelector('[data-ci]')?.getAttribute('data-ci')).toBe('failing')
   })
 
-  it('groups by next action: failing CI needs you, a worktree is in progress', () => {
+  it('groups by next action: failing CI needs you, passing CI with nothing pending is ready', () => {
     const root = mount(() => <PrList {...listProps()} />)
-    const groups = [...root.querySelectorAll('[data-group]')]
-    expect(groups.map((g) => g.getAttribute('data-group'))).toEqual(['needs-you', 'in-progress'])
+    const groups = [...root.querySelectorAll('section[data-group]')]
+    expect(groups.map((g) => g.getAttribute('data-group'))).toEqual(['needs-you', 'ready'])
     expect(groups[0].querySelector('[data-pr="2"]')).not.toBeNull()
     expect(groups[1].querySelector('[data-pr="1"]')).not.toBeNull()
   })
 
-  it('chooses a PR on a click and opens its review from the Review button', () => {
-    const onChoose = vi.fn()
-    const onReview = vi.fn()
-    const root = mount(() => <PrList {...listProps({ onChoose, onReview })} />)
-    ;(root.querySelector('[data-pr="2"] button[aria-pressed]') as HTMLButtonElement).click()
-    expect(onChoose).toHaveBeenCalledWith(prs[1])
-    const review = [...root.querySelectorAll('[data-pr="1"] button')].find(
-      (b) => b.textContent === 'Review'
-    ) as HTMLButtonElement
-    review.click()
-    expect(onReview).toHaveBeenCalledWith(repo, prs[0])
+  it('selects an item on a click', () => {
+    const onSelect = vi.fn()
+    const root = mount(() => <PrList {...listProps({ onSelect })} />)
+    ;(root.querySelector('[data-pr="2"]') as HTMLButtonElement).click()
+    expect(onSelect).toHaveBeenCalledWith(repo, prs[1])
+  })
+
+  it('shows what a Work row showed: state word, review, comments, the status line and both times', () => {
+    const busy: ReviewPr = {
+      ...prs[1],
+      checks: 'pending',
+      reviewState: 'approved',
+      comments: 2,
+      transientState: 'Rebasing on main',
+      updatedAt: '2026-12-23T14:55:00',
+      ownActivityAt: '2026-12-23T12:00:00'
+    }
+    const issue: ReviewPr = {
+      ...prs[1],
+      taskId: 't7',
+      number: 7,
+      kind: 'issue',
+      title: 'Spell the name',
+      checks: null,
+      head: null,
+      base: null,
+      branch: null,
+      updatedAt: '2026-12-23T10:00:00'
+    }
+    const root = mount(() => (
+      <PrList {...listProps({ groups: groupItems(listItems([{ ...repo, prs: [busy, issue] }], NOW)) })} />
+    ))
+    const row = root.querySelector('[data-pr="2"]')!
+    expect(row.querySelector('[data-testid="work-item-state"]')?.textContent).toBe('Approved')
+    expect(row.querySelector('[data-testid="work-item-ci"]')?.textContent).toBe('CI running')
+    expect(row.querySelector('[data-testid="work-item-review"]')?.textContent).toContain('Approved')
+    expect(row.textContent).toContain('2 comments')
+    expect(row.querySelector('[data-testid="work-item-status"]')?.textContent).toBe('Rebasing on main')
+    expect(row.querySelector('[data-testid="work-item-times"]')?.textContent).toBe('Updated 5m ago · You 3h ago')
+    // An issue: no branch, the Forge's word for it, listed like a PR
+    const iss = root.querySelector('[data-pr="7"]')!
+    expect(iss.getAttribute('data-kind')).toBe('issue')
+    expect(iss.querySelector('code')).toBeNull()
+    expect(iss.textContent).toContain('Issue')
+    expect(iss.querySelector('[data-testid="work-item-state"]')?.textContent).toBe('In progress')
+  })
+
+  it('by latest activity lists one section in time order, stacks taken apart, Done folded at the end', () => {
+    const child: ReviewPr = {
+      ...prs[1],
+      taskId: 't3',
+      number: 3,
+      head: 'feat-c',
+      base: 'feat-b',
+      updatedAt: '2026-12-23T14:00:00'
+    }
+    const merged: ReviewPr = {
+      ...prs[0],
+      taskId: 't5',
+      number: 5,
+      state: 'merged',
+      worktree: null,
+      updatedAt: '2026-12-23T14:59:00'
+    }
+    const r = { ...repo, prs: [{ ...prs[1], updatedAt: '2026-12-23T13:00:00' }, child, merged] }
+    const onGroupOpen = vi.fn()
+    const root = mount(() => (
+      <PrList {...listProps({ groups: groupItems(listItems([r], NOW), 'activity', NOW), onGroupOpen })} />
+    ))
+    expect([...root.querySelectorAll('section')].map((s) => s.getAttribute('data-group'))).toEqual(['all', 'done'])
+    expect(root.querySelector('[data-stack]')).toBeNull()
+    expect([...root.querySelectorAll('[data-pr]')].map((e) => e.getAttribute('data-pr'))).toEqual(['3', '2'])
+    const done = root.querySelector('[data-testid="review-fold-done"]') as HTMLButtonElement
+    expect(done.textContent).toContain('Done · 1')
+    expect(done.getAttribute('aria-expanded')).toBe('false')
+    done.click()
+    expect(onGroupOpen).toHaveBeenCalledWith('done', true)
   })
 
   it('has no horizon bar of its own and says what the horizon hides', () => {
@@ -146,7 +219,7 @@ describe('PrList', () => {
     expect(root.querySelector('[data-testid="review-horizon"]')).toBeNull()
     expect(root.querySelector('[data-horizon]')).toBeNull()
     const hidden = root.querySelector('[data-testid="review-hidden"]') as HTMLButtonElement
-    expect(hidden.textContent).toBe('12 PRs are outside today. Show all')
+    expect(hidden.textContent).toBe('12 items are outside today. Show all')
     hidden.click()
     expect(onHorizon).toHaveBeenLastCalledWith('all')
   })
@@ -163,12 +236,12 @@ describe('PrList', () => {
         <PrList
           {...listProps({
             groups: groupItems(listItems([{ ...repo, prs: [old] }], NOW)),
-            parkedOpen: open
+            groupOpen: (g) => open || g !== 'parked'
           })}
         />
       ))
     const closed = parked(false)
-    expect(closed.querySelector('[data-testid="review-parked"]')?.textContent).toContain('Parked · 1')
+    expect(closed.querySelector('[data-testid="review-fold-parked"]')?.textContent).toContain('Parked · 1')
     expect(closed.querySelector('[data-pr]')).toBeNull()
     dispose?.()
     const open = parked(true)
@@ -235,12 +308,32 @@ describe('HorizonSelect', () => {
     expect(select.value).toBe('month')
   })
 
-  it('shows in the phone header on the PR list screen only', () => {
-    setPhoneHeader({ title: 'Pull requests', horizon: true })
+  it('shows in the phone header, with the sort, on the list screen only', () => {
+    setPhoneHeader({ title: '', list: true })
     const root = mount(() => <PhoneHeaderContent />)
     expect(root.querySelector('[data-testid="review-horizon"]')).not.toBeNull()
-    setPhoneHeader({ title: '#1 PR 1', onBack: noop, tabs: true })
+    expect(root.querySelector('[data-testid="work-sort"]')).not.toBeNull()
+    setPhoneHeader({ title: '#1 PR 1', onBack: noop })
     expect(root.querySelector('[data-testid="review-horizon"]')).toBeNull()
+    expect(root.querySelector('[data-testid="work-sort"]')).toBeNull()
+  })
+
+  it("an opened stack's list keeps the horizon and has no sort: a stack keeps Priority order", () => {
+    setPhoneHeader({ title: 'Split the price list', onBack: noop, list: true, stack: true })
+    const root = mount(() => <PhoneHeaderContent />)
+    expect(root.querySelector('[data-testid="review-horizon"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="work-sort"]')).toBeNull()
+  })
+
+  it('the sort offers the three orders and keeps the choice in storage', () => {
+    const root = mount(() => <SortSelect />)
+    const select = root.querySelector('select') as HTMLSelectElement
+    expect(select.getAttribute('aria-label')).toBe('Sort work')
+    select.value = 'own'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(reviewPrefs.sort()).toBe('own')
+    expect(store.get(SORT_KEY)).toBe('own')
+    reviewPrefs.setSort('priority')
   })
 })
 
@@ -316,10 +409,10 @@ describe('PhoneHeaderContent', () => {
     expect(root.querySelector('[data-testid="review-header"]')).toBeNull()
   })
 
-  it('on the PR list shows the title only: no Back, no tabs', () => {
-    setPhoneHeader({ title: 'Pull requests' })
+  it('with only a title shows no Back and no controls', () => {
+    setPhoneHeader({ title: 'acme/app' })
     const root = mount(() => <PhoneHeaderContent />)
-    expect(root.querySelector('[data-testid="review-title"]')?.textContent).toBe('Pull requests')
+    expect(root.querySelector('[data-testid="review-title"]')?.textContent).toBe('acme/app')
     expect(buttons(root)).toEqual([])
   })
 
@@ -337,15 +430,67 @@ describe('PhoneHeaderContent', () => {
     expect(root.textContent).toContain('acme/app')
   })
 
-  it('on the PR screen puts the Review / Graph diff tabs after the title, and the tabs switch the tab', () => {
-    setPhoneHeader({ title: '#11 Hold stock', onBack: () => {}, tabs: true })
+  it("on the card screen draws the view's end controls after the title", () => {
+    const onRelease = vi.fn()
+    setPhoneHeader({
+      title: '#11 Hold stock',
+      onBack: () => {},
+      end: () => (
+        <button type="button" onClick={onRelease}>
+          Release
+        </button>
+      )
+    })
     const root = mount(() => <PhoneHeaderContent />)
-    expect(buttons(root)).toEqual(['Back', 'Review', 'Graph diff'])
+    expect(buttons(root)).toEqual(['Back', 'Release'])
     const title = root.querySelector('[data-testid="review-title"]')!
-    const graphTab = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Graph diff')!
-    expect(title.compareDocumentPosition(graphTab)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    const release = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Release')!
+    expect(title.compareDocumentPosition(release)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(title.className).toContain('truncate')
-    graphTab.click()
-    expect(prTab()).toBe('graph')
+    release.click()
+    expect(onRelease).toHaveBeenCalledOnce()
+  })
+
+  it("swaps the end controls when the screen changes: the list's Graph gives way to the card's Release", () => {
+    const button = (text: string) => () => <button type="button">{text}</button>
+    setPhoneHeader({ title: '', list: true, end: button('Graph') })
+    const root = mount(() => <PhoneHeaderContent />)
+    expect(buttons(root)).toContain('Graph')
+    setPhoneHeader({ title: '#11 Hold stock', onBack: () => {}, end: button('Release') })
+    expect(buttons(root)).toEqual(['Back', 'Release'])
+    setPhoneHeader({ title: 'acme/app', onBack: () => {} })
+    expect(buttons(root)).toEqual(['Back'])
+  })
+})
+
+describe('the Add form', () => {
+  it('takes the typed item for the thread, and shows a refusal under the form keeping the input', async () => {
+    const add = vi.fn(async (_t: string, item: string) => {
+      if (item === 'evil/repo#1') throw new Error('evil/repo#1 by mallory: author not in forge.trustedAuthors')
+    })
+    const items = { add, move: vi.fn(), release: vi.fn() } as unknown as ItemsApi
+    const onAdded = vi.fn()
+    const root = mount(() => <AddItem threadId="thread-a" onAdded={onAdded} items={items} />)
+    const input = root.querySelector('input[aria-label="Add a GitHub item"]') as HTMLInputElement
+    expect(input.placeholder).toBe('Link or owner/repo#123')
+    const form = root.querySelector('form')!
+    const submit = async (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await new Promise((r) => setTimeout(r, 0))
+    }
+
+    await submit('evil/repo#1')
+    expect(add).toHaveBeenCalledWith('thread-a', 'evil/repo#1')
+    expect(root.querySelector('[role="alert"]')?.textContent).toMatch(/author not in forge\.trustedAuthors/)
+    expect(input.value).toBe('evil/repo#1')
+    expect(onAdded).not.toHaveBeenCalled()
+
+    await submit(' acme/app#99 ')
+    expect(add).toHaveBeenLastCalledWith('thread-a', 'acme/app#99')
+    expect(root.querySelector('[role="alert"]')).toBeNull()
+    expect(input.value).toBe('')
+    expect(onAdded).toHaveBeenCalledOnce()
   })
 })

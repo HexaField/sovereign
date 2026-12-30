@@ -6,7 +6,7 @@ import { threadKey } from '../threads/store.js'
 import { withTakeOver } from '../threads/model-lock.js'
 import { agentStatus, abortChat } from './store.js'
 import { ThreadCrons } from '../crons/ThreadCrons.js'
-import { openThreadWork } from '../forge/thread-panel.js'
+import { openWork } from '../workspace/store.js'
 import { isThreadMuted, setThreadMute } from '../threads/mute-store.js'
 import type { AgentRoute, RouteContext, RouteRole } from '@sovereign/core/agent-route'
 import { RoutePicker } from './RoutePicker.js'
@@ -618,7 +618,7 @@ export function ChatSettingsButton() {
                 )}
               </Show>
 
-              {/* Work: the thread's PRs and issues live in the Work tab of the header panel */}
+              {/* Work: the thread's PRs and issues live in the workspace's Work view */}
               <div
                 class="flex items-center justify-between"
                 style={{ 'margin-top': '10px', 'padding-top': '10px', 'border-top': '1px solid var(--c-border)' }}
@@ -631,7 +631,7 @@ export function ChatSettingsButton() {
                   style={{ 'border-color': 'var(--c-border)', color: 'var(--c-text)', background: 'transparent' }}
                   onClick={() => {
                     setOpen(false)
-                    openThreadWork()
+                    openWork()
                   }}
                   data-testid="settings-open-work"
                 >

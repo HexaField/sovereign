@@ -286,24 +286,24 @@ async function after(browser: Browser, thread: string, other: string): Promise<v
   await shoot(desktop.page, 'desktop')
   await press(desktop, desktop.page.getByTestId('view-picker'))
   check(
-    (await desktop.page.getByRole('menuitem', { name: 'Review', exact: true }).count()) === 1,
-    'desktop: the picker menu offers Review'
+    (await desktop.page.getByRole('menuitem', { name: 'Work', exact: true }).count()) === 1,
+    'desktop: the picker menu offers Work'
   )
   await shoot(desktop.page, 'desktop-view-menu')
-  await press(desktop, desktop.page.getByRole('menuitem', { name: 'Review', exact: true }))
-  check(await until(() => desktop.page.getByTestId('review-top-row').isVisible()), 'desktop: Review has a top row')
+  await press(desktop, desktop.page.getByRole('menuitem', { name: 'Work', exact: true }))
+  check(await until(() => desktop.page.getByTestId('review-top-row').isVisible()), 'desktop: Work has a top row')
   const topRow = await box(desktop.page.getByTestId('review-top-row'))
   const reviewPicker = await box(desktop.page.getByTestId('view-picker'))
   check(
     Math.abs(topRow.height - deskHeader.height) <= 1 &&
       topRow.x + topRow.width - (reviewPicker.x + reviewPicker.width) <= 12,
-    'desktop: the review top row is as high as the file header and ends in the view picker'
+    'desktop: the Work top row is as high as the file header and ends in the view picker'
   )
-  check((await desktop.page.getByTestId('file-header').count()) === 0, 'desktop: the Review view has no file header')
-  await shoot(desktop.page, 'desktop-review')
+  check((await desktop.page.getByTestId('file-header').count()) === 0, 'desktop: the Work view has no file header')
+  await shoot(desktop.page, 'desktop-work')
   await press(desktop, desktop.page.getByTestId('view-picker'))
   await press(desktop, desktop.page.getByRole('menuitem', { name: 'Files', exact: true }))
-  await expectFiles(desktop, OPENED, 'greeting.ts', 'back from Review')
+  await expectFiles(desktop, OPENED, 'greeting.ts', 'back from Work')
 
   // ── Another device on the same thread. ──
   const phone = await openDevice(browser, 'phone', thread)
@@ -353,16 +353,16 @@ async function after(browser: Browser, thread: string, other: string): Promise<v
   await shoot(phone.page, 'phone-drawer')
   await press(phone, phone.page.getByTestId('view-picker'))
   await shoot(phone.page, 'phone-drawer-views')
-  await press(phone, phone.page.getByRole('menuitem', { name: 'Review', exact: true }))
+  await press(phone, phone.page.getByRole('menuitem', { name: 'Work', exact: true }))
   check(
     await until(() => phone.page.getByTestId('view-row').isVisible()),
-    'phone: Review keeps a row with the view picker'
+    'phone: Work keeps a row with the view picker'
   )
-  check((await phone.page.getByTestId('file-header').count()) === 0, 'phone: the Review view has no file header')
-  await shoot(phone.page, 'phone-review')
+  check((await phone.page.getByTestId('file-header').count()) === 0, 'phone: the Work view has no file header')
+  await shoot(phone.page, 'phone-work')
   await press(phone, phone.page.getByTestId('view-picker'))
   await press(phone, phone.page.getByRole('menuitem', { name: 'Files', exact: true }))
-  await expectFiles(phone, OPENED, 'greeting.ts', 'back from Review')
+  await expectFiles(phone, OPENED, 'greeting.ts', 'back from Work')
 
   // ── The actions menu. ──
   await press(phone, phone.page.getByTestId('file-actions-button'))

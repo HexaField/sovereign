@@ -3,6 +3,7 @@ import type { ScmGraph, ScmWorktree } from '../scm/types.js'
 import type { ReviewPr, ReviewRepo } from './api.js'
 import {
   aheadBehind,
+  ago,
   buildStacks,
   DAY_MS,
   foldBaseMerges,
@@ -13,10 +14,13 @@ import {
   horizonStart,
   inHorizon,
   isStack,
+  keptPick,
+  pickedItem,
   lastActivity,
   listedPrs,
   listItems,
   stackItems,
+  stateWord,
   withinHorizon,
   dirtyWorktrees,
   graphLanes,
@@ -47,14 +51,18 @@ const commit = (sha: string, ...parents: string[]) => ({
 
 const pr = (number: number, tip: string, mergeBase: string, worktree: ScmWorktree | null): ReviewPr => ({
   taskId: `t${number}`,
+  kind: 'pr',
   number,
   title: '',
   url: '',
   state: 'open',
   checks: null,
+  transientState: null,
+  comments: null,
   head: `f${number}`,
   base: 'main',
   updatedAt: null,
+  ownActivityAt: null,
   mergeable: null,
   reviewState: null,
   nodeId: null,
@@ -219,9 +227,27 @@ describe('groupOf', () => {
   it('needs you wins over waiting and in progress', () => {
     expect(groupOf(mk(1, { checks: 'failing', reviewState: 'pending', worktree: dirtyWt }), NOW)).toBe('needs-you')
   })
+  it('is ready: an open PR with CI passing and nothing pending, approved or not', () => {
+    expect(groupOf(mk(1, { checks: 'passing' }), NOW)).toBe('ready')
+    expect(groupOf(mk(1, { checks: 'passing', reviewState: 'approved', worktree: dirtyWt }), NOW)).toBe('ready')
+    expect(groupOf(mk(1, { checks: 'passing', reviewState: 'pending' }), NOW)).toBe('waiting')
+    expect(groupOf(mk(1, { checks: 'passing', mergeable: false }), NOW)).toBe('needs-you')
+  })
+  it('never calls a draft or an issue ready', () => {
+    expect(groupOf(mk(1, { state: 'draft', checks: 'passing', updatedAt: recent }), NOW)).toBe('in-progress')
+    expect(groupOf(mk(1, { kind: 'issue', checks: 'passing', updatedAt: recent }), NOW)).toBe('in-progress')
+    // A draft still needs you when its CI fails
+    expect(groupOf(mk(1, { state: 'draft', checks: 'failing' }), NOW)).toBe('needs-you')
+  })
   it('waits on a pending review or pending CI', () => {
     expect(groupOf(mk(1, { reviewState: 'pending' }), NOW)).toBe('waiting')
     expect(groupOf(mk(1, { checks: 'pending', worktree: dirtyWt }), NOW)).toBe('waiting')
+  })
+  it('parks a quiet issue like a quiet PR', () => {
+    expect(groupOf(mk(1, { kind: 'issue', head: null, base: null, branch: null, updatedAt: daysAgo(9) }), NOW)).toBe(
+      'parked'
+    )
+    expect(groupOf(mk(1, { kind: 'issue', state: 'closed' }), NOW)).toBe('done')
   })
   it('is in progress with a worktree, or lately moved', () => {
     expect(groupOf(mk(1, { worktree: wt('C', '/c', 'x', 0), updatedAt: daysAgo(90) }), NOW)).toBe('in-progress')
@@ -330,16 +356,61 @@ describe('list items', () => {
     expect(groups.map((g) => [g.id, g.label, g.items.map((i) => i.prs[0].number)])).toEqual([
       ['waiting', 'Waiting', [5, 4]],
       ['in-progress', 'In progress', [3]],
-      ['done', 'Done', [2]],
-      ['parked', 'Parked', [1]]
+      ['parked', 'Parked', [1]],
+      ['done', 'Done', [2]]
     ])
+  })
+
+  describe('sorts', () => {
+    const r: ReviewRepo = {
+      ...repo,
+      prs: [
+        mk(1, { checks: 'failing', updatedAt: hoursAgo(9), ownActivityAt: hoursAgo(1) }),
+        mk(2, { checks: 'failing', updatedAt: hoursAgo(5) }),
+        mk(3, { checks: 'passing', updatedAt: hoursAgo(7), ownActivityAt: hoursAgo(6) }),
+        mk(4, { state: 'draft', updatedAt: hoursAgo(2), ownActivityAt: hoursAgo(8) }),
+        mk(5, { state: 'merged', updatedAt: hoursAgo(1) }),
+        mk(6, { head: 'six', updatedAt: hoursAgo(4) }),
+        mk(7, { head: 'seven', base: 'six', updatedAt: hoursAgo(3) })
+      ]
+    }
+    const ids = (groups: ReturnType<typeof groupItems>) =>
+      groups.map((g) => [g.id, g.label, g.items.map((i) => i.prs.map((p) => p.number))])
+
+    it('Priority: the groups, a stack as one item, newest first inside a group', () => {
+      expect(ids(groupItems(listItems([r], NOW), 'priority', NOW))).toEqual([
+        ['needs-you', 'Needs you', [[2], [1]]],
+        ['ready', 'Ready', [[3]]],
+        ['in-progress', 'In progress', [[4], [6, 7]]],
+        ['done', 'Done', [[5]]]
+      ])
+    })
+
+    it('Latest activity: one unlabelled section, stacks taken apart, newest first; Done stays at the end', () => {
+      expect(ids(groupItems(listItems([r], NOW), 'activity', NOW))).toEqual([
+        ['all', '', [[4], [7], [6], [2], [3], [1]]],
+        ['done', 'Done', [[5]]]
+      ])
+    })
+
+    it('Latest by us: by our own last action, unknown last', () => {
+      expect(ids(groupItems(listItems([r], NOW), 'own', NOW))).toEqual([
+        ['all', '', [[1], [3], [4], [7], [6], [2]]],
+        ['done', 'Done', [[5]]]
+      ])
+    })
+
+    it('leaves out empty sections', () => {
+      expect(groupItems([], 'own', NOW)).toEqual([])
+      expect(groupItems([], 'priority', NOW)).toEqual([])
+    })
   })
 
   it('lists the PRs a list shows: Parked only when open, a stack as all its members', () => {
     const r: ReviewRepo = { ...stackRepo, prs: [...stackRepo.prs, mk(9, { updatedAt: daysAgo(30) })] }
     const groups = groupItems(listItems([r], NOW))
-    expect(listedPrs(groups, false).map((p) => p.number)).toEqual([1, 2, 3, 4])
-    expect(listedPrs(groups, true).map((p) => p.number)).toEqual([1, 2, 3, 4, 9])
+    expect(listedPrs(groups, () => false).map((p) => p.number)).toEqual([1, 2, 3, 4])
+    expect(listedPrs(groups, (g) => g === 'parked').map((p) => p.number)).toEqual([1, 2, 3, 4, 9])
   })
 
   it('asks the graph for each PR branch with a tip once', () => {
@@ -427,5 +498,54 @@ describe('foldBaseMerges', () => {
     expect(rows.map((x) => x.id)).toEqual(['wt:W', 'M3', 'f1', 'm3'])
     expect(rows[1]).toMatchObject({ fold: { count: 3 } })
     expect(graphLanes(rows).rows.map((l) => l.id)).toEqual(['wt:W', 'M3', 'f1', 'm3'])
+  })
+})
+
+describe('stateWord', () => {
+  it("uses the Forge's words", () => {
+    expect(stateWord(mk(1, { state: 'draft' }))).toBe('Draft')
+    expect(stateWord(mk(1, { reviewState: 'approved' }))).toBe('Approved')
+    expect(stateWord(mk(1, { reviewState: 'pending' }))).toBe('In review')
+    expect(stateWord(mk(1, { state: 'merged' }))).toBe('Done')
+    expect(stateWord(mk(1, { state: 'closed' }))).toBe('Closed')
+    expect(stateWord(mk(1, { kind: 'issue' }))).toBe('In progress')
+    expect(stateWord(mk(1, { kind: 'issue', state: 'closed' }))).toBe('Closed')
+  })
+})
+
+describe('ago', () => {
+  const now = Date.parse('2026-01-02T12:00:00Z')
+  it('reads minutes, hours and days; empty when unknown', () => {
+    expect(ago('2026-01-02T11:59:50Z', now)).toBe('just now')
+    expect(ago('2026-01-02T11:30:00Z', now)).toBe('30m ago')
+    expect(ago('2026-01-02T07:00:00Z', now)).toBe('5h ago')
+    expect(ago('2025-12-30T12:00:00Z', now)).toBe('3d ago')
+    expect(ago(null, now)).toBe('')
+    expect(ago('nonsense', now)).toBe('')
+  })
+})
+
+describe('the picked item', () => {
+  const a = pr(1, 'a1', 'm', null)
+  const b = pr(2, 'b1', 'm', null)
+  const r: ReviewRepo = { repo: 'acme/app', checkout: null, worktrees: [], prs: [a, b] }
+
+  it('is the listed item with its repo, or null when nothing or something unlisted is picked', () => {
+    expect(pickedItem([r], 't2')).toEqual({ repo: r, pr: b })
+    expect(pickedItem([r], null)).toBeNull()
+    expect(pickedItem([r], 't9')).toBeNull()
+  })
+
+  it('is kept while a read lists it, and forgotten once a read does not (moved or released)', () => {
+    expect(keptPick([r], 't1', true)).toBe('t1')
+    const without = { ...r, prs: [b] }
+    expect(keptPick([without], 't1', true)).toBeNull()
+    // Back in the thread later: the pick is gone, so the card does not reopen by itself
+    expect(keptPick([r], keptPick([without], 't1', true), true)).toBeNull()
+  })
+
+  it('is kept before the first read, and nothing picked stays nothing', () => {
+    expect(keptPick([], 't1', false)).toBe('t1')
+    expect(keptPick([r], null, true)).toBeNull()
   })
 })

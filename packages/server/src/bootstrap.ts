@@ -844,21 +844,15 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     label: (id) => threadManager.get(id)?.label
   })
   const stopItemOwnership = itemOwnership.start()
-  /** Where an owned PR or issue sits in the Forge (`forgeNodeOf`), for the Work tab and the Review view alike. */
+  /** Where an owned PR or issue sits in the Forge (`forgeNodeOf`), for the IDE's Work view. */
   const itemForgeNode: ForgeNodeDeps = {
     membraneOf: async (taskId, threadId) =>
       (await taskService.get(taskId))?.membrane ?? membraneOfThread(threadId) ?? null,
     changeOf: (repo, number) => forgeServiceRef?.changeOf(repo, number),
     issueOf: (repo, number) => forgeServiceRef?.issueOf(repo, number)
   }
-  // The thread's Work tab: list, take, move, release; 'tasks' WS refreshes it. The forge starts later: ask it lazily.
-  app.use(
-    createThreadItemRoutes({
-      ownership: itemOwnership,
-      activity: (repo, number) => forgeServiceRef?.activityOf(repo, number),
-      forgeNode: itemForgeNode
-    })
-  )
+  // The Work view's take, move and release; 'tasks' WS refreshes it. Its list is the thread review route below.
+  app.use(createThreadItemRoutes({ ownership: itemOwnership }))
   const stopTasksChannel = registerTasksChannel(wsHandler, bus)
   prWatchMcpDeps.watch = async (opts) => {
     const result = await prWatch.watch(opts)
@@ -1541,6 +1535,8 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     createThreadReviewRoutes({
       ownership: itemOwnership,
       ...itemForgeNode,
+      // The forge starts later: ask it lazily.
+      activity: (repo, number) => forgeServiceRef?.activityOf(repo, number),
       checkoutPaths: (threadId) => [
         ...(threadRepoView(threadId) ?? []),
         ...orgManager.listOrgs().flatMap((o) => orgManager.listProjects(o.id).map((p) => p.repoPath))

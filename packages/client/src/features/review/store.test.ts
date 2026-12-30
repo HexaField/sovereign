@@ -5,14 +5,18 @@ import { createReviewStore, type ReviewSocket } from './store.js'
 
 const pr = (number: number, extra: Partial<ReviewPr> = {}): ReviewPr => ({
   taskId: `task://${number}`,
+  kind: 'pr',
   number,
   title: `PR ${number}`,
   url: '',
   state: 'open',
   checks: null,
+  transientState: null,
+  comments: null,
   head: `feat-${number}`,
   base: 'main',
   updatedAt: null,
+  ownActivityAt: null,
   mergeable: null,
   reviewState: null,
   nodeId: null,

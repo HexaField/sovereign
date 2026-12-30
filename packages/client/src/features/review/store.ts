@@ -1,4 +1,4 @@
-// The Review view's data: the thread's PRs with their worktrees and, for each repo with a checkout, the commit
+// The Work view's data: the thread's PRs and issues, the PRs' worktrees and, for each repo with a checkout, the commit
 // graph of its PR branches. A read starts on open, on a thread switch and on a push; nothing polls while the
 // socket is up (the scm store's poll covers a down socket).
 //

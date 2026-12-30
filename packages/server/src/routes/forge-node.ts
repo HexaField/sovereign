@@ -1,5 +1,5 @@
-// Where a thread's PR or issue sits in the Forge: its node id and the membrane to ask it in. The one rule
-// GET /api/threads/:id/review (thread-review.ts) and GET /api/threads/:id/items (thread-items.ts) both use.
+// Where a thread's PR or issue sits in the Forge: its node id and the membrane to ask it in, for
+// GET /api/threads/:id/review (thread-review.ts), so the Work view can open the item's card.
 //
 // The node id is the refKey of the item as a work-graph sync caches it, so an item no sync holds yet has none.
 // The membrane is the item's task's, else the thread's.

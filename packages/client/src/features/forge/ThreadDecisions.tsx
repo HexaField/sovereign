@@ -1,8 +1,8 @@
-// The open thread's Forge decisions, actions and work: a header badge with the open count
-// of all three (hidden at zero) and a panel with a Decisions, an Actions and a Work tab (the
-// PRs and issues the thread owns), each for this thread only, so a decision can be answered
-// where it was asked. The list is DecisionsView itself, with its filters
-// kept in the panel (never in the Forge view's saved filters).
+// The open thread's Forge decisions and actions: a header badge with the open count
+// of both (hidden at zero) and a panel with a Decisions and an Actions tab, each for
+// this thread only, so a decision can be answered where it was asked. The list is DecisionsView itself, with its filters
+// kept in the panel (never in the Forge view's saved filters). The thread's PRs and issues are the workspace's Work
+// view (review/ReviewView.tsx).
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type Component } from 'solid-js'
 import { Portal } from 'solid-js/web'
@@ -20,14 +20,6 @@ import { decisionsOfThread, openCountForThread } from './thread-decisions-model.
 import { wsStore } from '../../ws/index.js'
 import { setActiveAgentTab, setActiveView } from '../nav/store.js'
 import { switchThread, threadKey, threads as storeThreads } from '../threads/store.js'
-import { itemsApi, wsTaskEvents } from './work-api.js'
-import { openWorkCount, type WorkItem } from './work-model.js'
-import WorkView from './WorkView.js'
-import { panelOpen, panelTab, setPanelOpen, setPanelTab } from './thread-panel.js'
-import { closeWorkCard, openWorkCard, syncWorkCard, workCard } from './work-card.js'
-
-const [tab, setTab] = [panelTab, setPanelTab]
-const [open, setOpen] = [panelOpen, setPanelOpen]
 
 /** Decisions are stored per membrane, and one can be addressed to a thread of another: read them all. */
 async function loadMembranes(): Promise<MembraneMeta[]> {
@@ -41,19 +33,18 @@ const ThreadDecisions: Component = () => {
   const narrow = createNarrow()
   const [all, setAll] = createSignal<Decision[]>([])
   const [allActions, setAllActions] = createSignal<Action[]>([])
-  const [work, setWork] = createSignal<WorkItem[]>([])
-  const [workError, setWorkError] = createSignal<string | null>(null)
+  const [tab, setTab] = createSignal<'decisions' | 'actions'>('decisions')
   const [membranes, setMembranes] = createSignal<MembraneMeta[]>([])
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
+  const [open, setOpen] = createSignal(false)
   const [controls, setControls] = createSignal<DecisionControls | null>(null)
 
   const thread = createMemo(() => threadKey())
   const decisionCount = createMemo(() => openCountForThread(all(), thread()))
   const actionCount = createMemo(() => openActionCountForThread(allActions(), thread()))
-  const workCount = createMemo(() => openWorkCount(work()))
-  /** The badge counts what waits on this thread: open decisions, open actions and the PRs and issues it owns. */
-  const count = createMemo(() => decisionCount() + actionCount() + workCount())
+  /** The badge counts what waits on this thread: open decisions plus open actions. */
+  const count = createMemo(() => decisionCount() + actionCount())
   const mine = createMemo(() => decisionsOfThread(all(), thread()))
   const myActions = createMemo(() => actionsOfThread(allActions(), thread()))
   const currentMembrane = createMemo(() => storeThreads().find((t) => t.id === thread())?.membraneId ?? null)
@@ -78,60 +69,14 @@ const ThreadDecisions: Component = () => {
       setLoading(false)
     }
   })
-  /** The thread's items, finished ones included; a late answer for another thread is dropped. */
-  const loadWork = coalesce(async (): Promise<void> => {
-    const id = thread()
-    if (!id) {
-      setWork([])
-      return
-    }
-    try {
-      const next = await itemsApi.list(id, true)
-      if (id !== thread()) return
-      setWork(next)
-      syncWorkCard(id, next)
-      setWorkError(null)
-    } catch (e) {
-      if (id === thread()) setWorkError(e instanceof Error ? e.message : String(e))
-    }
-  })
   // Decisions emit forge.updated, often in bursts: each asks for a load, and coalesce runs them one at a time.
   onMount(() => {
     void load()
-    void loadWork()
     wsStore.subscribe(['forge'])
-    onCleanup(
-      wsStore.on('forge.updated', () => {
-        void load()
-        void loadWork()
-      })
-    )
-    onCleanup(wsTaskEvents(() => void loadWork()))
+    onCleanup(wsStore.on('forge.updated', () => void load()))
   })
   // Another thread, another list.
-  createEffect(
-    on(
-      thread,
-      () => {
-        setOpen(false)
-        closeWorkCard()
-        setWork([])
-        void loadWork()
-      },
-      { defer: true }
-    )
-  )
-
-  // A card closed after a Move or Release: read the list now, not on the next task event.
-  createEffect(
-    on(
-      workCard,
-      (card, prev) => {
-        if (prev && !card) void loadWork()
-      },
-      { defer: true }
-    )
-  )
+  createEffect(on(thread, () => setOpen(false), { defer: true }))
 
   const openThread = (id: string): void => {
     setOpen(false)
@@ -178,28 +123,9 @@ const ThreadDecisions: Component = () => {
       threadId={thread()}
     />
   )
-  const workList = () => (
-    <WorkView
-      threadId={thread()}
-      items={work()}
-      loading={loading()}
-      error={workError()}
-      threads={storeThreads().filter((t) => t.presence !== 'internal' && !t.archived)}
-      api={itemsApi}
-      reload={loadWork}
-      onOpenCard={(item) => openWorkCard(thread(), item)}
-    />
-  )
   const body = () => (
-    <Show
-      when={tab() === 'work'}
-      fallback={
-        <Show when={tab() === 'actions'} fallback={list()}>
-          {actionsList()}
-        </Show>
-      }
-    >
-      {workList()}
+    <Show when={tab() === 'actions'} fallback={list()}>
+      {actionsList()}
     </Show>
   )
   const tabs = () => (
@@ -207,8 +133,7 @@ const ThreadDecisions: Component = () => {
       <For
         each={[
           { id: 'decisions' as const, label: 'Decisions', n: decisionCount() },
-          { id: 'actions' as const, label: 'Actions', n: actionCount() },
-          { id: 'work' as const, label: 'Work', n: workCount() }
+          { id: 'actions' as const, label: 'Actions', n: actionCount() }
         ]}
       >
         {(t) => (
@@ -239,13 +164,9 @@ const ThreadDecisions: Component = () => {
       <button
         class="inline-flex h-5 min-w-5 shrink-0 cursor-pointer items-center justify-center rounded-full border-none px-1 text-xs leading-none font-medium"
         style={{ background: 'var(--c-accent)', color: '#fff' }}
-        onClick={() => {
-          // Nothing to answer, only PRs and issues to watch: open on them.
-          if (!open() && decisionCount() + actionCount() === 0 && workCount() > 0) setTab('work')
-          setOpen(!open())
-        }}
-        title="Open decisions, actions and work"
-        aria-label={`Open decisions, actions and work: ${count()}`}
+        onClick={() => setOpen(!open())}
+        title="Open decisions and actions"
+        aria-label={`Open decisions and actions: ${count()}`}
         data-testid="thread-decisions-badge"
       >
         {count()}
@@ -255,7 +176,7 @@ const ThreadDecisions: Component = () => {
           when={!narrow()}
           fallback={
             <MobileSheet
-              title="Decisions, actions and work"
+              title="Decisions and actions"
               tall
               onClose={() => setOpen(false)}
               testid="thread-decisions-panel"

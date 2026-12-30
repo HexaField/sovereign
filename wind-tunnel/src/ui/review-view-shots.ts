@@ -1,4 +1,6 @@
-// UI lane: the IDE's two views, Files and Review, and the Review view of a thread's PRs.
+// UI lane: the IDE's two views, Files and Work, and the Work view of a thread's PRs: groups, horizons, stacks, the
+// commit graph and its diffs, and a row's Forge card in the detail pane. The sorts, Done, Add, Move, Release and the
+// card's tabs are the other Work lane, thread-work-shots.ts.
 //
 // Seeds the fixture of wind-tunnel/fixtures/review-view (built into the image by docker/sovereign.Dockerfile): the
 // repo `basket` with `main` and nine PR branches. #11 (dirty worktree) and #12 (clean worktree, with a merge commit,
@@ -9,21 +11,23 @@
 // after a reload, it checks and shoots:
 //
 //   <prefix>-review-view-files-<size>.png      the IDE's Files view (the other views are gone)
-//   <prefix>-review-view-live-<size>.png       the Review view: PR list, git graph
+//   <prefix>-review-view-live-<size>.png       the Work view: the list (and on a desktop the git graph)
+//   <prefix>-review-view-done-<size>.png       Done opened: the merged PR
+//   <prefix>-review-view-graph-<size>.png      the git graph (a phone's Graph screen)
 //   <prefix>-review-view-commit-<size>.png     a commit clicked: its files and diff
 //   <prefix>-review-view-uncommitted-<size>.png the "Uncommitted changes" row clicked
-//   <prefix>-review-view-forge-<size>.png      "Review" on a PR: the Forge review panel
-//   <prefix>-review-view-reloaded-<size>.png   the Review view after a reload
+//   <prefix>-review-view-card-<size>.png       a row selected: its Forge card in the detail pane
+//   <prefix>-review-view-reloaded-<size>.png   the Work view after a reload
 //   <prefix>-review-view-week|parked|all-<size>.png  the horizons, and Parked open
-//   <prefix>-review-view-fold-<size>.png       #19 chosen: its two merges of main are one row
+//   <prefix>-review-view-fold-<size>.png       This week: #19's two merges of main are one row
 //   <prefix>-review-view-stack|stack-graph-<size>.png  the stack opened, and its graph
 //
-// The checks: the Files/Review view picker exists and the old tabs (Git, Diff, Planning, Tasks, Notifications,
+// The checks: the Files/Work view picker exists and the old tabs (Git, Diff, Planning, Tasks, Notifications,
 // Terminal, Recordings, Meetings, Logs) are gone; the horizon is Today, with the rows, the groups, the stack row
-// and the "outside today" line it should have; the graph draws the listed PRs' commits in lanes with ref pills
-// and an uncommitted row; a commit shows its diff; Review opens the Forge review panel; then the horizons change
-// the rows, the choice and Parked survive, the stack opens as its own list and Back returns, the graph draws only
-// the chosen PR or stack, and base merges fold.
+// and the "outside today" line it should have; Done is folded; the graph draws the listed PRs' commits in lanes with
+// ref pills and an uncommitted row; a commit shows its diff; a row opens its Forge card with Move and Release in its
+// header, and closing it brings the graph back; then the horizons change the rows, the choice and Parked survive, the
+// stack opens as its own list and Back returns, the graph draws only the stack, and base merges fold.
 //
 //   ./wind-tunnel/run.sh --ui --ui-script review-view-shots [--baseline]
 //
@@ -59,13 +63,18 @@ const UI = {
   detail: '[data-testid="review-detail"]',
   file: '[data-testid="review-files"] [data-file]',
   horizon: '[data-testid="review-horizon"]',
+  sort: '[data-testid="work-sort"]',
   hidden: '[data-testid="review-hidden"]',
-  parked: '[data-testid="review-parked"]',
+  parked: '[data-testid="review-fold-parked"]',
+  done: '[data-testid="review-fold-done"]',
+  openGraph: '[data-testid="review-open-graph"]',
   stack: '[data-testid="review-prs"] [data-stack]',
   stackBack: '[data-testid="review-stack-back"]',
-  group: '[data-testid="review-prs"] [data-group]',
-  forge: '[data-testid="review-pr"]',
-  forgeReview: '[data-testid="forge-review"]'
+  group: '[data-testid="review-prs"] section[data-group]',
+  card: '[data-testid="work-card"]',
+  cardHeader: '[data-testid="work-card-header"]',
+  cardTitle: '[data-testid="forge-card-title"]',
+  actions: '[data-testid="work-item-actions"]'
 }
 /**
  * `--shots-prefix before` on a checkout of main that carries this script and the fixture: the old Review view lists
@@ -73,6 +82,8 @@ const UI = {
  * reloaded); the checks of the horizon, groups, stacks and scoped graph do not apply to it.
  */
 const legacy = prefix === 'before' && !baseline
+/** The view's name in the picker: the old checkout called it Review */
+const VIEW = legacy ? 'Review' : 'Work'
 /** Labels of the tabs the old IDE had; none may be in the new one */
 const OLD_TABS = ['Git', 'Diff', 'Planning', 'Tasks', 'Notifications', 'Terminal', 'Recordings', 'Meetings', 'Logs']
 
@@ -173,6 +184,7 @@ interface ReviewRepoBody {
     checkout: unknown
     prs: Array<{
       number: number
+      kind: string
       head: string | null
       base: string | null
       state: string
@@ -272,6 +284,10 @@ async function checkApi(threadId: string): Promise<void> {
     ALL_PRS.every((p) => (by(p.number)?.worktree != null) === (p === HOLD || p === COUNT)),
     'only #11 and #12 have a worktree'
   )
+  check(
+    r?.prs.every((p) => p.kind === 'pr' && 'comments' in p && 'transientState' in p && 'ownActivityAt' in p) ?? false,
+    'every item reads as a PR, with the Work fields (comments, transientState, ownActivityAt)'
+  )
   check(by(MERGED.number)?.state === 'merged', `the merged PR reads merged (${by(MERGED.number)?.state})`)
   check(by(STACK[2]!.number)?.mergeable === false, 'the last PR of the stack reads as conflicting')
   check(by(COUNT.number)?.reviewState === 'pending', `#12 waits on a review (${by(COUNT.number)?.reviewState})`)
@@ -326,7 +342,7 @@ async function openIde(page: Page, threadId: string, phone: boolean, view: 'file
   await page.goto(`${base}/?view=workspace#thread=${threadId}`, { waitUntil: 'load' })
   if (baseline) return
   if (phone) {
-    // Files carry the picker in the file drawer; Review has its own row with it.
+    // Files carry the picker in the file drawer; Work has its own row with it.
     const row = page.locator(UI.viewRow)
     const header = page.locator(UI.fileHeader)
     await row.or(header).first().waitFor()
@@ -334,22 +350,22 @@ async function openIde(page: Page, threadId: string, phone: boolean, view: 'file
     if (current !== view) {
       if (current === 'files') await page.locator(UI.drawerToggle).click()
       await page.locator(UI.viewPicker).click()
-      await page.getByRole('menuitem', { name: view === 'review' ? 'Review' : 'Files' }).click()
+      await page.getByRole('menuitem', { name: view === 'review' ? VIEW : 'Files' }).click()
     }
   } else {
-    // Files: the picker ends the file header; Review: the picker ends the review's top row.
+    // Files: the picker ends the file header; Work: the picker ends the view's top row.
     const row = page.locator(UI.topRow)
     const header = page.locator(UI.fileHeader)
     await row.or(header).first().waitFor()
     const current = (await row.count()) ? 'review' : 'files'
     if (current !== view) {
       await page.locator(UI.viewPicker).click()
-      await page.getByRole('menuitem', { name: view === 'review' ? 'Review' : 'Files' }).click()
+      await page.getByRole('menuitem', { name: view === 'review' ? VIEW : 'Files' }).click()
     }
   }
 }
 
-/** The IDE's chrome: the view picker with Files and Review, and none of the old tabs. */
+/** The IDE's chrome: the view picker with Files and Work, and none of the old tabs. */
 async function checkChrome(page: Page, size: string, phone: boolean): Promise<void> {
   const chrome = page.locator('main')
   if (phone) {
@@ -368,8 +384,9 @@ async function checkChrome(page: Page, size: string, phone: boolean): Promise<vo
       `${size}: the picker has Files`
     )
     check(
-      (await page.getByRole('menuitem', { name: 'Review', exact: true }).count()) === 1,
-      `${size}: the picker has Review`
+      (await page.getByRole('menuitem', { name: 'Work', exact: true }).count()) === 1 &&
+        (await page.getByRole('menuitem', { name: 'Review', exact: true }).count()) === 0,
+      `${size}: the picker has Work, and no Review`
     )
     await page.mouse.click(300, 600) // the menu's backdrop closes it
   }
@@ -415,26 +432,36 @@ const pressed = async (page: Page, h: string): Promise<boolean> =>
 /** Choose a horizon in the header's dropdown */
 const setHorizon = (page: Page, h: string) => page.locator(UI.horizon).first().selectOption(h)
 
-/** The PR list and the graph of the Review view, on the default horizon (Today). */
+/** The list of the Work view, on the default horizon (Today): its rows, groups, fold and row lines. */
 async function checkList(page: Page, size: string, when: string): Promise<void> {
   if (legacy) {
     await page.locator(UI.prs).locator('[data-pr]').first().waitFor({ state: 'visible' })
     return
   }
-  await expectRows(page, `${size}: ${when}, Today`, [HOLD.number, COUNT.number, MERGED.number], 1)
+  // The merged #18 is under the folded Done.
+  await expectRows(page, `${size}: ${when}, Today`, [HOLD.number, COUNT.number], 1)
   check(await pressed(page, 'today'), `${size}: ${when}, the horizon is Today`)
   check(
     (await page.locator(UI.horizon).count()) === 1 && (await page.locator(UI.horizon).isVisible()),
     `${size}: ${when}, one horizon dropdown shows in the header row`
   )
   check(
-    (await hiddenText(page)).startsWith('3 PRs are outside today'),
-    `${size}: ${when}, a line says 3 PRs are outside today (${await hiddenText(page)})`
+    (await page.locator(UI.sort).count()) === 1 && (await page.locator(UI.sort).inputValue()) === 'priority',
+    `${size}: ${when}, one sort dropdown shows in the header row, on Priority`
+  )
+  check(
+    (await hiddenText(page)).startsWith('3 items are outside today'),
+    `${size}: ${when}, a line says 3 items are outside today (${await hiddenText(page)})`
   )
   const groups = await page.locator(UI.group).evaluateAll((els) => els.map((e) => e.getAttribute('data-group')))
   check(
     groups.join() === 'needs-you,waiting,in-progress,done',
     `${size}: ${when}, the groups are Needs you, Waiting, In progress, Done (${groups.join()})`
+  )
+  check(
+    ((await page.locator(UI.done).textContent()) ?? '').includes('Done · 1') &&
+      (await page.locator(UI.done).getAttribute('aria-expanded')) === 'false',
+    `${size}: ${when}, Done is folded behind its count`
   )
   const stackText = (await page.locator(UI.stack).first().textContent()) ?? ''
   check(
@@ -449,44 +476,55 @@ async function checkList(page: Page, size: string, when: string): Promise<void> 
     `${size}: ${when}, #11 shows its branch and uncommitted count, no worktree path (${hold})`
   )
   check(
-    count.includes(COUNT.branch) && !count.includes('…/'),
-    `${size}: ${when}, #12 shows its branch, no worktree path (${count})`
+    count.includes(COUNT.branch) && count.includes('Review needed') && !count.includes('…/'),
+    `${size}: ${when}, #12 shows its branch and the review it waits on, no worktree path (${count})`
   )
   const rowTexts = await page.locator(UI.prs).locator('[data-pr]').allTextContents()
   check(
     rowTexts.length > 0 && rowTexts.every((t) => !t.includes('No worktree') && !t.includes('No checkout')),
     `${size}: ${when}, no PR row says "No worktree" (${rowTexts.length} rows)`
   )
-  // Review and the uncommitted count sit on the branch line, with the branch
+  // The first line: the number, the title and the Forge's state word; the second: the branch and the uncommitted
+  // count, side by side; then the times.
   const line = await page.locator(UI.pr(HOLD.number)).evaluate((el) => {
     // tsx wraps named inner functions in `__name`, which the page does not have
     ;(globalThis as { __name?: <T>(f: T) => T }).__name ??= (f) => f
     const code = el.querySelector('code')
     const l = code?.parentElement
     const r = (n: Element | null | undefined) => n?.getBoundingClientRect()
-    const btn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Review')
+    const dirty = [...(l?.children ?? [])].find((c) => c.textContent === '2 uncommitted')
     return {
-      same: !!l && !!btn && l.contains(btn),
-      dirty: l?.textContent?.includes('2 uncommitted') ?? false,
+      state: el.querySelector('[data-testid="work-item-state"]')?.textContent ?? '',
+      times: el.querySelector('[data-testid="work-item-times"]')?.textContent ?? '',
+      dirty: !!dirty,
       codeRight: r(code)?.right ?? 0,
-      btnLeft: r(btn)?.left ?? 0,
-      lineRight: r(l)?.right ?? 0,
-      btnRight: r(btn)?.right ?? 0,
-      lines: el.children.length
+      dirtyLeft: r(dirty)?.left ?? 0,
+      top: Math.abs((r(code)?.top ?? 0) - (r(dirty)?.top ?? 99)) <= 3,
+      rowRight: r(el)?.right ?? 0,
+      dirtyRight: r(dirty)?.right ?? 0
     }
   })
   check(
-    line.same && line.dirty && line.codeRight <= line.btnLeft + 0.5 && line.btnRight <= line.lineRight + 0.5,
-    `${size}: ${when}, #11's branch line holds the branch, the uncommitted count and Review, with no overlap (${JSON.stringify(line)})`
+    line.dirty && line.top && line.codeRight <= line.dirtyLeft + 0.5 && line.dirtyRight <= line.rowRight + 0.5,
+    `${size}: ${when}, #11's branch line holds the branch and the uncommitted count, with no overlap (${JSON.stringify(line)})`
   )
-  check(line.lines === 2, `${size}: ${when}, a PR row is two lines (${line.lines})`)
+  check(line.state === 'In review', `${size}: ${when}, #11 reads the Forge's state word In review (${line.state})`)
+  check(line.times.startsWith('Updated'), `${size}: ${when}, #11 shows when it last moved (${line.times})`)
   // No CI dot here: it comes from the PR watch (`gh`), which the container has not.
 }
 
+/** A phone's list screen to its Graph screen, by the Graph button in the header row. */
+async function openGraph(page: Page): Promise<void> {
+  await page.locator(UI.openGraph).click()
+  await page.locator(UI.graphs).waitFor({ state: 'visible' })
+}
+
 async function graphReady(page: Page, size: string, when: string, phone: boolean): Promise<void> {
-  // The desktop graph draws the PRs the list shows; the phone's graph draws the one PR chosen.
-  if (phone) await page.locator(UI.pr(HOLD.number)).locator('button[aria-pressed]').click()
-  const drawn = await until(async () => (await page.locator(UI.row).count()) >= (phone ? 4 : 8), 20_000)
+  // The graph draws the PRs the list shows; a phone opens it from the list's Graph button.
+  // (The old view drew the one PR chosen on a phone.)
+  if (phone && legacy) await page.locator(UI.pr(HOLD.number)).locator('button[aria-pressed]').click()
+  else if (phone) await openGraph(page)
+  const drawn = await until(async () => (await page.locator(UI.row).count()) >= 8, 20_000)
   if (legacy) return
   check(
     drawn,
@@ -496,16 +534,8 @@ async function graphReady(page: Page, size: string, when: string, phone: boolean
   const rows = await page.locator(UI.row).allTextContents()
   const all = rows.join('\n')
   check(all.includes('Uncommitted changes (2)'), `${size}: ${when}, the uncommitted row counts 2`)
-  check(
-    all.includes(HOLD.branch) && (phone || all.includes(COUNT.branch)),
-    `${size}: ${when}, ref pills name the branches`
-  )
-  check(
-    phone
-      ? !all.includes(COUNT.branch) && !all.includes('Merge side/basket-copy')
-      : all.includes('Merge side/basket-copy'),
-    `${size}: ${when}, ${phone ? 'only the chosen PR is drawn' : 'the merge commit is drawn'}`
-  )
+  check(all.includes(HOLD.branch) && all.includes(COUNT.branch), `${size}: ${when}, ref pills name the branches`)
+  check(all.includes('Merge side/basket-copy'), `${size}: ${when}, the merge commit is drawn`)
   const out = [OLD, PARKED, SYNC].filter((p) => all.includes(p.branch))
   check(out.length === 0, `${size}: ${when}, no lane of a PR the horizon hides (${out.map((p) => p.branch).join()})`)
   // No two parts of a row (pills, subject, author, date, sha) cross, and none sticks out of the row.
@@ -540,24 +570,34 @@ async function graphReady(page: Page, size: string, when: string, phone: boolean
   )
   const lanes = await page.locator(UI.row).first().locator('svg').count()
   check(
-    lanes === 1 && (await page.locator(`${UI.row} svg circle`).count()) >= (phone ? 4 : 8),
+    lanes === 1 && (await page.locator(`${UI.row} svg circle`).count()) >= 8,
     `${size}: ${when}, each row has its lane drawing`
   )
 }
 
 /**
- * The phone's one header row (view-row): the picker, a compact Back (below the PR list), the screen's title and,
- * on the PR screen, the Review / Graph diff tabs share one line (equal vertical centres, no overlap, inside the
- * viewport), and no second header sits above the content.
+ * The phone's one header row (view-row): the picker, a compact Back (below the list), the screen's title and the
+ * screen's controls (the sort and horizon on a list, the Graph button, an item's Move and Release) share one line
+ * (equal vertical centres, no overlap, inside the viewport), and no second header sits above the content.
  */
 async function checkPhoneRow(
   page: Page,
   size: string,
   screen: string,
-  want: { back: boolean; tabs: boolean; horizon: boolean; title: string; content: string }
+  want: {
+    back: boolean
+    list: boolean
+    /** The sort, on a list; an opened stack keeps Priority order and has none */
+    sort?: boolean
+    graph: boolean
+    actions: boolean
+    title: string
+    content: string
+  }
 ): Promise<void> {
+  const sorts = want.sort ?? want.list
   const parts = await page.evaluate(
-    ({ ui, tabs }) => {
+    ({ ui }) => {
       // tsx wraps named inner functions in `__name`, which the page does not have
       ;(globalThis as { __name?: <T>(f: T) => T }).__name ??= (f) => f
       const box = (el: Element | null | undefined) => {
@@ -568,45 +608,53 @@ async function checkPhoneRow(
       const row = document.querySelector(ui.viewRow)
       const header = document.querySelector(ui.header)
       const q = (sel: string) => box(header?.querySelector(sel))
-      const tabEls = [...(header?.querySelectorAll('button') ?? [])].filter((b) => tabs.includes(b.textContent ?? ''))
       return {
         row: box(row),
         picker: box(document.querySelector(ui.viewPicker)),
         back: q('button[aria-label="Back"]'),
         title: q('[data-testid="review-title"]'),
+        sort: q('select[data-testid="work-sort"]'),
         horizon: q('select[data-testid="review-horizon"]'),
+        graph: q('[data-testid="review-open-graph"]'),
+        actions: q('[data-testid="work-item-actions"]'),
         titleText: header?.querySelector('[data-testid="review-title"]')?.textContent ?? '',
-        tabs: tabEls.map((b) => box(b)),
         rows: document.querySelectorAll(ui.viewRow).length,
         content: box(document.querySelector(ui.content)),
         vw: window.innerWidth
       }
     },
-    {
-      ui: { viewRow: UI.viewRow, viewPicker: UI.viewPicker, header: UI.header, content: want.content },
-      tabs: ['Review', 'Graph diff']
-    }
+    { ui: { viewRow: UI.viewRow, viewPicker: UI.viewPicker, header: UI.header, content: want.content } }
   )
   const label = `${size}: ${screen}`
   type Box = { l: number; r: number; t: number; b: number; cy: number }
   const items: Array<[string, Box | null]> = [
     ['picker', parts.picker],
     ['back', want.back ? parts.back : null],
-    ['title', parts.title],
-    ['horizon', want.horizon ? parts.horizon : null],
-    ...parts.tabs.map((t, i): [string, Box | null] => [`tab ${i + 1}`, t])
+    ['title', want.title ? parts.title : null],
+    ['sort', sorts ? parts.sort : null],
+    ['horizon', want.list ? parts.horizon : null],
+    ['graph', want.graph ? parts.graph : null],
+    ['actions', want.actions ? parts.actions : null]
   ]
   const present = items.filter((i): i is [string, Box] => i[1] !== null)
   check(parts.rows === 1, `${label}: one view row (${parts.rows})`)
   check(!!parts.picker && !!parts.title, `${label}: the row has the picker and the title`)
   check(want.back ? !!parts.back : !parts.back, `${label}: ${want.back ? 'a Back control' : 'no Back control'}`)
   check(
-    want.horizon ? !!parts.horizon : !parts.horizon,
-    `${label}: ${want.horizon ? 'the horizon dropdown is in the row' : 'no horizon dropdown'}`
+    want.list ? !!parts.horizon : !parts.horizon,
+    `${label}: ${want.list ? 'the horizon dropdown is in the row' : 'no horizon dropdown'}`
   )
   check(
-    want.tabs ? parts.tabs.length === 2 : parts.tabs.length === 0,
-    `${label}: ${want.tabs ? 'the Review / Graph diff tabs are in the row' : 'no tabs'}`
+    sorts ? !!parts.sort : !parts.sort,
+    `${label}: ${sorts ? 'the sort dropdown is in the row' : 'no sort dropdown'}`
+  )
+  // A title the controls squeeze to a letter or two says nothing
+  const titleWidth = parts.title ? parts.title.r - parts.title.l : 0
+  check(!want.title || titleWidth >= 80, `${label}: the title keeps room to read (${titleWidth.toFixed(0)}px)`)
+  check(want.graph ? !!parts.graph : !parts.graph, `${label}: ${want.graph ? 'a Graph button' : 'no Graph button'}`)
+  check(
+    want.actions ? !!parts.actions : !parts.actions,
+    `${label}: ${want.actions ? 'Move and Release are in the row' : 'no Move or Release'}`
   )
   check(parts.titleText.includes(want.title), `${label}: the title reads "${want.title}" (${parts.titleText})`)
   const cys = present.map(([, b]) => b.cy)
@@ -639,28 +687,31 @@ async function toList(page: Page, phone: boolean): Promise<void> {
   await page.locator(UI.prs).waitFor({ state: 'visible' })
 }
 
-const choose = (page: Page, n: number) => page.locator(UI.pr(n)).locator('button[aria-pressed]').click()
+/** The graph's screen: a phone opens it from the list, a desktop shows it beside the list. */
+const toGraph = async (page: Page, phone: boolean): Promise<void> => {
+  if (phone) await openGraph(page)
+}
 
 /**
  * The time horizon, the Parked group, the stack and the scoped graph: switching the horizon changes the rows, the
  * choice survives a reload, Parked opens and closes, a stack opens as its own list and Back returns, the graph draws
- * only what is chosen (or listed), and merges of the base fold into one row.
+ * what is listed (or the open stack), and merges of the base fold into one row.
  */
 async function checkHorizons(page: Page, size: string, phone: boolean): Promise<void> {
   await toList(page, phone)
-  const today = [HOLD.number, COUNT.number, MERGED.number]
+  const today = [HOLD.number, COUNT.number]
   const week = [...today, SYNC.number]
 
   // This week: #19 comes in, and two PRs are left out.
   await setHorizon(page, 'week')
   await expectRows(page, `${size}: This week`, week, 1)
   check(
-    (await hiddenText(page)).startsWith('2 PRs are outside this week'),
-    `${size}: This week hides 2 PRs, and says so (${await hiddenText(page)})`
+    (await hiddenText(page)).startsWith('2 items are outside this week'),
+    `${size}: This week hides 2 items, and says so (${await hiddenText(page)})`
   )
   await shoot(page, 'week', size)
 
-  // This month: #14 comes in, but Parked is closed, so only its count shows.
+  // This month: #14 comes in, but Parked is folded, so only its count shows.
   await setHorizon(page, 'month')
   await expectRows(page, `${size}: This month, Parked closed`, week, 1)
   check(
@@ -668,8 +719,8 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
     `${size}: This month has "Parked · 1"`
   )
   check(
-    (await hiddenText(page)).startsWith('1 PR is outside this month'),
-    `${size}: This month hides 1 PR (${await hiddenText(page)})`
+    (await hiddenText(page)).startsWith('1 item is outside this month'),
+    `${size}: This month hides 1 item (${await hiddenText(page)})`
   )
   await page.locator(UI.parked).click()
   await expectRows(page, `${size}: This month, Parked open`, [...week, PARKED.number], 1)
@@ -705,8 +756,8 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
   await setHorizon(page, 'week')
   await expectRows(page, `${size}: This week again`, week, 1)
 
-  // Two merges of main into #19 fold into one row.
-  await choose(page, SYNC.number)
+  // Two merges of main into #19 fold into one row of the week's graph.
+  await toGraph(page, phone)
   const folded = await until(async () => (await graphText(page)).includes('main merged 2×'), 15_000)
   const text = await graphText(page)
   check(folded, `${size}: the two merges of main into #19 are one row, "main merged 2×"`)
@@ -714,10 +765,9 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
     text.split('merged 2×').length === 2 && !text.includes('Merge main into'),
     `${size}: no separate merge rows are left for them`
   )
-  check(!text.includes(HOLD.branch), `${size}: the graph of #19 draws no other PR's lane`)
+  check(text.includes(SYNC.branch), `${size}: the week's graph draws #19's lane`)
   await shoot(page, 'fold', size)
   await toList(page, phone)
-  if (!phone) await choose(page, SYNC.number)
 
   // The stack: one row on Today, its own list when opened, and Back returns.
   await setHorizon(page, 'today')
@@ -732,8 +782,10 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
   if (phone) {
     await checkPhoneRow(page, size, 'stack', {
       back: true,
-      tabs: false,
-      horizon: true,
+      list: true,
+      sort: false,
+      graph: true,
+      actions: false,
       title: STACK[0]!.title,
       content: UI.prs
     })
@@ -744,8 +796,8 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
     )
   }
   await shoot(page, 'stack', size)
-  // The graph of an opened stack: its three branches. On the phone the graph is one PR's, so it is #16's.
-  if (phone) await choose(page, STACK[1]!.number)
+  // The graph of an opened stack: its three branches only.
+  await toGraph(page, phone)
   const stackDrawn = await until(async () => (await graphText(page)).includes(STACK[1]!.commit), 15_000)
   const stackGraph = await graphText(page)
   check(stackDrawn, `${size}: the graph draws the stack's commits`)
@@ -753,12 +805,10 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
     !stackGraph.includes(HOLD.branch) && !stackGraph.includes(COUNT.branch),
     `${size}: the stack's graph draws no lane of another PR`
   )
-  if (!phone) {
-    check(
-      STACK.every((p) => stackGraph.includes(p.commit)),
-      `${size}: the graph of the stack has all three PRs' commits`
-    )
-  }
+  check(
+    STACK.every((p) => stackGraph.includes(p.commit)),
+    `${size}: the graph of the stack has all three PRs' commits`
+  )
   await shoot(page, 'stack-graph', size)
   if (phone) await toList(page, true)
   if (phone) await page.getByRole('button', { name: 'Back' }).first().click()
@@ -767,6 +817,70 @@ async function checkHorizons(page: Page, size: string, phone: boolean): Promise<
 
   // Today again, as a new visitor finds it.
   check(await pressed(page, 'today'), `${size}: Back leaves the horizon on Today`)
+}
+
+/**
+ * Selecting #11 opens its Forge card in the detail pane, in the graph's place. A desktop's card has its own 40 px row
+ * (the item, Move and Release, a close back to the graph); a phone's card is a screen whose header row carries the
+ * title and a compact Move and Release, and Back returns to the list.
+ */
+async function checkCard(page: Page, size: string, phone: boolean): Promise<void> {
+  await page.locator(UI.pr(HOLD.number)).click()
+  if (!(await shown(page, UI.card, `${size}: selecting #${HOLD.number} opens its card`))) return
+  check(
+    await until(
+      async () =>
+        (
+          (await page
+            .locator(UI.cardTitle)
+            .textContent()
+            .catch(() => '')) ?? ''
+        ).includes(HOLD.title),
+      20_000
+    ),
+    `${size}: the card is #${HOLD.number}'s Forge card`
+  )
+  if (phone) {
+    check((await page.locator(UI.cardHeader).count()) === 0, `${size}: the phone's card draws no header row`)
+    check((await page.locator(UI.prs).count()) === 0, `${size}: the card is a screen of its own`)
+    await checkPhoneRow(page, size, 'card', {
+      back: true,
+      list: false,
+      graph: false,
+      actions: true,
+      title: `#${HOLD.number} ${HOLD.title}`,
+      content: UI.card
+    })
+    await shoot(page, 'card', size)
+    await page.getByRole('button', { name: 'Back' }).first().click()
+    await page.locator(UI.prs).waitFor({ state: 'visible' })
+    return
+  }
+  const head = page.locator(UI.cardHeader)
+  check(
+    (await page.locator(UI.pr(HOLD.number)).getAttribute('aria-pressed')) === 'true',
+    `${size}: the selected row reads pressed`
+  )
+  check((await page.locator(UI.graphs).count()) === 0, `${size}: the card takes the graph's place`)
+  check(
+    ((await head.getByTestId('work-card-label').textContent()) ?? '').includes(`basket#${HOLD.number}`),
+    `${size}: the card's header names basket#${HOLD.number}`
+  )
+  check(
+    (await head.locator(UI.actions).getByRole('button', { name: 'Release' }).count()) === 1 &&
+      (await head.locator(UI.actions).locator('select').count()) === 1,
+    `${size}: Move and Release sit in the card's header`
+  )
+  check(Math.round((await head.boundingBox())?.height ?? 0) === 40, `${size}: the card's header is a 40 px row`)
+  await shoot(page, 'card', size)
+  await head.getByTestId('work-card-close').click()
+  check(
+    await until(
+      async () => (await page.locator(UI.card).count()) === 0 && (await page.locator(UI.graphs).count()) === 1,
+      5000
+    ),
+    `${size}: closing the card brings the graph back`
+  )
 }
 
 async function lane(browser: Browser, threadId: string | null, width: number, height: number): Promise<void> {
@@ -798,25 +912,40 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
   await checkChrome(page, size, phone)
   await shoot(page, 'files', size)
 
-  // Review, live.
+  // Work, live.
   await openIde(page, threadId, phone, 'review')
-  if (await shown(page, UI.review, `${size}: the Review view opens`)) {
+  if (await shown(page, UI.review, `${size}: the Work view opens`)) {
     await checkList(page, size, 'live')
-    if (phone)
-      await checkPhoneRow(page, size, 'PR list', {
+    if (phone && !legacy)
+      await checkPhoneRow(page, size, 'list', {
         back: false,
-        tabs: false,
-        horizon: true,
-        title: 'Pull requests',
+        list: true,
+        graph: true,
+        actions: false,
+        title: '',
         content: UI.prs
       })
     await shoot(page, 'live', size)
+    if (!legacy) {
+      // Done opens to the merged PR and folds again.
+      await page.locator(UI.done).click()
+      await expectRows(page, `${size}: Done open`, [HOLD.number, COUNT.number, MERGED.number], 1)
+      check(
+        (await page.locator(UI.pr(MERGED.number)).getAttribute('data-group')) === 'done',
+        `${size}: the merged PR is under Done`
+      )
+      await page.locator(UI.done).evaluate((el) => el.scrollIntoView({ block: 'start' }))
+      await shoot(page, 'done', size)
+      await page.locator(UI.done).click()
+      await expectRows(page, `${size}: Done folded again`, [HOLD.number, COUNT.number], 1)
+    }
     await graphReady(page, size, 'live', phone)
-    if (phone)
+    if (phone && !legacy)
       await checkPhoneRow(page, size, 'graph', {
         back: true,
-        tabs: false,
-        horizon: false,
+        list: false,
+        graph: false,
+        actions: false,
         title: REPO,
         content: UI.graphs
       })
@@ -833,11 +962,12 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
         15_000
       )
       check(diff, `${size}: the commit's diff shows the new code`)
-      if (phone)
+      if (phone && !legacy)
         await checkPhoneRow(page, size, 'commit', {
           back: true,
-          tabs: false,
-          horizon: false,
+          list: false,
+          graph: false,
+          actions: false,
           title: 'Hold stock while an order is placed',
           content: UI.detail
         })
@@ -853,44 +983,17 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
       await shoot(page, 'uncommitted', size)
     }
 
-    // Review on a PR opens the Forge review panel.
+    // A row opens its Forge card in the detail pane, with Move and Release; closing it brings the graph back.
     if (phone) {
       await page.getByRole('button', { name: 'Back' }).first().click()
       await page.getByRole('button', { name: 'Back' }).first().click()
     }
-    await page.locator(UI.pr(HOLD.number)).getByRole('button', { name: 'Review', exact: true }).click()
-    if (await shown(page, UI.forge, `${size}: Review opens the PR's review panel`)) {
-      await shown(page, UI.forgeReview, `${size}: the panel shows the Forge review`)
-      const head = ((await page.locator(phone ? UI.header : UI.forge).textContent()) ?? '').replace(/\s+/g, ' ')
-      check(
-        head.split(`#${HOLD.number}`).length === 2,
-        `${size}: the PR header names #${HOLD.number} once (${head.slice(0, 80)})`
-      )
-      if (phone) {
-        const body = ((await page.locator(UI.forge).textContent()) ?? '').replace(/\s+/g, ' ')
-        check(
-          !body.includes(`#${HOLD.number}`) &&
-            (await page
-              .locator(`${UI.forge} button`)
-              .filter({ hasText: /^Graph diff$/ })
-              .count()) === 0,
-          `${size}: the panel has no header (number, tabs) of its own on the phone`
-        )
-        await checkPhoneRow(page, size, 'PR review', {
-          back: true,
-          tabs: true,
-          horizon: false,
-          title: `#${HOLD.number} ${HOLD.title}`,
-          content: UI.forge
-        })
-      }
-      await shoot(page, 'forge', size)
-    }
+    if (!legacy) await checkCard(page, size, phone)
   }
 
   // After a reload.
   await page.reload({ waitUntil: 'load' })
-  if (await shown(page, UI.review, `${size}: the Review view is the view after a reload`)) {
+  if (await shown(page, UI.review, `${size}: the Work view is the view after a reload`)) {
     if (phone && (await page.locator(UI.pr(HOLD.number)).count()) === 0)
       await page
         .getByRole('button', { name: 'Back' })

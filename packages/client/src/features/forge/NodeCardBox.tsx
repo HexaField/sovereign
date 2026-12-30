@@ -17,7 +17,7 @@ import {
 export interface NodeCardBoxProps extends Omit<NodeCardProps, 'tab' | 'onTab' | 'sheet'> {
   /** Phone layout: a bottom sheet */
   narrow?: boolean
-  /** Open a change card expanded whatever size was saved (the Work tab's card has the main area to itself). */
+  /** Hold a change card expanded, with no size button, whatever size was saved (the Work view's card has its pane to itself). */
   expand?: boolean
 }
 
@@ -57,7 +57,14 @@ export const NodeCardBox: Component<NodeCardBoxProps> = (props) => {
       onKeyDown={(e) => wide() && e.key !== 'Escape' && e.stopPropagation()}
       data-testid="forge-card-box"
     >
-      <NodeCard {...card} sheet={own.narrow} tab={tab()} onTab={choose} expanded={wide()} onExpanded={expand} />
+      <NodeCard
+        {...card}
+        sheet={own.narrow}
+        tab={tab()}
+        onTab={choose}
+        expanded={wide()}
+        onExpanded={own.expand ? undefined : expand}
+      />
     </div>
   )
 }

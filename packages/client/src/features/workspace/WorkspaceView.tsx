@@ -30,11 +30,7 @@ import {
 import { paneMessages } from '../chat/pane-messages.js'
 import { OPEN_SETTINGS_EVENT } from '../chat/ChatSettings.js'
 import { BlockedBanner } from '../threads/ModelLock.js'
-import { switchThread, threadKey, threads as storeThreads } from '../threads/store.js'
-import { setActiveView } from '../nav/store.js'
-import { closeWorkCard, workCard } from '../forge/work-card.js'
-import { openThreadWork } from '../forge/thread-panel.js'
-import { createNarrow } from '../forge/mobile.js'
+import { threadKey } from '../threads/store.js'
 import { createDesktopLayout } from '../../lib/media-query.js'
 import { wsStore } from '../../ws/index.js'
 import { draftsStore } from '../drafts/index.js'
@@ -83,7 +79,6 @@ function isViewingSubagent(): boolean {
 const FilePanel = lazy(() => import('./panels/FilePanel.js'))
 const ReviewView = lazy(() => import('../review/ReviewView.js').then((m) => ({ default: m.ReviewView })))
 const DraftEditPanel = lazy(() => import('../../features/drafts/DraftEditPanel.js'))
-const WorkCard = lazy(() => import('../forge/WorkCard.js'))
 
 const Loading: Component = () => (
   <p class="p-4 text-xs" style={{ color: 'var(--c-text-muted)' }}>
@@ -91,76 +86,34 @@ const Loading: Component = () => (
   </p>
 )
 
-// The view shown: the file view, or the review. A draft being edited takes the file view's place; on a desktop it
+// The view shown: the file view, or the Work view. A draft being edited takes the file view's place; on a desktop it
 // gets a slim row with the view picker, since the file view's header (which holds the picker) is not shown.
-// The file view and the review carry the picker in their own header rows. A Work item's Forge card (opened from
-// the thread panel's Work tab, `workCard`) takes the place of either while its thread is open; its own header row
-// holds the picker, and choosing a view there closes it.
+// The file view and the Work view carry the picker in their own header rows.
 const MainContentArea: Component = () => {
   const desktop = createDesktopLayout()
-  const narrow = createNarrow()
-  const card = createMemo(() => {
-    const open = workCard()
-    return open && open.threadId === threadKey() ? open : null
-  })
   return (
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
       <Show
-        when={card()?.item.taskId}
-        keyed
+        when={workspaceView() === 'work'}
         fallback={
-          <Show
-            when={workspaceView() === 'review'}
-            fallback={
-              <Suspense fallback={<Loading />}>
-                <Show when={draftsStore.selectedDraftId()} fallback={<FilePanel />}>
-                  <Show when={desktop()}>
-                    <div
-                      class="flex h-10 shrink-0 items-center justify-end border-b"
-                      style={{ 'border-color': 'var(--c-border)', background: 'var(--c-bg-raised)' }}
-                      data-testid="draft-header"
-                    >
-                      <ViewPicker align="right" onSelect={setWorkspaceView} />
-                    </div>
-                  </Show>
-                  <DraftEditPanel />
-                </Show>
-              </Suspense>
-            }
-          >
-            <Suspense fallback={<Loading />}>
-              <ReviewView />
-            </Suspense>
-          </Show>
+          <Suspense fallback={<Loading />}>
+            <Show when={draftsStore.selectedDraftId()} fallback={<FilePanel />}>
+              <Show when={desktop()}>
+                <div
+                  class="flex h-10 shrink-0 items-center justify-end border-b"
+                  style={{ 'border-color': 'var(--c-border)', background: 'var(--c-bg-raised)' }}
+                  data-testid="draft-header"
+                >
+                  <ViewPicker align="right" onSelect={setWorkspaceView} />
+                </div>
+              </Show>
+              <DraftEditPanel />
+            </Show>
+          </Suspense>
         }
       >
         <Suspense fallback={<Loading />}>
-          <Show when={card()}>
-            {(open) => (
-              <WorkCard
-                threadId={open().threadId}
-                item={open().item}
-                threads={() => storeThreads()}
-                narrow={narrow()}
-                desktop={desktop()}
-                onBack={() => {
-                  closeWorkCard()
-                  openThreadWork()
-                }}
-                onClose={closeWorkCard}
-                onSelectView={(view) => {
-                  closeWorkCard()
-                  setWorkspaceView(view)
-                }}
-                onOpenThread={(id) => {
-                  closeWorkCard()
-                  if (id === threadKey()) return
-                  setActiveView('workspace')
-                  switchThread(id)
-                }}
-              />
-            )}
-          </Show>
+          <ReviewView />
         </Suspense>
       </Show>
     </div>
@@ -238,14 +191,11 @@ const ChatPane: Component = () => {
   )
 }
 
-/** A Work card is open for the open thread: it takes the view's place with its own header row. */
-const openCardHere = (): boolean => workCard()?.threadId === threadKey()
-
 // §7.3 — Mobile workspace: one view at a time. The file view carries the view picker in its file drawer, so it
-// starts at the top of the pane; the review gets a row with the picker. A Work card brings its own row.
+// starts at the top of the pane; the Work view gets a row with the picker and its phone header.
 const MobileWorkspace: Component = () => (
   <div class="relative flex h-full flex-col overflow-hidden" style={{ background: 'var(--c-bg)' }}>
-    <Show when={workspaceView() !== 'files' && !openCardHere()}>
+    <Show when={workspaceView() !== 'files'}>
       <div
         class="flex h-10 shrink-0 items-center border-b"
         style={{ 'border-color': 'var(--c-border)' }}
@@ -259,7 +209,7 @@ const MobileWorkspace: Component = () => (
   </div>
 )
 
-// §3.1 — The desktop workspace, left of the chat: the file view or the review, each with its own header row that
+// §3.1 — The desktop workspace, left of the chat: the file view or the Work view, each with its own header row that
 // ends in the view picker
 const DesktopWorkspace: Component = () => (
   <div class="relative flex h-full flex-col overflow-hidden">

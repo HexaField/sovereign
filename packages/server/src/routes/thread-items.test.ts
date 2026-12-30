@@ -99,12 +99,12 @@ describe('thread items API', () => {
     app.use(createThreadItemRoutes({ ownership }))
   })
 
-  it('takes an item and lists it with its state, CI, review and watch events', async () => {
+  it('takes an item for the thread, and the watch another thread made follows it', async () => {
     watches.push({ id: 'w1', threadKey: 'thread-b', repo: 'o/r', target: { kind: 'pr', number: 7 }, events: ['ci'] })
     const res = await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
     expect(res.status).toBe(200)
-    expect(res.body.claim).toMatchObject({ owner: 'thread-a', previous: null })
-    expect(res.body.items).toEqual([
+    expect(res.body).toEqual({ claim: expect.objectContaining({ owner: 'thread-a', previous: null }) })
+    expect(await ownershipOf().listOwned('thread-a')).toEqual([
       expect.objectContaining({
         kind: 'pr',
         repo: 'o/r',
@@ -116,88 +116,13 @@ describe('thread items API', () => {
         events: ['ci']
       })
     ])
-    // The watch another thread made follows the item to its owner.
     expect(watches[0].threadKey).toBe('thread-a')
-    const list = await request(app).get('/api/threads/agent:main:thread:thread-a/items')
-    expect(list.body.items).toHaveLength(1)
+    // A thread key in its full form names the same thread
+    expect(await ownershipOf().listOwned('agent:main:thread:thread-a')).toHaveLength(1)
   })
 
-  it('adds the forge activity of each item, and the status line the agent wrote', async () => {
-    const seen: Array<[string, number]> = []
-    app = express()
-    app.use(express.json())
-    app.use(
-      createThreadItemRoutes({
-        ownership: ownershipOf(),
-        activity: (repo, number) => {
-          seen.push([repo, number])
-          return number === 7
-            ? { updatedAt: '2026-01-02T00:00:00.000Z', ownActivityAt: '2026-01-01T00:00:00.000Z', mergeable: false }
-            : undefined
-        }
-      })
-    )
-    const { body } = await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
-    await tasks.update(body.claim.taskId, { transientState: 'Rebasing', sourceThreadId: 'thread-a' })
-    await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#8' })
-    const list = (await request(app).get('/api/threads/thread-a/items')).body.items
-    expect(list.find((i: any) => i.number === 7)).toMatchObject({
-      activityAt: '2026-01-02T00:00:00.000Z',
-      ownActivityAt: '2026-01-01T00:00:00.000Z',
-      mergeable: false,
-      transientState: 'Rebasing'
-    })
-    // An item the caches do not hold has no activity fields
-    const other = list.find((i: any) => i.number === 8)
-    expect(other.activityAt).toBeUndefined()
-    expect(other.transientState).toBeNull()
-  })
-
-  it('places each item in the Forge: its node once a sync holds it, and its membrane', async () => {
-    const asked: Array<[string, string]> = []
-    app = express()
-    app.use(express.json())
-    app.use(
-      createThreadItemRoutes({
-        ownership: ownershipOf(),
-        forgeNode: {
-          changeOf: (repo, number) =>
-            number === 7
-              ? ({ ref: { forge: 'github', host: 'github.com', repo, kind: 'change', id: '7' } } as any)
-              : undefined,
-          membraneOf: async (taskId, threadId) => {
-            asked.push([taskId, threadId])
-            return 'acme'
-          }
-        }
-      })
-    )
-    await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
-    await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#8' })
-    const list = (await request(app).get('/api/threads/thread-a/items')).body.items
-    expect(list.find((i: any) => i.number === 7)).toMatchObject({ nodeId: 'github:github.com/o/r#7', membrane: 'acme' })
-    // Not synced yet: no node, so the Work tab cannot open its card
-    expect(list.find((i: any) => i.number === 8)).toMatchObject({ nodeId: null, membrane: 'acme' })
-    expect(asked.every(([, thread]) => thread === 'thread-a')).toBe(true)
-  })
-
-  it('gives every item a null node when the server has no Forge', async () => {
-    await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
-    const list = (await request(app).get('/api/threads/thread-a/items')).body.items
-    expect(list[0]).toMatchObject({ nodeId: null, membrane: null })
-  })
-
-  it('lists finished items only when asked with done=1', async () => {
-    const { body } = await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
-    const task = (await tasks.get(body.claim.taskId))!
-    await tasks.update(task.id, {
-      provider: { ...(task.provider as any), status: 'merged' },
-      sourceThreadId: 'thread-a'
-    })
-    await tasks.update(task.id, { state: 'completed', sourceThreadId: 'thread-a' })
-    expect((await request(app).get('/api/threads/thread-a/items')).body.items).toEqual([])
-    const all = await request(app).get('/api/threads/thread-a/items?done=1')
-    expect(all.body.items.map((i: any) => [i.number, i.state])).toEqual([[7, 'merged']])
+  it('no longer serves a list: the Work view reads the review route', async () => {
+    expect((await request(app).get('/api/threads/thread-a/items')).status).toBe(404)
   })
 
   it('answers a refusal with its reason', async () => {
@@ -216,8 +141,9 @@ describe('thread items API', () => {
     const id = encodeURIComponent(body.claim.taskId)
     const res = await request(app).post(`/api/threads/thread-a/items/${id}/move`).send({ threadId: 'thread-b' })
     expect(res.status).toBe(200)
-    expect(res.body.items).toEqual([])
-    expect((await request(app).get('/api/threads/thread-b/items')).body.items).toHaveLength(1)
+    expect(res.body.claim).toMatchObject({ owner: 'thread-b', previous: 'thread-a' })
+    expect(await ownershipOf().listOwned('thread-a')).toEqual([])
+    expect(await ownershipOf().listOwned('thread-b')).toHaveLength(1)
     expect(told).toEqual([{ threadId: 'thread-a', text: '[Forge] o/r#7 moved to thread Thread B: stop work on it.' }])
 
     // Only the owner's settings move or release it; an unknown thread is refused.
@@ -232,7 +158,8 @@ describe('thread items API', () => {
     const uuid = body.claim.taskId.slice('task://'.length)
     const res = await request(app).post(`/api/threads/thread-a/items/${uuid}/release`)
     expect(res.status).toBe(200)
-    expect(res.body.items).toEqual([])
+    expect(res.body).toEqual({ ok: true })
+    expect(await ownershipOf().listOwned('thread-a')).toEqual([])
     expect(watches).toEqual([])
     expect((await tasks.get(body.claim.taskId))?.threadId).toBeNull()
   })

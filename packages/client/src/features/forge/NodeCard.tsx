@@ -53,7 +53,8 @@ export interface NodeCardProps {
   api: ForgeApi
   threads: () => ThreadChoice[]
   onFocus: (id: string) => void
-  onClose: () => void
+  /** Unset: no close button (the card's host closes it, as the Work view's header row does). */
+  onClose?: () => void
   /** Phone bottom sheet: full width, fills its container, a 44 px close button. */
   sheet?: boolean
   onOpenThread: (id: string) => void
@@ -218,7 +219,7 @@ const NodeCard: Component<NodeCardProps> = (props) => {
             {n().paused ? 'Resume' : 'Pause'}
           </button>
         </Show>
-        <Show when={hasReviewTabs(n())}>
+        <Show when={hasReviewTabs(n()) && props.onExpanded}>
           <button
             class={
               props.sheet
@@ -235,20 +236,24 @@ const NodeCard: Component<NodeCardProps> = (props) => {
             {expanded() ? '⤡' : '⤢'}
           </button>
         </Show>
-        <button
-          class={
-            props.sheet
-              ? "-my-2 -mr-2 flex h-11 w-11 shrink-0 items-center justify-center text-2xl"
-              : "shrink-0 px-1 text-lg leading-none"
-          }
-          style={muted}
-          onClick={props.onClose}
-          title="Close (Esc)"
-          aria-label="Close"
-          data-testid="forge-card-close"
-        >
-          ×
-        </button>
+        <Show when={props.onClose}>
+          {(close) => (
+            <button
+              class={
+                props.sheet
+                  ? "-my-2 -mr-2 flex h-11 w-11 shrink-0 items-center justify-center text-2xl"
+                  : "shrink-0 px-1 text-lg leading-none"
+              }
+              style={muted}
+              onClick={() => close()()}
+              title="Close (Esc)"
+              aria-label="Close"
+              data-testid="forge-card-close"
+            >
+              ×
+            </button>
+          )}
+        </Show>
       </div>
 
       {/* A change has Overview, Review and Graph diff; other nodes have only the Overview, so no tabs. */}

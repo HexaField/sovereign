@@ -82,7 +82,7 @@ export interface ClaimResult {
   previous: string | null
 }
 
-/** A PR or issue a thread owns, as the thread panel's Work tab lists it. */
+/** A PR or issue a thread owns; the IDE's Work view lists it (the server's thread review route). */
 export interface OwnedItem {
   taskId: string
   kind: 'pr' | 'issue'

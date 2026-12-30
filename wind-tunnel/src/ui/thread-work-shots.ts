@@ -1,16 +1,19 @@
-// UI lane: the Work tab beside Decisions and Actions in a thread's panel.
+// UI lane: the Work view's sorts and actions, on a thread of PRs and an issue. (Its groups by horizon, stacks, graph
+// and phone row are the other Work lane, review-view-shots.ts.)
 //
 // Seeds six pull requests and an issue in the mock GitHub (failing CI, changes requested, approved and green, a
 // draft with CI running, a green one nobody reviewed, a merged one), hands them to one thread, dates our own
-// comments, then checks in a browser: the panel has a Work tab with the open count; the default Priority order
-// groups them Needs you, Ready, In progress, with Done collapsed; Latest activity and Latest by us reorder one flat
-// list (an item with no time of ours sorts last); a row shows its state, CI, review, status line and times; a row
-// opens its full Forge card in the workspace's main area, in the Files or Review view's place (the panel closes, a
-// hidden workspace shows, no overlay), whose header row holds Back, Move, Release and the view picker; choosing
-// Review or Files there closes the card and shows that view, Back reopens the Work tab with the sort and order kept,
-// and Release takes an item out. A second thread owns the change-review fixture's PR
-// (forge-review-fixture.ts, membrane forge-review, a Graphcoder checkout and a change-map description): its card
-// shows the Overview, Review and Graph diff tabs drawn. Shots at 1440x900 and 412x915.
+// comments, then checks in a browser, on the horizon All: the thread's badge does not count its work; the default
+// Priority order groups them Needs you, Ready, Waiting, In progress, with Done folded; Latest activity and Latest by us
+// reorder one flat list (an item with no time of ours sorts last) and the sort survives a reload; a row shows its
+// state, CI, review, status line and times, and an issue row says Issue; a row opens its full Forge card in the
+// detail pane (on a desktop with a 40 px header row that holds Move and Release, and a close back to the graph; on a
+// phone as a screen whose header row holds them); Move hands an item to another thread of the same workspace scope
+// (Move offers the threads the thread picker lists) and Release takes it out;
+// Add shows a refusal under the form; thread settings' Open Work shows the hidden workspace on the Work view. A
+// second thread owns the change-review fixture's PR (forge-review-fixture.ts, membrane forge-review, a Graphcoder
+// checkout and a change-map description): its card shows the Overview, Review and Graph diff tabs drawn. Shots at
+// 1440x900 and 412x915.
 //
 //   ./wind-tunnel/run.sh --ui --ui-script thread-work-shots
 //
@@ -39,6 +42,9 @@ const MOCK = 'http://localhost:8910'
 const THREAD_LABEL = 'Widget fixes'
 const STATUS_LINE = 'Rerunning the flaky login test'
 const PANTRY_THREAD = 'Pantry review'
+/** The Move target: a second Widget thread. The pantry thread's membrane is in the org's workspace, so the Global
+ * thread list, which Move offers, does not hold it. */
+const SPARE_THREAD = 'Widget spare'
 
 const STYLE = `
 *, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; }
@@ -65,15 +71,21 @@ async function mock(action: string, body: unknown): Promise<void> {
 }
 
 interface Owned {
+  taskId: string
+  kind: string
   number: number
   state: string
   nodeId: string | null
   membrane: string | null
-  activityAt?: string
-  ownActivityAt?: string
+  updatedAt: string | null
+  ownActivityAt: string | null
+  comments: number | null
+  transientState: string | null
 }
-const owned = async (threadId: string, done = false): Promise<Owned[]> =>
-  (await api<{ items: Owned[] }>('GET', `/api/threads/${threadId}/items${done ? '?done=1' : ''}`)).items
+/** The thread's items as the Work view reads them: every repo's, pending and lately finished. */
+const owned = async (threadId: string): Promise<Owned[]> =>
+  (await api<{ repos: Array<{ prs: Owned[] }> }>('GET', `/api/threads/${threadId}/review`)).repos.flatMap((r) => r.prs)
+const pending = (items: Owned[]) => items.filter((i) => i.state !== 'merged' && i.state !== 'closed')
 
 const pr = (number: number, title: string, rest: object) => ({
   number,
@@ -99,7 +111,7 @@ const UPDATED: Record<number, string> = {
 
 type Graph = { nodes: Array<{ id: string; taskId?: string; structure?: { state: string; error?: string } }> }
 
-async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThreadId: string }> {
+async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThreadId: string; spareThreadId: string }> {
   const shas = await fixtureShas()
   const org = await api<{ id: string }>('POST', '/api/orgs', { name: 'Pantry', path: ORG_PATH })
   // Graphcoder must serve the checkout before the pantry's first sync: the work graph asks for a change's structure
@@ -193,6 +205,7 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThre
   await api('POST', '/api/membranes', { id: M, name: 'Widget', workspaceIds: [] })
   await api('POST', `/api/forge/sync?membrane=${M}`, {})
   const thread = (await api('POST', '/api/threads', { label: THREAD_LABEL, membraneId: M })).thread
+  const spare = (await api('POST', '/api/threads', { label: SPARE_THREAD, membraneId: M })).thread
   // The importer behind POST /items asks the gh CLI, which the image does not have: the Forge's assign route gives the
   // synced item's task to the thread (and the mock's assignee), which is what the thread then owns.
   const read = () => api<Graph>('GET', `/api/forge?membrane=${M}`)
@@ -236,45 +249,48 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThre
   )
   const pantryThread = (await api('POST', '/api/threads', { label: PANTRY_THREAD, membraneId: PANTRY_MEMBRANE })).thread
   await api('POST', '/api/forge/assign', { nodeId: PANTRY_NODE, threadId: pantryThread.id })
-  return { threadId: thread.id, taskOf13, pantryThreadId: pantryThread.id }
+  return { threadId: thread.id, taskOf13, pantryThreadId: pantryThread.id, spareThreadId: spare.id }
 }
 
-/** The rows' numbers in the order shown, e.g. ["widget#14", ...]. */
-const order = async (page: Page | Locator): Promise<string[]> =>
-  (await page.getByTestId('work-item-link').allInnerTexts()).map((t) => t.trim())
-const sectionIds = async (page: Page | Locator): Promise<string[]> =>
-  page.getByTestId('work-section').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.section ?? ''))
-const nums = (list: string[]): string => list.map((t) => t.replace(/^.*#/, '')).join(',')
+const LIST = '[data-testid="review-prs"]'
+const ROW = `${LIST} [data-pr]`
+/** The rows' numbers in the order shown, e.g. "14,11,17". */
+const order = async (page: Page): Promise<string> =>
+  (await page.locator(ROW).evaluateAll((els) => els.map((e) => e.getAttribute('data-pr')))).join(',')
+const sectionIds = async (page: Page): Promise<string> =>
+  (
+    await page.locator(`${LIST} section[data-group]`).evaluateAll((els) => els.map((e) => e.getAttribute('data-group')))
+  ).join()
+const row = (page: Page, n: number): Locator => page.locator(`${ROW}[data-pr="${n}"]`)
 
 async function run(): Promise<void> {
   fs.mkdirSync(outDir, { recursive: true })
   await waitUntilSteady()
-  const { threadId, taskOf13, pantryThreadId } = await seed()
+  const { threadId, taskOf13, pantryThreadId, spareThreadId } = await seed()
 
-  // Our own times are read when the items are refreshed: wait until the three are dated.
+  // Our own times are read when the items are refreshed: wait until the four are dated.
   const dated = await until(async () => {
     const items = await owned(threadId)
     return items.filter((i) => i.ownActivityAt).length >= 4
   }, 60_000)
-  check(dated, 'the API dates our own last action on 11, 17 and our two PRs (12, 13)')
+  check(dated, 'the review route dates our own last action on 11, 17 and our two PRs (12, 13)')
   const items = await owned(threadId)
   const byN = (n: number) => items.find((i) => i.number === n)
-  check(byN(14)?.ownActivityAt === undefined, 'a PR we never touched has no time of ours')
+  check(byN(14)?.ownActivityAt === null, 'a PR we never touched has no time of ours')
   check(
     items.every((i) => i.nodeId === `github:github.com/${REPO}#${i.number}` && i.membrane === M),
-    'the API places every item in the Forge (nodeId, membrane)'
+    'the review route places every item in the Forge (nodeId, membrane)'
   )
+  check(byN(16)?.kind === 'issue' && byN(11)?.kind === 'pr', 'the review route lists the issue as an issue')
+  check(byN(11)?.transientState === STATUS_LINE, `the review route carries #11's status line`)
   const pantryItems = await owned(pantryThreadId)
   check(
     pantryItems.length === 1 && pantryItems[0].nodeId === PANTRY_NODE && pantryItems[0].membrane === PANTRY_MEMBRANE,
     "the pantry thread's item reads its node in its own membrane"
   )
-  check(!items.some((i) => i.number === 15), 'the merged PR is not in the pending list')
-  check(
-    (await owned(threadId, true)).some((i) => i.number === 15 && i.state === 'merged'),
-    'the merged PR is in the list with done=1'
-  )
-  const newest = Math.max(...items.map((i) => Date.parse(i.activityAt ?? '')).filter((t) => !Number.isNaN(t)))
+  check(pending(items).length === 6, `six items are pending (${pending(items).length})`)
+  check(byN(15)?.state === 'merged', 'the merged PR is listed too, as merged')
+  const newest = Math.max(...items.map((i) => Date.parse(i.updatedAt ?? '')).filter((t) => !Number.isNaN(t)))
   const now = new Date(newest + 2 * 3600_000)
 
   const browser = await chromium.launch({
@@ -300,256 +316,235 @@ async function run(): Promise<void> {
       const page = await ctx.newPage()
       await page.clock.install({ time: now })
       await page.clock.setFixedTime(now)
+      // The Work view, on the horizon All: this lane is about the sorts and actions, not the horizon. Set once per
+      // tab, so a reload keeps what the page chose.
       await page.addInitScript(
-        ([key, membrane]) => {
+        ([membrane]) => {
+          if (sessionStorage.getItem('wt-seeded')) return
+          sessionStorage.setItem('wt-seeded', '1')
           localStorage.setItem('sovereign:deviceName', 'wind-tunnel')
-          localStorage.setItem(key, membrane)
+          localStorage.setItem('sovereign:forge:membrane', membrane)
+          localStorage.setItem('sovereign:workspace-view', 'work')
+          localStorage.setItem('sovereign:review:horizon', 'all')
+          localStorage.removeItem('sovereign.work.sort')
         },
-        ['sovereign:forge:membrane', M]
+        [M]
       )
-      await page.goto(base + '/', { waitUntil: 'load' })
-      await page.getByText(THREAD_LABEL, { exact: true }).first().waitFor({ timeout: 20000 })
+      await page.goto(`${base}/?view=workspace#thread=${threadId}`, { waitUntil: 'load' })
+      await page.locator(ROW).first().waitFor({ timeout: 20000 })
       await page.addStyleTag({ content: STYLE })
+      const sort = page.getByTestId('work-sort').first()
 
-      const badge = page.getByTestId('thread-decisions-badge')
-      await badge.waitFor({ timeout: 15000 })
-      check((await badge.innerText()).trim() === '6', `${kind}: the badge counts the six open items`)
-      await badge.click()
-      const panel = page.getByTestId('thread-decisions-panel')
-      await panel.waitFor({ timeout: 10000 })
-      check((await panel.getByTestId('thread-work-tab').count()) === 1, `${kind}: the Work tab`)
-      await panel.getByTestId('thread-work-tab').click()
-      await panel.getByTestId('work-item').first().waitFor({ timeout: 10000 })
-      check((await panel.getByTestId('work-count').innerText()).trim() === '6 open', `${kind}: the tab counts 6 open`)
+      // The badge counts decisions and actions only; this thread has none.
+      await sleep(1000)
+      check(
+        (await page.getByTestId('thread-decisions-badge').count()) === 0,
+        `${kind}: the thread's badge does not count its work`
+      )
+      check((await page.getByTestId('thread-work-tab').count()) === 0, `${kind}: there is no Work tab`)
 
       // ── Priority ──
       check(
-        (await sectionIds(panel)).join() === 'needs-you,ready,in-progress,done',
-        `${kind}: Priority shows Needs you, Ready, In progress, Done`
-      )
-      check(nums(await order(panel)) === '14,11,17,12,13,16', `${kind}: Priority order 14,11,17,12,13,16`)
-      const row11 = panel.getByTestId('work-item').filter({ hasText: 'login redirect' })
-      check(
-        (await row11.getByTestId('work-item-status').count()) === 0 ||
-          (await row11.getByTestId('work-item-status').innerText()).includes('flaky'),
-        `${kind}: a row shows its status line when the agent wrote one`
+        (await sectionIds(page)) === 'needs-you,ready,waiting,in-progress,done',
+        `${kind}: Priority shows Needs you, Ready, Waiting, In progress, Done (${await sectionIds(page)})`
       )
       check(
-        (await row11.getByTestId('work-item-ci').innerText()).includes('failing'),
-        `${kind}: the row shows CI failing`
+        (await order(page)) === '14,11,17,12,13,16',
+        `${kind}: Priority order 14,11,17,12,13,16 (${await order(page)})`
+      )
+      const row11 = row(page, 11)
+      check(
+        (await row11.getByTestId('work-item-status').innerText()).includes('flaky'),
+        `${kind}: a row shows the status line the agent wrote`
+      )
+      check(
+        (await row11.getByTestId('work-item-ci').innerText()).toLowerCase().includes('fail'),
+        `${kind}: the row shows CI failing (${await row11.getByTestId('work-item-ci').innerText()})`
+      )
+      check(
+        (await row11.getByTestId('work-item-review').innerText()).includes('Review needed'),
+        `${kind}: the row shows the review asked for`
       )
       check(
         (await row11.getByTestId('work-item-times').innerText()).startsWith('Updated'),
-        `${kind}: the row shows times`
+        `${kind}: the row shows times (${await row11.getByTestId('work-item-times').innerText()})`
+      )
+      check(
+        (await row(page, 12).getByTestId('work-item-state').innerText()) === 'Approved' &&
+          (await row(page, 13).getByTestId('work-item-state').innerText()) === 'Draft',
+        `${kind}: rows speak the Forge's state words (Approved, Draft)`
+      )
+      check(
+        (await row(page, 16).getAttribute('data-kind')) === 'issue' &&
+          (await row(page, 16).innerText()).includes('Issue'),
+        `${kind}: the issue row says Issue`
       )
       await shoot(page, `thread-work-${kind}-priority`)
 
-      // ── Done, collapsed until asked ──
-      check((await panel.getByTestId('work-done-toggle').count()) === 1, `${kind}: Done is a collapsed toggle`)
-      await panel.getByTestId('work-done-toggle').click()
-      check(nums(await order(panel)).endsWith(',15'), `${kind}: opening Done adds the merged PR last`)
+      // ── Done, folded until asked ──
+      const done = page.getByTestId('review-fold-done')
+      check((await done.getAttribute('aria-expanded')) === 'false', `${kind}: Done is folded`)
+      await done.click()
+      check((await order(page)).endsWith(',15'), `${kind}: opening Done adds the merged PR last`)
+      await done.scrollIntoViewIfNeeded()
       await shoot(page, `thread-work-${kind}-done`)
-      await panel.getByTestId('work-done-toggle').click()
+      await done.click()
 
       // ── The other two sorts ──
-      await panel.getByTestId('work-sort').selectOption('activity')
-      check((await sectionIds(panel)).join() === 'all,done', `${kind}: Latest activity is one flat list, Done after it`)
-      check(nums(await order(panel)) === '14,17,11,13,12,16', `${kind}: Latest activity order 14,17,11,13,12,16`)
-      await shoot(page, `thread-work-${kind}-latest-activity`)
-      await panel.getByTestId('work-sort').selectOption('own')
+      await sort.selectOption('activity')
+      check((await sectionIds(page)) === 'all,done', `${kind}: Latest activity is one flat list, Done after it`)
       check(
-        nums(await order(panel)) === '17,11,13,12,16,14',
-        `${kind}: Latest by us order 17,11,13,12,16,14 (no time of ours: last)`
+        (await order(page)) === '14,17,11,13,12,16',
+        `${kind}: Latest activity order 14,17,11,13,12,16 (${await order(page)})`
+      )
+      await shoot(page, `thread-work-${kind}-latest-activity`)
+      await sort.selectOption('own')
+      check(
+        (await order(page)) === '17,11,13,12,16,14',
+        `${kind}: Latest by us order 17,11,13,12,16,14, no time of ours last (${await order(page)})`
       )
       await shoot(page, `thread-work-${kind}-latest-by-us`)
 
       // ── The choice is kept ──
       await page.reload({ waitUntil: 'load' })
-      await page.getByTestId('thread-decisions-badge').click()
-      await page.getByTestId('thread-work-tab').click()
-      await page.getByTestId('work-item').first().waitFor({ timeout: 10000 })
-      check(
-        (await page.getByTestId('work-sort').inputValue()) === 'own',
-        `${kind}: the sort is remembered after a reload`
-      )
-      await page.getByTestId('work-sort').selectOption('priority')
+      await page.locator(ROW).first().waitFor({ timeout: 10000 })
+      check((await sort.inputValue()) === 'own', `${kind}: the sort is remembered after a reload`)
+      await sort.selectOption('priority')
 
-      // ── A row opens its Forge card in the workspace, in the view's place; the panel closes ──
-      await page.getByTestId('work-sort').selectOption('activity')
-      const listed = await order(page)
+      // ── A row opens its Forge card in the detail pane ──
       const card = page.getByTestId('work-card')
-      const split = page.getByTestId('split-workspace')
-      const panelOf = () => page.getByTestId('thread-decisions-panel')
-      const workspaceShown = async () =>
-        (await split.evaluate((el) => getComputedStyle(el).visibility).catch(() => 'gone')) === 'visible'
-      const openCard = async (hasText: string): Promise<void> => {
-        if ((await panelOf().count()) === 0) await page.getByTestId('thread-decisions-badge').click()
-        await page.getByTestId('thread-work-tab').click()
-        await page.getByTestId('work-item').filter({ hasText }).getByTestId('work-item-open').click()
+      const head = page.getByTestId('work-card-header')
+      const openCard = async (n: number): Promise<void> => {
+        await row(page, n).click()
         await card.getByTestId('forge-card-title').waitFor({ timeout: 15000 })
       }
-      const pickView = async (label: 'Files' | 'Review'): Promise<void> => {
-        await card.getByTestId('view-picker').click()
-        await page.getByRole('menuitem', { name: label, exact: true }).click()
+      /** Back to the list: a desktop closes the card, a phone goes Back. */
+      const closeCard = async (): Promise<void> => {
+        if (mobile) await page.getByTestId('review-header').getByRole('button', { name: 'Back' }).click()
+        else await head.getByTestId('work-card-close').click()
         await card.waitFor({ state: 'detached', timeout: 5000 })
       }
-      const pickerText = async () => ((await page.getByTestId('view-picker').first().textContent()) ?? '').trim()
-
-      // The workspace is hidden first (the chat covers it): opening a card shows it.
-      await page.keyboard.press('Control+Shift+E')
-      check(await until(async () => !(await workspaceShown()), 5000), `${kind}: the workspace is hidden to start`)
-      await openCard('login redirect')
+      /** Move and Release: the card's header row on a desktop, the phone's header row on a phone */
+      const actions = () => (mobile ? page.getByTestId('review-header') : head).getByTestId('work-item-actions')
+      await openCard(11)
       check(
         (await card.getByTestId('forge-card-title').innerText()).includes('Fix the login redirect loop'),
         `${kind}: the row opens its Forge card`
       )
       check(
-        await until(async () => (await panelOf().count()) === 0, 5000),
-        `${kind}: opening the card closes the thread panel`
-      )
-      check(await workspaceShown(), `${kind}: opening the card shows the hidden workspace`)
-      check((await split.getByTestId('work-card').count()) === 1, `${kind}: the card is in the workspace's main area`)
-      // Between the card and the workspace pane nothing is fixed (no overlay), and the card spans the pane's width.
-      // The pane grows from closed to its split size after the card mounts, so measure until it has settled.
-      const measure = () =>
-        card.evaluate((el) => {
-          const pane = el.closest('[data-testid="split-workspace"]')!
-          const box = el.getBoundingClientRect()
-          const area = pane.getBoundingClientRect()
-          let fixed = false
-          for (let n: Element | null = el; n && n !== pane; n = n.parentElement)
-            if (getComputedStyle(n).position === 'fixed') fixed = true
-          // No helper functions in here: the bundler's __name wrapper does not exist in the page.
-          return {
-            fixed,
-            card: [box.left, box.top, box.right, box.bottom].map(Math.round),
-            area: [area.left, area.top, area.right, area.bottom].map(Math.round)
-          }
-        })
-      const fits = (m: Awaited<ReturnType<typeof measure>>): boolean =>
-        !m.fixed &&
-        Math.abs(m.card[0] - m.area[0]) <= 1 &&
-        Math.abs(m.card[2] - m.area[2]) <= 1 &&
-        m.card[1] >= m.area[1] - 1 &&
-        m.card[3] <= m.area[3] + 1
-      await until(async () => fits(await measure()), 5000)
-      const inside = await measure()
-      check(
-        fits(inside),
-        `${kind}: the card fills the workspace pane, no overlay (card ${inside.card}, pane ${inside.area})`
-      )
-      check(
         (await card.locator('[data-testid^="forge-card-tab-"]').count()) === 3,
         `${kind}: the card has the Overview, Review and Graph diff tabs`
       )
-      const head = card.getByTestId('work-card-header')
       check(
-        (await head.getByTestId('work-item-actions').getByRole('button', { name: 'Release' }).count()) === 1,
-        `${kind}: Move and Release sit in the card's header row`
+        (await actions().getByRole('button', { name: 'Release' }).count()) === 1 &&
+          (await actions().locator('select').count()) === 1,
+        `${kind}: Move and Release sit in the ${mobile ? "phone's header row" : "card's header row"}`
       )
-      check(
-        Math.round((await head.boundingBox())?.height ?? 0) === 40,
-        `${kind}: the card's header row is the views' 40 px row`
-      )
-      const pickerAt = await head.evaluate((el) => {
-        const kids = [...el.children]
-        return kids.findIndex((k) => k.getAttribute('data-testid') === 'view-picker') / (kids.length - 1)
-      })
-      check(
-        mobile ? pickerAt === 0 : pickerAt === 1,
-        `${kind}: the view picker ${mobile ? 'starts' : 'ends'} the card's header row`
-      )
-      await shoot(page, `thread-work-${kind}-card`)
-
-      // ── The picker closes the card and shows the view chosen ──
-      await card.getByTestId('view-picker').click()
-      await shoot(page, `thread-work-${kind}-card-picker`)
-      await page.getByRole('menuitem', { name: 'Review', exact: true }).click()
-      await card.waitFor({ state: 'detached', timeout: 5000 })
-      check(
-        await until(async () => (await pickerText()) === 'Review ▾', 5000),
-        `${kind}: Review in the picker closes the card and shows Review`
-      )
-      if (!mobile) check(await page.getByTestId('review-top-row').isVisible(), `${kind}: the Review header row shows`)
-      await shoot(page, `thread-work-${kind}-card-to-review`)
-      await openCard('login redirect')
-      await pickView('Files')
-      // A phone's Files view keeps its picker in the (closed) file drawer: its toolbar shows instead.
-      check(
-        await until(
-          async () => (await page.getByTestId(mobile ? 'file-drawer-toggle' : 'file-header').count()) === 1,
-          5000
-        ),
-        `${kind}: Files in the picker closes the card and shows Files`
-      )
-      if (!mobile) check((await pickerText()) === 'Files ▾', `${kind}: the picker then names Files`)
-
-      // ── Back closes the card and reopens the Work tab as it was ──
-      await openCard('login redirect')
-      await card.getByTestId('work-card-back').click()
-      await card.waitFor({ state: 'detached', timeout: 5000 })
-      await panelOf().waitFor({ timeout: 5000 })
-      check(
-        (await page.getByTestId('thread-work-tab').getAttribute('aria-selected')) === 'true',
-        `${kind}: Back reopens the panel on Work`
-      )
-      await page.getByTestId('work-item').first().waitFor({ timeout: 10000 })
-      check((await page.getByTestId('work-sort').inputValue()) === 'activity', `${kind}: Back keeps the sort`)
-      check((await order(page)).join() === listed.join(), `${kind}: Back keeps the list order`)
-      await shoot(page, `thread-work-${kind}-card-back`)
-      await page.getByTestId('work-sort').selectOption('priority')
-
-      // ── Thread settings opens the panel on Work (also the way in for a thread that owns nothing yet) ──
-      if (!mobile) {
-        await page.getByTestId('thread-decisions-tab').click()
-        await page.getByTestId('thread-decisions-panel').getByRole('button', { name: 'Close' }).click()
-        await page.getByTestId('thread-decisions-panel').waitFor({ state: 'detached', timeout: 10000 })
-        await page.locator('button[title="Thread settings"]').first().click()
-        await page.getByTestId('settings-open-work').click()
+      if (mobile) {
+        check((await head.count()) === 0, `${kind}: the card draws no header row of its own`)
+        check((await page.locator(LIST).count()) === 0, `${kind}: the card is a screen of its own`)
+      } else {
         check(
-          await until(
-            async () =>
-              (await page
-                .getByTestId('thread-work-tab')
-                .getAttribute('aria-selected')
-                .catch(() => null)) === 'true',
-            10000
-          ),
-          `${kind}: thread settings' Open Work opens the panel on the Work tab`
+          Math.round((await head.boundingBox())?.height ?? 0) === 40,
+          `${kind}: the card's header row is the views' 40 px row`
+        )
+        check(
+          (await page.locator(LIST).isVisible()) && (await row(page, 11).getAttribute('aria-pressed')) === 'true',
+          `${kind}: the list stays beside the card, the row selected`
+        )
+      }
+      await shoot(page, `thread-work-${kind}-card`)
+      await closeCard()
+      check(await page.locator(LIST).isVisible(), `${kind}: closing the card shows the list`)
+      if (!mobile)
+        check(
+          (await page.getByTestId('review-graphs').count()) === 1,
+          `${kind}: closing the card brings back the graph pane`
+        )
+
+      // ── Move to another thread, then back by the route ──
+      await openCard(13)
+      const moveTo = actions().locator('select')
+      const spareOption = await moveTo.locator('option').filter({ hasText: SPARE_THREAD }).getAttribute('value')
+      await moveTo.selectOption(spareOption!)
+      check(
+        await until(async () => (await owned(spareThreadId)).some((i) => i.number === 13), 10000),
+        `${kind}: Move hands #13 to the other thread`
+      )
+      check(
+        await until(async () => (await row(page, 13).count()) === 0 && (await card.count()) === 0, 10000),
+        `${kind}: after Move #13 leaves the list, and its card closes`
+      )
+      await shoot(page, `thread-work-${kind}-moved`)
+      if (taskOf13) {
+        await api('POST', `/api/threads/${spareThreadId}/items/${encodeURIComponent(taskOf13)}/move`, { threadId })
+        check(
+          await until(async () => (await row(page, 13).count()) === 1, 10000),
+          `${kind}: moved back by the route, #13 is listed again`
         )
       }
 
-      // ── Release from the card's header row ──
+      // ── Release from the card ──
+      await openCard(13)
+      await actions().getByRole('button', { name: 'Release' }).click()
+      check(
+        await until(async () => !(await owned(threadId)).some((i) => i.number === 13), 10000),
+        `${kind}: Release hands the PR back (13 leaves the thread)`
+      )
+      check(
+        await until(async () => (await row(page, 13).count()) === 0 && (await card.count()) === 0, 10000),
+        `${kind}: after Release #13 leaves the list, and its card closes`
+      )
+      await shoot(page, `thread-work-${kind}-released`)
+      if (taskOf13) await api('PATCH', `/api/tasks/${encodeURIComponent(taskOf13)}`, { threadId })
+      await until(async () => (await row(page, 13).count()) === 1, 10000)
+
+      // ── Add: a refusal shows under the form and keeps the input ──
+      const add = page.getByTestId('work-add')
+      await add.getByRole('textbox', { name: 'Add a GitHub item' }).fill(`${REPO}#99`)
+      await add.getByRole('button', { name: 'Add' }).click()
+      check(
+        await until(async () => (await add.getByRole('alert').count()) === 1, 15000),
+        `${kind}: Add shows a refusal under the form (${await add
+          .getByRole('alert')
+          .innerText()
+          .catch(() => 'none')})`
+      )
+      check((await add.getByRole('textbox').inputValue()) === `${REPO}#99`, `${kind}: the refused input is kept`)
+      await add.scrollIntoViewIfNeeded()
+      await shoot(page, `thread-work-${kind}-add-refused`)
+      await add.getByRole('textbox').fill('')
+
+      // ── Thread settings' Open Work shows the hidden workspace on the Work view ──
       if (!mobile) {
-        await openCard('Speed up the search index')
-        await card.getByTestId('work-item-actions').getByRole('button', { name: 'Release' }).click()
-        await card.waitFor({ state: 'detached', timeout: 10000 })
+        const split = page.getByTestId('split-workspace')
+        const workspaceShown = async () =>
+          (await split.evaluate((el) => getComputedStyle(el).visibility).catch(() => 'gone')) === 'visible'
+        await page.getByTestId('view-picker').first().click()
+        await page.getByRole('menuitem', { name: 'Files', exact: true }).click()
+        await page.getByTestId('file-header').waitFor({ timeout: 5000 })
+        await page.keyboard.press('Control+Shift+E')
+        check(await until(async () => !(await workspaceShown()), 5000), `${kind}: the workspace is hidden to start`)
+        await page.locator('button[title="Thread settings"]').first().click()
+        await page.getByTestId('settings-open-work').click()
         check(
-          await until(async () => !(await owned(threadId)).some((i) => i.number === 13), 10000),
-          `${kind}: Release hands the PR back (13 leaves the thread)`
+          await until(async () => (await workspaceShown()) && (await page.locator(ROW).count()) > 0, 10000),
+          `${kind}: Open Work shows the workspace, on the Work view`
         )
         check(
-          await until(async () => (await page.getByTestId('thread-decisions-badge').innerText()).trim() === '5', 10000),
-          `${kind}: the badge then counts 5`
+          ((await page.getByTestId('view-picker').first().textContent()) ?? '').trim() === 'Work ▾',
+          `${kind}: the picker then names Work`
         )
-        await page.getByTestId('thread-decisions-badge').click()
-        check(
-          await until(async () => (await page.getByTestId('work-count').innerText()).trim() === '5 open', 10000),
-          `${kind}: the tab then counts 5 open`
-        )
-        await shoot(page, `thread-work-${kind}-released`)
-        if (taskOf13) await api('PATCH', `/api/tasks/${encodeURIComponent(taskOf13)}`, { threadId })
+        await shoot(page, `thread-work-${kind}-open-work`)
       }
 
       // ── The pantry PR's card: Overview, Review and Graph diff drawn from its structure ──
       await page.evaluate((id) => (location.hash = `thread=${id}`), pantryThreadId)
-      await page.getByTestId('thread-decisions-panel').waitFor({ state: 'detached', timeout: 10000 })
-      const pantryBadge = page.getByTestId('thread-decisions-badge')
       check(
-        await until(async () => (await pantryBadge.innerText().catch(() => '')).trim() === '1', 15000),
-        `${kind}: the pantry thread's badge counts its one PR`
+        await until(async () => (await order(page)) === '7', 15000),
+        `${kind}: the pantry thread lists its one PR (${await order(page)})`
       )
-      await openCard('Reserve stock')
+      await openCard(7)
       await card.locator('[data-testid="forge-card-tab-overview"]').click()
       await card.locator('[data-testid="forge-card-overview"]').waitFor({ timeout: 15000 })
       check(
@@ -569,10 +564,8 @@ async function run(): Promise<void> {
         `${kind}: the Graph diff tab draws the change's graph`
       )
       await shoot(page, `thread-work-${kind}-card-graph`)
-      await card.getByTestId('work-card-back').click()
-      await card.waitFor({ state: 'detached', timeout: 5000 })
-      await page.getByTestId('work-item').first().waitFor({ timeout: 10000 })
-      check((await page.getByTestId('work-item').count()) === 1, `${kind}: Back returns to the pantry thread's list`)
+      await closeCard()
+      check((await order(page)) === '7', `${kind}: closing returns to the pantry thread's list`)
       await ctx.close()
       await sleep(200)
     }
