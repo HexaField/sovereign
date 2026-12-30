@@ -215,3 +215,19 @@ describe('file session: unsaved edits', () => {
     expect(s.dirty()).toBe(false)
   })
 })
+
+describe('file session: the file renamed in the tree', () => {
+  it('keeps its content, edits and mode under the new path, and saves there', async () => {
+    const { s, deps } = session()
+    await s.load('/r/a.ts')
+    s.setMode('edit')
+    s.edit('changed')
+    s.relocate('/r/b.ts')
+    expect(s.path()).toBe('/r/b.ts')
+    expect(s.draft()).toBe('changed')
+    expect(s.dirty()).toBe(true)
+    expect(s.mode()).toBe('edit')
+    await s.save()
+    expect(deps.write).toHaveBeenCalledWith('/r/b.ts', 'changed')
+  })
+})

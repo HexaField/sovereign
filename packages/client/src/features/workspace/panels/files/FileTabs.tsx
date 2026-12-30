@@ -264,7 +264,6 @@ export const FileTabs: Component<{
               copyPath={m().path}
               only="copy"
               onClose={() => setMenu(null)}
-              onRefresh={() => {}}
             />
           </Portal>
         )}

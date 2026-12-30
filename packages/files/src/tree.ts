@@ -6,13 +6,16 @@ export interface BuildTreeOptions {
   exclude?: string[]
 }
 
+/** The name start of a file `POST /api/files/upload` is still writing; the tree never lists one. */
+export const UPLOAD_TEMP_PREFIX = '.sovereign-upload-'
+
 export async function buildTree(dirPath: string, opts?: BuildTreeOptions): Promise<FileTreeNode[]> {
   const exclude = opts?.exclude ?? ['.git']
   const entries = await fs.readdir(dirPath, { withFileTypes: true })
 
   const nodes: FileTreeNode[] = []
   for (const entry of entries) {
-    if (exclude.includes(entry.name)) continue
+    if (exclude.includes(entry.name) || entry.name.startsWith(UPLOAD_TEMP_PREFIX)) continue
 
     const entryPath = path.join(dirPath, entry.name)
     let isDir = entry.isDirectory()

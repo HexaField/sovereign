@@ -14,3 +14,10 @@
 # Absolute-path reads (`packages/files/src/routes.ts`)
 
 - **`confinedAbsolute` guards `/read`, `/workspace/read`, `/view`, `/browse`, `/exists`:** home dir and org roots only, never the credential paths (`.sovereign/data` among them). **`uploadsDir`** (`<data dir>/uploads`, set in `bootstrap.ts`) is the one exception, checked on the real path first, so a `..` or a symlink cannot lead out of it: a user message's file chips open the user's uploads, which sit in that closed data dir (and outside home in the wind tunnel). The rest of the data dir stays closed.
+
+# Making, renaming and uploading files (`packages/files/src/routes.ts`)
+
+- **Nothing is overwritten by accident.** `/create` refuses a name that exists (409 `“x” already exists`, `wx` flag for files) and `/rename` refuses a target that is another entry (409); a rename that changes only the case is allowed.
+- **`POST /api/files/upload?project=&dir=&clash=refuse|replace|keep`**, multipart field `files` (multer, streamed to disk). `dir` is root-relative and goes through `confinedProject` / `resolveInside` like every project route: outside the root is 403, a missing folder 404. Each part lands in a temp file `.sovereign-upload-<uuid>` (`UPLOAD_TEMP_PREFIX`, hidden from `buildTree`) in the target folder, then is renamed into place, so a half upload never shows under the real name. Every temp file is removed before the response, on every error path too.
+- **Clashes:** `refuse` (the default) answers 409 `{error, clashes}` and writes nothing; `replace` renames over the file; `keep` picks "name (1).ext", "name (2).ext". A folder at a file's name is always 409. A name with `/`, `\`, NUL, `.` or `..` is 400.
+- **Size:** `maxUploadBytes` (router option), default `DEFAULT_MAX_UPLOAD_BYTES` (2 GiB) per file; above it 413 "A file is larger than 2 GiB". There is no config key for it; the chat upload route keeps its own 50 MB limit. Node's `requestTimeout` (300 s by default, set nowhere in the server) still ends an upload that takes longer.

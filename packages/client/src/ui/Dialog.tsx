@@ -5,18 +5,21 @@ import type { Component, JSX } from 'solid-js'
 export const card = { background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' }
 export const outline = { 'border-color': 'var(--c-border)', color: 'var(--c-text)', background: 'transparent' }
 const filled = { 'border-color': 'var(--c-accent)', color: '#fff', background: 'var(--c-accent)' }
+const danger = { 'border-color': 'var(--c-danger, #ef4444)', color: '#fff', background: 'var(--c-danger, #ef4444)' }
 
 export const Button: Component<{
   children: JSX.Element
   onClick: () => void
   primary?: boolean
+  /** The button deletes or destroys something. */
+  danger?: boolean
   disabled?: boolean
   label?: string
 }> = (props) => (
   <button
     type="button"
     class="shrink-0 cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium disabled:cursor-default disabled:opacity-40"
-    style={props.primary ? filled : outline}
+    style={props.danger ? danger : props.primary ? filled : outline}
     disabled={props.disabled}
     aria-label={props.label}
     onClick={() => props.onClick()}
