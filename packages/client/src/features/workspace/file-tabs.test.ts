@@ -6,9 +6,12 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import {
   NO_FILES,
   createThreadFiles,
+  movedPath,
   withClosed,
   withMoved,
   withOpened,
+  withRemoved,
+  withRenamed,
   type OpenFiles,
   type OpenFilesApi
 } from './open-files.js'
@@ -98,6 +101,30 @@ describe('open files: moving a tab', () => {
     expect(store.view('t1').paths).toEqual(['/r/c.ts', '/r/a.ts', '/r/b.ts'])
     await settle()
     expect(server.stored.get('t1')).toEqual(files('/r/b.ts', '/r/c.ts', '/r/a.ts', '/r/b.ts'))
+  })
+})
+
+describe('open files: an entry renamed or deleted in the tree', () => {
+  it('a path at or under a moved entry moves with it; others do not', () => {
+    expect(movedPath('/r/src/a.ts', '/r/src', '/r/lib')).toBe('/r/lib/a.ts')
+    expect(movedPath('/r/src', '/r/src', '/r/lib')).toBe('/r/lib')
+    expect(movedPath('/r/srcs/a.ts', '/r/src', '/r/lib')).toBeNull()
+  })
+
+  it('a rename moves every open file in it, the shown one too, keeping the order', () => {
+    const open = files('/r/src/b.ts', '/r/src/a.ts', '/r/x.ts', '/r/src/b.ts')
+    expect(withRenamed(open, '/r/src', '/r/lib')).toEqual(files('/r/lib/b.ts', '/r/lib/a.ts', '/r/x.ts', '/r/lib/b.ts'))
+    expect(withRenamed(open, '/r/x.ts', '/r/y.ts')).toEqual(
+      files('/r/src/b.ts', '/r/src/a.ts', '/r/y.ts', '/r/src/b.ts')
+    )
+    expect(withRenamed(open, '/r/none', '/r/n2')).toBe(open)
+  })
+
+  it('a delete closes every open file in it; the shown one gives way to the last left', () => {
+    const open = files('/r/src/b.ts', '/r/x.ts', '/r/src/a.ts', '/r/src/b.ts')
+    expect(withRemoved(open, '/r/src')).toEqual(files('/r/x.ts', '/r/x.ts'))
+    expect(withRemoved(open, '/r/x.ts')).toEqual(files('/r/src/b.ts', '/r/src/a.ts', '/r/src/b.ts'))
+    expect(withRemoved(open, '/r/sr')).toBe(open)
   })
 })
 

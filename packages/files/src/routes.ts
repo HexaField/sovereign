@@ -4,7 +4,9 @@ import * as os from 'node:os'
 import { Router, type RequestHandler } from 'express'
 import type { FileService } from './files.js'
 import { PathTraversalError, isWithin, realpathNearest, resolveInside } from './files.js'
-import { buildTree } from './tree.js'
+import { randomUUID } from 'node:crypto'
+import multer from 'multer'
+import { UPLOAD_TEMP_PREFIX, buildTree } from './tree.js'
 import { createFileListCache, searchFiles, type FileList } from './file-search.js'
 
 type ProjectResolver = (project: string) => string
@@ -85,6 +87,8 @@ export interface FileRouterOptions {
    * data dir that is otherwise closed: a user message's file chips open the files the user uploaded.
    */
   uploadsDir?: string
+  /** The largest file `POST /upload` takes, read on each request (config `uploads.maxFileMb`); 2 GiB when unset. */
+  maxUploadBytes?: () => number
   /** Lists the files under a root for GET /search; defaults to ripgrep with a walk fallback. */
   listFiles?: (root: string) => Promise<FileList>
 }
@@ -666,16 +670,18 @@ export function createFileRouter(
     }
     try {
       const resolved = await entryInside(await confinedProject(project), filePath)
-      if (type === 'directory') {
-        await fs.mkdir(resolved, { recursive: true })
-      } else {
-        await fs.mkdir(nodePath.dirname(resolved), { recursive: true })
-        await fs.writeFile(resolved, '', 'utf-8')
-      }
+      // Folders above it are made; the entry itself must be new, so a name in use never loses its content.
+      await fs.mkdir(nodePath.dirname(resolved), { recursive: true })
+      if (type === 'directory') await fs.mkdir(resolved)
+      else await fs.writeFile(resolved, '', { encoding: 'utf-8', flag: 'wx' })
       res.json({ ok: true })
     } catch (err: any) {
       if (err instanceof PathTraversalError) {
         res.status(403).json({ error: err.message })
+        return
+      }
+      if (err.code === 'EEXIST') {
+        res.status(409).json({ error: alreadyExists(nodePath.basename(filePath)) })
         return
       }
       res.status(500).json({ error: err.message })
@@ -694,6 +700,15 @@ export function createFileRouter(
       const resolvedOld = await entryInside(root, oldPath)
       const newPath = nodePath.join(nodePath.dirname(oldPath), newName)
       const resolvedNew = await entryInside(root, newPath)
+      // Never over another entry. The same entry by another case (on a case-blind disk) is no clash.
+      const target = await lstatOrNull(resolvedNew)
+      if (target) {
+        const source = await fs.lstat(resolvedOld)
+        if (source.ino !== target.ino || source.dev !== target.dev) {
+          res.status(409).json({ error: alreadyExists(nodePath.basename(newPath)) })
+          return
+        }
+      }
       await fs.rename(resolvedOld, resolvedNew)
       res.json({ ok: true, newPath })
     } catch (err: any) {
@@ -730,5 +745,111 @@ export function createFileRouter(
     }
   }) as RequestHandler)
 
+  // POST /api/files/upload?project=<root>&dir=<folder in it; none = the root>&clash=refuse|replace|keep
+  // Multipart, field `files`. Each file streams to a hidden temp file in the folder, then takes its name. A name in
+  // use refuses the whole upload (409, `clashes`) unless `clash` says replace it or keep both ("a (1).txt").
+  router.post('/upload', (async (req, res) => {
+    const maxUploadBytes = options.maxUploadBytes?.() ?? DEFAULT_MAX_UPLOAD_BYTES
+    const project = req.query.project
+    const dir = typeof req.query.dir === 'string' ? req.query.dir : ''
+    const clash = req.query.clash ?? 'refuse'
+    if (clash !== 'refuse' && clash !== 'replace' && clash !== 'keep') {
+      res.status(400).json({ error: 'clash must be refuse, replace or keep' })
+      return
+    }
+    let root: string
+    let target: string
+    try {
+      root = await confinedProject(project)
+      target = dir ? await resolveInside(root, dir) : root
+      if (!(await fs.stat(target)).isDirectory()) throw Object.assign(new Error('not a folder'), { code: 'ENOTDIR' })
+    } catch (err: any) {
+      if (err instanceof PathTraversalError) res.status(403).json({ error: err.message })
+      else if (err.code === 'ENOENT' || err.code === 'ENOTDIR') res.status(404).json({ error: 'Folder not found' })
+      else res.status(500).json({ error: err.message })
+      return
+    }
+
+    const receive = multer({
+      storage: multer.diskStorage({
+        destination: target,
+        filename: (_req, _file, cb) => cb(null, `${UPLOAD_TEMP_PREFIX}${randomUUID()}`)
+      }),
+      limits: { fileSize: maxUploadBytes },
+      // Browsers send the file name as UTF-8.
+      defParamCharset: 'utf8'
+    }).array('files')
+    const received = await new Promise<unknown>((resolve) => receive(req, res, resolve))
+    if (received) {
+      // multer has removed what it wrote.
+      if (received instanceof multer.MulterError && received.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({ error: `A file is larger than ${formatLimit(maxUploadBytes)}` })
+      } else res.status(400).json({ error: (received as Error).message })
+      return
+    }
+    const files = (req.files as Express.Multer.File[] | undefined) ?? []
+    const finalPath = (name: string) => resolveInside(root, nodePath.join(dir, name))
+
+    /** Give each temp file its name; the answer to send. */
+    const place = async (): Promise<[number, object]> => {
+      if (!files.length) return [400, { error: 'No files in the upload' }]
+      const bad = files.find((f) => !isPlainName(f.originalname))
+      if (bad) return [400, { error: `“${bad.originalname}” is not a file name` }]
+      // A folder is never replaced; with `refuse`, nothing is written while any name is in use.
+      const clashes: string[] = []
+      for (const f of files) {
+        const there = await lstatOrNull(await finalPath(f.originalname))
+        if (there?.isDirectory() && clash !== 'keep')
+          return [409, { error: `A folder named “${f.originalname}” is already there` }]
+        if (there && !clashes.includes(f.originalname)) clashes.push(f.originalname)
+      }
+      if (clashes.length && clash === 'refuse') return [409, { error: alreadyExists(clashes[0]!), clashes }]
+      const placed: Array<{ name: string; path: string; size: number }> = []
+      for (const f of files) {
+        let name = f.originalname
+        if (clash === 'keep')
+          for (let n = 1; await lstatOrNull(await finalPath(name)); n++) name = numbered(f.originalname, n)
+        await fs.rename(f.path, await finalPath(name))
+        placed.push({ name, path: nodePath.join(dir, name), size: f.size })
+      }
+      return [200, { files: placed }]
+    }
+    const [status, body] = await place().catch((err: any): [number, object] => [
+      err instanceof PathTraversalError ? 403 : 500,
+      { error: err.message }
+    ])
+    // The temp files not placed go before the answer, so the folder is as the answer says.
+    await Promise.all(files.map((f) => fs.rm(f.path, { force: true })))
+    res.status(status).json(body)
+  }) as RequestHandler)
+
   return router
 }
+
+/** The default of config `uploads.maxFileMb` (2048), for a router given no limit (tests). */
+export const DEFAULT_MAX_UPLOAD_BYTES = 2 * 1024 ** 3
+
+const alreadyExists = (name: string) => `“${name}” already exists`
+
+const lstatOrNull = (p: string) =>
+  fs.lstat(p).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return null
+    throw err
+  })
+
+/** One name in one folder: no separator, not `.` or `..`, at most 255 bytes. */
+const isPlainName = (name: string): boolean =>
+  !!name && name !== '.' && name !== '..' && !/[/\\\0]/.test(name) && Buffer.byteLength(name) <= 255
+
+/** "a.txt" with n = 2 is "a (2).txt"; a dot file or a name with no extension takes the number at its end. */
+export function numbered(name: string, n: number): string {
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`
+}
+
+const formatLimit = (bytes: number): string =>
+  bytes >= 1024 ** 3
+    ? `${+(bytes / 1024 ** 3).toFixed(1)} GB`
+    : bytes >= 1024 ** 2
+      ? `${+(bytes / 1024 ** 2).toFixed(1)} MB`
+      : `${bytes} bytes`

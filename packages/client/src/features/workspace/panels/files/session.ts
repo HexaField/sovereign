@@ -96,6 +96,13 @@ export function createFileSession(deps: FileSessionDeps) {
     forget()
   }
 
+  /** The open file was renamed or moved to `p`: same content, edits and mode, saved there from now on. */
+  function relocate(p: string): void {
+    setPath(p)
+    const d = data()
+    if (d) setData({ ...d, path: p })
+  }
+
   return {
     path,
     data,
@@ -113,6 +120,7 @@ export function createFileSession(deps: FileSessionDeps) {
     load,
     save,
     clear,
+    relocate,
     dispose: () => requests.cancel()
   }
 }

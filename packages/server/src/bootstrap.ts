@@ -196,6 +196,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
       workspaceRoot: cfg.workspace.root,
       workspaceExclude: [dataDir],
       uploadsDir: path.join(dataDir, 'uploads'),
+      maxUploadBytes: () => configStore.get<number>('uploads.maxFileMb') * 1024 * 1024,
       getRoots: () => orgManager.listOrgs().map((o) => ({ id: o.id, name: o.name, path: o.path }))
     })
   )

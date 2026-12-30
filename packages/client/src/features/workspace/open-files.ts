@@ -38,6 +38,28 @@ export function withMoved(files: OpenFiles, path: string, before: string | null)
   return { ...files, paths: [...rest.slice(0, at), path, ...rest.slice(at)] }
 }
 
+/** `p` after the entry at `from` moved to `to`: itself or anything under it moves; null when `p` is elsewhere. */
+export function movedPath(p: string, from: string, to: string): string | null {
+  if (p === from) return to
+  return p.startsWith(from + '/') ? to + p.slice(from.length) : null
+}
+
+/** `files` after the entry at `from` was renamed to `to`: every open file in it follows, in place. */
+export function withRenamed(files: OpenFiles, from: string, to: string): OpenFiles {
+  const move = (p: string) => movedPath(p, from, to) ?? p
+  if (!files.paths.some((p) => move(p) !== p)) return files
+  return { paths: files.paths.map(move), active: files.active && move(files.active) }
+}
+
+/** `files` after the entry at `path` was deleted: every open file in it closes. */
+export function withRemoved(files: OpenFiles, path: string): OpenFiles {
+  const gone = (p: string) => movedPath(p, path, path) !== null
+  if (!files.paths.some(gone)) return files
+  const paths = files.paths.filter((p) => !gone(p))
+  const active = files.active && !gone(files.active) ? files.active : (paths[paths.length - 1] ?? null)
+  return { paths, active }
+}
+
 const sameFiles = (a: OpenFiles, b: OpenFiles): boolean =>
   a.active === b.active && a.paths.length === b.paths.length && a.paths.every((p, i) => p === b.paths[i])
 
@@ -228,6 +250,12 @@ export const closeFile = (path: string): void => threadFiles.change(threadKey(),
 /** Drag a tab: `path` goes just before `before`, or to the end when `before` is null. */
 export const moveFile = (path: string, before: string | null): void =>
   threadFiles.change(threadKey(), (f) => withMoved(f, path, before))
+
+/** An entry was renamed in the tree: the active thread's open files in it follow. */
+export const renameOpenFiles = (from: string, to: string): void =>
+  threadFiles.change(threadKey(), (f) => withRenamed(f, from, to))
+/** An entry was deleted in the tree: the active thread's open files in it close. */
+export const closeOpenFilesUnder = (path: string): void => threadFiles.change(threadKey(), (f) => withRemoved(f, path))
 
 /**
  * `path` as a thread stores it: absolute. A `~/…` path (as agents write them) is under the server's home

@@ -785,3 +785,153 @@ describe('File Routes: confinement to org roots', () => {
     ).toBe(200)
   })
 })
+
+describe('File Routes: create, rename and upload never overwrite by accident', () => {
+  let outside: string
+  beforeEach(async () => {
+    outside = await fs.mkdtemp(path.join(os.tmpdir(), 'sovereign-outside-'))
+    await fs.symlink(outside, path.join(tmpDir, 'link-out'))
+  })
+  afterEach(async () => {
+    await fs.rm(outside, { recursive: true, force: true })
+  })
+
+  async function makeApp(maxUploadBytes?: number) {
+    const express = (await import('express')).default
+    const { createFileRouter } = await import('./routes.js')
+    const app = express()
+    app.use(express.json())
+    app.use(
+      '/api/files',
+      createFileRouter(service, undefined, undefined, {
+        getRoots: () => [tmpRoot()],
+        maxUploadBytes: maxUploadBytes === undefined ? undefined : () => maxUploadBytes
+      })
+    )
+    return app
+  }
+  const upload = async (app: unknown, query: Record<string, string>, files: Array<[string, string | Buffer]>) => {
+    const request = (await import('supertest')).default
+    let r = request(app as any)
+      .post('/api/files/upload')
+      .query(query)
+    for (const [name, body] of files) r = r.attach('files', Buffer.from(body), name)
+    return r
+  }
+  /** What the folder holds, upload temp files included. */
+  const listing = async (dir: string) => (await fs.readdir(dir)).sort()
+
+  it('POST /create refuses a name that exists (409), and leaves the file as it was', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    const again = await request(app).post('/api/files/create').send({ project: tmpDir, path: 'hello.ts', type: 'file' })
+    expect(again.status).toBe(409)
+    expect(again.body.error).toBe('“hello.ts” already exists')
+    expect(await fs.readFile(path.join(tmpDir, 'hello.ts'), 'utf-8')).toBe('export const x = 1')
+    await fs.mkdir(path.join(tmpDir, 'src'))
+    const dir = await request(app).post('/api/files/create').send({ project: tmpDir, path: 'src', type: 'directory' })
+    expect(dir.status).toBe(409)
+    const fresh = await request(app)
+      .post('/api/files/create')
+      .send({ project: tmpDir, path: 'src/a/b', type: 'directory' })
+    expect(fresh.status).toBe(200)
+    expect((await fs.stat(path.join(tmpDir, 'src/a/b'))).isDirectory()).toBe(true)
+  })
+
+  it('POST /rename refuses a target that exists (409); a case-only rename of the same entry goes through', async () => {
+    const request = (await import('supertest')).default
+    const app = await makeApp()
+    await fs.writeFile(path.join(tmpDir, 'other.ts'), 'other')
+    const clash = await request(app)
+      .post('/api/files/rename')
+      .send({ project: tmpDir, oldPath: 'hello.ts', newName: 'other.ts' })
+    expect(clash.status).toBe(409)
+    expect(clash.body.error).toBe('“other.ts” already exists')
+    expect(await fs.readFile(path.join(tmpDir, 'other.ts'), 'utf-8')).toBe('other')
+    expect(await fs.readFile(path.join(tmpDir, 'hello.ts'), 'utf-8')).toBe('export const x = 1')
+    const ok = await request(app)
+      .post('/api/files/rename')
+      .send({ project: tmpDir, oldPath: 'hello.ts', newName: 'Hello.ts' })
+    expect(ok.status).toBe(200)
+    expect(ok.body.newPath).toBe('Hello.ts')
+    expect(await fs.readFile(path.join(tmpDir, 'Hello.ts'), 'utf-8')).toBe('export const x = 1')
+  })
+
+  it('POST /upload streams files into a folder inside the root, names kept (UTF-8 too)', async () => {
+    const app = await makeApp()
+    await fs.mkdir(path.join(tmpDir, 'docs'))
+    const res = await upload(app, { project: tmpDir, dir: 'docs' }, [
+      ['a.txt', 'alpha'],
+      ['café ünï.md', 'beta']
+    ])
+    expect(res.status).toBe(200)
+    expect(res.body.files).toEqual([
+      { name: 'a.txt', path: 'docs/a.txt', size: 5 },
+      { name: 'café ünï.md', path: 'docs/café ünï.md', size: 4 }
+    ])
+    expect(await fs.readFile(path.join(tmpDir, 'docs/a.txt'), 'utf-8')).toBe('alpha')
+    expect(await listing(path.join(tmpDir, 'docs'))).toEqual(['a.txt', 'café ünï.md'])
+    // No dir: the root itself.
+    const top = await upload(app, { project: tmpDir }, [['top.bin', Buffer.from([0, 1, 2])]])
+    expect(top.status).toBe(200)
+    expect(top.body.files[0].path).toBe('top.bin')
+  })
+
+  it('POST /upload refuses a folder outside the root, by ../ or a symlink, and a project outside the roots', async () => {
+    const app = await makeApp()
+    const up = path.relative(tmpDir, outside)
+    expect((await upload(app, { project: tmpDir, dir: up }, [['x.txt', 'x']])).status).toBe(403)
+    expect((await upload(app, { project: tmpDir, dir: 'link-out' }, [['x.txt', 'x']])).status).toBe(403)
+    expect((await upload(app, { project: outside }, [['x.txt', 'x']])).status).toBe(403)
+    expect((await upload(app, { project: tmpDir, dir: 'missing' }, [['x.txt', 'x']])).status).toBe(404)
+    expect(await fs.readdir(outside)).toEqual([])
+  })
+
+  it('POST /upload refuses a name clash by default (409, nothing written); replace and keep both are asked for', async () => {
+    const app = await makeApp()
+    const clash = await upload(app, { project: tmpDir }, [
+      ['new.txt', 'n'],
+      ['hello.ts', 'changed']
+    ])
+    expect(clash.status).toBe(409)
+    expect(clash.body).toEqual({ error: '“hello.ts” already exists', clashes: ['hello.ts'] })
+    expect(await listing(tmpDir)).toEqual(['hello.ts', 'image.png', 'link-out'])
+    expect(await fs.readFile(path.join(tmpDir, 'hello.ts'), 'utf-8')).toBe('export const x = 1')
+
+    const kept = await upload(app, { project: tmpDir, clash: 'keep' }, [
+      ['hello.ts', 'second'],
+      ['hello.ts', 'third']
+    ])
+    expect(kept.status).toBe(200)
+    expect(kept.body.files.map((f: { path: string }) => f.path)).toEqual(['hello (1).ts', 'hello (2).ts'])
+    expect(await fs.readFile(path.join(tmpDir, 'hello (2).ts'), 'utf-8')).toBe('third')
+
+    const replaced = await upload(app, { project: tmpDir, clash: 'replace' }, [['hello.ts', 'replaced']])
+    expect(replaced.status).toBe(200)
+    expect(await fs.readFile(path.join(tmpDir, 'hello.ts'), 'utf-8')).toBe('replaced')
+
+    // A folder of that name is never replaced.
+    await fs.mkdir(path.join(tmpDir, 'dir.txt'))
+    const onDir = await upload(app, { project: tmpDir, clash: 'replace' }, [['dir.txt', 'x']])
+    expect(onDir.status).toBe(409)
+    expect(onDir.body.error).toBe('A folder named “dir.txt” is already there')
+    expect((await upload(app, { project: tmpDir, clash: 'bogus' }, [['z.txt', 'x']])).status).toBe(400)
+  })
+
+  it('POST /upload refuses a file over the size limit (413) and leaves no part of it behind', async () => {
+    const app = await makeApp(10)
+    const res = await upload(app, { project: tmpDir }, [
+      ['ok.txt', 'small'],
+      ['big.txt', 'x'.repeat(64 * 1024)]
+    ])
+    expect(res.status).toBe(413)
+    expect(res.body.error).toMatch(/larger than/)
+    expect(await listing(tmpDir)).toEqual(['hello.ts', 'image.png', 'link-out'])
+  })
+
+  it('the tree hides an upload still in progress', async () => {
+    const { buildTree, UPLOAD_TEMP_PREFIX } = await import('./tree.js')
+    await fs.writeFile(path.join(tmpDir, `${UPLOAD_TEMP_PREFIX}1234`), 'partial')
+    expect((await buildTree(tmpDir)).map((n) => n.name)).toEqual(['link-out', 'hello.ts', 'image.png'])
+  })
+})

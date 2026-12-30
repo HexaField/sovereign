@@ -107,6 +107,17 @@ describe('file tree — file changes', () => {
     expect(namesIn(tree, 'app')).toEqual(['src', 'a.ts', 'b.ts'])
   })
 
+  it('expandTo opens and loads every folder down to the one asked for; namesIn lists what it loaded', async () => {
+    const tree = await openTree([])
+    expect(tree.namesIn(ROOT, '')).toEqual(['app', 'lib', 'README.md'])
+    expect(tree.namesIn(ROOT, 'lib/deep')).toEqual([])
+    tree.expandTo(ROOT, 'lib/deep')
+    await settle()
+    expect(tree.isExpanded(ROOT, 'lib')).toBe(true)
+    expect(tree.isExpanded(ROOT, 'lib/deep')).toBe(true)
+    expect(tree.namesIn(ROOT, 'lib/deep')).toEqual(['d.ts'])
+  })
+
   it('keeps open subfolders loaded when it refreshes their parents', async () => {
     const tree = await openTree(['app', 'app/src'])
     change(tree, 'app/b.ts')

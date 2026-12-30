@@ -11,17 +11,40 @@
  * its own above its other views.
  *
  * The parts live in `./files/`: api, session (loaded file, draft, last-open-wins), open-tabs (session and open
- * list together), tree-state, FileTree, FileToolbar, FileTabs, FileViewer, MonacoEditor.
+ * list together), tree-state, tree-ops (new file / folder, rename, delete, upload) with file-ops (names, targets,
+ * texts), FileTree, FileToolbar, FileTabs, FileViewer, MonacoEditor.
  */
-import { Component, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js'
+import { Component, For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js'
+import { Button, Dialog } from '../../../ui/Dialog.js'
+import { FilePlusIcon, FolderPlusIcon, UploadIcon } from '../../../ui/icons.js'
 import { createDesktopLayout } from '../../../lib/media-query.js'
 import { setWorkspaceView, type WorkspaceView } from '../store.js'
-import { closeFile, moveFile, openFile, openFiles, takeOpens } from '../open-files.js'
+import {
+  closeFile,
+  closeOpenFilesUnder,
+  moveFile,
+  movedPath,
+  openFile,
+  openFiles,
+  renameOpenFiles,
+  takeOpens
+} from '../open-files.js'
 import { threadKey } from '../../threads/store.js'
 import { ViewPicker } from '../ViewPicker.js'
 import { wsStore } from '../../../ws/index.js'
 import { activeFileEffect } from './file-events.js'
-import { readFile, saveFile, type FileNode } from './files/api.js'
+import {
+  createEntry,
+  deleteEntry,
+  existingFiles,
+  readFile,
+  renameEntry,
+  saveFile,
+  uploadFiles,
+  type FileNode
+} from './files/api.js'
+import { clashText, deleteText, folderFor, uploadLabel, type TreeEntry } from './files/file-ops.js'
+import { createTreeOps } from './files/tree-ops.js'
 import { fileName, getExt, getLanguage } from './files/file-kind.js'
 import { createFileSession } from './files/session.js'
 import { createOpenTabs, drawerAfterOpen } from './files/open-tabs.js'
@@ -32,6 +55,9 @@ import { FileViewer } from './files/FileViewer.js'
 import { MonacoEditor } from './files/MonacoEditor.js'
 import { PathNote } from './files/copy-path.js'
 import { TreeContextMenu, type TreeMenuTarget } from './files/TreeContextMenu.js'
+
+const headerButton =
+  'flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded transition-colors hover:bg-[var(--c-hover-bg,rgba(255,255,255,0.06))]'
 
 const FilePanel: Component = () => {
   const desktop = createDesktopLayout()
@@ -45,6 +71,33 @@ const FilePanel: Component = () => {
   const tree = createFileTreeState(session.path)
   const [drawerOpen, setDrawerOpen] = createSignal(false)
   const [ctxMenu, setCtxMenu] = createSignal<TreeMenuTarget | null>(null)
+  const ops = createTreeOps({
+    roots: tree.roots,
+    activePath: session.path,
+    namesIn: (f) => tree.namesIn(f.rootPath, f.dir),
+    expand: (f) => tree.expandTo(f.rootPath, f.dir),
+    changed: tree.fileChanged,
+    opened: (p) => showFile(p),
+    moved: (from, to) => {
+      const shown = session.path()
+      const now = shown && movedPath(shown, from, to)
+      if (now) session.relocate(now)
+      renameOpenFiles(from, to)
+    },
+    removed: (p) => {
+      const shown = session.path()
+      if (shown && movedPath(shown, p, p)) session.clear()
+      closeOpenFilesUnder(p)
+    },
+    api: {
+      create: createEntry,
+      rename: renameEntry,
+      remove: deleteEntry,
+      existing: existingFiles,
+      upload: ({ rootPath, ...rest }, onProgress) => uploadFiles({ project: rootPath, ...rest }, onProgress)
+    }
+  })
+  let picker!: HTMLInputElement
 
   /** A file picked in the tree, or asked for elsewhere (a file chip, quick open). Absolute paths. */
   const showFile = (filePath: string) => {
@@ -70,11 +123,15 @@ const FilePanel: Component = () => {
     }
   }
 
-  const openCtxMenu = (e: MouseEvent, node: FileNode, rootPath: string) => {
-    e.preventDefault()
-    const absolute = node.type === 'file' ? `${rootPath}/${node.path}` : undefined
-    setCtxMenu({ x: e.clientX, y: e.clientY, node, rootPath, copyPath: absolute })
+  const openCtxMenu = (at: { x: number; y: number }, node: FileNode | null, rootPath: string) => {
+    const absolute = node?.type === 'file' ? `${rootPath}/${node.path}` : undefined
+    setCtxMenu({ ...at, node, rootPath, copyPath: absolute })
   }
+  /** The entry a menu was opened on; a root's own menu has no node. */
+  const menuEntry = (m: TreeMenuTarget): TreeEntry =>
+    m.node
+      ? { rootPath: m.rootPath, path: m.node.path, type: m.node.type }
+      : { rootPath: m.rootPath, path: '', type: 'directory' }
   const closeCtxMenu = () => setCtxMenu(null)
 
   onMount(() => {
@@ -193,6 +250,50 @@ const FilePanel: Component = () => {
             >
               Explorer
             </span>
+            <div class="flex shrink-0 items-center gap-0.5 px-1">
+              <button
+                class={headerButton}
+                style={{ color: 'var(--c-text-muted)' }}
+                title="New file"
+                aria-label="New file"
+                data-testid="tree-new-file"
+                onClick={() => ops.startCreate('file')}
+              >
+                <FilePlusIcon class="h-4 w-4" />
+              </button>
+              <button
+                class={headerButton}
+                style={{ color: 'var(--c-text-muted)' }}
+                title="New folder"
+                aria-label="New folder"
+                data-testid="tree-new-folder"
+                onClick={() => ops.startCreate('directory')}
+              >
+                <FolderPlusIcon class="h-4 w-4" />
+              </button>
+              <button
+                class={headerButton}
+                style={{ color: 'var(--c-text-muted)' }}
+                title="Upload"
+                aria-label="Upload"
+                data-testid="tree-upload"
+                onClick={() => picker.click()}
+              >
+                <UploadIcon class="h-4 w-4" />
+              </button>
+              <input
+                ref={picker}
+                type="file"
+                multiple
+                class="hidden"
+                data-testid="tree-upload-input"
+                onChange={() => {
+                  const files = [...(picker.files ?? [])]
+                  picker.value = ''
+                  void ops.upload(files)
+                }}
+              />
+            </div>
             <Show
               when={desktop()}
               fallback={
@@ -212,9 +313,72 @@ const FilePanel: Component = () => {
               </button>
             </Show>
           </div>
+          <For each={ops.uploads()}>
+            {(u) => (
+              <div
+                class="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-[11px]"
+                style={{ 'border-color': 'var(--c-border)' }}
+                data-testid="tree-upload-status"
+              >
+                <div class="min-w-0 flex-1">
+                  <Show
+                    when={u.error}
+                    fallback={
+                      <>
+                        <p class="truncate" style={{ color: 'var(--c-text)' }}>
+                          {uploadLabel(u.names, u.loaded, u.total)}
+                        </p>
+                        <div class="mt-1 h-1 overflow-hidden rounded" style={{ background: 'var(--c-border)' }}>
+                          <div
+                            class="h-full transition-[width]"
+                            style={{
+                              width: `${u.total ? Math.round((u.loaded / u.total) * 100) : 0}%`,
+                              background: 'var(--c-accent)'
+                            }}
+                          />
+                        </div>
+                      </>
+                    }
+                  >
+                    <p style={{ color: 'var(--c-danger, #ef4444)' }} role="alert">
+                      {u.error}
+                    </p>
+                  </Show>
+                </div>
+                <button
+                  class="shrink-0 cursor-pointer rounded px-1 text-[12px]"
+                  style={{ color: 'var(--c-text-muted)' }}
+                  aria-label={u.error ? 'Dismiss' : 'Cancel upload'}
+                  title={u.error ? 'Dismiss' : 'Cancel upload'}
+                  onClick={() => ops.dismissUpload(u.id)}
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+          </For>
+          <Show when={ops.opError()}>
+            <div
+              class="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-[11px]"
+              style={{ 'border-color': 'var(--c-border)', color: 'var(--c-danger, #ef4444)' }}
+              role="alert"
+              data-testid="tree-op-error"
+            >
+              <span class="min-w-0 flex-1">{ops.opError()}</span>
+              <button
+                class="shrink-0 cursor-pointer rounded px-1 text-[12px]"
+                style={{ color: 'var(--c-text-muted)' }}
+                aria-label="Dismiss"
+                onClick={ops.dismissError}
+              >
+                ✕
+              </button>
+            </div>
+          </Show>
           <FileTree
             class="min-h-0 flex-1"
             tree={tree}
+            ops={ops}
             activeFilePath={session.path()}
             onSelectFile={showFile}
             onContextMenu={openCtxMenu}
@@ -229,8 +393,43 @@ const FilePanel: Component = () => {
           <TreeContextMenu
             {...menu()}
             onClose={closeCtxMenu}
-            onRefresh={() => void tree.refreshRoot(menu().rootPath)}
+            onNew={(type) => ops.startCreate(type, folderFor(menuEntry(menu()), tree.roots()))}
+            onRename={() => ops.startRename(menuEntry(menu()))}
+            onDelete={() => ops.askDelete(menuEntry(menu()))}
           />
+        )}
+      </Show>
+
+      <Show when={ops.deleting()} keyed>
+        {(entry) => (
+          <Dialog title={deleteText(entry).title} onClose={ops.cancelDelete}>
+            <p class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
+              {deleteText(entry).body}
+            </p>
+            <div class="flex justify-end gap-2">
+              <Button onClick={ops.cancelDelete}>Cancel</Button>
+              <Button danger onClick={() => void ops.confirmDelete()}>
+                Delete
+              </Button>
+            </div>
+          </Dialog>
+        )}
+      </Show>
+
+      <Show when={ops.clash()} keyed>
+        {(c) => (
+          <Dialog title={clashText(c.names).title} onClose={() => ops.resolveClash(null)}>
+            <p class="text-xs" style={{ color: 'var(--c-text-muted)' }}>
+              {clashText(c.names).body}
+            </p>
+            <div class="flex justify-end gap-2">
+              <Button onClick={() => ops.resolveClash(null)}>Cancel</Button>
+              <Button onClick={() => ops.resolveClash('keep')}>Keep both</Button>
+              <Button primary onClick={() => ops.resolveClash('replace')}>
+                Replace
+              </Button>
+            </div>
+          </Dialog>
         )}
       </Show>
     </>

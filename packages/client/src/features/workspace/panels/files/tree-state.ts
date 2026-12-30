@@ -248,6 +248,21 @@ export function createFileTreeState(activePath: Accessor<string | null>) {
     if (keys.some((k) => !expandedDirs().has(k))) setExpanded(new Set([...expandedDirs(), ...keys]))
   }
 
+  /** Show the contents of `dir` ('' = the top level): its root and every folder down to it open. */
+  const expandTo = (rootPath: string, dir: string) => {
+    void expandRoot(rootPath)
+    if (!dir) return
+    const keys = ancestorDirs(`${dir}/`).map((d) => dirKey(rootPath, d))
+    keys.forEach((k) => failedDirs.delete(k))
+    if (keys.some((k) => !expandedDirs().has(k))) setExpanded(new Set([...expandedDirs(), ...keys]))
+  }
+
+  /** The names a folder lists, as far as it has loaded. */
+  const namesIn = (rootPath: string, dir: string): string[] => {
+    const nodes = treeMaps()[rootPath] ?? []
+    return ((dir ? findNode(nodes, dir)?.children : nodes) ?? []).map((n) => n.name)
+  }
+
   // Scroll once the open file's row exists — its folders load one level at a time.
   const activeRowLoaded = createMemo(() => {
     const path = activePath()
@@ -286,6 +301,8 @@ export function createFileTreeState(activePath: Accessor<string | null>) {
     isExpanded,
     toggleRoot,
     toggleDir,
+    expandTo,
+    namesIn,
     /** Manual refresh. Reloads the expanded folders too, or they would show empty. */
     refreshRoot: reloadRoot,
     fileChanged,
