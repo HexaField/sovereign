@@ -151,6 +151,9 @@ export const defaults: SovereignConfig = {
     maxPixels: 2_097_152,
     timeoutMs: 20 * 60_000
   },
+  uploads: {
+    maxFileMb: 2048
+  },
   calls: {
     defaultInput: 'stt',
     addressNames: ['Hex'],

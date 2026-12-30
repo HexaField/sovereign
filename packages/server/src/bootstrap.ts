@@ -1454,7 +1454,12 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   const chatRoutesLlamaUrl = chatRoutesLlamaService
     ? chatRoutesLlamaService.healthUrl.replace(chatRoutesLlamaService.path ?? '/health', '')
     : undefined
-  app.use(createChatRoutes(chatModule, backend, dataDir, { llamaBaseUrl: chatRoutesLlamaUrl }))
+  app.use(
+    createChatRoutes(chatModule, backend, dataDir, {
+      llamaBaseUrl: chatRoutesLlamaUrl,
+      maxUploadMb: () => configStore.get<number>('uploads.maxFileMb')
+    })
+  )
 
   // Thread-centric git routes — resolve threadId → workspace projects → repo paths.
   // Resolution: threadId → thread.workspaceIds[0] → org → projects[].repoPath.

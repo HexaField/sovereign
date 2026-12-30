@@ -90,6 +90,10 @@ Sovereign never deletes recorded data. These paths were written by modules that 
 
 `POST /api/export/pdf` takes `{ markdown }`, renders it with `marked` and prints it through `BrowserService.printPdf`: a fresh headless Chromium (Playwright's, see `packages/browser/AGENTS.md`) per call, JavaScript off, every request except `data:` URLs blocked, so remote images in a message never load. No Chromium → 503 (`BrowserUnavailableError`). The chat's thread and message export menus call it (`packages/client/src/features/chat/export.ts`).
 
+# Chat uploads (`POST /api/uploads`)
+
+The route is `createChatRoutes` in `packages/chat/src/routes.ts`. Multer streams each file (up to 20 a request) to `<dataDir>/uploads/<id>-<name>`, so the size costs disk, not memory. Config `uploads.maxFileMb` (default 2048, 2 GiB) is the only size limit. It is read on each request, so a change takes effect without a restart. A larger file gets a 413 `{ error: "<name> is larger than 2 GB" }`, and the whole batch is dropped, partial copy included. Other multer refusals get a 400 with a reason. The client checks no size itself: it shows the server's `error` (`packages/client/src/features/chat/upload-failure.ts`). `index.ts` sets `server.requestTimeout = 0`, since Node's default of 300 s ends a big upload on a slow link. `headersTimeout` (60 s) still applies. `express.json`'s 50 MB limit covers only JSON bodies, never multipart. A proxy in front (for example `tailscale serve`) can add its own cap.
+
 The hazard monitor and PR watch live in `src/hazards/AGENTS.md` and `src/pr-watch/AGENTS.md`. The Graphcoder composition root (`src/graphcoder.ts`) is described in `packages/graphcoder-core/AGENTS.md`.
 
 ## Thread review routes (the IDE's Work view)

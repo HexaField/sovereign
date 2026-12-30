@@ -124,7 +124,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `packages/notifications/AGENTS.md` — rule and agent notifications, web push, the thread link, the client contract.
 - `packages/presence/AGENTS.md` — presence threads, prompt layers, simple conversation.
 - `packages/scheduler/AGENTS.md` — crons and their routes.
-- `packages/server/AGENTS.md` — shutdown rule, supervisor directives, single-instance lock, one managing unit, PDF export, request guard, data stores.
+- `packages/server/AGENTS.md` — shutdown rule, supervisor directives, single-instance lock, one managing unit, PDF export, chat uploads (size limit, timeout), request guard, data stores.
 - `packages/server/src/hazards/AGENTS.md` — hazard monitor.
 - `packages/primitives/AGENTS.md` — git load.
 - `packages/server/src/pr-watch/AGENTS.md` — PR watch tools and polling.

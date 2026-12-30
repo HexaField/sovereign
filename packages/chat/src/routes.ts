@@ -1,6 +1,6 @@
 // Chat Module — REST + SSE endpoints
 
-import { Router, type Response } from 'express'
+import { Router, type RequestHandler, type Response } from 'express'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -57,6 +57,17 @@ export interface ChatRoutesOptions {
    *  When provided, GET /api/llm/slots is exposed as a thin proxy so the
    *  client can poll prefill progress without knowing the internal URL. */
   llamaBaseUrl?: string
+  /** Largest file POST /api/uploads takes, in MiB, read on each request (config `uploads.maxFileMb`).
+   *  Absent: the config default, 2048. */
+  maxUploadMb?: () => number
+}
+
+/** The config default of `uploads.maxFileMb`, for callers that pass no setting (tests). */
+const DEFAULT_MAX_UPLOAD_MB = 2048
+
+/** A size limit in MiB as people read it: `2 GB` from 1024 up, `50 MB` below. */
+export function formatUploadLimit(mb: number): string {
+  return mb >= 1024 ? `${Number((mb / 1024).toFixed(1))} GB` : `${mb} MB`
 }
 
 /** MIME types that require inline binary encoding (images for vision,
@@ -165,18 +176,40 @@ export function createChatRoutes(
   const uploadsDir = path.join(dataDir, 'uploads')
   fs.mkdirSync(uploadsDir, { recursive: true })
 
-  const upload = multer({
-    storage: multer.diskStorage({
-      destination: (_req, _file, cb) => cb(null, uploadsDir),
-      filename: (_req, file, cb) => {
-        const id = crypto.randomUUID().split('-')[0]
-        cb(null, `${id}-${file.originalname}`)
+  // Multer streams each file to disk, so the size limit costs no memory. One
+  // multer per request: the limit is read from config each time, and the name
+  // of the file being written is what a refusal names (files arrive in order).
+  const receiveUploads: RequestHandler = (req, res, next) => {
+    const maxMb = opts?.maxUploadMb?.() ?? DEFAULT_MAX_UPLOAD_MB
+    let current = ''
+    const upload = multer({
+      storage: multer.diskStorage({
+        destination: (_req, _file, cb) => cb(null, uploadsDir),
+        filename: (_req, file, cb) => {
+          current = file.originalname
+          const id = crypto.randomUUID().split('-')[0]
+          cb(null, `${id}-${file.originalname}`)
+        }
+      }),
+      limits: { fileSize: maxMb * 1024 * 1024 }
+    })
+    upload.array('files', 20)(req, res, (err?: unknown) => {
+      if (!err) return next()
+      if (err instanceof multer.MulterError) {
+        const error =
+          err.code === 'LIMIT_FILE_SIZE'
+            ? `${current || 'A file'} is larger than ${formatUploadLimit(maxMb)}`
+            : err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE'
+              ? 'At most 20 files per upload'
+              : err.message
+        res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error })
+        return
       }
-    }),
-    limits: { fileSize: 50 * 1024 * 1024 } // 50 MB per file
-  })
+      res.status(500).json({ error: `Upload failed: ${(err as Error)?.message ?? String(err)}` })
+    })
+  }
 
-  router.post('/api/uploads', upload.array('files', 20), (req, res) => {
+  router.post('/api/uploads', receiveUploads, (req, res) => {
     const files = req.files as Express.Multer.File[] | undefined
     if (!files?.length) {
       res.status(400).json({ error: 'no files provided' })
