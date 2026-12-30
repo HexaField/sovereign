@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ScmGraph, ScmWorktree } from '../scm/types.js'
-import type { ReviewPr, ReviewRepo } from './api.js'
+import type { WorkItem, WorkRepo } from './api.js'
 import {
   aheadBehind,
   ago,
@@ -19,6 +19,7 @@ import {
   lastActivity,
   listedPrs,
   listItems,
+  moveChoices,
   stackItems,
   stateWord,
   withinHorizon,
@@ -29,7 +30,7 @@ import {
   refPills,
   shortPath,
   uncommittedId
-} from './review-model.js'
+} from './work-model.js'
 
 const wt = (id: string, path: string, head: string, uncommitted = 0, isMain = false): ScmWorktree => ({
   id,
@@ -49,7 +50,7 @@ const commit = (sha: string, ...parents: string[]) => ({
   refs: []
 })
 
-const pr = (number: number, tip: string, mergeBase: string, worktree: ScmWorktree | null): ReviewPr => ({
+const pr = (number: number, tip: string, mergeBase: string, worktree: ScmWorktree | null): WorkItem => ({
   taskId: `t${number}`,
   kind: 'pr',
   number,
@@ -83,7 +84,7 @@ const pr = (number: number, tip: string, mergeBase: string, worktree: ScmWorktre
 // base ← a1 ← a2 (worktree A, dirty)      base ← b1 (no worktree)
 const wtA = wt('A', '/work/app-a', 'a2', 3)
 const prs = [pr(1, 'a2', 'base', wtA), pr(2, 'b1', 'base', null)]
-const repo: ReviewRepo = { repo: 'acme/app', checkout: { id: 'M', path: '/work/app' }, worktrees: [wtA], prs }
+const repo: WorkRepo = { repo: 'acme/app', checkout: { id: 'M', path: '/work/app' }, worktrees: [wtA], prs }
 const graph: ScmGraph = {
   checkout: 'M',
   truncated: false,
@@ -163,7 +164,7 @@ describe('labels', () => {
 const NOW = new Date(2026, 11, 23, 15, 0, 0).getTime()
 const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString()
 const daysAgo = (d: number) => hoursAgo(d * 24)
-const mk = (number: number, extra: Partial<ReviewPr> = {}): ReviewPr => ({
+const mk = (number: number, extra: Partial<WorkItem> = {}): WorkItem => ({
   ...pr(number, `t${number}`, 'base', null),
   head: `f${number}`,
   base: 'main',
@@ -205,7 +206,7 @@ describe('horizon', () => {
       mk(1, { head: 'a', updatedAt: daysAgo(40) }),
       mk(2, { head: 'b', base: 'a', updatedAt: daysAgo(40) })
     ]
-    const r: ReviewRepo = {
+    const r: WorkRepo = {
       ...repo,
       prs: [...stack, mk(3, { updatedAt: hoursAgo(1) }), mk(4, { updatedAt: daysAgo(3) })]
     }
@@ -265,7 +266,7 @@ describe('groupOf', () => {
 })
 
 describe('buildStacks', () => {
-  const nums = (stacks: ReviewPr[][]) => stacks.map((s) => s.map((p) => p.number))
+  const nums = (stacks: WorkItem[][]) => stacks.map((s) => s.map((p) => p.number))
 
   it('nests a PR under the PR whose head is its base, root first', () => {
     const prs = [mk(3, { head: 'c', base: 'b' }), mk(1, { head: 'a', base: 'main' }), mk(2, { head: 'b', base: 'a' })]
@@ -306,7 +307,7 @@ describe('buildStacks', () => {
 })
 
 describe('list items', () => {
-  const stackRepo: ReviewRepo = {
+  const stackRepo: WorkRepo = {
     ...repo,
     prs: [
       mk(1, { head: 'a', title: 'Root', updatedAt: daysAgo(20) }),
@@ -342,7 +343,7 @@ describe('list items', () => {
   })
 
   it('groups in order, drops empty groups, and sorts a group by latest activity', () => {
-    const r: ReviewRepo = {
+    const r: WorkRepo = {
       ...repo,
       prs: [
         mk(1, { updatedAt: daysAgo(9) }),
@@ -362,7 +363,7 @@ describe('list items', () => {
   })
 
   describe('sorts', () => {
-    const r: ReviewRepo = {
+    const r: WorkRepo = {
       ...repo,
       prs: [
         mk(1, { checks: 'failing', updatedAt: hoursAgo(9), ownActivityAt: hoursAgo(1) }),
@@ -407,7 +408,7 @@ describe('list items', () => {
   })
 
   it('lists the PRs a list shows: Parked only when open, a stack as all its members', () => {
-    const r: ReviewRepo = { ...stackRepo, prs: [...stackRepo.prs, mk(9, { updatedAt: daysAgo(30) })] }
+    const r: WorkRepo = { ...stackRepo, prs: [...stackRepo.prs, mk(9, { updatedAt: daysAgo(30) })] }
     const groups = groupItems(listItems([r], NOW))
     expect(listedPrs(groups, () => false).map((p) => p.number)).toEqual([1, 2, 3, 4])
     expect(listedPrs(groups, (g) => g === 'parked').map((p) => p.number)).toEqual([1, 2, 3, 4, 9])
@@ -488,7 +489,7 @@ describe('foldBaseMerges', () => {
 
   it('is how graphRows draws the run: one row, and the uncommitted row still hangs off its commit', () => {
     const p = { ...feat('M3', 'm3'), worktree: wt('W', '/w', 'f1', 2) }
-    const r: ReviewRepo = { ...repo, worktrees: [p.worktree], prs: [p] }
+    const r: WorkRepo = { ...repo, worktrees: [p.worktree], prs: [p] }
     const g: ScmGraph = {
       checkout: 'M',
       truncated: false,
@@ -528,7 +529,7 @@ describe('ago', () => {
 describe('the picked item', () => {
   const a = pr(1, 'a1', 'm', null)
   const b = pr(2, 'b1', 'm', null)
-  const r: ReviewRepo = { repo: 'acme/app', checkout: null, worktrees: [], prs: [a, b] }
+  const r: WorkRepo = { repo: 'acme/app', checkout: null, worktrees: [], prs: [a, b] }
 
   it('is the listed item with its repo, or null when nothing or something unlisted is picked', () => {
     expect(pickedItem([r], 't2')).toEqual({ repo: r, pr: b })
@@ -547,5 +548,34 @@ describe('the picked item', () => {
   it('is kept before the first read, and nothing picked stays nothing', () => {
     expect(keptPick([], 't1', false)).toBe('t1')
     expect(keptPick([r], null, true)).toBeNull()
+  })
+})
+
+describe('moveChoices', () => {
+  const membranes = [
+    { id: 'widget', name: 'Widget' },
+    { id: 'pantry', name: 'Pantry' }
+  ]
+  const threads = [
+    { id: 'a', label: 'Release notes', membraneId: 'pantry', lastActivity: 50 },
+    { id: 'b', label: 'Release notes', membraneId: 'widget', lastActivity: 10 },
+    { id: 'c', label: 'Old work', membraneId: 'pantry', lastActivity: 90, archived: true },
+    { id: 'd', label: '', membraneId: 'pantry', lastActivity: 40 },
+    { id: 'e', label: 'Spare', membraneId: 'widget', lastActivity: 20 },
+    { id: 'f', label: 'Loose', lastActivity: 99 }
+  ]
+
+  it("offers every workspace's open threads, the thread's own membrane first, then the latest active", () => {
+    expect(moveChoices(threads, membranes, 'widget').map((t) => t.id)).toEqual(['e', 'b', 'f', 'a', 'd'])
+  })
+
+  it('names the membrane of a thread outside the own one, so two threads of one name stay apart', () => {
+    const labels = moveChoices(threads, membranes, 'widget').map((t) => t.label)
+    expect(labels).toEqual(['Spare', 'Release notes', 'Loose', 'Release notes · Pantry', 'd · Pantry'])
+    expect(threads[0].label).toBe('Release notes')
+  })
+
+  it('leaves a label alone when the membrane has no known name', () => {
+    expect(moveChoices(threads, [], 'widget').find((t) => t.id === 'a')?.label).toBe('Release notes')
   })
 })

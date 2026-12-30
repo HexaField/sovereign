@@ -1,4 +1,4 @@
-// The full Forge card of a Work view item (review/ReviewView.tsx), in the view's detail pane: the Forge's own
+// The full Forge card of a Work view item (work/WorkView.tsx), in the view's detail pane: the Forge's own
 // NodeCardBox (Overview, Review, Graph diff, links, status, task section), expanded to the pane. On a desktop the card
 // has a header row: the item, its Move and Release, and a close back to the commit graph. On a phone the view's
 // phone header carries the item's title and its Move and Release (ItemActions), so the card draws no row of its own.
@@ -15,8 +15,8 @@ import { createForgeApi, ForgeApiError, type ForgeApi } from './api.js'
 import NodeCardBox from './NodeCardBox.js'
 import type { ThreadChoice } from './NodeCard.js'
 import { initialRequest } from './window-model.js'
-import { itemsApi, type ItemsApi, type ReviewPr } from '../review/api.js'
-import { isDone } from '../review/review-model.js'
+import { itemsApi, type ItemsApi, type WorkItem } from '../work/api.js'
+import { isDone } from '../work/work-model.js'
 
 export type WorkThread = ThreadChoice & { presence?: string }
 
@@ -32,8 +32,8 @@ export const NOT_IN_FORGE = 'This item is not in the Forge yet.'
 export const ItemActions: Component<{
   threadId: string
   repo: string
-  item: ReviewPr
-  /** Every thread; Move offers the open ones other than this one */
+  item: WorkItem
+  /** Every thread of every workspace; Move offers the open ones other than this one */
   threads: () => WorkThread[]
   /** One line in a phone's header row: a narrower select */
   compact?: boolean
@@ -105,7 +105,7 @@ export interface WorkCardProps {
   /** The item's repo, `owner/name` */
   repo: string
   /** The item, with its `nodeId` and `membrane`; a reload passes a fresh copy of it */
-  item: ReviewPr
+  item: WorkItem
   threads: () => WorkThread[]
   /** The phone's layout: NodeCardBox `narrow`, and no header row (the phone header carries it) */
   narrow: boolean

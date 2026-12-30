@@ -38,7 +38,7 @@ export const CommitDetail: Component<{
   const chosen = () => files().find((f) => f.path === file())
 
   return (
-    <div class="flex h-full min-h-0 min-w-0 flex-col" data-testid="review-detail">
+    <div class="flex h-full min-h-0 min-w-0 flex-col" data-testid="work-detail">
       <Show when={!props.bare}>
         <div class="flex shrink-0 items-center gap-2 border-b border-[var(--c-border)] px-3 py-2 text-xs">
           <div class="min-w-0 flex-1">
@@ -60,7 +60,7 @@ export const CommitDetail: Component<{
       >
         <div
           class="flex max-h-40 shrink-0 flex-col overflow-y-auto border-b border-[var(--c-border)] text-xs"
-          data-testid="review-files"
+          data-testid="work-files"
         >
           <For each={files()}>
             {(f) => (

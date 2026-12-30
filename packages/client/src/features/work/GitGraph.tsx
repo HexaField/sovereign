@@ -5,7 +5,7 @@ import { For, Show, type Component } from 'solid-js'
 import { formatRelativeTime } from '../../lib/format.js'
 import type { ScmWorktree } from '../scm/types.js'
 import type { LaneRow, Lanes } from './graph-lanes.js'
-import { foldLabel, laneColor, refPills, shortSha, shortPath, type GraphRow } from './review-model.js'
+import { foldLabel, laneColor, refPills, shortSha, shortPath, type GraphRow } from './work-model.js'
 
 const COL = 14
 const PAD = 10
@@ -74,7 +74,7 @@ export const GitGraph: Component<{
   const height = () => (props.roomy ? 44 : 28)
   const now = Date.now()
   return (
-    <div class="@container min-w-0 text-xs" role="list" data-testid="review-graph">
+    <div class="@container min-w-0 text-xs" role="list" data-testid="work-graph">
       <For each={props.rows}>
         {(row, i) => {
           const lane = () => props.lanes.rows[i()]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Review view fixture (src/ui/review-view-shots.ts): one repo, two pull request branches and a worktree
+# Builds the Work view fixture (src/ui/work-view-shots.ts): one repo, two pull request branches and a worktree
 # for each. Identity, dates and git settings are fixed, so every build gives the same commit shas: the Sovereign image
 # runs this, and the UI script runs it again on the host to learn the shas it gives the mock GitHub. It adds no remote;
 # the image does that (docker/sovereign.Dockerfile).

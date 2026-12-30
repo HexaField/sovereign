@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ScmGraph } from '../scm/types.js'
-import type { ReviewApi, ReviewPr, ReviewRepo } from './api.js'
-import { createReviewStore, type ReviewSocket } from './store.js'
+import type { WorkApi, WorkItem, WorkRepo } from './api.js'
+import { createWorkStore, type WorkSocket } from './store.js'
 
-const pr = (number: number, extra: Partial<ReviewPr> = {}): ReviewPr => ({
+const pr = (number: number, extra: Partial<WorkItem> = {}): WorkItem => ({
   taskId: `task://${number}`,
   kind: 'pr',
   number,
@@ -35,16 +35,16 @@ const pr = (number: number, extra: Partial<ReviewPr> = {}): ReviewPr => ({
   ...extra
 })
 
-const repo = (prs: ReviewPr[], checkout = true): ReviewRepo => ({
+const repo = (prs: WorkItem[], checkout = true): WorkRepo => ({
   repo: 'acme/app',
   checkout: checkout ? { id: 'co', path: '/work/app' } : null,
   worktrees: [],
   prs
 })
 
-function fakes(repos: ReviewRepo[]) {
+function fakes(repos: WorkRepo[]) {
   const handlers = new Map<string, Array<(msg: never) => void>>()
-  const ws: ReviewSocket = {
+  const ws: WorkSocket = {
     on: (type, h) => {
       handlers.set(type, [...(handlers.get(type) ?? []), h])
       return () =>
@@ -56,8 +56,8 @@ function fakes(repos: ReviewRepo[]) {
     subscribe: vi.fn(),
     unsubscribe: vi.fn()
   }
-  const api: ReviewApi = {
-    review: vi.fn(async () => repos),
+  const api: WorkApi = {
+    items: vi.fn(async () => repos),
     graph: vi.fn(async (checkout) => ({ checkout, commits: [], truncated: false }))
   }
   const released = vi.fn()
@@ -69,13 +69,13 @@ function fakes(repos: ReviewRepo[]) {
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
-describe('createReviewStore', () => {
-  it('reads the review and the graph of each repo with a checkout and PR branches', async () => {
+describe('createWorkStore', () => {
+  it('reads the items and the graph of each repo with a checkout and PR branches', async () => {
     const f = fakes([repo([pr(1), pr(2)]), { ...repo([pr(3)], false), repo: 'acme/other' }])
-    const store = createReviewStore(f)
+    const store = createWorkStore(f)
     const stop = store.open('th', 'org1')
     await vi.advanceTimersByTimeAsync(0)
-    expect(f.api.review).toHaveBeenCalledWith('th', expect.anything())
+    expect(f.api.items).toHaveBeenCalledWith('th', expect.anything())
     expect(f.api.graph).toHaveBeenCalledTimes(1)
     expect(f.api.graph).toHaveBeenCalledWith(
       'co',
@@ -95,26 +95,26 @@ describe('createReviewStore', () => {
 
   it('reads once for a burst of pushes, and only for its own scopes', async () => {
     const f = fakes([repo([pr(1)])])
-    const store = createReviewStore({ ...f, settleMs: 100 })
+    const store = createWorkStore({ ...f, settleMs: 100 })
     store.open('th', '_global')
     await vi.advanceTimersByTimeAsync(0)
     expect(f.watchScope).toHaveBeenCalledTimes(1)
     f.emit('scm.changed', { scope: 'thread:other' })
     await vi.advanceTimersByTimeAsync(500)
-    expect(f.api.review).toHaveBeenCalledTimes(1)
+    expect(f.api.items).toHaveBeenCalledTimes(1)
     f.emit('scm.changed', { scope: 'thread:th' })
     f.emit('task.updated')
     f.emit('task.reassigned')
     await vi.advanceTimersByTimeAsync(150)
-    expect(f.api.review).toHaveBeenCalledTimes(2)
+    expect(f.api.items).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the last data when a read fails, and says why', async () => {
     const f = fakes([repo([pr(1)])])
-    const store = createReviewStore({ ...f, settleMs: 10 })
+    const store = createWorkStore({ ...f, settleMs: 10 })
     store.open('th', null)
     await vi.advanceTimersByTimeAsync(0)
-    f.api.review = vi.fn(async () => {
+    f.api.items = vi.fn(async () => {
       throw new Error('boom')
     })
     f.emit('task.updated')
@@ -127,14 +127,14 @@ describe('createReviewStore', () => {
     const f = fakes([repo([pr(1)])])
     const release: Array<() => void> = []
     const signals: AbortSignal[] = []
-    f.api.review = vi.fn(
+    f.api.items = vi.fn(
       (_t: string, signal?: AbortSignal) =>
-        new Promise<ReviewRepo[]>((resolve) => {
+        new Promise<WorkRepo[]>((resolve) => {
           if (signal) signals.push(signal)
           release.push(() => resolve([repo([pr(1)])]))
         })
     )
-    const store = createReviewStore({ ...f, settleMs: 10 })
+    const store = createWorkStore({ ...f, settleMs: 10 })
     store.open('th', null)
     await vi.advanceTimersByTimeAsync(0)
     expect(store.loading()).toBe(true)
@@ -144,46 +144,46 @@ describe('createReviewStore', () => {
       f.emit('scm.changed', { scope: 'thread:th' })
       await vi.advanceTimersByTimeAsync(50)
     }
-    expect(f.api.review).toHaveBeenCalledTimes(1)
+    expect(f.api.items).toHaveBeenCalledTimes(1)
     expect(signals[0].aborted).toBe(false)
     release[0]()
     await vi.advanceTimersByTimeAsync(0)
     expect(store.data()!.repos).toHaveLength(1)
     // One follow-up read for all of those pushes
-    expect(f.api.review).toHaveBeenCalledTimes(2)
+    expect(f.api.items).toHaveBeenCalledTimes(2)
     expect(store.loading()).toBe(true)
     release[1]()
     await vi.advanceTimersByTimeAsync(100)
-    expect(f.api.review).toHaveBeenCalledTimes(2)
+    expect(f.api.items).toHaveBeenCalledTimes(2)
     expect(store.loading()).toBe(false)
   })
 
   it('reads nothing more when no push came during the read', async () => {
     const f = fakes([repo([pr(1)])])
-    const store = createReviewStore({ ...f, settleMs: 10 })
+    const store = createWorkStore({ ...f, settleMs: 10 })
     store.open('th', null)
     await vi.advanceTimersByTimeAsync(100)
-    expect(f.api.review).toHaveBeenCalledTimes(1)
+    expect(f.api.items).toHaveBeenCalledTimes(1)
     expect(store.loading()).toBe(false)
   })
 
   it('cancels a read in flight when the thread switches', async () => {
     const f = fakes([repo([pr(1)])])
     const signals: AbortSignal[] = []
-    f.api.review = vi.fn(
+    f.api.items = vi.fn(
       (_t: string, signal?: AbortSignal) =>
-        new Promise<ReviewRepo[]>(() => {
+        new Promise<WorkRepo[]>(() => {
           if (signal) signals.push(signal)
         })
     )
-    const store = createReviewStore({ ...f, settleMs: 10 })
+    const store = createWorkStore({ ...f, settleMs: 10 })
     store.open('th', null)
     await vi.advanceTimersByTimeAsync(0)
     store.open('other', null)
     await vi.advanceTimersByTimeAsync(0)
     expect(signals[0].aborted).toBe(true)
-    expect(f.api.review).toHaveBeenCalledTimes(2)
-    expect(f.api.review).toHaveBeenLastCalledWith('other', expect.anything())
+    expect(f.api.items).toHaveBeenCalledTimes(2)
+    expect(f.api.items).toHaveBeenLastCalledWith('other', expect.anything())
   })
 
   it('shows the PR list before any graph settles, and loads each graph on its own', async () => {
@@ -196,7 +196,7 @@ describe('createReviewStore', () => {
           finish[checkout] = () => resolve({ checkout, commits: [], truncated: false })
         })
     )
-    const store = createReviewStore(f)
+    const store = createWorkStore(f)
     store.open('th', null)
     await vi.advanceTimersByTimeAsync(0)
     expect(store.data()!.repos.map((r) => r.repo)).toEqual(['acme/app', 'acme/other'])
@@ -218,7 +218,7 @@ describe('createReviewStore', () => {
       if (checkout === 'co') throw new Error('at most 50 branches')
       return { checkout, commits: [], truncated: false }
     })
-    const store = createReviewStore(f)
+    const store = createWorkStore(f)
     store.open('th', null)
     await vi.advanceTimersByTimeAsync(0)
     expect(store.error()).toBeNull()
@@ -230,22 +230,22 @@ describe('createReviewStore', () => {
 
   it('reads nothing after stop', async () => {
     const f = fakes([repo([pr(1)])])
-    const store = createReviewStore({ ...f, settleMs: 10 })
+    const store = createWorkStore({ ...f, settleMs: 10 })
     const stop = store.open('th', null)
     await vi.advanceTimersByTimeAsync(0)
     stop()
     f.emit('task.updated')
     await vi.advanceTimersByTimeAsync(50)
-    expect(f.api.review).toHaveBeenCalledTimes(1)
+    expect(f.api.items).toHaveBeenCalledTimes(1)
   })
 })
 
-describe('createReviewStore graph scope', () => {
+describe('createWorkStore graph scope', () => {
   const one = [{ head: 'feat-2', base: 'main' }]
 
   it('asks for the scoped branches only, and nothing for a repo the scope leaves out', async () => {
     const f = fakes([repo([pr(1), pr(2)])])
-    const store = createReviewStore(f)
+    const store = createWorkStore(f)
     store.setScope({ 'acme/app': one })
     store.open('th', null)
     await vi.advanceTimersByTimeAsync(0)
@@ -257,16 +257,16 @@ describe('createReviewStore graph scope', () => {
     expect(store.data()!.graphs).toEqual({})
   })
 
-  it('reads the graph again when the scope changes, without reading the review again', async () => {
+  it('reads the graph again when the scope changes, without reading the items again', async () => {
     const f = fakes([repo([pr(1), pr(2)])])
-    const store = createReviewStore(f)
+    const store = createWorkStore(f)
     store.setScope({})
     store.open('th', null)
     await vi.advanceTimersByTimeAsync(0)
     expect(f.api.graph).not.toHaveBeenCalled()
     store.setScope({ 'acme/app': one })
     await vi.advanceTimersByTimeAsync(0)
-    expect(f.api.review).toHaveBeenCalledTimes(1)
+    expect(f.api.items).toHaveBeenCalledTimes(1)
     expect(f.api.graph).toHaveBeenCalledWith('co', one, expect.anything())
     expect(Object.keys(store.data()!.graphs)).toEqual(['acme/app'])
     // The same scope again reads nothing
@@ -277,7 +277,7 @@ describe('createReviewStore graph scope', () => {
 
   it('never shows the graph of a wider scope after a narrower one is asked for', async () => {
     const f = fakes([repo([pr(1), pr(2)])])
-    const store = createReviewStore(f)
+    const store = createWorkStore(f)
     store.open('th', null)
     await vi.advanceTimersByTimeAsync(0)
     expect(Object.keys(store.data()!.graphs)).toEqual(['acme/app'])

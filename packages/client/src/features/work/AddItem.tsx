@@ -6,8 +6,8 @@ import { itemsApi, type ItemsApi } from './api.js'
 
 export const AddItem: Component<{
   threadId: string
-  /** Taken: the view reads the list again */
-  onAdded: () => void
+  /** Taken, with the item's task id: the view reads the list again and opens the item */
+  onAdded: (taskId: string) => void
   /** The default is the app's items routes. */
   items?: ItemsApi
 }> = (props) => {
@@ -22,9 +22,9 @@ export const AddItem: Component<{
     setBusy(true)
     setFailure('')
     try {
-      await items.add(props.threadId, item)
+      const taskId = await items.add(props.threadId, item)
       setInput('')
-      props.onAdded()
+      props.onAdded(taskId)
     } catch (err) {
       setFailure((err as Error).message)
     } finally {

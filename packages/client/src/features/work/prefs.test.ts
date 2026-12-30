@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createReviewPrefs, groupOpenKey, HORIZON_KEY, loadHorizon, loadSort, PARKED_KEY, SORT_KEY } from './prefs.js'
+import {
+  createWorkPrefs,
+  groupOpenKey,
+  HORIZON_KEY,
+  legacyGroupOpenKey,
+  LEGACY_HORIZON_KEY,
+  loadHorizon,
+  loadSort,
+  SORT_KEY
+} from './prefs.js'
 
 function stubStorage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial))
@@ -12,10 +21,10 @@ function stubStorage(initial: Record<string, string> = {}) {
 
 beforeEach(() => vi.unstubAllGlobals())
 
-describe('review prefs', () => {
+describe('work prefs', () => {
   it('starts on Today, by priority, with Parked and Done closed and the other groups open', () => {
     stubStorage()
-    const p = createReviewPrefs()
+    const p = createWorkPrefs()
     expect(p.horizon()).toBe('today')
     expect(p.sort()).toBe('priority')
     expect(p.groupOpen('parked')).toBe(false)
@@ -26,23 +35,43 @@ describe('review prefs', () => {
 
   it('stores the horizon, the sort and the folded groups, and a new session reads them back', () => {
     const data = stubStorage()
-    const p = createReviewPrefs()
+    const p = createWorkPrefs()
     p.setHorizon('month')
     p.setSort('own')
     p.setGroupOpen('parked', true)
     p.setGroupOpen('done', true)
     expect(data.get(HORIZON_KEY)).toBe('month')
     expect(data.get(SORT_KEY)).toBe('own')
-    // Parked keeps the key the Review view stored
-    expect(groupOpenKey('parked')).toBe(PARKED_KEY)
-    expect(data.get(PARKED_KEY)).toBe('true')
-    const again = createReviewPrefs()
+    expect(data.get(groupOpenKey('parked'))).toBe('true')
+    expect(data.get('sovereign:work:done-open')).toBe('true')
+    const again = createWorkPrefs()
     expect(again.horizon()).toBe('month')
     expect(again.sort()).toBe('own')
     expect(again.groupOpen('parked')).toBe(true)
     expect(again.groupOpen('done')).toBe(true)
     again.setGroupOpen('parked', false)
-    expect(createReviewPrefs().groupOpen('parked')).toBe(false)
+    expect(createWorkPrefs().groupOpen('parked')).toBe(false)
+  })
+
+  it('reads the horizon and the folded groups the Review view stored, until a new choice is stored', () => {
+    const data = stubStorage({
+      [LEGACY_HORIZON_KEY]: 'week',
+      [legacyGroupOpenKey('parked')]: 'true',
+      [legacyGroupOpenKey('done')]: 'true'
+    })
+    expect(LEGACY_HORIZON_KEY).toBe('sovereign:review:horizon')
+    expect(legacyGroupOpenKey('parked')).toBe('sovereign:review:parked-open')
+    const p = createWorkPrefs()
+    expect(p.horizon()).toBe('week')
+    expect(p.groupOpen('parked')).toBe(true)
+    expect(p.groupOpen('done')).toBe(true)
+    p.setHorizon('all')
+    p.setGroupOpen('done', false)
+    expect(data.get(HORIZON_KEY)).toBe('all')
+    const again = createWorkPrefs()
+    expect(again.horizon()).toBe('all')
+    expect(again.groupOpen('done')).toBe(false)
+    expect(again.groupOpen('parked')).toBe(true)
   })
 
   it('reads the sort the Work tab stored', () => {
@@ -65,7 +94,7 @@ describe('review prefs', () => {
         throw new Error('blocked')
       }
     })
-    const p = createReviewPrefs()
+    const p = createWorkPrefs()
     p.setHorizon('week')
     p.setGroupOpen('done', true)
     expect(p.horizon()).toBe('week')

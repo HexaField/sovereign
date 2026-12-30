@@ -6,7 +6,7 @@ import { apiFetch } from '../../lib/api.js'
 import type { ScmBranchReview, ScmGraph, ScmWorktree } from '../scm/types.js'
 
 /** A PR or an issue the thread owns. An issue has no branch, CI, review or worktree. */
-export interface ReviewPr {
+export interface WorkItem {
   taskId: string
   kind: 'pr' | 'issue'
   number: number
@@ -35,23 +35,23 @@ export interface ReviewPr {
   worktree: ScmWorktree | null
 }
 
-export interface ReviewRepo {
+export interface WorkRepo {
   repo: string
   /** The main checkout; null = this repo has no checkout here */
   checkout: { id: string; path: string } | null
   worktrees: ScmWorktree[]
-  prs: ReviewPr[]
+  prs: WorkItem[]
 }
 
-export interface ReviewApi {
-  review(threadId: string, signal?: AbortSignal): Promise<ReviewRepo[]>
+export interface WorkApi {
+  items(threadId: string, signal?: AbortSignal): Promise<WorkRepo[]>
   graph(checkout: string, branches: Array<{ head: string; base: string }>, signal?: AbortSignal): Promise<ScmGraph>
 }
 
 /** Who owns an item. Each resolves when done and rejects with the server's reason. */
 export interface ItemsApi {
-  /** Take an item for the thread: a URL or owner/repo#n. */
-  add(threadId: string, item: string): Promise<void>
+  /** Take an item for the thread: a URL or owner/repo#n. Resolves with the item's task id. */
+  add(threadId: string, item: string): Promise<string>
   move(threadId: string, taskId: string, toThread: string): Promise<void>
   release(threadId: string, taskId: string): Promise<void>
 }
@@ -70,10 +70,10 @@ function graphPath(checkout: string, branches: Array<{ head: string; base: strin
   return `api/scm/${encodeURIComponent(checkout)}/graph?${q}`
 }
 
-export const reviewApi: ReviewApi = {
-  review: async (threadId, signal) =>
+export const workApi: WorkApi = {
+  items: async (threadId, signal) =>
     (
-      await json<{ repos: ReviewRepo[] }>(
+      await json<{ repos: WorkRepo[] }>(
         await apiFetch(`api/threads/${encodeURIComponent(threadId)}/review`, signal ? { signal } : undefined)
       )
     ).repos,
@@ -82,17 +82,47 @@ export const reviewApi: ReviewApi = {
 }
 
 const itemsPath = (threadId: string) => `api/threads/${encodeURIComponent(threadId)}/items`
-const post = async (path: string, body?: unknown): Promise<void> =>
-  void (await json<unknown>(
+const post = async <T = unknown>(path: string, body?: unknown): Promise<T> =>
+  json<T>(
     await apiFetch(path, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body ?? {})
     })
-  ))
+  )
 
 export const itemsApi: ItemsApi = {
-  add: (threadId, item) => post(itemsPath(threadId), { item }),
-  move: (threadId, taskId, to) => post(`${itemsPath(threadId)}/${encodeURIComponent(taskId)}/move`, { threadId: to }),
-  release: (threadId, taskId) => post(`${itemsPath(threadId)}/${encodeURIComponent(taskId)}/release`)
+  add: async (threadId, item) =>
+    (await post<{ claim: { taskId: string } }>(itemsPath(threadId), { item })).claim.taskId,
+  move: async (threadId, taskId, to) =>
+    void (await post(`${itemsPath(threadId)}/${encodeURIComponent(taskId)}/move`, { threadId: to })),
+  release: async (threadId, taskId) => void (await post(`${itemsPath(threadId)}/${encodeURIComponent(taskId)}/release`))
+}
+
+/** A thread as `GET /api/threads` lists it, with what Move and the Forge card's assign picker read. */
+export interface ThreadRow {
+  id: string
+  label: string
+  membraneId?: string
+  lastActivity?: number
+  archived?: boolean
+  presence?: string
+}
+
+/**
+ * Every open thread of every workspace (`GET /api/threads` with no `orgId`) and the membranes' names
+ * (`GET /api/membranes`): Move offers any of them, not only the active workspace's. Rejects when the threads cannot be
+ * read; the names are optional.
+ */
+export async function readAllThreads(): Promise<{
+  threads: ThreadRow[]
+  membranes: Array<{ id: string; name: string }>
+}> {
+  const [threads, membranes] = await Promise.all([
+    apiFetch('api/threads').then((res) => json<{ threads?: ThreadRow[] } | ThreadRow[]>(res)),
+    apiFetch('api/membranes')
+      .then((res) => json<{ membranes?: Array<{ id: string; name: string }> }>(res))
+      .catch(() => ({ membranes: [] }))
+  ])
+  return { threads: Array.isArray(threads) ? threads : (threads.threads ?? []), membranes: membranes.membranes ?? [] }
 }

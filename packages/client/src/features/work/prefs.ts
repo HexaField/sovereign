@@ -1,16 +1,20 @@
 // What the Work view remembers across reloads, for every thread alike: the time horizon of the list, its sort, and
-// whether its folded groups (Parked, Done) are open. The keys are the ones the Review view and the Work tab stored.
+// whether its folded groups (Parked, Done) are open. The sort keeps the key the Work tab stored. The horizon and the
+// folded groups moved from the Review view's `sovereign:review:*` keys to `sovereign:work:*`: a read falls back to the
+// old key while the new one is unset, so a saved choice survives the rename.
 
 import { createSignal, type Accessor } from 'solid-js'
-import { FOLDED_GROUPS, HORIZONS, SORTS, type Horizon, type Sort } from './review-model.js'
+import { FOLDED_GROUPS, HORIZONS, SORTS, type Horizon, type Sort } from './work-model.js'
 
-export const HORIZON_KEY = 'sovereign:review:horizon'
-export const PARKED_KEY = 'sovereign:review:parked-open'
+export const HORIZON_KEY = 'sovereign:work:horizon'
+export const LEGACY_HORIZON_KEY = 'sovereign:review:horizon'
 export const SORT_KEY = 'sovereign.work.sort'
 export const DEFAULT_HORIZON: Horizon = 'today'
 
-/** `sovereign:review:<group>-open`: Parked keeps the key it had. */
-export const groupOpenKey = (group: string): string => `sovereign:review:${group}-open`
+/** `sovereign:work:<group>-open` */
+export const groupOpenKey = (group: string): string => `sovereign:work:${group}-open`
+/** The key the Review view stored a folded group under */
+export const legacyGroupOpenKey = (group: string): string => `sovereign:review:${group}-open`
 
 function read(key: string): string | null {
   try {
@@ -19,6 +23,9 @@ function read(key: string): string | null {
     return null
   }
 }
+
+/** The value under `key`, else under the key it had before the rename. */
+const readOr = (key: string, legacy: string): string | null => read(key) ?? read(legacy)
 
 function write(key: string, value: string): void {
   try {
@@ -30,14 +37,14 @@ function write(key: string, value: string): void {
 
 /** The stored horizon; Today when nothing valid is stored. */
 export const loadHorizon = (): Horizon => {
-  const v = read(HORIZON_KEY)
+  const v = readOr(HORIZON_KEY, LEGACY_HORIZON_KEY)
   return HORIZONS.find((h) => h.id === v)?.id ?? DEFAULT_HORIZON
 }
 
 /** The stored sort; Priority when nothing valid is stored. */
 export const loadSort = (): Sort => SORTS.find((s) => s.id === read(SORT_KEY))?.id ?? 'priority'
 
-export interface ReviewPrefs {
+export interface WorkPrefs {
   horizon: Accessor<Horizon>
   setHorizon(h: Horizon): void
   sort: Accessor<Sort>
@@ -48,11 +55,11 @@ export interface ReviewPrefs {
 }
 
 /** Signals that start from storage and write each change back. */
-export function createReviewPrefs(): ReviewPrefs {
+export function createWorkPrefs(): WorkPrefs {
   const [horizon, setH] = createSignal<Horizon>(loadHorizon())
   const [sort, setS] = createSignal<Sort>(loadSort())
   const [open, setO] = createSignal<ReadonlySet<string>>(
-    new Set([...FOLDED_GROUPS].filter((g) => read(groupOpenKey(g)) === 'true'))
+    new Set([...FOLDED_GROUPS].filter((g) => readOr(groupOpenKey(g), legacyGroupOpenKey(g)) === 'true'))
   )
   return {
     horizon,
@@ -77,4 +84,4 @@ export function createReviewPrefs(): ReviewPrefs {
 }
 
 /** The view's prefs: read from storage once, when the module loads. */
-export const reviewPrefs = createReviewPrefs()
+export const workPrefs = createWorkPrefs()

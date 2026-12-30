@@ -1,16 +1,18 @@
 // UI lane: the Work view's sorts and actions, on a thread of PRs and an issue. (Its groups by horizon, stacks, graph
-// and phone row are the other Work lane, review-view-shots.ts.)
+// and phone row are the other Work lane, work-view-shots.ts.)
 //
 // Seeds six pull requests and an issue in the mock GitHub (failing CI, changes requested, approved and green, a
 // draft with CI running, a green one nobody reviewed, a merged one), hands them to one thread, dates our own
 // comments, then checks in a browser, on the horizon All: the thread's badge does not count its work; the default
-// Priority order groups them Needs you, Ready, Waiting, In progress, with Done folded; Latest activity and Latest by us
+// Priority order groups them Needs you, Ready, Waiting, In progress, with Done folded, and opening Done brings its rows
+// into view; Latest activity and Latest by us
 // reorder one flat list (an item with no time of ours sorts last) and the sort survives a reload; a row shows its
 // state, CI, review, status line and times, and an issue row says Issue; a row opens its full Forge card in the
 // detail pane (on a desktop with a 40 px header row that holds Move and Release, and a close back to the graph; on a
-// phone as a screen whose header row holds them); Move hands an item to another thread of the same workspace scope
-// (Move offers the threads the thread picker lists) and Release takes it out;
-// Add shows a refusal under the form; thread settings' Open Work shows the hidden workspace on the Work view. A
+// phone as a screen whose header row holds them); Move offers every open thread, the other workspace's too, and hands
+// an item to another thread; Release takes it out; Add shows a refusal under the form for an item GitHub does not
+// have, and takes one it has and opens its card, though the item is quiet and sits in the folded Parked group (a PR
+// on the desktop, an issue on the phone, through the image's gh shim, docker/gh-shim.mjs); thread settings' Open Work shows the hidden workspace on the Work view. A
 // second thread owns the change-review fixture's PR (forge-review-fixture.ts, membrane forge-review, a Graphcoder
 // checkout and a change-map description): its card shows the Overview, Review and Graph diff tabs drawn. Shots at
 // 1440x900 and 412x915.
@@ -42,9 +44,11 @@ const MOCK = 'http://localhost:8910'
 const THREAD_LABEL = 'Widget fixes'
 const STATUS_LINE = 'Rerunning the flaky login test'
 const PANTRY_THREAD = 'Pantry review'
-/** The Move target: a second Widget thread. The pantry thread's membrane is in the org's workspace, so the Global
- * thread list, which Move offers, does not hold it. */
+/** The Move target: a second Widget thread. The pantry thread, in the Pantry org's workspace, is offered too. */
 const SPARE_THREAD = 'Widget spare'
+/** Synced, owned by no thread: Add takes the PR on the desktop and the issue on the phone, then releases it. */
+const ADD_PR = 18
+const ADD_ISSUE = 19
 
 const STYLE = `
 *, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; }
@@ -121,6 +125,8 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThre
     `Graphcoder serves ${CHECKOUT}`
   )
   await mock('reset', {})
+  // The items Add takes are quiet for over a week, so they land in the folded Parked group: Add must open their card.
+  const addedAt = '2026-12-01T09:00:00Z'
   await mock('seed', {
     viewer: 'hex-agent',
     repos: [
@@ -128,7 +134,8 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThre
         repo: REPO,
         defaultBranch: 'main',
         issues: [
-          { number: 16, title: 'Search is slow on long lists', author: 'alex-dev', updatedAt: '2026-12-24T09:00:00Z' }
+          { number: 16, title: 'Search is slow on long lists', author: 'alex-dev', updatedAt: '2026-12-24T09:00:00Z' },
+          { number: ADD_ISSUE, title: 'Export the list as CSV', author: 'alex-dev', updatedAt: addedAt }
         ],
         pulls: [
           pr(11, 'Fix the login redirect loop', {
@@ -164,6 +171,11 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThre
             author: 'alex-dev',
             createdAt: '2026-12-10T09:00:00Z',
             updatedAt: '2026-12-15T09:00:00Z'
+          }),
+          pr(ADD_PR, 'Cache the avatar images', {
+            author: 'alex-dev',
+            createdAt: '2026-12-12T09:00:00Z',
+            updatedAt: addedAt
           })
         ]
       },
@@ -206,8 +218,8 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThre
   await api('POST', `/api/forge/sync?membrane=${M}`, {})
   const thread = (await api('POST', '/api/threads', { label: THREAD_LABEL, membraneId: M })).thread
   const spare = (await api('POST', '/api/threads', { label: SPARE_THREAD, membraneId: M })).thread
-  // The importer behind POST /items asks the gh CLI, which the image does not have: the Forge's assign route gives the
-  // synced item's task to the thread (and the mock's assignee), which is what the thread then owns.
+  // The Forge's assign route gives each synced item's task to the thread (and the mock's assignee). The Add checks
+  // take the other two items through POST /items, whose importer asks gh (the image's shim).
   const read = () => api<Graph>('GET', `/api/forge?membrane=${M}`)
   let graph = await read()
   const numbers = [11, 12, 13, 14, 15, 16, 17]
@@ -252,7 +264,7 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThre
   return { threadId: thread.id, taskOf13, pantryThreadId: pantryThread.id, spareThreadId: spare.id }
 }
 
-const LIST = '[data-testid="review-prs"]'
+const LIST = '[data-testid="work-prs"]'
 const ROW = `${LIST} [data-pr]`
 /** The rows' numbers in the order shown, e.g. "14,11,17". */
 const order = async (page: Page): Promise<string> =>
@@ -325,7 +337,7 @@ async function run(): Promise<void> {
           localStorage.setItem('sovereign:deviceName', 'wind-tunnel')
           localStorage.setItem('sovereign:forge:membrane', membrane)
           localStorage.setItem('sovereign:workspace-view', 'work')
-          localStorage.setItem('sovereign:review:horizon', 'all')
+          localStorage.setItem('sovereign:work:horizon', 'all')
           localStorage.removeItem('sovereign.work.sort')
         },
         [M]
@@ -382,11 +394,34 @@ async function run(): Promise<void> {
       await shoot(page, `thread-work-${kind}-priority`)
 
       // ── Done, folded until asked ──
-      const done = page.getByTestId('review-fold-done')
+      const done = page.getByTestId('work-fold-done')
       check((await done.getAttribute('aria-expanded')) === 'false', `${kind}: Done is folded`)
       await done.click()
       check((await order(page)).endsWith(',15'), `${kind}: opening Done adds the merged PR last`)
-      await done.scrollIntoViewIfNeeded()
+      // No scroll from the test: the view brings the opened group into view by itself.
+      const inView = async (): Promise<string> => {
+        const shown = await page.locator(LIST).evaluate((list) => {
+          // The list's scroll container clips it, not the window alone
+          let scroller = list.parentElement
+          while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY))
+            scroller = scroller.parentElement
+          const box = (scroller ?? list).getBoundingClientRect()
+          const bottom = Math.min(box.bottom, window.innerHeight)
+          const top = Math.max(box.top, 0)
+          const section = list.querySelector('section[data-group="done"]')
+          const last = [...(section?.querySelectorAll('[data-pr]') ?? [])].pop() ?? section
+          const a = section?.getBoundingClientRect()
+          const b = last?.getBoundingClientRect()
+          return a && b
+            ? { ok: a.top >= top - 1 && b.bottom <= bottom + 1, at: `${a.top}-${b.bottom} in ${top}-${bottom}` }
+            : null
+        })
+        return shown ? (shown.ok ? 'ok' : shown.at) : 'no Done section'
+      }
+      check(
+        await until(async () => (await inView()) === 'ok', 3000),
+        `${kind}: the opened Done group is in view (${await inView()})`
+      )
       await shoot(page, `thread-work-${kind}-done`)
       await done.click()
 
@@ -420,12 +455,12 @@ async function run(): Promise<void> {
       }
       /** Back to the list: a desktop closes the card, a phone goes Back. */
       const closeCard = async (): Promise<void> => {
-        if (mobile) await page.getByTestId('review-header').getByRole('button', { name: 'Back' }).click()
+        if (mobile) await page.getByTestId('work-header').getByRole('button', { name: 'Back' }).click()
         else await head.getByTestId('work-card-close').click()
         await card.waitFor({ state: 'detached', timeout: 5000 })
       }
       /** Move and Release: the card's header row on a desktop, the phone's header row on a phone */
-      const actions = () => (mobile ? page.getByTestId('review-header') : head).getByTestId('work-item-actions')
+      const actions = () => (mobile ? page.getByTestId('work-header') : head).getByTestId('work-item-actions')
       await openCard(11)
       check(
         (await card.getByTestId('forge-card-title').innerText()).includes('Fix the login redirect loop'),
@@ -458,13 +493,19 @@ async function run(): Promise<void> {
       check(await page.locator(LIST).isVisible(), `${kind}: closing the card shows the list`)
       if (!mobile)
         check(
-          (await page.getByTestId('review-graphs').count()) === 1,
+          (await page.getByTestId('work-graphs').count()) === 1,
           `${kind}: closing the card brings back the graph pane`
         )
 
       // ── Move to another thread, then back by the route ──
       await openCard(13)
       const moveTo = actions().locator('select')
+      const offered = await moveTo.locator('option').allInnerTexts()
+      check(
+        offered.some((o) => o.includes(PANTRY_THREAD)) && offered.some((o) => o.includes(SPARE_THREAD)),
+        `${kind}: Move offers the threads of every workspace (${offered.join(' | ')})`
+      )
+      check(!offered.some((o) => o.includes(THREAD_LABEL)), `${kind}: Move does not offer the item's own thread`)
       const spareOption = await moveTo.locator('option').filter({ hasText: SPARE_THREAD }).getAttribute('value')
       await moveTo.selectOption(spareOption!)
       check(
@@ -499,21 +540,66 @@ async function run(): Promise<void> {
       if (taskOf13) await api('PATCH', `/api/tasks/${encodeURIComponent(taskOf13)}`, { threadId })
       await until(async () => (await row(page, 13).count()) === 1, 10000)
 
-      // ── Add: a refusal shows under the form and keeps the input ──
+      // ── Add: an item GitHub does not have is refused under the form, the input kept; one it has is taken ──
       const add = page.getByTestId('work-add')
-      await add.getByRole('textbox', { name: 'Add a GitHub item' }).fill(`${REPO}#99`)
+      const box = add.getByRole('textbox', { name: 'Add a GitHub item' })
+      await box.fill(`${REPO}#99`)
       await add.getByRole('button', { name: 'Add' }).click()
-      check(
-        await until(async () => (await add.getByRole('alert').count()) === 1, 15000),
-        `${kind}: Add shows a refusal under the form (${await add
+      const refusal = async () =>
+        add
           .getByRole('alert')
           .innerText()
-          .catch(() => 'none')})`
+          .catch(() => 'none')
+      check(
+        await until(async () => (await add.getByRole('alert').count()) === 1, 15000),
+        `${kind}: Add shows a refusal under the form (${await refusal()})`
       )
-      check((await add.getByRole('textbox').inputValue()) === `${REPO}#99`, `${kind}: the refused input is kept`)
+      check(
+        /not found/i.test(await refusal()) && !/ENOENT/.test(await refusal()),
+        `${kind}: the refusal is GitHub's Not Found, not a missing gh (${await refusal()})`
+      )
+      check((await box.inputValue()) === `${REPO}#99`, `${kind}: the refused input is kept`)
       await add.scrollIntoViewIfNeeded()
       await shoot(page, `thread-work-${kind}-add-refused`)
-      await add.getByRole('textbox').fill('')
+
+      // The added item is quiet for over a week, so it lands in the folded Parked group: Add opens its card instead.
+      const addN = mobile ? ADD_ISSUE : ADD_PR
+      const addTitle = mobile ? 'Export the list as CSV' : 'Cache the avatar images'
+      await box.fill(`${REPO}#${addN}`)
+      await add.getByRole('button', { name: 'Add' }).click()
+      const cardTitle = async () =>
+        (mobile ? page.getByTestId('work-header') : page.getByTestId('work-card-label')).innerText().catch(() => '')
+      check(
+        await until(async () => (await card.count()) === 1 && (await cardTitle()).includes(addTitle), 15000),
+        `${kind}: Add takes ${REPO}#${addN} and opens its card (${await refusal()}; ${await cardTitle()})`
+      )
+      check(
+        (await row(page, addN).count()) === 0,
+        `${kind}: the added item sits in the folded Parked group, so its row is not drawn`
+      )
+      if (!mobile)
+        check(
+          (await add.getByRole('alert').count()) === 0 && (await box.inputValue()) === '',
+          `${kind}: after Add the form is empty, with no refusal`
+        )
+      const taken = (await owned(threadId)).find((i) => i.number === addN)
+      check(
+        taken?.kind === (mobile ? 'issue' : 'pr') && taken?.state === 'open',
+        `${kind}: the thread owns #${addN} as an open ${mobile ? 'issue' : 'PR'} (${taken?.kind} ${taken?.state})`
+      )
+      const shimCalls = await fetch(`${MOCK}/mock/github/log`).then(
+        (r) => r.json() as Promise<Array<{ method: string; path: string }>>
+      )
+      check(
+        shimCalls.some((e) => e.method === 'GET' && e.path === `/repos/${REPO}/issues/${addN}`),
+        `${kind}: the importer asked GitHub through the gh shim`
+      )
+      await shoot(page, `thread-work-${kind}-added`)
+      if (taken) await api('POST', `/api/threads/${threadId}/items/${encodeURIComponent(taken.taskId)}/release`, {})
+      check(
+        await until(async () => (await card.count()) === 0, 10000),
+        `${kind}: released, #${addN} leaves the thread and its card closes`
+      )
 
       // ── Thread settings' Open Work shows the hidden workspace on the Work view ──
       if (!mobile) {

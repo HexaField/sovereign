@@ -10,9 +10,9 @@ import type { WorkNode } from '@sovereign/core/forge'
 import WorkCard, { ItemActions } from './WorkCard.js'
 import { createForgeApi } from './api.js'
 import { body, review, structure } from './review/review-fixture.js'
-import type { ItemsApi, ReviewPr } from '../review/api.js'
+import type { ItemsApi, WorkItem } from '../work/api.js'
 
-const item = (over: Partial<ReviewPr> = {}): ReviewPr => ({
+const item = (over: Partial<WorkItem> = {}): WorkItem => ({
   taskId: 'task://p7',
   kind: 'pr',
   number: 7,
@@ -82,11 +82,12 @@ const node: WorkNode = {
 const linked = { ...node, id: 'github:github.com/acme/app#5', number: 5, title: 'Login page', structure: undefined }
 
 /** The Forge routes the card reads; `graph` and `node` answer as the test sets them. */
-function forgeServer(over: { graph?: number; node?: number } = {}) {
+function forgeServer(over: { graph?: number; node?: number; issue?: boolean } = {}) {
   const calls: string[] = []
+  const main: WorkNode = over.issue ? ({ ...node, kind: 'issue', structure: undefined } as WorkNode) : node
   const window = {
     membrane: 'acme',
-    nodes: [node, linked],
+    nodes: [main, linked],
     edges: [{ from: NODE, to: linked.id, kind: 'references', source: 'forge' }],
     workstreams: [],
     milestones: [],
@@ -94,7 +95,7 @@ function forgeServer(over: { graph?: number; node?: number } = {}) {
   }
   const answers: Record<string, () => { status: number; json: unknown }> = {
     '/api/forge': () => ({ status: over.graph ?? 200, json: window }),
-    '/api/forge/node': () => ({ status: over.node ?? 200, json: { node } }),
+    '/api/forge/node': () => ({ status: over.node ?? 200, json: { node: main } }),
     '/api/forge/overlay': () => ({ status: 200, json: { overlays: [] } }),
     '/api/forge/body': () => ({ status: 200, json: { body } }),
     '/api/graphcoder/structure/cached': () => ({ status: 200, json: { state: 'ready', structure } }),
@@ -121,7 +122,7 @@ async function until(ready: () => unknown): Promise<void> {
   throw new Error('timed out')
 }
 
-function mountCard(it: ReviewPr, opts: { narrow?: boolean; graph?: number; node?: number } = {}) {
+function mountCard(it: WorkItem, opts: { narrow?: boolean; graph?: number; node?: number; issue?: boolean } = {}) {
   const server = forgeServer(opts)
   const items = fakeItems()
   const log: string[] = []
@@ -172,6 +173,17 @@ describe('WorkCard (the Work view detail pane)', () => {
     await until(() => byId('forge-card-tab-graph')?.getAttribute('aria-selected') === 'true')
     byId('forge-card-tab-overview')!.click()
     await until(() => document.body.textContent?.includes('Login page'))
+  })
+
+  it('an issue card fills the pane too, on a desktop and on a phone', async () => {
+    for (const narrow of [false, true]) {
+      mountCard(item({ kind: 'issue' }), { issue: true, narrow })
+      await until(() => byId('forge-card-title'))
+      expect(byId('forge-card-box')?.className).toContain('inset-0')
+      expect(byId('forge-card-box')?.className).not.toContain('top-[18%]')
+      dispose?.()
+      document.body.innerHTML = ''
+    }
   })
 
   it('its header row holds the item, Move and Release, and the one close; the card has no close or size button', async () => {

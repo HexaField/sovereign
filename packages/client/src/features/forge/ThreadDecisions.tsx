@@ -2,7 +2,7 @@
 // of both (hidden at zero) and a panel with a Decisions and an Actions tab, each for
 // this thread only, so a decision can be answered where it was asked. The list is DecisionsView itself, with its filters
 // kept in the panel (never in the Forge view's saved filters). The thread's PRs and issues are the workspace's Work
-// view (review/ReviewView.tsx).
+// view (work/WorkView.tsx).
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type Component } from 'solid-js'
 import { Portal } from 'solid-js/web'

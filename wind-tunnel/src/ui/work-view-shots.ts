@@ -2,7 +2,7 @@
 // commit graph and its diffs, and a row's Forge card in the detail pane. The sorts, Done, Add, Move, Release and the
 // card's tabs are the other Work lane, thread-work-shots.ts.
 //
-// Seeds the fixture of wind-tunnel/fixtures/review-view (built into the image by docker/sovereign.Dockerfile): the
+// Seeds the fixture of wind-tunnel/fixtures/work-view (built into the image by docker/sovereign.Dockerfile): the
 // repo `basket` with `main` and nine PR branches. #11 (dirty worktree) and #12 (clean worktree, with a merge commit,
 // a review asked for) are today's work; #13 is 45 days old and #14 10 days old, both parked; #15 to #17 are a stack
 // (each is built on the one before, the last conflicts); #18 is merged; #19 has two merges of main in a row. The
@@ -10,17 +10,17 @@
 // the checkout, and one thread takes all of them (POST /api/forge/assign). Then, at 1440x900 and 412x915, live and
 // after a reload, it checks and shoots:
 //
-//   <prefix>-review-view-files-<size>.png      the IDE's Files view (the other views are gone)
-//   <prefix>-review-view-live-<size>.png       the Work view: the list (and on a desktop the git graph)
-//   <prefix>-review-view-done-<size>.png       Done opened: the merged PR
-//   <prefix>-review-view-graph-<size>.png      the git graph (a phone's Graph screen)
-//   <prefix>-review-view-commit-<size>.png     a commit clicked: its files and diff
-//   <prefix>-review-view-uncommitted-<size>.png the "Uncommitted changes" row clicked
-//   <prefix>-review-view-card-<size>.png       a row selected: its Forge card in the detail pane
-//   <prefix>-review-view-reloaded-<size>.png   the Work view after a reload
-//   <prefix>-review-view-week|parked|all-<size>.png  the horizons, and Parked open
-//   <prefix>-review-view-fold-<size>.png       This week: #19's two merges of main are one row
-//   <prefix>-review-view-stack|stack-graph-<size>.png  the stack opened, and its graph
+//   <prefix>-work-view-files-<size>.png      the IDE's Files view (the other views are gone)
+//   <prefix>-work-view-live-<size>.png       the Work view: the list (and on a desktop the git graph)
+//   <prefix>-work-view-done-<size>.png       Done opened: the merged PR
+//   <prefix>-work-view-graph-<size>.png      the git graph (a phone's Graph screen)
+//   <prefix>-work-view-commit-<size>.png     a commit clicked: its files and diff
+//   <prefix>-work-view-uncommitted-<size>.png the "Uncommitted changes" row clicked
+//   <prefix>-work-view-card-<size>.png       a row selected: its Forge card in the detail pane
+//   <prefix>-work-view-reloaded-<size>.png   the Work view after a reload
+//   <prefix>-work-view-week|parked|all-<size>.png  the horizons, and Parked open
+//   <prefix>-work-view-fold-<size>.png       This week: #19's two merges of main are one row
+//   <prefix>-work-view-stack|stack-graph-<size>.png  the stack opened, and its graph
 //
 // The checks: the Files/Work view picker exists and the old tabs (Git, Diff, Planning, Tasks, Notifications,
 // Terminal, Recordings, Meetings, Logs) are gone; the horizon is Today, with the rows, the groups, the stack row
@@ -29,7 +29,7 @@
 // header, and closing it brings the graph back; then the horizons change the rows, the choice and Parked survive, the
 // stack opens as its own list and Back returns, the graph draws only the stack, and base merges fold.
 //
-//   ./wind-tunnel/run.sh --ui --ui-script review-view-shots [--baseline]
+//   ./wind-tunnel/run.sh --ui --ui-script work-view-shots [--baseline]
 //
 // --baseline: a checkout without the Review view (the old IDE, with its tab bar): only the shots of the IDE, no
 // seeding and no checks.
@@ -45,55 +45,59 @@ import { api, base, baseline, check, finish, outDir, prefix, until, waitUntilSte
 
 const exec = promisify(execFile)
 
-/** The client's test ids and attributes, in one place: adjust here when the client moves them. */
-const UI = {
-  topRow: '[data-testid="review-top-row"]',
-  viewPicker: '[data-testid="view-picker"]',
-  viewRow: '[data-testid="view-row"]',
-  header: '[data-testid="review-header"]',
-  graphs: '[data-testid="review-graphs"]',
-  fileHeader: '[data-testid="file-header"]',
-  drawerToggle: '[data-testid="file-drawer-toggle"]',
-  review: '[data-testid="review-view"]',
-  prs: '[data-testid="review-prs"]',
-  pr: (n: number) => `[data-testid="review-prs"] [data-pr="${n}"]`,
-  graph: '[data-testid="review-graph"]',
-  row: '[data-testid="review-graph"] [data-row]',
-  uncommitted: '[data-testid="review-graph"] [data-kind="uncommitted"]',
-  detail: '[data-testid="review-detail"]',
-  file: '[data-testid="review-files"] [data-file]',
-  horizon: '[data-testid="review-horizon"]',
-  sort: '[data-testid="work-sort"]',
-  hidden: '[data-testid="review-hidden"]',
-  parked: '[data-testid="review-fold-parked"]',
-  done: '[data-testid="review-fold-done"]',
-  openGraph: '[data-testid="review-open-graph"]',
-  stack: '[data-testid="review-prs"] [data-stack]',
-  stackBack: '[data-testid="review-stack-back"]',
-  group: '[data-testid="review-prs"] section[data-group]',
-  card: '[data-testid="work-card"]',
-  cardHeader: '[data-testid="work-card-header"]',
-  cardTitle: '[data-testid="forge-card-title"]',
-  actions: '[data-testid="work-item-actions"]'
-}
 /**
  * `--shots-prefix before` on a checkout of main that carries this script and the fixture: the old Review view lists
  * all nine PRs at once and draws every branch. Only its shots are taken (live, graph, commit, uncommitted, forge,
  * reloaded); the checks of the horizon, groups, stacks and scoped graph do not apply to it.
  */
 const legacy = prefix === 'before' && !baseline
+/** The prefix of the view's test ids: the old checkout's Review view used `review-*` */
+const ID = legacy ? 'review' : 'work'
+
+/** The client's test ids and attributes, in one place: adjust here when the client moves them. */
+const UI = {
+  topRow: `[data-testid="${ID}-top-row"]`,
+  viewPicker: '[data-testid="view-picker"]',
+  viewRow: '[data-testid="view-row"]',
+  header: `[data-testid="${ID}-header"]`,
+  title: `[data-testid="${ID}-title"]`,
+  graphs: `[data-testid="${ID}-graphs"]`,
+  fileHeader: '[data-testid="file-header"]',
+  drawerToggle: '[data-testid="file-drawer-toggle"]',
+  view: `[data-testid="${ID}-view"]`,
+  prs: `[data-testid="${ID}-prs"]`,
+  pr: (n: number) => `[data-testid="${ID}-prs"] [data-pr="${n}"]`,
+  graph: `[data-testid="${ID}-graph"]`,
+  row: `[data-testid="${ID}-graph"] [data-row]`,
+  uncommitted: `[data-testid="${ID}-graph"] [data-kind="uncommitted"]`,
+  detail: `[data-testid="${ID}-detail"]`,
+  file: `[data-testid="${ID}-files"] [data-file]`,
+  horizon: `[data-testid="${ID}-horizon"]`,
+  sort: '[data-testid="work-sort"]',
+  hidden: `[data-testid="${ID}-hidden"]`,
+  parked: `[data-testid="${ID}-fold-parked"]`,
+  done: `[data-testid="${ID}-fold-done"]`,
+  openGraph: `[data-testid="${ID}-open-graph"]`,
+  stack: `[data-testid="${ID}-prs"] [data-stack]`,
+  stackBack: `[data-testid="${ID}-stack-back"]`,
+  group: `[data-testid="${ID}-prs"] section[data-group]`,
+  card: '[data-testid="work-card"]',
+  cardHeader: '[data-testid="work-card-header"]',
+  cardTitle: '[data-testid="forge-card-title"]',
+  actions: '[data-testid="work-item-actions"]'
+}
 /** The view's name in the picker: the old checkout called it Review */
 const VIEW = legacy ? 'Review' : 'Work'
 /** Labels of the tabs the old IDE had; none may be in the new one */
 const OLD_TABS = ['Git', 'Diff', 'Planning', 'Tasks', 'Notifications', 'Terminal', 'Recordings', 'Meetings', 'Logs']
 
 // ── The fixture ─────────────────────────────────────────────────────────
-const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../fixtures/review-view')
+const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../fixtures/work-view')
 const REPO = 'acme-labs/basket'
-const M = 'review-view'
+const M = 'work-view'
 /** Where the image keeps the org folder that holds the checkout (sovereign.Dockerfile) */
-const ORG_PATH = '/app/.wt-fixtures/review-view/org'
-const WORK = '/app/.wt-fixtures/review-view/work'
+const ORG_PATH = '/app/.wt-fixtures/work-view/org'
+const WORK = '/app/.wt-fixtures/work-view/work'
 interface Pr {
   number: number
   branch: string
@@ -156,7 +160,7 @@ const body = (what: string) =>
   `## What\n\n${what}\n\n## Why\n\nThe shop needs it.\n\n## How\n\nSmall, separate changes.\n`
 
 async function fixtureShas(): Promise<Record<string, string>> {
-  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'review-view-')), 'fx')
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'work-view-')), 'fx')
   try {
     await exec('bash', [path.join(FIXTURE, 'build-repo.sh'), dir])
     const repo = path.join(dir, 'org', 'basket')
@@ -319,7 +323,7 @@ async function shoot(page: Page, name: string, size: string): Promise<void> {
   await page.evaluate(() => document.fonts.ready)
   await page.addStyleTag({ content: `${STYLE}\n${STATUS_DOT} { visibility: hidden !important; }` })
   await page.waitForTimeout(500)
-  const file = path.join(outDir, `${prefix}-review-view-${name}-${size}.png`)
+  const file = path.join(outDir, `${prefix}-work-view-${name}-${size}.png`)
   await page.screenshot({ path: file })
   console.log(`  📸 ${file}`)
 }
@@ -337,8 +341,8 @@ const shown = async (page: Page, selector: string, what: string, timeout = 20_00
   return ok
 }
 
-/** Opens the IDE on the thread, in the given view (the view picker: in the file header or the review's top row). */
-async function openIde(page: Page, threadId: string, phone: boolean, view: 'files' | 'review'): Promise<void> {
+/** Opens the IDE on the thread, in the given view (the view picker: in the file header or the Work view's top row). */
+async function openIde(page: Page, threadId: string, phone: boolean, view: 'files' | 'work'): Promise<void> {
   await page.goto(`${base}/?view=workspace#thread=${threadId}`, { waitUntil: 'load' })
   if (baseline) return
   if (phone) {
@@ -346,21 +350,21 @@ async function openIde(page: Page, threadId: string, phone: boolean, view: 'file
     const row = page.locator(UI.viewRow)
     const header = page.locator(UI.fileHeader)
     await row.or(header).first().waitFor()
-    const current = (await row.count()) ? 'review' : 'files'
+    const current = (await row.count()) ? 'work' : 'files'
     if (current !== view) {
       if (current === 'files') await page.locator(UI.drawerToggle).click()
       await page.locator(UI.viewPicker).click()
-      await page.getByRole('menuitem', { name: view === 'review' ? VIEW : 'Files' }).click()
+      await page.getByRole('menuitem', { name: view === 'work' ? VIEW : 'Files' }).click()
     }
   } else {
     // Files: the picker ends the file header; Work: the picker ends the view's top row.
     const row = page.locator(UI.topRow)
     const header = page.locator(UI.fileHeader)
     await row.or(header).first().waitFor()
-    const current = (await row.count()) ? 'review' : 'files'
+    const current = (await row.count()) ? 'work' : 'files'
     if (current !== view) {
       await page.locator(UI.viewPicker).click()
-      await page.getByRole('menuitem', { name: view === 'review' ? VIEW : 'Files' }).click()
+      await page.getByRole('menuitem', { name: view === 'work' ? VIEW : 'Files' }).click()
     }
   }
 }
@@ -612,18 +616,30 @@ async function checkPhoneRow(
         row: box(row),
         picker: box(document.querySelector(ui.viewPicker)),
         back: q('button[aria-label="Back"]'),
-        title: q('[data-testid="review-title"]'),
-        sort: q('select[data-testid="work-sort"]'),
-        horizon: q('select[data-testid="review-horizon"]'),
-        graph: q('[data-testid="review-open-graph"]'),
-        actions: q('[data-testid="work-item-actions"]'),
-        titleText: header?.querySelector('[data-testid="review-title"]')?.textContent ?? '',
+        title: q(ui.title),
+        sort: q(`select${ui.sort}`),
+        horizon: q(`select${ui.horizon}`),
+        graph: q(ui.openGraph),
+        actions: q(ui.actions),
+        titleText: header?.querySelector(ui.title)?.textContent ?? '',
         rows: document.querySelectorAll(ui.viewRow).length,
         content: box(document.querySelector(ui.content)),
         vw: window.innerWidth
       }
     },
-    { ui: { viewRow: UI.viewRow, viewPicker: UI.viewPicker, header: UI.header, content: want.content } }
+    {
+      ui: {
+        viewRow: UI.viewRow,
+        viewPicker: UI.viewPicker,
+        header: UI.header,
+        title: UI.title,
+        sort: UI.sort,
+        horizon: UI.horizon,
+        openGraph: UI.openGraph,
+        actions: UI.actions,
+        content: want.content
+      }
+    }
   )
   const label = `${size}: ${screen}`
   type Box = { l: number; r: number; t: number; b: number; cy: number }
@@ -913,8 +929,8 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
   await shoot(page, 'files', size)
 
   // Work, live.
-  await openIde(page, threadId, phone, 'review')
-  if (await shown(page, UI.review, `${size}: the Work view opens`)) {
+  await openIde(page, threadId, phone, 'work')
+  if (await shown(page, UI.view, `${size}: the Work view opens`)) {
     await checkList(page, size, 'live')
     if (phone && !legacy)
       await checkPhoneRow(page, size, 'list', {
@@ -993,7 +1009,7 @@ async function lane(browser: Browser, threadId: string | null, width: number, he
 
   // After a reload.
   await page.reload({ waitUntil: 'load' })
-  if (await shown(page, UI.review, `${size}: the Work view is the view after a reload`)) {
+  if (await shown(page, UI.view, `${size}: the Work view is the view after a reload`)) {
     if (phone && (await page.locator(UI.pr(HOLD.number)).count()) === 0)
       await page
         .getByRole('button', { name: 'Back' })

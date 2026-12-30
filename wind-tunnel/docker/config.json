@@ -55,7 +55,7 @@
       "s56-site": ["s56-labs/kit", "s56-labs/docs"],
       "s56-core": ["s56-labs/core"],
       "forge-review": ["acme-labs/pantry"],
-      "review-view": ["acme-labs/basket"]
+      "work-view": ["acme-labs/basket"]
     },
     "milestones": {
       "forge-review": [

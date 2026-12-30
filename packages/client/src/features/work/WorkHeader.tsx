@@ -5,11 +5,11 @@ import { setWorkspaceView } from '../workspace/store.js'
 import { ViewPicker } from '../workspace/ViewPicker.js'
 import { HorizonSelect, SortSelect } from './HorizonSelect.js'
 
-export const ReviewHeader: Component = () => (
+export const WorkHeader: Component = () => (
   <div
     class="flex h-10 shrink-0 items-center gap-2 border-b pl-3"
     style={{ 'border-color': 'var(--c-border)', background: 'var(--c-bg-raised)' }}
-    data-testid="review-top-row"
+    data-testid="work-top-row"
   >
     <div class="ml-auto flex items-center gap-2">
       <SortSelect />

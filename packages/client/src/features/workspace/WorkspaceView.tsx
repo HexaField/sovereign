@@ -3,7 +3,7 @@ import type { Component } from 'solid-js'
 import { setWorkspaceView, workspaceView } from './store.js'
 import { ChatSplit } from './ChatSplit.js'
 import { ViewPicker } from './ViewPicker.js'
-import { PhoneHeaderContent } from '../review/PhoneHeader.js'
+import { PhoneHeaderContent } from '../work/PhoneHeader.js'
 
 // Chat imports — lazy-loaded for progressive rendering
 const ChatView = lazy(() => import('../chat/ChatView.js').then((m) => ({ default: m.ChatView })))
@@ -77,7 +77,7 @@ function isViewingSubagent(): boolean {
 
 // Lazy-loaded views
 const FilePanel = lazy(() => import('./panels/FilePanel.js'))
-const ReviewView = lazy(() => import('../review/ReviewView.js').then((m) => ({ default: m.ReviewView })))
+const WorkView = lazy(() => import('../work/WorkView.js').then((m) => ({ default: m.WorkView })))
 const DraftEditPanel = lazy(() => import('../../features/drafts/DraftEditPanel.js'))
 
 const Loading: Component = () => (
@@ -113,7 +113,7 @@ const MainContentArea: Component = () => {
         }
       >
         <Suspense fallback={<Loading />}>
-          <ReviewView />
+          <WorkView />
         </Suspense>
       </Show>
     </div>

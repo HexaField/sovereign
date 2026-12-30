@@ -291,8 +291,8 @@ async function after(browser: Browser, thread: string, other: string): Promise<v
   )
   await shoot(desktop.page, 'desktop-view-menu')
   await press(desktop, desktop.page.getByRole('menuitem', { name: 'Work', exact: true }))
-  check(await until(() => desktop.page.getByTestId('review-top-row').isVisible()), 'desktop: Work has a top row')
-  const topRow = await box(desktop.page.getByTestId('review-top-row'))
+  check(await until(() => desktop.page.getByTestId('work-top-row').isVisible()), 'desktop: Work has a top row')
+  const topRow = await box(desktop.page.getByTestId('work-top-row'))
   const reviewPicker = await box(desktop.page.getByTestId('view-picker'))
   check(
     Math.abs(topRow.height - deskHeader.height) <= 1 &&

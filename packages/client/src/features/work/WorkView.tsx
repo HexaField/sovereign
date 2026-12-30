@@ -11,16 +11,16 @@ import { setActiveView } from '../nav/store.js'
 import { scm } from '../scm/index.js'
 import { switchThread, threadKey, threads as storeThreads } from '../threads/store.js'
 import { activeWorkspace } from '../workspace/store.js'
-import type { ReviewPr, ReviewRepo } from './api.js'
+import { readAllThreads, type ThreadRow, type WorkItem, type WorkRepo } from './api.js'
 import { AddItem } from './AddItem.js'
-import type { ListItem } from './review-model.js'
+import type { ListItem } from './work-model.js'
 import { CommitDetail } from './CommitDetail.js'
 import { GitGraph } from './GitGraph.js'
-import { review } from './index.js'
+import { work } from './index.js'
 import { setPhoneHeader } from './PhoneHeader.js'
 import { PrList } from './PrList.js'
-import { ReviewHeader } from './ReviewHeader.js'
-import { reviewPrefs } from './prefs.js'
+import { WorkHeader } from './WorkHeader.js'
+import { workPrefs } from './prefs.js'
 import {
   graphBranches,
   graphLanes,
@@ -31,35 +31,36 @@ import {
   pickedItem,
   listedPrs,
   listItems,
+  moveChoices,
   shortSha,
   stackItems,
   withinHorizon,
   type GraphRow
-} from './review-model.js'
+} from './work-model.js'
 
-type Detail = { kind: 'row'; repo: ReviewRepo; row: GraphRow }
+type Detail = { kind: 'row'; repo: WorkRepo; row: GraphRow }
 type Screen = 'prs' | 'graph' | 'detail' | 'card'
 
 const Empty: Component<{ text: string }> = (props) => (
-  <p class="p-4 text-xs text-[var(--c-text-muted)]" data-testid="review-empty">
+  <p class="p-4 text-xs text-[var(--c-text-muted)]" data-testid="work-empty">
     {props.text}
   </p>
 )
 
-export const ReviewView: Component = () => {
+export const WorkView: Component = () => {
   const desktop = createDesktopLayout()
   /** The task id of the item whose Forge card is open */
   const [selected, setSelected] = createSignal<string | null>(null)
   const [detail, setDetail] = createSignal<Detail | null>(null)
   const [screen, setScreen] = createSignal<Screen>('prs')
-  const prefs = reviewPrefs
+  const prefs = workPrefs
   /** The stack whose list is open (an item key); null = the main list */
   const [stackKey, setStackKey] = createSignal<string | null>(null)
   const [now, setNow] = createSignal(Date.now())
   const tick = setInterval(() => setNow(Date.now()), 60_000)
   onCleanup(() => clearInterval(tick))
   createEffect(() => {
-    if (review.data()) setNow(Date.now())
+    if (work.data()) setNow(Date.now())
   })
 
   createEffect(() => {
@@ -69,10 +70,10 @@ export const ReviewView: Component = () => {
     setStackKey(null)
     setDetail(null)
     setScreen('prs')
-    onCleanup(review.open(id, activeWorkspace()?.orgId ?? null))
+    onCleanup(work.open(id, activeWorkspace()?.orgId ?? null))
   })
 
-  const repos = () => review.data()?.repos ?? []
+  const repos = () => work.data()?.repos ?? []
   const items = createMemo(() => listItems(repos(), now()))
   const horizon = createMemo(() => withinHorizon(items(), prefs.horizon(), now()))
   const openStack = createMemo(() => {
@@ -85,31 +86,38 @@ export const ReviewView: Component = () => {
   const listed = createMemo(() => listedPrs(groups(), prefs.groupOpen))
   /** The PRs the graph draws: the open stack, else what the list shows */
   const scopePrs = createMemo(() => openStack()?.prs ?? listed())
-  const scopeOf = (repo: ReviewRepo) => scopePrs().filter((p) => repo.prs.includes(p))
+  const scopeOf = (repo: WorkRepo) => scopePrs().filter((p) => repo.prs.includes(p))
   createEffect(() => {
-    review.setScope(Object.fromEntries(repos().map((r) => [r.repo, graphBranches(scopeOf(r))])))
+    work.setScope(Object.fromEntries(repos().map((r) => [r.repo, graphBranches(scopeOf(r))])))
   })
-  onCleanup(() => review.setScope(null))
+  onCleanup(() => work.setScope(null))
   /** The selected item as the latest read has it; gone once it left the thread */
   const picked = createMemo(() => pickedItem(repos(), selected()))
   // An item that left the thread is forgotten: it does not reopen when it comes back (keptPick)
   createEffect(() => {
     const id = selected()
-    if (keptPick(repos(), id, !!review.data()) !== id) setSelected(null)
+    if (keptPick(repos(), id, !!work.data()) !== id) setSelected(null)
   })
   /** The phone's screen: the card's screen falls back to the list once its item has gone */
   const shown = () => (screen() === 'card' && !picked() ? 'prs' : screen())
   const openStackItem = (item: ListItem) => setStackKey(item.key)
   const closeStack = () => setStackKey(null)
-  const select = (_repo: ReviewRepo, pr: ReviewPr) => {
+  const select = (_repo: WorkRepo, pr: WorkItem) => {
     setSelected(desktop() && selected() === pr.taskId ? null : pr.taskId)
+    setScreen('card')
+  }
+  // An added item opens its card: its group may be folded (Parked holds an item quiet for a week), so the list alone
+  // would not show it.
+  const added = async (taskId: string) => {
+    await work.reload()
+    setSelected(taskId)
     setScreen('card')
   }
   const closeCard = () => {
     setSelected(null)
     setScreen('prs')
   }
-  const openRow = (repo: ReviewRepo, row: GraphRow) => {
+  const openRow = (repo: WorkRepo, row: GraphRow) => {
     setDetail({ kind: 'row', repo, row })
     setScreen('detail')
   }
@@ -118,18 +126,43 @@ export const ReviewView: Component = () => {
     setActiveView('workspace')
     switchThread(id)
   }
-  const threadChoices = () => storeThreads()
+  // Move offers every open thread of every workspace, not only the active one's (the store's). Read again on a thread
+  // switch and when the store's list changes (a thread made, renamed or archived), not on each activity bump. Until a
+  // read answers the store's threads stand in; a failed read keeps the last list.
+  const [everyThread, setEveryThread] = createSignal<{
+    threads: ThreadRow[]
+    membranes: Array<{ id: string; name: string }>
+  } | null>(null)
+  const storeShape = createMemo(() =>
+    storeThreads()
+      .map((t) => `${t.id}\u0000${t.label}\u0000${t.archived ? 1 : 0}`)
+      .join('\u0001')
+  )
+  createEffect(() => {
+    threadKey()
+    storeShape()
+    let live = true
+    onCleanup(() => (live = false))
+    readAllThreads().then(
+      (all) => live && setEveryThread(all),
+      () => {}
+    )
+  })
+  const threadChoices = createMemo(() => {
+    const all = everyThread()
+    const threads: ThreadRow[] = all?.threads.length ? all.threads : storeThreads()
+    const own = threads.find((t) => t.id === threadKey())?.membraneId
+    return moveChoices(threads, all?.membranes ?? [], own)
+  })
   const selectedId = () => detail()?.row.id ?? null
 
   const graphs = (
-    <div class="min-h-0 flex-1 overflow-auto" data-testid="review-graphs">
+    <div class="min-h-0 flex-1 overflow-auto" data-testid="work-graphs">
       <For
-        each={repos().filter(
-          (r) => r.checkout && (review.data()?.graphs[r.repo] || review.data()?.graphErrors[r.repo])
-        )}
+        each={repos().filter((r) => r.checkout && (work.data()?.graphs[r.repo] || work.data()?.graphErrors[r.repo]))}
       >
         {(repo) => {
-          const rows = createMemo(() => graphRows({ ...repo, prs: scopeOf(repo) }, review.data()?.graphs[repo.repo]))
+          const rows = createMemo(() => graphRows({ ...repo, prs: scopeOf(repo) }, work.data()?.graphs[repo.repo]))
           const lanes = createMemo(() => graphLanes(rows()))
           return (
             <section>
@@ -138,9 +171,9 @@ export const ReviewView: Component = () => {
                   {repo.repo}
                 </h3>
               </Show>
-              <Show when={review.data()?.graphErrors[repo.repo]}>
+              <Show when={work.data()?.graphErrors[repo.repo]}>
                 {(message) => (
-                  <p class="px-3 py-1 text-[11px] text-[var(--c-danger,#f85149)]" data-testid="review-graph-error">
+                  <p class="px-3 py-1 text-[11px] text-[var(--c-danger,#f85149)]" data-testid="work-graph-error">
                     Could not read the graph of {repo.repo}: {message()}
                   </p>
                 )}
@@ -157,7 +190,7 @@ export const ReviewView: Component = () => {
                   if (row) openRow(repo, row)
                 }}
               />
-              <Show when={review.data()?.graphs[repo.repo]?.truncated}>
+              <Show when={work.data()?.graphs[repo.repo]?.truncated}>
                 <p class="px-3 py-2 text-[11px] text-[var(--c-text-muted)]">Older commits are not shown.</p>
               </Show>
             </section>
@@ -165,9 +198,9 @@ export const ReviewView: Component = () => {
         }}
       </For>
       <Show
-        when={!Object.keys(review.data()?.graphs ?? {}).length && !Object.keys(review.data()?.graphErrors ?? {}).length}
+        when={!Object.keys(work.data()?.graphs ?? {}).length && !Object.keys(work.data()?.graphErrors ?? {}).length}
       >
-        <Empty text={review.graphsLoading() ? 'Loading the graph…' : 'No branches to draw.'} />
+        <Empty text={work.graphsLoading() ? 'Loading the graph…' : 'No branches to draw.'} />
       </Show>
     </div>
   )
@@ -196,7 +229,7 @@ export const ReviewView: Component = () => {
           />
         </Show>
       </div>
-      <AddItem threadId={threadKey()} onAdded={() => void review.reload()} />
+      <AddItem threadId={threadKey()} onAdded={(id) => void added(id)} />
     </div>
   )
 
@@ -212,7 +245,7 @@ export const ReviewView: Component = () => {
               threads={threadChoices}
               narrow={!desktop()}
               onClose={closeCard}
-              onChanged={() => void review.reload()}
+              onChanged={() => void work.reload()}
               onOpenThread={openThread}
             />
           )}
@@ -225,7 +258,7 @@ export const ReviewView: Component = () => {
   // The phone's header row (PhoneHeader): the screen's title, a Back below the list, the list's sort, horizon and
   // Graph button, the card's Move and Release
   createEffect(() => {
-    if (desktop() || !review.data()) return setPhoneHeader(null)
+    if (desktop() || !work.data()) return setPhoneHeader(null)
     const d = detail()
     const s = shown()
     if (s === 'prs') {
@@ -236,7 +269,7 @@ export const ReviewView: Component = () => {
               type="button"
               class="shrink-0 cursor-pointer rounded border border-[var(--c-border)] bg-transparent px-2 py-1 text-xs text-[var(--c-text)]"
               onClick={() => setScreen('graph')}
-              data-testid="review-open-graph"
+              data-testid="work-open-graph"
             >
               Graph
             </button>
@@ -260,7 +293,7 @@ export const ReviewView: Component = () => {
             item={p.pr}
             threads={threadChoices}
             compact
-            onChanged={() => void review.reload()}
+            onChanged={() => void work.reload()}
           />
         )
       })
@@ -307,21 +340,21 @@ export const ReviewView: Component = () => {
   }
 
   const status = (
-    <Show when={review.error()}>
-      <p class="px-3 py-1 text-[11px] text-[var(--c-danger,#f85149)]">{review.error()}</p>
+    <Show when={work.error()}>
+      <p class="px-3 py-1 text-[11px] text-[var(--c-danger,#f85149)]">{work.error()}</p>
     </Show>
   )
 
   return (
-    <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-[var(--c-bg)]" data-testid="review-view">
+    <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-[var(--c-bg)]" data-testid="work-view">
       <Show when={desktop()}>
-        <ReviewHeader />
+        <WorkHeader />
       </Show>
       {status}
-      <Show when={!review.data() && !review.error()}>
+      <Show when={!work.data() && !work.error()}>
         <Empty text="Loading…" />
       </Show>
-      <Show when={review.data()}>
+      <Show when={work.data()}>
         <Show
           when={desktop()}
           fallback={

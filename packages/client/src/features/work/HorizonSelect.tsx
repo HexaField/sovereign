@@ -3,8 +3,8 @@
 // anywhere. They read and write the view's stored prefs.
 
 import { For, type Component } from 'solid-js'
-import { reviewPrefs } from './prefs.js'
-import { HORIZONS, SORTS, type Horizon, type Sort } from './review-model.js'
+import { workPrefs } from './prefs.js'
+import { HORIZONS, SORTS, type Horizon, type Sort } from './work-model.js'
 
 const Select: Component<{
   label: string
@@ -39,10 +39,10 @@ const Select: Component<{
 export const HorizonSelect: Component = () => (
   <Select
     label="Time horizon"
-    testId="review-horizon"
-    value={reviewPrefs.horizon()}
+    testId="work-horizon"
+    value={workPrefs.horizon()}
     options={HORIZONS}
-    onChange={(v) => reviewPrefs.setHorizon(v as Horizon)}
+    onChange={(v) => workPrefs.setHorizon(v as Horizon)}
   />
 )
 
@@ -50,8 +50,8 @@ export const SortSelect: Component = () => (
   <Select
     label="Sort work"
     testId="work-sort"
-    value={reviewPrefs.sort()}
+    value={workPrefs.sort()}
     options={SORTS}
-    onChange={(v) => reviewPrefs.setSort(v as Sort)}
+    onChange={(v) => workPrefs.setSort(v as Sort)}
   />
 )

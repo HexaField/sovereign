@@ -9,7 +9,7 @@
 import { For, Show, type Component } from 'solid-js'
 import { STATE_COLORS } from '../forge/state-words.js'
 import { REVIEW_COLORS, REVIEW_GLYPHS } from '../forge/style.js'
-import type { ReviewPr, ReviewRepo } from './api.js'
+import type { WorkItem, WorkRepo } from './api.js'
 import {
   aheadBehind,
   ago,
@@ -23,7 +23,7 @@ import {
   type Horizon,
   type ItemGroup,
   type ListItem
-} from './review-model.js'
+} from './work-model.js'
 
 const muted = { color: 'var(--c-text-muted)' }
 
@@ -40,7 +40,7 @@ const ItemRow: Component<{
   /** Name the repo: the thread has more than one */
   withRepo: boolean
   now: number
-  onSelect: (repo: ReviewRepo, pr: ReviewPr) => void
+  onSelect: (repo: WorkRepo, pr: WorkItem) => void
 }> = (props) => {
   const pr = () => props.item.prs[0]
   const on = () => props.selected === pr().taskId
@@ -182,7 +182,7 @@ export const PrList: Component<{
   hidden: number
   groupOpen: (group: string) => boolean
   onGroupOpen: (group: string, open: boolean) => void
-  onSelect: (repo: ReviewRepo, pr: ReviewPr) => void
+  onSelect: (repo: WorkRepo, pr: WorkItem) => void
   onOpenStack: (item: ListItem) => void
   /** An opened stack: its title and the way back; the phone's header carries the back control itself */
   stack?: { title: string; onBack: () => void; backInHeader: boolean }
@@ -205,7 +205,7 @@ export const PrList: Component<{
     </Show>
   )
   return (
-    <div class="text-xs" data-testid="review-prs">
+    <div class="text-xs" data-testid="work-prs">
       <Show when={props.stack && !props.stack.backInHeader}>
         <div
           class="sticky top-0 z-10 flex flex-col gap-1 px-3 py-2"
@@ -217,7 +217,7 @@ export const PrList: Component<{
               class="flex min-w-0 cursor-pointer items-center gap-1 border-none bg-transparent p-0 text-left text-xs"
               style={{ color: 'var(--c-text)' }}
               onClick={() => props.stack!.onBack()}
-              data-testid="review-stack-back"
+              data-testid="work-stack-back"
               aria-label="Back to all items"
             >
               <span aria-hidden="true">‹</span>
@@ -231,49 +231,63 @@ export const PrList: Component<{
           type="button"
           class="w-full cursor-pointer border-none bg-transparent px-3 py-1.5 text-left text-[11px]"
           style={muted}
-          data-testid="review-hidden"
+          data-testid="work-hidden"
           onClick={() => props.onHorizon('all')}
         >
           {props.hidden} {props.hidden === 1 ? 'item is' : 'items are'} outside {label()}. Show all
         </button>
       </Show>
       <Show when={!props.groups.length}>
-        <p class="px-3 py-3" style={muted} data-testid="review-nothing">
+        <p class="px-3 py-3" style={muted} data-testid="work-nothing">
           {props.stack ? 'Nothing in this stack.' : `Nothing ${props.horizon === 'today' ? 'today' : `in ${label()}`}.`}
         </p>
       </Show>
       <For each={props.groups}>
-        {(group) => (
-          <section class="mb-1" data-group={group.id}>
-            <Show
-              when={FOLDED_GROUPS.has(group.id)}
-              fallback={
-                <Show when={group.label}>
-                  <h3 class="truncate px-3 pt-2 pb-1 text-[10px] font-semibold tracking-wider uppercase" style={muted}>
-                    {group.label}
-                  </h3>
-                </Show>
-              }
-            >
-              <button
-                type="button"
-                class="flex w-full cursor-pointer items-center gap-1 border-none bg-transparent px-3 pt-2 pb-1 text-left text-[10px] font-semibold tracking-wider uppercase"
-                style={muted}
-                aria-expanded={props.groupOpen(group.id)}
-                data-testid={`review-fold-${group.id}`}
-                onClick={() => props.onGroupOpen(group.id, !props.groupOpen(group.id))}
+        {(group) => {
+          let section: HTMLElement | undefined
+          const toggle = (): void => {
+            const open = !props.groupOpen(group.id)
+            props.onGroupOpen(group.id, open)
+            // The opened rows can land below the fold (Done at the end of a phone's list): once they render, scroll
+            // the group into the list's view. `nearest` leaves a group already in view alone and puts a group taller
+            // than the list at its top.
+            if (open) queueMicrotask(() => section?.scrollIntoView?.({ block: 'nearest' }))
+          }
+          return (
+            <section class="mb-1" data-group={group.id} ref={section}>
+              <Show
+                when={FOLDED_GROUPS.has(group.id)}
+                fallback={
+                  <Show when={group.label}>
+                    <h3
+                      class="truncate px-3 pt-2 pb-1 text-[10px] font-semibold tracking-wider uppercase"
+                      style={muted}
+                    >
+                      {group.label}
+                    </h3>
+                  </Show>
+                }
               >
-                <span aria-hidden="true">{props.groupOpen(group.id) ? '▾' : '▸'}</span>
-                <span>
-                  {group.label} · {group.items.reduce((n, i) => n + i.prs.length, 0)}
-                </span>
-              </button>
-            </Show>
-            <Show when={props.groupOpen(group.id)}>
-              <For each={group.items}>{row}</For>
-            </Show>
-          </section>
-        )}
+                <button
+                  type="button"
+                  class="flex w-full cursor-pointer items-center gap-1 border-none bg-transparent px-3 pt-2 pb-1 text-left text-[10px] font-semibold tracking-wider uppercase"
+                  style={muted}
+                  aria-expanded={props.groupOpen(group.id)}
+                  data-testid={`work-fold-${group.id}`}
+                  onClick={toggle}
+                >
+                  <span aria-hidden="true">{props.groupOpen(group.id) ? '▾' : '▸'}</span>
+                  <span>
+                    {group.label} · {group.items.reduce((n, i) => n + i.prs.length, 0)}
+                  </span>
+                </button>
+              </Show>
+              <Show when={props.groupOpen(group.id)}>
+                <For each={group.items}>{row}</For>
+              </Show>
+            </section>
+          )
+        }}
       </For>
     </div>
   )

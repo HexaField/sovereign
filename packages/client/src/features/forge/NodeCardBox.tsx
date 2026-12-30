@@ -17,7 +17,7 @@ import {
 export interface NodeCardBoxProps extends Omit<NodeCardProps, 'tab' | 'onTab' | 'sheet'> {
   /** Phone layout: a bottom sheet */
   narrow?: boolean
-  /** Hold a change card expanded, with no size button, whatever size was saved (the Work view's card has its pane to itself). */
+  /** Fill the pane with any card, with no size button, whatever size was saved (the Work view's card has its pane to itself). */
   expand?: boolean
 }
 
@@ -44,7 +44,8 @@ export const NodeCardBox: Component<NodeCardBoxProps> = (props) => {
   }
   const wide = () => open() && hasReviewTabs(props.node)
   const box = (): string => {
-    if (!wide()) return sideBoxClass(own.narrow)
+    // A held card fills its pane whatever its kind: an issue has no review tabs but must not sit as a side box there.
+    if (!wide() && !own.expand) return sideBoxClass(own.narrow)
     return own.narrow
       ? 'absolute inset-0 z-20 flex flex-col overflow-hidden border-t'
       : 'absolute inset-0 z-20 flex flex-col'

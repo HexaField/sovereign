@@ -1,7 +1,7 @@
 // The Work view's phone header: one row, in the workspace's view row, right of the view picker. It holds a compact
 // Back (below the list), the screen's title and the screen's controls: the sort and horizon on the list, the diff's
 // split / unified toggle on a commit, and what the view adds at the end (the list's Graph button, an item's Move and
-// Release). ReviewView publishes what the row shows; MobileWorkspace mounts the row.
+// Release). WorkView publishes what the row shows; MobileWorkspace mounts the row.
 
 import { createSignal, Show, type Component, type JSX } from 'solid-js'
 import { ViewModeToggle } from '../diff/ViewModeToggle.js'
@@ -26,7 +26,7 @@ export { phoneHeader, setPhoneHeader }
 export const PhoneHeaderContent: Component = () => (
   <Show when={phoneHeader()}>
     {(h) => (
-      <div class="flex h-full min-w-0 flex-1 items-center gap-1 pr-2" data-testid="review-header">
+      <div class="flex h-full min-w-0 flex-1 items-center gap-1 pr-2" data-testid="work-header">
         <Show when={h().onBack}>
           {(back) => (
             <button
@@ -39,7 +39,7 @@ export const PhoneHeaderContent: Component = () => (
             </button>
           )}
         </Show>
-        <span class="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--c-text)]" data-testid="review-title">
+        <span class="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--c-text)]" data-testid="work-title">
           {h().title}
         </span>
         <Show when={h().list}>

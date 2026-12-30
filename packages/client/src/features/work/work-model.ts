@@ -2,8 +2,9 @@
 // an item row reads, which commits a PR owns.
 
 import type { ScmGraph, ScmGraphCommit, ScmWorktree } from '../scm/types.js'
+import { threadChoices } from '../forge/membrane.js'
 import type { StateWord } from '../forge/state-words.js'
-import type { ReviewPr, ReviewRepo } from './api.js'
+import type { ThreadRow, WorkItem, WorkRepo } from './api.js'
 import { branchCommits, layoutLanes, type LaneInput, type Lanes } from './graph-lanes.js'
 
 export type GraphRow =
@@ -27,7 +28,7 @@ export interface BaseMergeFold {
 export const uncommittedId = (worktree: Pick<ScmWorktree, 'id'>): string => `wt:${worktree.id}`
 
 /** The picked item as the latest read holds it, or null once it has left the thread */
-export function pickedItem(repos: ReviewRepo[], taskId: string | null): { repo: ReviewRepo; pr: ReviewPr } | null {
+export function pickedItem(repos: WorkRepo[], taskId: string | null): { repo: WorkRepo; pr: WorkItem } | null {
   for (const repo of taskId ? repos : []) {
     const pr = repo.prs.find((p) => p.taskId === taskId)
     if (pr) return { repo, pr }
@@ -40,11 +41,11 @@ export function pickedItem(repos: ReviewRepo[], taskId: string | null): { repo: 
  * reopen by itself if it comes back and a click on its row opens it rather than closing it. Before the first read
  * (`loaded` false) nothing is dropped.
  */
-export const keptPick = (repos: ReviewRepo[], taskId: string | null, loaded: boolean): string | null =>
+export const keptPick = (repos: WorkRepo[], taskId: string | null, loaded: boolean): string | null =>
   !taskId || !loaded || pickedItem(repos, taskId) ? taskId : null
 
 /** Worktrees of the thread's PR branches that have uncommitted files; they are the rows atop the graph. */
-export function dirtyWorktrees(repo: ReviewRepo): ScmWorktree[] {
+export function dirtyWorktrees(repo: WorkRepo): ScmWorktree[] {
   const seen = new Set<string>()
   const out: ScmWorktree[] = []
   for (const pr of repo.prs) {
@@ -57,7 +58,7 @@ export function dirtyWorktrees(repo: ReviewRepo): ScmWorktree[] {
 }
 
 /** One row per dirty worktree, then one per commit: each uncommitted row hangs off the commit its worktree is at. */
-export function graphRows(repo: ReviewRepo, graph: ScmGraph | undefined): GraphRow[] {
+export function graphRows(repo: WorkRepo, graph: ScmGraph | undefined): GraphRow[] {
   const folded = foldBaseMerges(
     graph?.commits ?? [],
     repo.prs,
@@ -89,7 +90,7 @@ export function graphRows(repo: ReviewRepo, graph: ScmGraph | undefined): GraphR
  */
 export function foldBaseMerges(
   commits: ScmGraphCommit[],
-  prs: ReviewPr[],
+  prs: WorkItem[],
   keep: Iterable<string> = []
 ): Array<{ commit: ScmGraphCommit; fold?: BaseMergeFold }> {
   const input: LaneInput[] = commits.map((c) => ({ id: c.sha, parents: c.parents }))
@@ -157,7 +158,7 @@ export function graphLanes(rows: GraphRow[]): Lanes {
 }
 
 /** The ids of the rows a set of PRs owns: their commits, and their worktrees' uncommitted rows. Empty set = all. */
-export function owned(rows: GraphRow[], prs: ReviewPr[]): Set<string> | null {
+export function owned(rows: GraphRow[], prs: WorkItem[]): Set<string> | null {
   if (!prs.length) return null
   const input = laneInput(rows)
   const ids = new Set<string>()
@@ -183,7 +184,7 @@ export function aheadBehind(branch: { ahead: number; behind: number } | null): s
   return [branch.ahead ? `↑${branch.ahead}` : '', branch.behind ? `↓${branch.behind}` : ''].filter(Boolean).join(' ')
 }
 
-export const STATE_COLOR: Record<ReviewPr['state'], string> = {
+export const STATE_COLOR: Record<WorkItem['state'], string> = {
   open: 'var(--c-success, #3fb950)',
   draft: 'var(--c-text-muted)',
   merged: 'var(--c-accent, #a371f7)',
@@ -258,7 +259,7 @@ export function horizonStart(horizon: Horizon, now: number): number {
 }
 
 /** When a PR last moved: its update time, or now while its worktree has uncommitted changes. Null = unknown. */
-export function lastActivity(pr: ReviewPr, now: number): number | null {
+export function lastActivity(pr: WorkItem, now: number): number | null {
   if (pr.worktree && pr.worktree.uncommitted > 0) return now
   const t = pr.updatedAt ? Date.parse(pr.updatedAt) : NaN
   return Number.isNaN(t) ? null : t
@@ -287,14 +288,14 @@ export const FOLDED_GROUPS: ReadonlySet<string> = new Set<Group>(['parked', 'don
 export const PARKED_AFTER_MS = 7 * DAY_MS
 
 /** CI failing, changes requested or conflicts with the base: the next move is the user's. */
-export const needsYou = (pr: Pick<ReviewPr, 'checks' | 'reviewState' | 'mergeable'>): boolean =>
+export const needsYou = (pr: Pick<WorkItem, 'checks' | 'reviewState' | 'mergeable'>): boolean =>
   pr.checks === 'failing' || pr.reviewState === 'changes_requested' || pr.mergeable === false
 
 /** A review or CI is still pending: the next move is someone else's. */
-export const isWaiting = (pr: Pick<ReviewPr, 'checks' | 'reviewState'>): boolean =>
+export const isWaiting = (pr: Pick<WorkItem, 'checks' | 'reviewState'>): boolean =>
   pr.reviewState === 'pending' || pr.checks === 'pending'
 
-export const isDone = (pr: Pick<ReviewPr, 'state'>): boolean => pr.state === 'merged' || pr.state === 'closed'
+export const isDone = (pr: Pick<WorkItem, 'state'>): boolean => pr.state === 'merged' || pr.state === 'closed'
 
 /**
  * The next action of a PR or an issue, the one grouping rule of the Work view. Merged and closed are Done whatever
@@ -303,7 +304,7 @@ export const isDone = (pr: Pick<ReviewPr, 'state'>): boolean => pr.state === 'me
  * uncommitted changes). The rest, issues among them, is Parked when it has been quiet for 7 days, else In progress
  * too: it moved lately.
  */
-export function groupOf(pr: ReviewPr, now: number): Group {
+export function groupOf(pr: WorkItem, now: number): Group {
   if (isDone(pr)) return 'done'
   if (needsYou(pr)) return 'needs-you'
   if (pr.kind === 'pr' && pr.state === 'open' && pr.checks === 'passing' && !isWaiting(pr)) return 'ready'
@@ -314,7 +315,7 @@ export function groupOf(pr: ReviewPr, now: number): Group {
 }
 
 /** The Forge's state word of an item (forge/state-words.ts), so its colour is the Forge's. */
-export function stateWord(pr: Pick<ReviewPr, 'kind' | 'state' | 'reviewState'>): StateWord {
+export function stateWord(pr: Pick<WorkItem, 'kind' | 'state' | 'reviewState'>): StateWord {
   if (pr.state === 'merged') return 'Done'
   if (pr.state === 'closed') return 'Closed'
   if (pr.kind === 'issue') return 'In progress'
@@ -343,9 +344,9 @@ const groupIndex = (g: Group): number => GROUPS.findIndex((x) => x.id === g)
  * list of one; merged and closed PRs never nest. Two PRs with the same head: the lower number is the parent. A loop
  * of bases (a→b→a) breaks at its lowest-numbered PR, which then is a root.
  */
-export function buildStacks(prs: ReviewPr[]): ReviewPr[][] {
+export function buildStacks(prs: WorkItem[]): WorkItem[][] {
   const live = prs.filter((p) => p.state === 'open' || p.state === 'draft')
-  const parent = new Map<ReviewPr, ReviewPr>()
+  const parent = new Map<WorkItem, WorkItem>()
   for (const p of live) {
     if (!p.base) continue
     const candidates = live.filter((q) => q !== p && q.head !== null && q.head === p.base)
@@ -356,9 +357,9 @@ export function buildStacks(prs: ReviewPr[]): ReviewPr[][] {
     )
   }
   for (const start of live) {
-    const walked = new Map<ReviewPr, number>()
-    const path: ReviewPr[] = []
-    let cur: ReviewPr | undefined = start
+    const walked = new Map<WorkItem, number>()
+    const path: WorkItem[] = []
+    let cur: WorkItem | undefined = start
     while (cur && !walked.has(cur)) {
       walked.set(cur, path.length)
       path.push(cur)
@@ -369,12 +370,12 @@ export function buildStacks(prs: ReviewPr[]): ReviewPr[][] {
       parent.delete(loop.reduce((a, b) => (b.number < a.number ? b : a)))
     }
   }
-  const children = new Map<ReviewPr, ReviewPr[]>()
+  const children = new Map<WorkItem, WorkItem[]>()
   for (const p of live) {
     const up = parent.get(p)
     if (up) children.set(up, [...(children.get(up) ?? []), p])
   }
-  const tree = (root: ReviewPr): ReviewPr[] => [root, ...(children.get(root) ?? []).flatMap(tree)]
+  const tree = (root: WorkItem): WorkItem[] => [root, ...(children.get(root) ?? []).flatMap(tree)]
   return prs.flatMap((p) => (parent.has(p) ? [] : [tree(p)]))
 }
 
@@ -382,9 +383,9 @@ export function buildStacks(prs: ReviewPr[]): ReviewPr[][] {
 export interface ListItem {
   /** `owner/repo#root number` */
   key: string
-  repo: ReviewRepo
+  repo: WorkRepo
   /** Root first; one entry = a plain PR */
-  prs: ReviewPr[]
+  prs: WorkItem[]
   /** The most urgent group among the PRs */
   group: Group
   /** The latest activity among the PRs; null = none known */
@@ -395,9 +396,9 @@ export interface ListItem {
 
 export const isStack = (item: ListItem): boolean => item.prs.length > 1
 
-export const itemKey = (repo: ReviewRepo, pr: ReviewPr): string => `${repo.repo}#${pr.number}`
+export const itemKey = (repo: WorkRepo, pr: WorkItem): string => `${repo.repo}#${pr.number}`
 
-function itemOf(repo: ReviewRepo, prs: ReviewPr[], now: number): ListItem {
+function itemOf(repo: WorkRepo, prs: WorkItem[], now: number): ListItem {
   const times = prs.map((p) => lastActivity(p, now)).filter((t): t is number => t !== null)
   const ours = prs.map((p) => (p.ownActivityAt ? Date.parse(p.ownActivityAt) : NaN)).filter((t) => !Number.isNaN(t))
   return {
@@ -411,7 +412,7 @@ function itemOf(repo: ReviewRepo, prs: ReviewPr[], now: number): ListItem {
 }
 
 /** The rows of the main list: every PR and issue of every repo, a stack as one. A stack takes its most urgent / latest member's group and activity. */
-export const listItems = (repos: ReviewRepo[], now: number): ListItem[] =>
+export const listItems = (repos: WorkRepo[], now: number): ListItem[] =>
   repos.flatMap((r) => buildStacks(r.prs).map((chain) => itemOf(r, chain, now)))
 
 /** The rows of an opened stack: each member on its own, in stack order. */
@@ -488,7 +489,7 @@ export function groupItems(items: ListItem[], sort: Sort = 'priority', now = Dat
 }
 
 /** The PRs a list shows: its sections' items' PRs, a folded group's only when it is open. */
-export const listedPrs = (groups: ItemGroup[], isOpen: (group: string) => boolean): ReviewPr[] =>
+export const listedPrs = (groups: ItemGroup[], isOpen: (group: string) => boolean): WorkItem[] =>
   groups.filter((g) => !FOLDED_GROUPS.has(g.id) || isOpen(g.id)).flatMap((g) => g.items.flatMap((i) => i.prs))
 
 /**
@@ -496,9 +497,9 @@ export const listedPrs = (groups: ItemGroup[], isOpen: (group: string) => boolea
  * the list is asked against the base of the bottom one: the route stops each branch at the parents of its merge base,
  * so with the parent PR's tip as the base, the parent's own commits would drop out of the graph.
  */
-export function graphBranches(prs: ReviewPr[]): Array<{ head: string; base: string }> {
+export function graphBranches(prs: WorkItem[]): Array<{ head: string; base: string }> {
   const byHead = new Map(prs.flatMap((p) => (p.head ? [[p.head, p] as const] : [])))
-  const baseOf = (p: ReviewPr): string | null => {
+  const baseOf = (p: WorkItem): string | null => {
     const seen = new Set<string>()
     let base = p.base
     while (base && !seen.has(base)) {
@@ -517,5 +518,23 @@ export function graphBranches(prs: ReviewPr[]): Array<{ head: string; base: stri
     if (seen.has(key)) return []
     seen.add(key)
     return [{ head: p.head, base }]
+  })
+}
+
+/**
+ * The threads Move offers, from every workspace: the thread's own membrane first, then by recent activity (the Forge's
+ * `threadChoices`, which drops archived threads). A thread of another membrane names it after its label
+ * ("Release notes · Pantry"), so two workspaces' threads of one name stay apart. `own` is the membrane of the thread
+ * the item is in. ItemActions then leaves out that thread itself and presence-internal threads.
+ */
+export function moveChoices<T extends ThreadRow>(
+  threads: readonly T[],
+  membranes: ReadonlyArray<{ id: string; name: string }>,
+  own: string | undefined
+): T[] {
+  const names = new Map(membranes.map((m) => [m.id, m.name]))
+  return threadChoices([...threads], own ?? '').map((t) => {
+    const name = t.membraneId && t.membraneId !== own ? names.get(t.membraneId) : undefined
+    return name ? { ...t, label: `${t.label || t.id} · ${name}` } : t
   })
 }
