@@ -803,7 +803,10 @@ describe('File Routes: create, rename and upload never overwrite by accident', (
     app.use(express.json())
     app.use(
       '/api/files',
-      createFileRouter(service, undefined, undefined, { getRoots: () => [tmpRoot()], maxUploadBytes })
+      createFileRouter(service, undefined, undefined, {
+        getRoots: () => [tmpRoot()],
+        maxUploadBytes: maxUploadBytes === undefined ? undefined : () => maxUploadBytes
+      })
     )
     return app
   }

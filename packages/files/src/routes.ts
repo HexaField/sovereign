@@ -87,8 +87,8 @@ export interface FileRouterOptions {
    * data dir that is otherwise closed: a user message's file chips open the files the user uploaded.
    */
   uploadsDir?: string
-  /** The largest file `POST /upload` takes; `DEFAULT_MAX_UPLOAD_BYTES` (2 GiB) when unset. */
-  maxUploadBytes?: number
+  /** The largest file `POST /upload` takes, read on each request (config `uploads.maxFileMb`); 2 GiB when unset. */
+  maxUploadBytes?: () => number
   /** Lists the files under a root for GET /search; defaults to ripgrep with a walk fallback. */
   listFiles?: (root: string) => Promise<FileList>
 }
@@ -748,8 +748,8 @@ export function createFileRouter(
   // POST /api/files/upload?project=<root>&dir=<folder in it; none = the root>&clash=refuse|replace|keep
   // Multipart, field `files`. Each file streams to a hidden temp file in the folder, then takes its name. A name in
   // use refuses the whole upload (409, `clashes`) unless `clash` says replace it or keep both ("a (1).txt").
-  const maxUploadBytes = options.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES
   router.post('/upload', (async (req, res) => {
+    const maxUploadBytes = options.maxUploadBytes?.() ?? DEFAULT_MAX_UPLOAD_BYTES
     const project = req.query.project
     const dir = typeof req.query.dir === 'string' ? req.query.dir : ''
     const clash = req.query.clash ?? 'refuse'
@@ -826,10 +826,7 @@ export function createFileRouter(
   return router
 }
 
-/**
- * The largest file one upload takes. No config sets it yet (the chat upload route has a limit of its own), so this
- * is a constant: 2 GiB.
- */
+/** The default of config `uploads.maxFileMb` (2048), for a router given no limit (tests). */
 export const DEFAULT_MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 
 const alreadyExists = (name: string) => `“${name}” already exists`
