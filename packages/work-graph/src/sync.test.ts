@@ -234,6 +234,36 @@ describe('repo sync', () => {
     expect(new Set(forge.calls.filter((x) => x.op === 'comments').map((x) => x.opts))).toEqual(new Set(['50']))
   })
 
+  it('dates our own last action on watched items: our comments, and opening it; others and unwatched stay out', async () => {
+    const watched = new Set(['github:github.com/acme-labs/widget#50', 'github:github.com/acme-labs/widget#51'])
+    forge.put(change(REPO, 52, { author: 'hex-agent', createdAt: daysAgo(4), updatedAt: daysAgo(1) }))
+    watched.add('github:github.com/acme-labs/widget#52')
+    const s = make(forge, watched)
+    forge.commentsOf.set(`${REPO}#50`, [
+      { author: 'sam-reviewer', body: 'Looks wrong', createdAt: daysAgo(1) },
+      { author: 'Hex-Agent', body: 'Fixed', createdAt: daysAgo(0.5) },
+      { author: 'hex-agent', body: 'Older', createdAt: daysAgo(2) }
+    ])
+    forge.commentsOf.set(`${REPO}#51`, [{ author: 'sam-reviewer', body: 'Hi', createdAt: daysAgo(1) }])
+    await s.syncOpen()
+    now += 60_000
+    await s.syncOpen()
+    const cache = s.cache()
+    // Our latest comment, whatever the login's case
+    expect(cache.changes['50'].lastOwnActivityAt).toBe(daysAgo(0.5))
+    // Someone else's comment is not ours
+    expect(cache.changes['51'].lastOwnActivityAt).toBeUndefined()
+    // A PR we opened counts from its creation
+    expect(cache.changes['52'].lastOwnActivityAt).toBe(daysAgo(4))
+    // The time survives the next refresh of the change
+    forge.put(change(REPO, 50, { updatedAt: daysAgo(0.1) }))
+    now += 60_000
+    await s.syncOpen()
+    expect(s.cache().changes['50'].lastOwnActivityAt).toBe(daysAgo(0.5))
+    // Unwatched items are never read
+    expect(s.cache().changes['40']?.lastOwnActivityAt).toBeUndefined()
+  })
+
   it('reports an open change stale once', async () => {
     forge.put(change(REPO, 60, { updatedAt: daysAgo(15) }))
     const s = make()

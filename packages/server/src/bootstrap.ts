@@ -843,8 +843,13 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     label: (id) => threadManager.get(id)?.label
   })
   const stopItemOwnership = itemOwnership.start()
-  // Thread settings' "GitHub items": list, take, move, release; 'tasks' WS refreshes it.
-  app.use(createThreadItemRoutes({ ownership: itemOwnership }))
+  // The thread's Work tab: list, take, move, release; 'tasks' WS refreshes it. The forge starts later: ask it lazily.
+  app.use(
+    createThreadItemRoutes({
+      ownership: itemOwnership,
+      activity: (repo, number) => forgeServiceRef?.activityOf(repo, number)
+    })
+  )
   const stopTasksChannel = registerTasksChannel(wsHandler, bus)
   prWatchMcpDeps.watch = async (opts) => {
     const result = await prWatch.watch(opts)

@@ -38,12 +38,14 @@ describe('thread items API', () => {
   let told: Array<{ threadId: string; text: string }>
   let app: express.Express
   let bus: ReturnType<typeof createTestBus>
+  let ownershipOf: () => ReturnType<typeof createItemOwnership>
 
   beforeEach(() => {
     bus = createTestBus()
     tasks = createTaskService({ store: createInMemoryTaskStore(), bus })
     watches = []
     told = []
+    ownershipOf = () => ownership
     const ownership = createItemOwnership({
       tasks,
       bus,
@@ -118,6 +120,50 @@ describe('thread items API', () => {
     expect(watches[0].threadKey).toBe('thread-a')
     const list = await request(app).get('/api/threads/agent:main:thread:thread-a/items')
     expect(list.body.items).toHaveLength(1)
+  })
+
+  it('adds the forge activity of each item, and the status line the agent wrote', async () => {
+    const seen: Array<[string, number]> = []
+    app = express()
+    app.use(express.json())
+    app.use(
+      createThreadItemRoutes({
+        ownership: ownershipOf(),
+        activity: (repo, number) => {
+          seen.push([repo, number])
+          return number === 7
+            ? { updatedAt: '2026-01-02T00:00:00.000Z', ownActivityAt: '2026-01-01T00:00:00.000Z', mergeable: false }
+            : undefined
+        }
+      })
+    )
+    const { body } = await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
+    await tasks.update(body.claim.taskId, { transientState: 'Rebasing', sourceThreadId: 'thread-a' })
+    await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#8' })
+    const list = (await request(app).get('/api/threads/thread-a/items')).body.items
+    expect(list.find((i: any) => i.number === 7)).toMatchObject({
+      activityAt: '2026-01-02T00:00:00.000Z',
+      ownActivityAt: '2026-01-01T00:00:00.000Z',
+      mergeable: false,
+      transientState: 'Rebasing'
+    })
+    // An item the caches do not hold has no activity fields
+    const other = list.find((i: any) => i.number === 8)
+    expect(other.activityAt).toBeUndefined()
+    expect(other.transientState).toBeNull()
+  })
+
+  it('lists finished items only when asked with done=1', async () => {
+    const { body } = await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
+    const task = (await tasks.get(body.claim.taskId))!
+    await tasks.update(task.id, {
+      provider: { ...(task.provider as any), status: 'merged' },
+      sourceThreadId: 'thread-a'
+    })
+    await tasks.update(task.id, { state: 'completed', sourceThreadId: 'thread-a' })
+    expect((await request(app).get('/api/threads/thread-a/items')).body.items).toEqual([])
+    const all = await request(app).get('/api/threads/thread-a/items?done=1')
+    expect(all.body.items.map((i: any) => [i.number, i.state])).toEqual([[7, 'merged']])
   })
 
   it('answers a refusal with its reason', async () => {

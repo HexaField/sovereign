@@ -2,11 +2,11 @@
 import { createSignal, createEffect, onMount, onCleanup, Show, For } from 'solid-js'
 import { apiFetch } from '../../lib/api.js'
 import { Portal } from 'solid-js/web'
-import { threadKey, threads } from '../threads/store.js'
-import { GitHubItemsSection } from './GitHubItemsSection.js'
+import { threadKey } from '../threads/store.js'
 import { withTakeOver } from '../threads/model-lock.js'
 import { agentStatus, abortChat } from './store.js'
 import { ThreadCrons } from '../crons/ThreadCrons.js'
+import { openThreadWork } from '../forge/thread-panel.js'
 import { isThreadMuted, setThreadMute } from '../threads/mute-store.js'
 import type { AgentRoute, RouteContext, RouteRole } from '@sovereign/core/agent-route'
 import { RoutePicker } from './RoutePicker.js'
@@ -618,10 +618,26 @@ export function ChatSettingsButton() {
                 )}
               </Show>
 
-              <GitHubItemsSection
-                threadId={threadKey()}
-                threads={threads().filter((t) => t.presence !== 'internal' && !t.archived)}
-              />
+              {/* Work: the thread's PRs and issues live in the Work tab of the header panel */}
+              <div
+                class="flex items-center justify-between"
+                style={{ 'margin-top': '10px', 'padding-top': '10px', 'border-top': '1px solid var(--c-border)' }}
+              >
+                <div class="text-xs font-medium" style={{ color: 'var(--c-text-heading)' }}>
+                  PRs and issues
+                </div>
+                <button
+                  class="cursor-pointer rounded border px-2 py-0.5 text-xs"
+                  style={{ 'border-color': 'var(--c-border)', color: 'var(--c-text)', background: 'transparent' }}
+                  onClick={() => {
+                    setOpen(false)
+                    openThreadWork()
+                  }}
+                  data-testid="settings-open-work"
+                >
+                  Open Work
+                </button>
+              </div>
 
               {/* Crons: managed in place, always for this thread */}
               <Show when={threadKey()} keyed>

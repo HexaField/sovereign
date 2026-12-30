@@ -66,6 +66,7 @@ import {
   type ForgeConfig,
   type ForgeDigest,
   type ForgeEvent,
+  type ItemActivity,
   type PortTask,
   type RelatedEdgeRecord,
   type RepoCache,
@@ -283,6 +284,11 @@ export interface ForgeService {
    * own (the caches keep only trusted authors' changes). Undefined when no sync of that repo holds it.
    */
   changeOf(repo: string, number: number): Change | undefined
+  /**
+   * When a PR or issue last moved and when our own login last acted on it, from the sync caches only. `updatedAt` is
+   * the forge's own (any actor); `ownActivityAt` is read for owned items only. Undefined when no sync holds the item.
+   */
+  activityOf(repo: string, number: number): ItemActivity | undefined
   /** Open decisions for the user, per membrane; resolving sends one message per receiving thread (`threads.sendToThread`). */
   readonly decisions: DecisionService
   /** Actions for the user, per membrane; asking about one sends the question to its thread (`threads.sendToThread`). */
@@ -432,6 +438,7 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
         store: tracked ? trackedStore : store,
         windowDays: cfg().windowDays,
         watched: () => watchedIds,
+        identity: () => identityFor(r),
         // A shared repo stores what any membrane that reads it trusts; each membrane's graph and log narrow that to its own list
         trust: () => {
           if (tracked)
@@ -1375,6 +1382,23 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
           if (!key.toLowerCase().endsWith(`/${want}`)) continue
           const c = sync.cache().changes[String(number)]
           if (c) return c
+        }
+      }
+      return undefined
+    },
+    activityOf(repo, number) {
+      const want = repo.toLowerCase()
+      for (const map of [syncs, trackedSyncs]) {
+        for (const [key, sync] of map) {
+          if (!key.toLowerCase().endsWith(`/${want}`)) continue
+          const cache = sync.cache()
+          const item = cache.changes[String(number)] ?? cache.issues[String(number)]
+          if (!item) continue
+          return {
+            updatedAt: item.updatedAt,
+            ...(item.lastOwnActivityAt ? { ownActivityAt: item.lastOwnActivityAt } : {}),
+            ...('mergeable' in item && item.mergeable !== undefined ? { mergeable: item.mergeable } : {})
+          }
         }
       }
       return undefined

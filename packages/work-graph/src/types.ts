@@ -30,11 +30,27 @@ export interface CachedChange extends Change {
   compare?: { ahead: number; behind: number; key: string }
   /** Total comments at the last read (owned changes only). */
   commentCount?: number
+  /** ISO time of the last thing our own login did here that the poll can date (a comment, opening it). */
+  lastOwnActivityAt?: string
   /** Head sha the failed-check names were read for. */
   failedFor?: string
 }
 
-export type CachedIssue = Omit<ForgeIssue, 'body'> & { body: string; commentCount?: number }
+export type CachedIssue = Omit<ForgeIssue, 'body'> & {
+  body: string
+  commentCount?: number
+  lastOwnActivityAt?: string
+}
+
+/** What the sync caches know of an item's recent activity (`ForgeService.activityOf`). */
+export interface ItemActivity {
+  /** The forge's own last-update time: any actor's comment, review or push. */
+  updatedAt: string
+  /** Our own login's last dated action (owned items only). */
+  ownActivityAt?: string
+  /** false = conflicts with the base (PRs only). */
+  mergeable?: boolean
+}
 
 export interface BackfillState {
   /** Cursor of the next page; absent before the first page. */

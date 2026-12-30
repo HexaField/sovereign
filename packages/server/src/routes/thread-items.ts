@@ -1,7 +1,8 @@
 // A thread's GitHub items: the PRs and issues it owns (@sovereign/tasks
-// ownership.ts), for the "GitHub items" section of thread settings.
+// ownership.ts), for the Work tab of the thread's Decisions panel.
 //
-//   GET  /api/threads/:id/items                     the pending items the thread owns (not merged or closed)
+//   GET  /api/threads/:id/items[?done=1]            the pending items the thread owns (not merged or closed);
+//                                                   done=1 adds its latest finished ones
 //   POST /api/threads/:id/items { item }            take one: a URL or owner/repo#n
 //   POST /api/threads/:id/items/:taskId/move { threadId }
 //   POST /api/threads/:id/items/:taskId/release
@@ -18,10 +19,28 @@ import { Router } from 'express'
 import type { Response } from 'express'
 import type { EventBus } from '@sovereign/core'
 import type { WsHandler } from '@sovereign/primitives'
-import type { ItemOwnership } from '@sovereign/tasks'
+import type { ItemOwnership, OwnedItem } from '@sovereign/tasks'
 
 export interface ThreadItemRouteDeps {
   ownership: Pick<ItemOwnership, 'listOwned' | 'take' | 'move' | 'release'>
+  /** The sync caches' view of an item's activity (`ForgeService.activityOf`); unset or undefined: the item has none. */
+  activity?: (repo: string, number: number) => ItemActivityInfo | undefined
+}
+
+export interface ItemActivityInfo {
+  updatedAt: string
+  ownActivityAt?: string
+  mergeable?: boolean
+}
+
+/** An owned item with what the forge caches know of its activity: the Work tab's row. */
+export type ThreadItem = OwnedItem & {
+  /** ISO time of the last action by anyone (the forge's updated time). */
+  activityAt?: string
+  /** ISO time of the last action by our own login that the poll can date. */
+  ownActivityAt?: string
+  /** false = conflicts with the base. */
+  mergeable?: boolean
 }
 
 /** Route ids are the uuid part of "task://<uuid>"; a full encoded id works too. */
@@ -48,6 +67,21 @@ export function createThreadItemRoutes(deps: ThreadItemRouteDeps): Router {
   const router = Router()
   const { ownership } = deps
 
+  const withActivity = (list: OwnedItem[]): ThreadItem[] =>
+    list.map((i) => {
+      const a = deps.activity?.(i.repo, i.number)
+      if (!a) return i
+      return {
+        ...i,
+        activityAt: a.updatedAt,
+        ...(a.ownActivityAt ? { ownActivityAt: a.ownActivityAt } : {}),
+        ...(a.mergeable !== undefined ? { mergeable: a.mergeable } : {})
+      }
+    })
+  /** The thread's items after a change: pending ones, finished ones too when `done` is set. */
+  const itemsOf = async (threadId: string, done = false): Promise<ThreadItem[]> =>
+    withActivity(await ownership.listOwned(threadId, { done }))
+
   /** The task, if the thread owns it; else a 409 already sent. */
   async function owned(threadId: string, taskId: string, res: Response): Promise<boolean> {
     const items = await ownership.listOwned(threadId)
@@ -58,7 +92,7 @@ export function createThreadItemRoutes(deps: ThreadItemRouteDeps): Router {
 
   router.get('/api/threads/:id/items', async (req, res) => {
     try {
-      res.json({ items: await ownership.listOwned(req.params.id) })
+      res.json({ items: await itemsOf(req.params.id, req.query.done === '1') })
     } catch (err) {
       fail(res, err)
     }
@@ -72,7 +106,7 @@ export function createThreadItemRoutes(deps: ThreadItemRouteDeps): Router {
     }
     try {
       const claim = await ownership.take(item, req.params.id)
-      res.json({ claim, items: await ownership.listOwned(req.params.id) })
+      res.json({ claim, items: await itemsOf(req.params.id) })
     } catch (err) {
       fail(res, err)
     }
@@ -88,7 +122,7 @@ export function createThreadItemRoutes(deps: ThreadItemRouteDeps): Router {
     try {
       if (!(await owned(req.params.id, taskId, res))) return
       const claim = await ownership.move(taskId, to)
-      res.json({ claim, items: await ownership.listOwned(req.params.id) })
+      res.json({ claim, items: await itemsOf(req.params.id) })
     } catch (err) {
       fail(res, err)
     }
@@ -99,7 +133,7 @@ export function createThreadItemRoutes(deps: ThreadItemRouteDeps): Router {
     try {
       if (!(await owned(req.params.id, taskId, res))) return
       await ownership.release(taskId)
-      res.json({ items: await ownership.listOwned(req.params.id) })
+      res.json({ items: await itemsOf(req.params.id) })
     } catch (err) {
       fail(res, err)
     }

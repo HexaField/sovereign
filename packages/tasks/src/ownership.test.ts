@@ -264,6 +264,18 @@ describe('item ownership', () => {
     expect((await ownership.listOwned('thread-a')).map((o) => o.number)).toEqual([9, 8])
   })
 
+  it('with done, finished items follow the pending ones, and every item carries its status line', async () => {
+    const pr7 = await ownership.take('o/r#7', 'thread-a')
+    await ownership.take('o/r#8', 'thread-a')
+    await tasks.update(pr7.taskId, { provider: { ...provider(7), status: 'merged' }, sourceThreadId: 'thread-a' })
+    const owned = await ownership.listOwned('thread-a', { done: true })
+    expect(owned.map((o) => [o.number, o.state])).toEqual([
+      [8, 'open'],
+      [7, 'merged']
+    ])
+    expect(owned.every((o) => o.transientState === null)).toBe(true)
+  })
+
   it('take says why no owner was set', async () => {
     untrusted.add(9)
     await expect(ownership.take('o/r#9', 'thread-a')).rejects.toThrow(/author not in forge\.trustedAuthors/)
