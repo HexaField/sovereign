@@ -11,7 +11,15 @@
 // Branch compare runs only for open changes, cached by head + base sha.
 // Retries and rate-limit waits come from the adapter.
 
-import { parseRefKey, refKey, type Change, type Forge, type ForgeIssue, type ForgeRef } from '@sovereign/core'
+import {
+  parseRefKey,
+  refKey,
+  type Change,
+  type Forge,
+  type ForgeComment,
+  type ForgeIssue,
+  type ForgeRef
+} from '@sovereign/core'
 import { parsePaired } from './build.js'
 import { admitsEvent } from './trust.js'
 import type { RepoCacheStore } from './cache.js'
@@ -33,6 +41,8 @@ export interface RepoSyncDeps {
    * never reaches an event. Unset: everyone passes.
    */
   trust?: () => (login: string, nodeId: string) => boolean
+  /** The login this forge acts as (ours), to date the last thing we did on a watched item. Unset: the adapter's own. */
+  identity?: () => Promise<string | undefined>
   now?: () => number
   log?: (msg: string) => void
 }
@@ -67,6 +77,21 @@ export interface RepoSync {
 
 const OVERLAP_MS = 60_000
 const isOpen = (c: Change) => c.state === 'open' || c.state === 'draft'
+
+/**
+ * The latest thing `me` did on an item that the poll can date: a comment of ours, or opening it. Pushes and reviews
+ * carry no time in what the poll reads, so they are not counted. Logins compare without case.
+ */
+function lastOwnAt(
+  item: { author: string; createdAt: string },
+  comments: ForgeComment[],
+  me: string
+): string | undefined {
+  const mine = (login: string) => login.toLowerCase() === me.toLowerCase()
+  const times = comments.filter((c) => mine(c.author)).map((c) => c.createdAt)
+  if (mine(item.author)) times.push(item.createdAt)
+  return times.reduce<string | undefined>((a, b) => (!a || Date.parse(b) > Date.parse(a) ? b : a), undefined)
+}
 
 export function createRepoSync(
   target: { forge: RepoCache['forge']; host: string; repo: string },
@@ -135,6 +160,7 @@ export function createRepoSync(
     const next: CachedChange = { ...rest, body: '', paired: parsePaired(body, c.ref.host) }
     if (prev?.compare) next.compare = prev.compare
     if (prev?.commentCount !== undefined) next.commentCount = prev.commentCount
+    if (prev?.lastOwnActivityAt) next.lastOwnActivityAt = prev.lastOwnActivityAt
     if (prev?.failedFor && prev.failedFor === c.head.sha && c.checks?.state === 'failing' && !c.checks.failed) {
       next.checks = { ...c.checks, failed: prev.checks?.failed ?? [] }
       next.failedFor = prev.failedFor
@@ -144,7 +170,12 @@ export function createRepoSync(
 
   function ingestIssue(i: ForgeIssue): CachedIssue {
     const prev = cache.issues[i.ref.id]
-    return { ...i, body: '', ...(prev?.commentCount !== undefined ? { commentCount: prev.commentCount } : {}) }
+    return {
+      ...i,
+      body: '',
+      ...(prev?.commentCount !== undefined ? { commentCount: prev.commentCount } : {}),
+      ...(prev?.lastOwnActivityAt ? { lastOwnActivityAt: prev.lastOwnActivityAt } : {})
+    }
   }
 
   /** Merge fresh reads into the cache; events unless `quiet`. */
@@ -255,6 +286,7 @@ export function createRepoSync(
     if (!watched?.size) return false
     let changed = false
     const at = iso(now())
+    const me = await (deps.identity ? deps.identity() : deps.forge.identity()).catch(() => undefined)
     const items: Array<CachedChange | CachedIssue> = [
       ...Object.values(cache.changes).filter(isOpen),
       ...Object.values(cache.issues).filter((i) => i.state === 'open')
@@ -267,6 +299,11 @@ export function createRepoSync(
         const prev = item.commentCount
         if (prev !== comments.length) changed = true
         item.commentCount = comments.length
+        const own = me ? lastOwnAt(item, comments, me) : undefined
+        if (own && own !== item.lastOwnActivityAt) {
+          item.lastOwnActivityAt = own
+          changed = true
+        }
         // Comments by logins the allow list refuses count, but their text never enters an event
         const fresh =
           prev !== undefined && comments.length > prev ? comments.slice(prev).filter((c) => trusted(c.author, id)) : []

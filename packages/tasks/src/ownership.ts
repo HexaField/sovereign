@@ -8,7 +8,7 @@
 //                        task is found or made through the importer (its
 //                        trusted-author check included); a free item goes to
 //                        the caller, an owned one is taken over (`transfer`).
-//   take(input, thread)  the same, from thread settings: a URL or owner/repo#n,
+//   take(input, thread)  the same, from the Work tab: a URL or owner/repo#n,
 //                        a PR or an issue; a refusal throws its reason.
 //   move(task, thread)   the item and its watches go to another thread.
 //   release(task)        no owner: the task is unassigned, its watches end.
@@ -82,7 +82,7 @@ export interface ClaimResult {
   previous: string | null
 }
 
-/** A PR or issue a thread owns, as thread settings lists it. */
+/** A PR or issue a thread owns, as the thread panel's Work tab lists it. */
 export interface OwnedItem {
   taskId: string
   kind: 'pr' | 'issue'
@@ -95,6 +95,10 @@ export interface OwnedItem {
   checks?: ChecksStatus
   review?: ReviewDecision
   taskState: TaskState
+  /** The one-line status the agent working on the item wrote; null when it wrote none. */
+  transientState: string | null
+  /** Comments at the last poll (the forge's total count, not only unresolved ones); absent = not read. */
+  comments?: number
   /** What the thread's watches on the item report, in first-seen order. */
   events: string[]
 }
@@ -109,8 +113,11 @@ export interface ItemOwnership {
   claim(item: ItemRef, callerKey: string): Promise<ClaimResult | undefined>
   /** `claim` that throws why no owner was set. */
   take(item: ItemInput, callerKey: string): Promise<ClaimResult>
-  /** The pending PRs and issues a thread owns (open or draft; merged and closed ones are left out). */
-  listOwned(threadId: string): Promise<OwnedItem[]>
+  /**
+   * The pending PRs and issues a thread owns (open or draft). Merged and closed ones are left out, unless
+   * `done` asks for them too: then the {@link DONE_LIMIT} most recently finished of them follow the pending ones.
+   */
+  listOwned(threadId: string, opts?: { done?: boolean }): Promise<OwnedItem[]>
   /** Hand the item to another thread; the old owner is told. */
   move(taskId: string, toThread: string): Promise<ClaimResult>
   /** The item has no owner from now on: the task is unassigned and the item's watches end. */
@@ -147,8 +154,11 @@ export function itemTitle(name: string, item: Pick<ItemRef, 'repo' | 'number'>):
   return name.replace(prefix, '') || name
 }
 
+/** How many finished (merged or closed) items `listOwned({ done: true })` returns. */
+export const DONE_LIMIT = 20
+
 function ownedItem(
-  task: Pick<Task, 'id' | 'name' | 'state' | 'provider'>,
+  task: Pick<Task, 'id' | 'name' | 'state' | 'provider' | 'transientState'>,
   watches: ItemWatch[]
 ): OwnedItem | undefined {
   const item = itemOfTask(task)
@@ -162,6 +172,8 @@ function ownedItem(
     title: itemTitle(task.name, item),
     url: p.url,
     taskState: task.state,
+    transientState: task.transientState,
+    ...(p.unresolvedComments !== undefined ? { comments: p.unresolvedComments } : {}),
     events
   }
   return p.kind === 'change'
@@ -283,11 +295,12 @@ export function createItemOwnership(deps: ItemOwnershipDeps): ItemOwnership {
     })
   }
 
-  async function listOwned(key: string): Promise<OwnedItem[]> {
+  async function listOwned(key: string, opts?: { done?: boolean }): Promise<OwnedItem[]> {
     const threadId = bareKey(key)
     const tasks = await deps.tasks.list({ threadId })
     const watches = deps.watches.list().filter((w) => w.threadKey === threadId)
     const owned: OwnedItem[] = []
+    const finished: Array<{ item: OwnedItem; at: string }> = []
     for (const task of tasks) {
       const item = itemOfTask(task)
       const o =
@@ -296,9 +309,18 @@ export function createItemOwnership(deps: ItemOwnershipDeps): ItemOwnership {
           task,
           watches.filter((w) => sameItem(w, item))
         )
-      if (o && (o.state === 'open' || o.state === 'draft')) owned.push(o)
+      if (!o) continue
+      if (o.state === 'open' || o.state === 'draft') owned.push(o)
+      // A finished item stops being polled, so its last poll is about when it ended.
+      else if (opts?.done && task.provider && 'lastPolledAt' in task.provider)
+        finished.push({ item: o, at: task.provider.lastPolledAt })
     }
-    return owned.sort((a, b) => a.repo.localeCompare(b.repo) || b.number - a.number)
+    const order = (a: OwnedItem, b: OwnedItem) => a.repo.localeCompare(b.repo) || b.number - a.number
+    const recent = finished
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, DONE_LIMIT)
+      .map((f) => f.item)
+    return [...owned.sort(order), ...recent.sort(order)]
   }
 
   async function itemOf(taskId: string): Promise<ItemRef | undefined> {

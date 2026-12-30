@@ -35,6 +35,7 @@ const item = (number: number, repo: string, extra: Partial<OwnedItem> = {}): Own
   url: `https://github.com/${repo}/pull/${number}`,
   state: 'open',
   taskState: 'in_progress',
+  transientState: null,
   events: [],
   ...extra
 })

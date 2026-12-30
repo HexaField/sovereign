@@ -263,6 +263,14 @@ export const GROUPS: ReadonlyArray<{ id: Group; label: string }> = [
 /** A PR with nothing for 7 days, no worktree and nothing asked of anyone is parked. */
 export const PARKED_AFTER_MS = 7 * DAY_MS
 
+/** CI failing, changes requested or conflicts with the base: the next move is the user's. The Work tab shares it. */
+export const needsYou = (pr: Pick<ReviewPr, 'checks' | 'reviewState' | 'mergeable'>): boolean =>
+  pr.checks === 'failing' || pr.reviewState === 'changes_requested' || pr.mergeable === false
+
+/** A review or CI is still pending: the next move is someone else's. */
+export const isWaiting = (pr: Pick<ReviewPr, 'checks' | 'reviewState'>): boolean =>
+  pr.reviewState === 'pending' || pr.checks === 'pending'
+
 /**
  * The next action of a PR. Merged and closed are Done whatever their last CI said. Then: Needs you (CI failing, changes
  * requested, conflicts with the base), Waiting (a review or CI is pending), In progress (a worktree, or uncommitted
@@ -270,8 +278,8 @@ export const PARKED_AFTER_MS = 7 * DAY_MS
  */
 export function groupOf(pr: ReviewPr, now: number): Group {
   if (pr.state === 'merged' || pr.state === 'closed') return 'done'
-  if (pr.checks === 'failing' || pr.reviewState === 'changes_requested' || pr.mergeable === false) return 'needs-you'
-  if (pr.reviewState === 'pending' || pr.checks === 'pending') return 'waiting'
+  if (needsYou(pr)) return 'needs-you'
+  if (isWaiting(pr)) return 'waiting'
   if (pr.worktree) return 'in-progress'
   const at = lastActivity(pr, now)
   return at === null || at < now - PARKED_AFTER_MS ? 'parked' : 'in-progress'

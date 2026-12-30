@@ -1,0 +1,345 @@
+// UI lane: the Work tab beside Decisions and Actions in a thread's panel.
+//
+// Seeds six pull requests and an issue in the mock GitHub (failing CI, changes requested, approved and green, a
+// draft with CI running, a green one nobody reviewed, a merged one), hands them to one thread, dates our own
+// comments, then checks in a browser: the panel has a Work tab with the open count; the default Priority order
+// groups them Needs you, Ready, In progress, with Done collapsed; Latest activity and Latest by us reorder one flat
+// list (an item with no time of ours sorts last); a row shows its state, CI, review, status line and times; Release
+// takes an item out. Shots at 1440x900 and 412x915.
+//
+//   ./wind-tunnel/run.sh --ui --ui-script thread-work-shots
+//
+// The seeded PR times are fixed; our comments carry the mock's clock (real time), so the page clock is set to
+// two hours after the newest of them and the ages of those rows read "2h ago".
+
+import { chromium, type Locator, type Page } from 'playwright-core'
+import fs from 'node:fs'
+import path from 'node:path'
+import { api, base, check, finish, outDir, prefix, sleep, until, waitUntilSteady } from './lib.js'
+
+const M = 'forge-wt'
+const REPO = 'acme-labs/widget'
+const MOCK = 'http://localhost:8910'
+const THREAD_LABEL = 'Widget fixes'
+const STATUS_LINE = 'Rerunning the flaky login test'
+
+const STYLE = `
+*, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; }
+* { font-family: "DejaVu Sans", sans-serif !important; }
+`
+const STATUS_DOT = 'button[title^="all services"], button[title^="service "]'
+
+async function shoot(page: Page, name: string): Promise<void> {
+  await page.evaluate(() => document.fonts.ready)
+  await page.waitForTimeout(400)
+  await page.addStyleTag({ content: `${STATUS_DOT} { visibility: hidden !important; }` })
+  const file = path.join(outDir, `${prefix}-${name}.png`)
+  await page.screenshot({ path: file })
+  console.log(`  📸 ${file}`)
+}
+
+async function mock(action: string, body: unknown): Promise<void> {
+  const res = await fetch(`${MOCK}/mock/github/${action}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  })
+  if (!res.ok) throw new Error(`mock ${action} → ${res.status} ${await res.text()}`)
+}
+
+interface Owned {
+  number: number
+  state: string
+  activityAt?: string
+  ownActivityAt?: string
+}
+const owned = async (threadId: string, done = false): Promise<Owned[]> =>
+  (await api<{ items: Owned[] }>('GET', `/api/threads/${threadId}/items${done ? '?done=1' : ''}`)).items
+
+const pr = (number: number, title: string, rest: object) => ({
+  number,
+  title,
+  body: '',
+  head: `fix/${number}`,
+  base: 'main',
+  state: 'OPEN',
+  mergeable: 'MERGEABLE',
+  ...rest
+})
+
+/** The seeded updated times (the mock bumps them on an assignee change). */
+const UPDATED: Record<number, string> = {
+  11: '2026-12-28T09:00:00Z',
+  12: '2026-12-26T09:00:00Z',
+  13: '2026-12-27T09:00:00Z',
+  14: '2026-12-29T09:00:00Z',
+  15: '2026-12-22T09:00:00Z',
+  16: '2026-12-24T09:00:00Z',
+  17: '2026-12-15T09:00:00Z'
+}
+
+async function seed(): Promise<{ threadId: string; taskOf13?: string }> {
+  await mock('reset', {})
+  await mock('seed', {
+    viewer: 'hex-agent',
+    repos: [
+      {
+        repo: REPO,
+        defaultBranch: 'main',
+        issues: [
+          { number: 16, title: 'Search is slow on long lists', author: 'alex-dev', updatedAt: '2026-12-24T09:00:00Z' }
+        ],
+        pulls: [
+          pr(11, 'Fix the login redirect loop', {
+            author: 'alex-dev',
+            createdAt: '2026-12-18T09:00:00Z',
+            updatedAt: '2026-12-28T09:00:00Z',
+            reviewRequests: ['jo-maintainer']
+          }),
+          pr(12, 'Add dark mode', {
+            author: 'hex-agent',
+            createdAt: '2026-12-20T09:00:00Z',
+            updatedAt: '2026-12-26T09:00:00Z',
+            reviews: [{ login: 'jo-maintainer', state: 'APPROVED', at: '2026-12-26T09:00:00Z' }]
+          }),
+          pr(13, 'Speed up the search index', {
+            author: 'hex-agent',
+            isDraft: true,
+            createdAt: '2026-12-27T09:00:00Z',
+            updatedAt: '2026-12-27T09:00:00Z'
+          }),
+          pr(14, 'Update dependencies', {
+            author: 'alex-dev',
+            createdAt: '2026-12-21T09:00:00Z',
+            updatedAt: '2026-12-29T09:00:00Z',
+            reviews: [{ login: 'jo-maintainer', state: 'CHANGES_REQUESTED', at: '2026-12-29T09:00:00Z' }]
+          }),
+          pr(15, 'Remove the old banner', {
+            author: 'alex-dev',
+            createdAt: '2026-12-15T09:00:00Z',
+            updatedAt: '2026-12-22T09:00:00Z'
+          }),
+          pr(17, 'Tidy the settings copy', {
+            author: 'alex-dev',
+            createdAt: '2026-12-10T09:00:00Z',
+            updatedAt: '2026-12-15T09:00:00Z'
+          })
+        ]
+      }
+    ]
+  })
+  const run = (name: string, conclusion: string | null, status = 'completed') => [{ name, status, conclusion }]
+  await mock('checks', { repo: REPO, pr: 11, runs: run('test', 'failure') })
+  await mock('checks', { repo: REPO, pr: 12, runs: run('test', 'success') })
+  await mock('checks', { repo: REPO, pr: 13, runs: run('test', null, 'in_progress') })
+  await mock('checks', { repo: REPO, pr: 14, runs: run('test', 'success') })
+  await mock('checks', { repo: REPO, pr: 15, runs: run('test', 'success') })
+  await mock('checks', { repo: REPO, pr: 17, runs: run('test', 'success') })
+
+  await api('POST', '/api/membranes', { id: M, name: 'Widget', workspaceIds: [] })
+  await api('POST', `/api/forge/sync?membrane=${M}`, {})
+  const thread = (await api('POST', '/api/threads', { label: THREAD_LABEL, membraneId: M })).thread
+  // The importer behind POST /items asks the gh CLI, which the image does not have: the Forge's assign route gives the
+  // synced item's task to the thread (and the mock's assignee), which is what the thread then owns.
+  type Graph = { nodes: Array<{ id: string; taskId?: string }> }
+  const read = () => api<Graph>('GET', `/api/forge?membrane=${M}`)
+  let graph = await read()
+  const numbers = [11, 12, 13, 14, 15, 16, 17]
+  const nodeId = (n: number) => `github:github.com/${REPO}#${n}`
+  check(
+    await until(
+      async () => ((graph = await read()), numbers.every((n) => graph.nodes.some((x) => x.id === nodeId(n)))),
+      60_000
+    ),
+    'every seeded item is in the work graph'
+  )
+  for (const n of numbers) await api('POST', '/api/forge/assign', { nodeId: nodeId(n), threadId: thread.id })
+  // Assigning touched the items' updated times in the mock; put the seeded ones back.
+  for (const [n, updatedAt] of Object.entries(UPDATED)) {
+    await mock(n === '16' ? 'issue' : 'pr', { repo: REPO, number: Number(n), updatedAt })
+  }
+  // A comment is dated by the mock's clock, in call order: ours on 11 and 17, then someone else's on 14.
+  await mock('comment', { repo: REPO, number: 11, login: 'hex-agent', body: 'Looking at the failing test.' })
+  await mock('comment', { repo: REPO, number: 17, login: 'hex-agent', body: 'Reworded two labels.' })
+  await mock('comment', { repo: REPO, number: 14, login: 'alex-dev', body: 'Pinned the one that broke.' })
+  await mock('merge', { repo: REPO, number: 15 })
+  await api('POST', `/api/forge/sync?membrane=${M}`, {})
+  graph = await read()
+  const taskOf13 = graph.nodes.find((x) => x.id === nodeId(13))?.taskId
+  const t11 = graph.nodes.find((x) => x.id === nodeId(11))?.taskId
+  if (t11) await api('PATCH', `/api/tasks/${encodeURIComponent(t11)}`, { transientState: STATUS_LINE })
+  return { threadId: thread.id, taskOf13 }
+}
+
+/** The rows' numbers in the order shown, e.g. ["widget#14", ...]. */
+const order = async (page: Page | Locator): Promise<string[]> =>
+  (await page.getByTestId('work-item-link').allInnerTexts()).map((t) => t.trim())
+const sectionIds = async (page: Page | Locator): Promise<string[]> =>
+  page.getByTestId('work-section').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.section ?? ''))
+const nums = (list: string[]): string => list.map((t) => t.replace(/^.*#/, '')).join(',')
+
+async function run(): Promise<void> {
+  fs.mkdirSync(outDir, { recursive: true })
+  await waitUntilSteady()
+  const { threadId, taskOf13 } = await seed()
+
+  // Our own times are read when the items are refreshed: wait until the three are dated.
+  const dated = await until(async () => {
+    const items = await owned(threadId)
+    return items.filter((i) => i.ownActivityAt).length >= 4
+  }, 60_000)
+  check(dated, 'the API dates our own last action on 11, 17 and our two PRs (12, 13)')
+  const items = await owned(threadId)
+  const byN = (n: number) => items.find((i) => i.number === n)
+  check(byN(14)?.ownActivityAt === undefined, 'a PR we never touched has no time of ours')
+  check(!items.some((i) => i.number === 15), 'the merged PR is not in the pending list')
+  check(
+    (await owned(threadId, true)).some((i) => i.number === 15 && i.state === 'merged'),
+    'the merged PR is in the list with done=1'
+  )
+  const newest = Math.max(...items.map((i) => Date.parse(i.activityAt ?? '')).filter((t) => !Number.isNaN(t)))
+  const now = new Date(newest + 2 * 3600_000)
+
+  const browser = await chromium.launch({
+    executablePath: process.env.SWT_CHROMIUM || undefined,
+    args: ['--font-render-hinting=none', '--disable-lcd-text', '--force-color-profile=srgb', '--disable-gpu']
+  })
+  try {
+    for (const [kind, viewport] of [
+      ['desktop', { width: 1440, height: 900 }],
+      ['mobile', { width: 412, height: 915 }]
+    ] as const) {
+      const mobile = kind === 'mobile'
+      const ctx = await browser.newContext({
+        viewport,
+        deviceScaleFactor: 1,
+        locale: 'en-US',
+        timezoneId: 'UTC',
+        colorScheme: 'light',
+        reducedMotion: 'reduce',
+        isMobile: mobile,
+        hasTouch: mobile
+      })
+      const page = await ctx.newPage()
+      await page.clock.install({ time: now })
+      await page.clock.setFixedTime(now)
+      await page.addInitScript(
+        ([key, membrane]) => {
+          localStorage.setItem('sovereign:deviceName', 'wind-tunnel')
+          localStorage.setItem(key, membrane)
+        },
+        ['sovereign:forge:membrane', M]
+      )
+      await page.goto(base + '/', { waitUntil: 'load' })
+      await page.getByText(THREAD_LABEL, { exact: true }).first().waitFor({ timeout: 20000 })
+      await page.addStyleTag({ content: STYLE })
+
+      const badge = page.getByTestId('thread-decisions-badge')
+      await badge.waitFor({ timeout: 15000 })
+      check((await badge.innerText()).trim() === '6', `${kind}: the badge counts the six open items`)
+      await badge.click()
+      const panel = page.getByTestId('thread-decisions-panel')
+      await panel.waitFor({ timeout: 10000 })
+      check((await panel.getByTestId('thread-work-tab').count()) === 1, `${kind}: the Work tab`)
+      await panel.getByTestId('thread-work-tab').click()
+      await panel.getByTestId('work-item').first().waitFor({ timeout: 10000 })
+      check((await panel.getByTestId('work-count').innerText()).trim() === '6 open', `${kind}: the tab counts 6 open`)
+
+      // ── Priority ──
+      check(
+        (await sectionIds(panel)).join() === 'needs-you,ready,in-progress,done',
+        `${kind}: Priority shows Needs you, Ready, In progress, Done`
+      )
+      check(nums(await order(panel)) === '14,11,17,12,13,16', `${kind}: Priority order 14,11,17,12,13,16`)
+      const row11 = panel.getByTestId('work-item').filter({ hasText: 'login redirect' })
+      check(
+        (await row11.getByTestId('work-item-status').count()) === 0 ||
+          (await row11.getByTestId('work-item-status').innerText()).includes('flaky'),
+        `${kind}: a row shows its status line when the agent wrote one`
+      )
+      check(
+        (await row11.getByTestId('work-item-ci').innerText()).includes('failing'),
+        `${kind}: the row shows CI failing`
+      )
+      check(
+        (await row11.getByTestId('work-item-times').innerText()).startsWith('Updated'),
+        `${kind}: the row shows times`
+      )
+      await shoot(page, `thread-work-${kind}-priority`)
+
+      // ── Done, collapsed until asked ──
+      check((await panel.getByTestId('work-done-toggle').count()) === 1, `${kind}: Done is a collapsed toggle`)
+      await panel.getByTestId('work-done-toggle').click()
+      check(nums(await order(panel)).endsWith(',15'), `${kind}: opening Done adds the merged PR last`)
+      await shoot(page, `thread-work-${kind}-done`)
+      await panel.getByTestId('work-done-toggle').click()
+
+      // ── The other two sorts ──
+      await panel.getByTestId('work-sort').selectOption('activity')
+      check((await sectionIds(panel)).join() === 'all,done', `${kind}: Latest activity is one flat list, Done after it`)
+      check(nums(await order(panel)) === '14,17,11,13,12,16', `${kind}: Latest activity order 14,17,11,13,12,16`)
+      await shoot(page, `thread-work-${kind}-latest-activity`)
+      await panel.getByTestId('work-sort').selectOption('own')
+      check(
+        nums(await order(panel)) === '17,11,13,12,16,14',
+        `${kind}: Latest by us order 17,11,13,12,16,14 (no time of ours: last)`
+      )
+      await shoot(page, `thread-work-${kind}-latest-by-us`)
+
+      // ── The choice is kept ──
+      await page.reload({ waitUntil: 'load' })
+      await page.getByTestId('thread-decisions-badge').click()
+      await page.getByTestId('thread-work-tab').click()
+      await page.getByTestId('work-item').first().waitFor({ timeout: 10000 })
+      check(
+        (await page.getByTestId('work-sort').inputValue()) === 'own',
+        `${kind}: the sort is remembered after a reload`
+      )
+      await page.getByTestId('work-sort').selectOption('priority')
+
+      // ── Thread settings opens the panel on Work (also the way in for a thread that owns nothing yet) ──
+      if (!mobile) {
+        await page.getByTestId('thread-decisions-tab').click()
+        await page.getByTestId('thread-decisions-panel').getByRole('button', { name: 'Close' }).click()
+        await page.getByTestId('thread-decisions-panel').waitFor({ state: 'detached', timeout: 10000 })
+        await page.locator('button[title="Thread settings"]').first().click()
+        await page.getByTestId('settings-open-work').click()
+        check(
+          await until(
+            async () =>
+              (await page
+                .getByTestId('thread-work-tab')
+                .getAttribute('aria-selected')
+                .catch(() => null)) === 'true',
+            10000
+          ),
+          `${kind}: thread settings' Open Work opens the panel on the Work tab`
+        )
+      }
+
+      // ── An expanded row: move and release ──
+      if (!mobile) {
+        const row = page.getByTestId('work-item').filter({ hasText: 'Speed up the search index' })
+        await row.locator('button[aria-expanded]').click()
+        await shoot(page, `thread-work-${kind}-expanded`)
+        await row.getByRole('button', { name: 'Release' }).click()
+        check(
+          await until(async () => !(await owned(threadId)).some((i) => i.number === 13), 10000),
+          `${kind}: Release hands the PR back (13 leaves the thread)`
+        )
+        check(
+          await until(async () => (await page.getByTestId('work-count').innerText()).trim() === '5 open', 10000),
+          `${kind}: the tab then counts 5 open`
+        )
+        await shoot(page, `thread-work-${kind}-released`)
+        if (taskOf13) await api('PATCH', `/api/tasks/${encodeURIComponent(taskOf13)}`, { threadId })
+      }
+      await ctx.close()
+      await sleep(200)
+    }
+  } finally {
+    await browser.close()
+  }
+}
+
+finish(run)
