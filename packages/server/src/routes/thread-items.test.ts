@@ -153,6 +153,40 @@ describe('thread items API', () => {
     expect(other.transientState).toBeNull()
   })
 
+  it('places each item in the Forge: its node once a sync holds it, and its membrane', async () => {
+    const asked: Array<[string, string]> = []
+    app = express()
+    app.use(express.json())
+    app.use(
+      createThreadItemRoutes({
+        ownership: ownershipOf(),
+        forgeNode: {
+          changeOf: (repo, number) =>
+            number === 7
+              ? ({ ref: { forge: 'github', host: 'github.com', repo, kind: 'change', id: '7' } } as any)
+              : undefined,
+          membraneOf: async (taskId, threadId) => {
+            asked.push([taskId, threadId])
+            return 'acme'
+          }
+        }
+      })
+    )
+    await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
+    await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#8' })
+    const list = (await request(app).get('/api/threads/thread-a/items')).body.items
+    expect(list.find((i: any) => i.number === 7)).toMatchObject({ nodeId: 'github:github.com/o/r#7', membrane: 'acme' })
+    // Not synced yet: no node, so the Work tab cannot open its card
+    expect(list.find((i: any) => i.number === 8)).toMatchObject({ nodeId: null, membrane: 'acme' })
+    expect(asked.every(([, thread]) => thread === 'thread-a')).toBe(true)
+  })
+
+  it('gives every item a null node when the server has no Forge', async () => {
+    await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
+    const list = (await request(app).get('/api/threads/thread-a/items')).body.items
+    expect(list[0]).toMatchObject({ nodeId: null, membrane: null })
+  })
+
   it('lists finished items only when asked with done=1', async () => {
     const { body } = await request(app).post('/api/threads/thread-a/items').send({ item: 'o/r#7' })
     const task = (await tasks.get(body.claim.taskId))!

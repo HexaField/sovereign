@@ -98,6 +98,7 @@ import { createBrowserService, BrowserUnavailableError } from '@sovereign/browse
 import { createExportRoutes } from './routes/export-pdf.js'
 import { createThreadItemRoutes, registerTasksChannel } from './routes/thread-items.js'
 import { createThreadReviewRoutes } from './routes/thread-review.js'
+import type { ForgeNodeDeps } from './routes/forge-node.js'
 import { createPrWatchService, ciOnly } from './pr-watch/service.js'
 import { createHazardService } from './hazards/service.js'
 import { createForgeRegistry } from '@sovereign/forges'
@@ -843,11 +844,19 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
     label: (id) => threadManager.get(id)?.label
   })
   const stopItemOwnership = itemOwnership.start()
+  /** Where an owned PR or issue sits in the Forge (`forgeNodeOf`), for the Work tab and the Review view alike. */
+  const itemForgeNode: ForgeNodeDeps = {
+    membraneOf: async (taskId, threadId) =>
+      (await taskService.get(taskId))?.membrane ?? membraneOfThread(threadId) ?? null,
+    changeOf: (repo, number) => forgeServiceRef?.changeOf(repo, number),
+    issueOf: (repo, number) => forgeServiceRef?.issueOf(repo, number)
+  }
   // The thread's Work tab: list, take, move, release; 'tasks' WS refreshes it. The forge starts later: ask it lazily.
   app.use(
     createThreadItemRoutes({
       ownership: itemOwnership,
-      activity: (repo, number) => forgeServiceRef?.activityOf(repo, number)
+      activity: (repo, number) => forgeServiceRef?.activityOf(repo, number),
+      forgeNode: itemForgeNode
     })
   )
   const stopTasksChannel = registerTasksChannel(wsHandler, bus)
@@ -1531,9 +1540,7 @@ export function bootstrapServer(input: BootstrapInput): BootstrapResult {
   app.use(
     createThreadReviewRoutes({
       ownership: itemOwnership,
-      membraneOf: async (taskId, threadId) =>
-        (await taskService.get(taskId))?.membrane ?? membraneOfThread(threadId) ?? null,
-      changeOf: (repo, number) => forgeService.changeOf(repo, number),
+      ...itemForgeNode,
       checkoutPaths: (threadId) => [
         ...(threadRepoView(threadId) ?? []),
         ...orgManager.listOrgs().flatMap((o) => orgManager.listProjects(o.id).map((p) => p.repoPath))

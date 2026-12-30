@@ -1,5 +1,5 @@
 // GET /api/forge/node (one node with its structure, what the IDE's review of a PR mounts) and
-// ForgeService.changeOf (a synced change by repo slug and number, for any author).
+// ForgeService.changeOf / issueOf (a synced change or issue by repo slug and number, for any author).
 
 import fs from 'node:fs'
 import os from 'node:os'
@@ -10,7 +10,7 @@ import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createForgeRouter } from './routes.js'
 import { createForgeService, type ForgeService } from './service.js'
-import { change, createFakeForge, createTestTaskPort, type FakeForge, type TestTaskPort } from './testing.js'
+import { change, issue, createFakeForge, createTestTaskPort, type FakeForge, type TestTaskPort } from './testing.js'
 
 const WIDGET = 'acme-labs/widget'
 const NOW = Date.parse('2026-10-16T12:00:00Z')
@@ -34,6 +34,7 @@ describe('one node, and a change by repo and number', () => {
     forge = createFakeForge()
     forge.put(change(WIDGET, 50, { body: 'What', updatedAt: new Date(NOW).toISOString() }))
     forge.put(change(WIDGET, 51, { author: 'outsider', updatedAt: new Date(NOW).toISOString() }))
+    forge.put(issue(WIDGET, 60, { author: 'alex-dev', updatedAt: new Date(NOW).toISOString() }))
     forge.branches.set(WIDGET, [{ name: 'dev', sha: 'd1' }])
     port = createTestTaskPort(path.join(tmp, 'tasks'))
     const membranes = [{ id: 'acme', workspaceIds: ['acme-org'] }]
@@ -91,5 +92,13 @@ describe('one node, and a change by repo and number', () => {
     expect(service.changeOf(WIDGET, 51)).toBeUndefined()
     expect(service.changeOf(WIDGET, 999)).toBeUndefined()
     expect(service.changeOf('acme-labs/other', 50)).toBeUndefined()
+  })
+
+  it('finds a synced issue by repo (any case) and number, and never a change as one', async () => {
+    expect(service.issueOf(WIDGET, 60)).toBeUndefined()
+    await service.sync('acme')
+    expect(service.issueOf('ACME-labs/Widget', 60)?.ref).toMatchObject({ kind: 'issue', id: '60' })
+    expect(service.issueOf(WIDGET, 50)).toBeUndefined()
+    expect(service.changeOf(WIDGET, 60)).toBeUndefined()
   })
 })

@@ -1,5 +1,7 @@
 // A thread's GitHub items: the PRs and issues it owns (@sovereign/tasks
-// ownership.ts), for the Work tab of the thread's Decisions panel.
+// ownership.ts), for the Work tab of the thread's Decisions panel. Each item
+// carries its Forge `nodeId` and `membrane` (forge-node.ts, the review route's
+// rule; `nodeId` null while no sync holds it), so the tab can open its card.
 //
 //   GET  /api/threads/:id/items[?done=1]            the pending items the thread owns (not merged or closed);
 //                                                   done=1 adds its latest finished ones
@@ -20,11 +22,14 @@ import type { Response } from 'express'
 import type { EventBus } from '@sovereign/core'
 import type { WsHandler } from '@sovereign/primitives'
 import type { ItemOwnership, OwnedItem } from '@sovereign/tasks'
+import { forgeNodeOf, type ForgeNodeDeps, type ForgeNodeRef } from './forge-node.js'
 
 export interface ThreadItemRouteDeps {
   ownership: Pick<ItemOwnership, 'listOwned' | 'take' | 'move' | 'release'>
   /** The sync caches' view of an item's activity (`ForgeService.activityOf`); unset or undefined: the item has none. */
   activity?: (repo: string, number: number) => ItemActivityInfo | undefined
+  /** Places each item in the Forge, by the rule the review route uses (`forgeNodeOf`); unset: no item has a node. */
+  forgeNode?: ForgeNodeDeps
 }
 
 export interface ItemActivityInfo {
@@ -41,7 +46,7 @@ export type ThreadItem = OwnedItem & {
   ownActivityAt?: string
   /** false = conflicts with the base. */
   mergeable?: boolean
-}
+} & ForgeNodeRef
 
 /** Route ids are the uuid part of "task://<uuid>"; a full encoded id works too. */
 function taskIdOf(param: string): string {
@@ -67,20 +72,25 @@ export function createThreadItemRoutes(deps: ThreadItemRouteDeps): Router {
   const router = Router()
   const { ownership } = deps
 
-  const withActivity = (list: OwnedItem[]): ThreadItem[] =>
-    list.map((i) => {
-      const a = deps.activity?.(i.repo, i.number)
-      if (!a) return i
-      return {
-        ...i,
-        activityAt: a.updatedAt,
-        ...(a.ownActivityAt ? { ownActivityAt: a.ownActivityAt } : {}),
-        ...(a.mergeable !== undefined ? { mergeable: a.mergeable } : {})
-      }
-    })
+  const NO_NODE: ForgeNodeRef = { nodeId: null, membrane: null }
+  const withForge = (list: OwnedItem[], threadId: string): Promise<ThreadItem[]> =>
+    Promise.all(
+      list.map(async (i) => {
+        const a = deps.activity?.(i.repo, i.number)
+        const node = deps.forgeNode ? await forgeNodeOf(deps.forgeNode, i, threadId) : NO_NODE
+        if (!a) return { ...i, ...node }
+        return {
+          ...i,
+          activityAt: a.updatedAt,
+          ...(a.ownActivityAt ? { ownActivityAt: a.ownActivityAt } : {}),
+          ...(a.mergeable !== undefined ? { mergeable: a.mergeable } : {}),
+          ...node
+        }
+      })
+    )
   /** The thread's items after a change: pending ones, finished ones too when `done` is set. */
   const itemsOf = async (threadId: string, done = false): Promise<ThreadItem[]> =>
-    withActivity(await ownership.listOwned(threadId, { done }))
+    withForge(await ownership.listOwned(threadId, { done }), threadId)
 
   /** The task, if the thread owns it; else a 409 already sent. */
   async function owned(threadId: string, taskId: string, res: Response): Promise<boolean> {

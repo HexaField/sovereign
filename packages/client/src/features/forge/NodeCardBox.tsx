@@ -17,6 +17,8 @@ import {
 export interface NodeCardBoxProps extends Omit<NodeCardProps, 'tab' | 'onTab' | 'sheet'> {
   /** Phone layout: a bottom sheet */
   narrow?: boolean
+  /** Open a change card expanded whatever size was saved (the Work tab's card has the main area to itself). */
+  expand?: boolean
 }
 
 /** Where a node or stream card opens: a side box on desktop, a bottom sheet on a phone. */
@@ -29,13 +31,13 @@ export const sideBoxStyle = (narrow?: boolean) =>
   narrow ? { background: 'var(--c-bg-raised)', 'border-color': 'var(--c-border)' } : undefined
 
 export const NodeCardBox: Component<NodeCardBoxProps> = (props) => {
-  const [own, card] = splitProps(props, ['narrow'])
+  const [own, card] = splitProps(props, ['narrow', 'expand'])
   const [tab, setTab] = createSignal<CardTab>(loadCardTab())
   const choose = (next: CardTab): void => {
     setTab(next)
     saveCardTab(next)
   }
-  const [open, setOpen] = createSignal(loadCardExpanded())
+  const [open, setOpen] = createSignal(!!own.expand || loadCardExpanded())
   const expand = (next: boolean): void => {
     setOpen(next)
     saveCardExpanded(next)

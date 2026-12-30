@@ -27,6 +27,10 @@ export interface WorkItem {
   ownActivityAt?: string
   /** false = conflicts with the base. */
   mergeable?: boolean
+  /** The item's Forge node; null while no sync holds it. */
+  nodeId?: string | null
+  /** The membrane to read the node in. */
+  membrane?: string | null
 }
 
 export type WorkSort = 'priority' | 'activity' | 'own'

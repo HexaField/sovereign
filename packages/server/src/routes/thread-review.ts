@@ -11,17 +11,15 @@
 // `/changes`, `/diff`). Live updates: the client refreshes on the WS channels `tasks` and `scm`.
 
 import { Router } from 'express'
-import { refKey, type Change } from '@sovereign/core'
+import type { Change } from '@sovereign/core'
 import { discoverRepos } from '@sovereign/forges'
 import type { ScmBranchReview, ScmRepoReview, ScmService, ScmWorktree } from '@sovereign/git'
 import type { OwnedItem, ItemOwnership } from '@sovereign/tasks'
+import { forgeNodeOf, type ForgeNodeDeps } from './forge-node.js'
 
-export interface ThreadReviewDeps {
+/** `changeOf` and `membraneOf` place each PR in the Forge (`forgeNodeOf`), and give its branches and title. */
+export interface ThreadReviewDeps extends ForgeNodeDeps {
   ownership: Pick<ItemOwnership, 'listOwned'>
-  /** The membrane the PR's task lives in; null when it has none. */
-  membraneOf: (taskId: string, threadId: string) => Promise<string | null>
-  /** The cached change of a PR; undefined when no sync holds it yet. */
-  changeOf: (repo: string, number: number) => Change | undefined
   /** Every local checkout path worth matching to a repo: the thread's repos and the orgs' projects. */
   checkoutPaths: (threadId: string) => string[]
   scm: Pick<ScmService, 'review'>
@@ -114,8 +112,7 @@ export function createThreadReviewRoutes(deps: ThreadReviewDeps): Router {
           updatedAt: c?.updatedAt ?? null,
           mergeable: c?.mergeable ?? null,
           reviewState: reviewVerdict(c?.reviewers),
-          nodeId: c ? refKey(c.ref) : null,
-          membrane: await deps.membraneOf(i.taskId, threadId),
+          ...(await forgeNodeOf(deps, i, threadId)),
           branch,
           worktree: branch?.worktree ? (review?.worktrees.find((w) => w.id === branch.worktree) ?? null) : null
         })

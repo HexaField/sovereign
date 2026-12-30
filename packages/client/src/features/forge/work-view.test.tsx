@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 // The Work tab in a DOM: rows, the three sorts, Add / Move / Release through the API, a refusal shown inline,
-// finished items collapsed, and an open row staying open across a reload.
+// finished items collapsed, and an open row staying open across a reload. With cards on: a row with a Forge node
+// opens its Forge card (WorkCard) over the list, with Move and Release in its top bar, and Back, the card's close or
+// Escape return to the list as it was; a row with none says so.
 
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
-import WorkView from './WorkView.js'
+import type { WorkNode } from '@sovereign/core/forge'
+import WorkView, { type WorkCardHost } from './WorkView.js'
+import { createForgeApi } from './api.js'
+import { body, review, structure } from './review/review-fixture.js'
 import type { ItemsApi } from './work-api.js'
 import type { WorkItem } from './work-model.js'
 
@@ -99,7 +104,7 @@ function fakeApi(initial: WorkItem[]) {
   }
 }
 
-function mount(fake: ReturnType<typeof fakeApi>) {
+function mount(fake: ReturnType<typeof fakeApi>, card?: WorkCardHost) {
   const root = document.createElement('div')
   document.body.appendChild(root)
   const [items, setItems] = createSignal<WorkItem[]>(fake.get())
@@ -116,6 +121,7 @@ function mount(fake: ReturnType<typeof fakeApi>) {
         threads={threads}
         api={fake.api}
         reload={reload}
+        card={card}
       />
     ),
     root
@@ -224,5 +230,172 @@ describe('WorkView', () => {
     await reload()
     expect(rows(root)).toHaveLength(2)
     expect(rows(root)[0].querySelector('select')).not.toBeNull()
+  })
+})
+
+const NODE = 'github:github.com/acme/app#7'
+const node: WorkNode = {
+  id: NODE,
+  forge: 'github',
+  kind: 'change',
+  repo: 'acme/app',
+  number: 7,
+  title: 'Fix the login loop',
+  url: 'https://github.com/acme/app/pull/7',
+  state: 'open',
+  labels: [],
+  assignees: [],
+  reviewers: [],
+  zone: 'present',
+  workstreams: [],
+  createdAt: '2026-11-01T10:00:00.000Z',
+  updatedAt: '2026-11-01T10:00:00.000Z',
+  structure: { state: 'ready', path: '/work/app', base: structure.base, head: structure.head }
+} as WorkNode
+const linked = { ...node, id: 'github:github.com/acme/app#5', number: 5, title: 'Login page', structure: undefined }
+
+/** The Forge routes the card reads; `graph` and `node` answer as the test sets them. */
+function forgeServer(over: { graph?: number; node?: number } = {}) {
+  const calls: string[] = []
+  const window = {
+    membrane: 'acme',
+    nodes: [node, linked],
+    edges: [{ from: NODE, to: linked.id, kind: 'references', source: 'forge' }],
+    workstreams: [],
+    milestones: [],
+    concepts: []
+  }
+  const answers: Record<string, () => { status: number; json: unknown }> = {
+    '/api/forge': () => ({ status: over.graph ?? 200, json: window }),
+    '/api/forge/node': () => ({ status: over.node ?? 200, json: { node } }),
+    '/api/forge/overlay': () => ({ status: 200, json: { overlays: [] } }),
+    '/api/forge/body': () => ({ status: 200, json: { body } }),
+    '/api/graphcoder/structure/cached': () => ({ status: 200, json: { state: 'ready', structure } }),
+    '/api/graphcoder/change-map': () => ({ status: 200, json: review }),
+    '/api/graphcoder/patch': () => ({ status: 200, json: { base: structure.base, head: structure.head, files: {} } })
+  }
+  const fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    calls.push(url)
+    const a = answers[url.split('?')[0]]?.() ?? { status: 404, json: { error: 'not found' } }
+    return new Response(JSON.stringify(a.json), { status: a.status })
+  }) as typeof globalThis.fetch
+  // The card's graph and review parts read through the default fetch.
+  vi.stubGlobal('fetch', fetch)
+  const opened: string[] = []
+  const host: WorkCardHost = {
+    api: createForgeApi(fetch),
+    threads: () => threads,
+    narrow: false,
+    onOpenThread: (id) => void opened.push(id)
+  }
+  return { host, calls, opened }
+}
+
+const inForge = (item: WorkItem): WorkItem => ({
+  ...item,
+  nodeId: `github:github.com/acme/app#${item.number}`,
+  membrane: 'acme'
+})
+const byId = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`)
+async function until(ready: () => unknown): Promise<void> {
+  for (let i = 0; i < 300; i++) {
+    if (ready()) return
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  throw new Error('timed out')
+}
+const openRow = (root: HTMLElement, i = 0) =>
+  rows(root)[i].querySelector<HTMLButtonElement>('[data-testid="work-item-open"]')!.click()
+
+describe('WorkView with Forge cards', () => {
+  it('a row opens its Forge card, with the tabs, and Back returns to the list as it was', async () => {
+    const server = forgeServer()
+    const { root } = mount(fakeApi([inForge(failing), inForge(ready)]), server.host)
+    pick(root, 'own')
+    const list = root.querySelector('[data-testid="work-list"]')
+    expect(numbers(root)).toEqual(['app#8', 'app#7'])
+    openRow(root, 1)
+    await until(() => byId('forge-card-title'))
+    expect(byId('forge-card-title')?.textContent).toBe('Fix the login loop')
+    expect(server.calls).toEqual(
+      expect.arrayContaining([
+        `/api/forge/node?membrane=acme&node=${encodeURIComponent(NODE)}`,
+        '/api/forge/overlay?membrane=acme'
+      ])
+    )
+    expect(server.calls.some((c) => c.startsWith('/api/forge?membrane=acme'))).toBe(true)
+    // The Work card opens expanded, with the Forge's tabs
+    expect(byId('forge-card-box')?.className).toContain('inset-0')
+    for (const t of ['overview', 'review', 'graph']) expect(byId(`forge-card-tab-${t}`)).not.toBeNull()
+    byId('forge-card-tab-graph')!.click()
+    await until(() => byId('forge-card-tab-graph')?.getAttribute('aria-selected') === 'true')
+    // The linked PR from the window shows on the card
+    byId('forge-card-tab-overview')!.click()
+    await until(() => document.body.textContent?.includes('Login page'))
+
+    byId('work-card-back')!.click()
+    expect(byId('work-card')).toBeNull()
+    expect(root.querySelector('[data-testid="work-list"]')).toBe(list)
+    expect((root.querySelector('[data-testid="work-sort"]') as HTMLSelectElement).value).toBe('own')
+    expect(numbers(root)).toEqual(['app#8', 'app#7'])
+  })
+
+  it("Escape and the card's own close return to the list", async () => {
+    const { root } = mount(fakeApi([inForge(failing)]), forgeServer().host)
+    openRow(root)
+    await until(() => byId('forge-card-close'))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(byId('work-card')).toBeNull()
+    openRow(root)
+    await until(() => byId('forge-card-close'))
+    byId('forge-card-close')!.click()
+    expect(byId('work-card')).toBeNull()
+  })
+
+  it("Move and Release sit in the card's top bar; a moved item's card closes with it", async () => {
+    const fake = fakeApi([inForge(failing)])
+    const { root } = mount(fake, forgeServer().host)
+    openRow(root)
+    await until(() => byId('forge-card-title'))
+    expect(rows(root)[0].querySelector('select')).toBeNull()
+    const select = byId('work-card')!.querySelector('select') as HTMLSelectElement
+    expect([...byId('work-card')!.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Release')).toBe(
+      true
+    )
+    select.value = 'thread-b'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+    expect(fake.api.move).toHaveBeenCalledWith('thread-a', 'task://p7', 'thread-b')
+    expect(byId('work-card')).toBeNull()
+    expect(rows(root)).toHaveLength(0)
+  })
+
+  it('a row with no Forge node says so and folds out Move and Release instead', () => {
+    const { root } = mount(fakeApi([failing, inForge(ready)]), forgeServer().host)
+    const [none, synced] = rows(root)
+    expect(none.querySelector('[data-testid="work-item-no-node"]')?.textContent).toBe('Not in the Forge yet')
+    expect(synced.querySelector('[data-testid="work-item-no-node"]')).toBeNull()
+    openRow(root)
+    expect(byId('work-card')).toBeNull()
+    expect(rows(root)[0].querySelector('select')).not.toBeNull()
+  })
+
+  it('opens from the node read when the window read fails, and says so when the node is gone', async () => {
+    const { root } = mount(fakeApi([inForge(failing)]), forgeServer({ graph: 500 }).host)
+    openRow(root)
+    await until(() => byId('forge-card-title'))
+    expect(byId('forge-card-title')?.textContent).toBe('Fix the login loop')
+    byId('work-card-back')!.click()
+
+    dispose?.()
+    document.body.innerHTML = ''
+    const gone = mount(
+      fakeApi([{ ...inForge(failing), nodeId: 'github:github.com/acme/app#70' }]),
+      forgeServer({ node: 404 }).host
+    )
+    openRow(gone.root)
+    await until(() => byId('work-card')?.querySelector('[role="alert"]'))
+    expect(byId('work-card')!.textContent).toContain('This item is not in the Forge yet.')
   })
 })

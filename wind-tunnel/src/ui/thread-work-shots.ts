@@ -4,8 +4,11 @@
 // draft with CI running, a green one nobody reviewed, a merged one), hands them to one thread, dates our own
 // comments, then checks in a browser: the panel has a Work tab with the open count; the default Priority order
 // groups them Needs you, Ready, In progress, with Done collapsed; Latest activity and Latest by us reorder one flat
-// list (an item with no time of ours sorts last); a row shows its state, CI, review, status line and times; Release
-// takes an item out. Shots at 1440x900 and 412x915.
+// list (an item with no time of ours sorts last); a row shows its state, CI, review, status line and times; a row
+// opens its full Forge card over the list (Back and Escape return to it with the sort and scroll kept), whose top
+// bar holds Move and Release, and Release takes an item out. A second thread owns the change-review fixture's PR
+// (forge-review-fixture.ts, membrane forge-review, a Graphcoder checkout and a change-map description): its card
+// shows the Overview, Review and Graph diff tabs drawn. Shots at 1440x900 and 412x915.
 //
 //   ./wind-tunnel/run.sh --ui --ui-script thread-work-shots
 //
@@ -16,12 +19,24 @@ import { chromium, type Locator, type Page } from 'playwright-core'
 import fs from 'node:fs'
 import path from 'node:path'
 import { api, base, check, finish, outDir, prefix, sleep, until, waitUntilSteady } from './lib.js'
+import {
+  BRANCH,
+  CHECKOUT,
+  DESCRIPTION,
+  fixtureShas,
+  ORG_PATH,
+  PANTRY_MEMBRANE,
+  PANTRY_NODE,
+  PANTRY_REPO,
+  PANTRY_TITLE
+} from './forge-review-fixture.js'
 
 const M = 'forge-wt'
 const REPO = 'acme-labs/widget'
 const MOCK = 'http://localhost:8910'
 const THREAD_LABEL = 'Widget fixes'
 const STATUS_LINE = 'Rerunning the flaky login test'
+const PANTRY_THREAD = 'Pantry review'
 
 const STYLE = `
 *, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; }
@@ -50,6 +65,8 @@ async function mock(action: string, body: unknown): Promise<void> {
 interface Owned {
   number: number
   state: string
+  nodeId: string | null
+  membrane: string | null
   activityAt?: string
   ownActivityAt?: string
 }
@@ -78,7 +95,17 @@ const UPDATED: Record<number, string> = {
   17: '2026-12-15T09:00:00Z'
 }
 
-async function seed(): Promise<{ threadId: string; taskOf13?: string }> {
+type Graph = { nodes: Array<{ id: string; taskId?: string; structure?: { state: string; error?: string } }> }
+
+async function seed(): Promise<{ threadId: string; taskOf13?: string; pantryThreadId: string }> {
+  const shas = await fixtureShas()
+  const org = await api<{ id: string }>('POST', '/api/orgs', { name: 'Pantry', path: ORG_PATH })
+  // Graphcoder must serve the checkout before the pantry's first sync: the work graph asks for a change's structure
+  // once per head, and a refusal is not retried.
+  check(
+    await until(async () => JSON.stringify(await api('GET', '/api/graphcoder/status')).includes(CHECKOUT), 60_000),
+    `Graphcoder serves ${CHECKOUT}`
+  )
   await mock('reset', {})
   await mock('seed', {
     viewer: 'hex-agent',
@@ -125,6 +152,31 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string }> {
             updatedAt: '2026-12-15T09:00:00Z'
           })
         ]
+      },
+      {
+        repo: PANTRY_REPO,
+        defaultBranch: 'main',
+        branches: [
+          { name: 'main', sha: shas.base },
+          { name: BRANCH, sha: shas.head, ahead: 1, behind: 0 }
+        ],
+        pulls: [
+          {
+            number: 7,
+            title: PANTRY_TITLE,
+            body: DESCRIPTION,
+            head: BRANCH,
+            headSha: shas.head,
+            base: 'main',
+            author: 'alex-dev',
+            state: 'OPEN',
+            createdAt: '2026-12-20T16:30:00Z',
+            updatedAt: '2026-12-20T17:00:00Z',
+            mergeable: 'MERGEABLE',
+            reviewRequests: ['jo-maintainer']
+          }
+        ],
+        checks: [{ sha: shas.head, runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] }]
       }
     ]
   })
@@ -141,7 +193,6 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string }> {
   const thread = (await api('POST', '/api/threads', { label: THREAD_LABEL, membraneId: M })).thread
   // The importer behind POST /items asks the gh CLI, which the image does not have: the Forge's assign route gives the
   // synced item's task to the thread (and the mock's assignee), which is what the thread then owns.
-  type Graph = { nodes: Array<{ id: string; taskId?: string }> }
   const read = () => api<Graph>('GET', `/api/forge?membrane=${M}`)
   let graph = await read()
   const numbers = [11, 12, 13, 14, 15, 16, 17]
@@ -168,7 +219,22 @@ async function seed(): Promise<{ threadId: string; taskOf13?: string }> {
   const taskOf13 = graph.nodes.find((x) => x.id === nodeId(13))?.taskId
   const t11 = graph.nodes.find((x) => x.id === nodeId(11))?.taskId
   if (t11) await api('PATCH', `/api/tasks/${encodeURIComponent(t11)}`, { transientState: STATUS_LINE })
-  return { threadId: thread.id, taskOf13 }
+
+  // The pantry PR, in its own membrane and thread: its card has a computed structure to draw.
+  await api('POST', '/api/membranes', { id: PANTRY_MEMBRANE, name: 'Pantry review', workspaceIds: [org.id] })
+  await api('POST', `/api/forge/sync?membrane=${PANTRY_MEMBRANE}`, {})
+  const pantry = async () =>
+    (await api<Graph>('GET', `/api/forge?membrane=${PANTRY_MEMBRANE}`)).nodes.find((n) => n.id === PANTRY_NODE)
+  check(await until(async () => (await pantry()) !== undefined, 30_000), 'the pantry PR is in the work graph')
+  const ready = await until(async () => (await pantry())?.structure?.state === 'ready', 120_000)
+  const p = await pantry()
+  check(
+    ready,
+    `the pantry PR's structure is ready (state ${p?.structure?.state}, ${p?.structure?.error ?? 'no error'})`
+  )
+  const pantryThread = (await api('POST', '/api/threads', { label: PANTRY_THREAD, membraneId: PANTRY_MEMBRANE })).thread
+  await api('POST', '/api/forge/assign', { nodeId: PANTRY_NODE, threadId: pantryThread.id })
+  return { threadId: thread.id, taskOf13, pantryThreadId: pantryThread.id }
 }
 
 /** The rows' numbers in the order shown, e.g. ["widget#14", ...]. */
@@ -181,7 +247,7 @@ const nums = (list: string[]): string => list.map((t) => t.replace(/^.*#/, '')).
 async function run(): Promise<void> {
   fs.mkdirSync(outDir, { recursive: true })
   await waitUntilSteady()
-  const { threadId, taskOf13 } = await seed()
+  const { threadId, taskOf13, pantryThreadId } = await seed()
 
   // Our own times are read when the items are refreshed: wait until the three are dated.
   const dated = await until(async () => {
@@ -192,6 +258,15 @@ async function run(): Promise<void> {
   const items = await owned(threadId)
   const byN = (n: number) => items.find((i) => i.number === n)
   check(byN(14)?.ownActivityAt === undefined, 'a PR we never touched has no time of ours')
+  check(
+    items.every((i) => i.nodeId === `github:github.com/${REPO}#${i.number}` && i.membrane === M),
+    'the API places every item in the Forge (nodeId, membrane)'
+  )
+  const pantryItems = await owned(pantryThreadId)
+  check(
+    pantryItems.length === 1 && pantryItems[0].nodeId === PANTRY_NODE && pantryItems[0].membrane === PANTRY_MEMBRANE,
+    "the pantry thread's item reads its node in its own membrane"
+  )
   check(!items.some((i) => i.number === 15), 'the merged PR is not in the pending list')
   check(
     (await owned(threadId, true)).some((i) => i.number === 15 && i.state === 'merged'),
@@ -297,6 +372,48 @@ async function run(): Promise<void> {
       )
       await page.getByTestId('work-sort').selectOption('priority')
 
+      // ── A row opens its Forge card over the list; Back and Escape return to the list as it was ──
+      await page.getByTestId('work-sort').selectOption('activity')
+      const list = page.getByTestId('work-list')
+      await list.evaluate((el) => (el.scrollTop = 60))
+      const scrolled = await list.evaluate((el) => el.scrollTop)
+      const listed = await order(page)
+      const card = page.getByTestId('work-card')
+      const openCard = async (hasText: string): Promise<void> => {
+        await page.getByTestId('work-item').filter({ hasText }).getByTestId('work-item-open').click()
+        await card.getByTestId('forge-card-title').waitFor({ timeout: 15000 })
+      }
+      await openCard('login redirect')
+      check(
+        (await card.getByTestId('forge-card-title').innerText()).includes('Fix the login redirect loop'),
+        `${kind}: the row opens its Forge card`
+      )
+      check(
+        (await card.locator('[data-testid^="forge-card-tab-"]').count()) === 3,
+        `${kind}: the card has the Overview, Review and Graph diff tabs`
+      )
+      check(
+        (await card.getByTestId('work-item-actions').getByRole('button', { name: 'Release' }).count()) === 1,
+        `${kind}: Move and Release sit in the card's top bar`
+      )
+      await shoot(page, `thread-work-${kind}-card`)
+      await card.getByTestId('work-card-back').click()
+      await card.waitFor({ state: 'detached', timeout: 5000 })
+      check((await page.getByTestId('work-sort').inputValue()) === 'activity', `${kind}: Back keeps the sort`)
+      check((await order(page)).join() === listed.join(), `${kind}: Back keeps the list order`)
+      check(
+        (await list.evaluate((el) => el.scrollTop)) === scrolled,
+        `${kind}: Back keeps the list's scroll (${scrolled}px)`
+      )
+      await openCard('login redirect')
+      await page.keyboard.press('Escape')
+      await card.waitFor({ state: 'detached', timeout: 5000 })
+      check(
+        (await page.getByTestId('thread-decisions-panel').count()) === 1,
+        `${kind}: Escape closes the card and leaves the panel open`
+      )
+      await page.getByTestId('work-sort').selectOption('priority')
+
       // ── Thread settings opens the panel on Work (also the way in for a thread that owns nothing yet) ──
       if (!mobile) {
         await page.getByTestId('thread-decisions-tab').click()
@@ -319,10 +436,9 @@ async function run(): Promise<void> {
 
       // ── An expanded row: move and release ──
       if (!mobile) {
-        const row = page.getByTestId('work-item').filter({ hasText: 'Speed up the search index' })
-        await row.locator('button[aria-expanded]').click()
-        await shoot(page, `thread-work-${kind}-expanded`)
-        await row.getByRole('button', { name: 'Release' }).click()
+        await openCard('Speed up the search index')
+        await card.getByTestId('work-item-actions').getByRole('button', { name: 'Release' }).click()
+        await card.waitFor({ state: 'detached', timeout: 10000 })
         check(
           await until(async () => !(await owned(threadId)).some((i) => i.number === 13), 10000),
           `${kind}: Release hands the PR back (13 leaves the thread)`
@@ -334,6 +450,40 @@ async function run(): Promise<void> {
         await shoot(page, `thread-work-${kind}-released`)
         if (taskOf13) await api('PATCH', `/api/tasks/${encodeURIComponent(taskOf13)}`, { threadId })
       }
+
+      // ── The pantry PR's card: Overview, Review and Graph diff drawn from its structure ──
+      await page.evaluate((id) => (location.hash = `thread=${id}`), pantryThreadId)
+      await page.getByTestId('thread-decisions-panel').waitFor({ state: 'detached', timeout: 10000 })
+      const pantryBadge = page.getByTestId('thread-decisions-badge')
+      check(
+        await until(async () => (await pantryBadge.innerText().catch(() => '')).trim() === '1', 15000),
+        `${kind}: the pantry thread's badge counts its one PR`
+      )
+      await pantryBadge.click()
+      await page.getByTestId('work-item').first().waitFor({ timeout: 10000 })
+      await openCard('Reserve stock')
+      await card.locator('[data-testid="forge-card-tab-overview"]').click()
+      await card.locator('[data-testid="forge-card-overview"]').waitFor({ timeout: 15000 })
+      check(
+        (await card.getByTestId('forge-card-title').innerText()).includes(PANTRY_TITLE),
+        `${kind}: the pantry card opens on its Overview`
+      )
+      await shoot(page, `thread-work-${kind}-card-overview`)
+      await card.locator('[data-testid="forge-card-tab-review"]').click()
+      check(
+        await until(async () => (await card.locator('[data-testid="forge-review"]').count()) > 0, 15000),
+        `${kind}: the Review tab draws`
+      )
+      await shoot(page, `thread-work-${kind}-card-review`)
+      await card.locator('[data-testid="forge-card-tab-graph"]').click()
+      check(
+        await until(async () => (await card.locator('[data-testid="graph-diff-svg"]').count()) > 0, 30000),
+        `${kind}: the Graph diff tab draws the change's graph`
+      )
+      await shoot(page, `thread-work-${kind}-card-graph`)
+      await card.getByTestId('work-card-back').click()
+      await card.waitFor({ state: 'detached', timeout: 5000 })
+      check((await page.getByTestId('work-item').count()) === 1, `${kind}: Back returns to the pantry thread's list`)
       await ctx.close()
       await sleep(200)
     }

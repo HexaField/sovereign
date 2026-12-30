@@ -51,15 +51,20 @@
 //     --out .screenshots --prefix after
 
 import { chromium, type Locator, type Page } from 'playwright-core'
-import { execFile } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
 import { api, base, baseline, check, finish, outDir, prefix, sleep, until, waitUntilSteady } from './lib.js'
-
-const exec = promisify(execFile)
+import {
+  BRANCH,
+  CHECKOUT,
+  DESCRIPTION,
+  fixtureShas,
+  ORG_PATH,
+  PANTRY_MEMBRANE as M,
+  PANTRY_NODE as NODE,
+  PANTRY_REPO as REPO,
+  PANTRY_TITLE as TITLE
+} from './forge-review-fixture.js'
 
 /** The client's test ids and attributes, in one place: adjust here when the client moves them. */
 const UI = {
@@ -100,40 +105,15 @@ const STORE = {
   expanded: 'sovereign:forge:card-expanded'
 }
 
-// ── The fixture ─────────────────────────────────────────────────────────
-const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../fixtures/forge-review')
-const BRANCH = 'feat/reservation-ledger'
-/** A later commit on top of the head (build-repo.sh): the pull request after a push */
-const PUSH_BRANCH = 'feat/reservation-ledger-push'
+// ── The fixture (forge-review-fixture.ts) ────────────────────────────────
 /** A head that no checkout has: the structure of this push fails */
 const MISSING_HEAD = 'deadbeef'.repeat(5)
-const REPO = 'acme-labs/pantry'
-const M = 'forge-review'
-/** Where the image keeps the checkout; the org is its parent folder (sovereign.Dockerfile) */
-const ORG_PATH = '/app/.wt-fixtures/forge-review/org'
-const CHECKOUT = `${ORG_PATH}/pantry`
-const NODE = `github:github.com/${REPO}#7`
-const DESCRIPTION = fs.readFileSync(path.join(FIXTURE, 'pr-body.md'), 'utf-8')
 /** The same description without bullet 3.2 and its line of the block */
 const PARTIAL = DESCRIPTION.split('\n')
   .filter((line) => !line.startsWith('- `src/index.ts`') && !line.startsWith('3.2:'))
   .join('\n')
-const TITLE = 'Reserve stock while an order is placed'
 /** The mock GitHub's control API, published by the stack on the host */
 const MOCK = 'http://localhost:8910'
-
-/** Build the fixture on the host to learn its shas: the same script gives the image's. */
-async function fixtureShas(): Promise<{ base: string; head: string; push: string }> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-review-'))
-  const repo = path.join(dir, 'pantry')
-  try {
-    await exec('bash', [path.join(FIXTURE, 'build-repo.sh'), repo])
-    const sha = async (ref: string) => (await exec('git', ['-C', repo, 'rev-parse', ref])).stdout.trim()
-    return { base: await sha('main'), head: await sha(BRANCH), push: await sha(PUSH_BRANCH) }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-}
 
 async function mock(action: string, body: unknown): Promise<void> {
   const res = await fetch(`${MOCK}/mock/github/${action}`, {

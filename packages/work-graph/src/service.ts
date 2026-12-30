@@ -28,6 +28,7 @@ import {
   type EventBus,
   type Forge,
   type ForgeGraph,
+  type ForgeIssue,
   type ForgeRef,
   type ForgeView,
   type PrWatchItem,
@@ -284,6 +285,8 @@ export interface ForgeService {
    * own (the caches keep only trusted authors' changes). Undefined when no sync of that repo holds it.
    */
   changeOf(repo: string, number: number): Change | undefined
+  /** A cached issue by repo slug and number, from the sync caches only, like `changeOf`. */
+  issueOf(repo: string, number: number): ForgeIssue | undefined
   /**
    * When a PR or issue last moved and when our own login last acted on it, from the sync caches only. `updatedAt` is
    * the forge's own (any actor); `ownActivityAt` is read for owned items only. Undefined when no sync holds the item.
@@ -418,6 +421,19 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     const s = resolveScope(deps.scope, membrane, { planDirs: c.planDirs, repos: c.repos, hosts: deps.hosts })!
     state(membrane).scope = s
     return s
+  }
+
+  /** The first item `pick` finds in a sync cache of the repo (by slug, any case), membrane syncs before tracked ones. */
+  function cachedOf<T>(repo: string, pick: (cache: ReturnType<RepoSync['cache']>) => T | undefined): T | undefined {
+    const want = repo.toLowerCase()
+    for (const map of [syncs, trackedSyncs]) {
+      for (const [key, sync] of map) {
+        if (!key.toLowerCase().endsWith(`/${want}`)) continue
+        const found = pick(sync.cache())
+        if (found) return found
+      }
+    }
+    return undefined
   }
 
   function forgeOf(r: Pick<ForgeRepo, 'forge' | 'host'>): Forge | undefined {
@@ -1375,17 +1391,8 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       candidates.sort((a, b) => Number(live(b)) - Number(live(a)) || b.updatedAt.localeCompare(a.updatedAt))
       return candidates[0]
     },
-    changeOf(repo, number) {
-      const want = repo.toLowerCase()
-      for (const map of [syncs, trackedSyncs]) {
-        for (const [key, sync] of map) {
-          if (!key.toLowerCase().endsWith(`/${want}`)) continue
-          const c = sync.cache().changes[String(number)]
-          if (c) return c
-        }
-      }
-      return undefined
-    },
+    changeOf: (repo, number) => cachedOf(repo, (c) => c.changes[String(number)]),
+    issueOf: (repo, number) => cachedOf(repo, (c) => c.issues[String(number)]),
     activityOf(repo, number) {
       const want = repo.toLowerCase()
       for (const map of [syncs, trackedSyncs]) {

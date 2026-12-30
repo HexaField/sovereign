@@ -173,6 +173,7 @@ const ThreadDecisions: Component = () => {
       threads={storeThreads().filter((t) => t.presence !== 'internal' && !t.archived)}
       api={itemsApi}
       reload={loadWork}
+      card={{ api, threads: () => storeThreads(), narrow: narrow(), onOpenThread: openThread }}
     />
   )
   const body = () => (
