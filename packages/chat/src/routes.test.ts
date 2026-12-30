@@ -6,7 +6,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import express from 'express'
-import { createChatRoutes, threadOpenLine } from './routes.js'
+import { createChatRoutes, formatUploadLimit, threadOpenLine } from './routes.js'
 
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sov-chat-routes-'))
 
@@ -159,5 +159,67 @@ describe('thread open reports', () => {
     expect(threadOpenLine('a\nb', { totalMs: 9000, reason: 'x\nforged', turns: 'x\nforged' })).toBe(
       '[thread-open] thread=a%0Ab reason=open totalMs=9000'
     )
+  })
+})
+
+describe('POST /api/uploads — size limit from config', () => {
+  const servers: Server[] = []
+  afterEach(() => {
+    for (const s of servers.splice(0)) s.close()
+  })
+
+  function start(maxUploadMb: () => number) {
+    const dataDir = tempDir()
+    const app = express()
+    app.use(createChatRoutes({ chatEvents: new EventEmitter() } as any, {} as any, dataDir, { maxUploadMb }))
+    const server = app.listen(0)
+    servers.push(server)
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/uploads`
+    const post = (files: { name: string; bytes: number }[]) => {
+      const form = new FormData()
+      for (const f of files) form.append('files', new Blob([Buffer.alloc(f.bytes, 1)]), f.name)
+      return fetch(url, { method: 'POST', body: form })
+    }
+    return { dataDir, post }
+  }
+
+  it('accepts a file under the limit and refuses one over it with a readable 413', async () => {
+    const { dataDir, post } = start(() => 1)
+    const ok = await post([{ name: 'small.bin', bytes: 512 * 1024 }])
+    expect(ok.status).toBe(200)
+    const { files } = (await ok.json()) as { files: { name: string; size: number }[] }
+    expect(files).toEqual([expect.objectContaining({ name: 'small.bin', size: 512 * 1024 })])
+
+    const big = await post([{ name: 'big.bin', bytes: 2 * 1024 * 1024 }])
+    expect(big.status).toBe(413)
+    expect(await big.json()).toEqual({ error: 'big.bin is larger than 1 MB' })
+    // The refused file's partial copy does not stay on disk.
+    expect(fs.readdirSync(path.join(dataDir, 'uploads')).filter((n) => n.endsWith('big.bin'))).toEqual([])
+  })
+
+  it('names the refused file among several and states the limit in GB', async () => {
+    const { post } = start(() => 2048)
+    const ok = await post([{ name: 'a.bin', bytes: 3 * 1024 * 1024 }])
+    expect(ok.status).toBe(200)
+
+    let limit = 1
+    const { post: post2 } = start(() => limit)
+    const res = await post2([
+      { name: 'first.bin', bytes: 1024 },
+      { name: 'second.bin', bytes: 2 * 1024 * 1024 }
+    ])
+    expect(res.status).toBe(413)
+    expect(((await res.json()) as { error: string }).error).toBe('second.bin is larger than 1 MB')
+    // The limit is read per request: a raised setting applies without a restart.
+    limit = 4
+    expect((await post2([{ name: 'second.bin', bytes: 2 * 1024 * 1024 }])).status).toBe(200)
+  })
+})
+
+describe('formatUploadLimit', () => {
+  it('states whole GB from 1024 MB up, MB below', () => {
+    expect(formatUploadLimit(2048)).toBe('2 GB')
+    expect(formatUploadLimit(1536)).toBe('1.5 GB')
+    expect(formatUploadLimit(50)).toBe('50 MB')
   })
 })

@@ -14,11 +14,11 @@ import {
   clearScratchpad,
   saveHistory,
   loadHistory,
-  validateFile,
   canSend,
   getStatusText,
   InputArea
 } from './InputArea.js'
+import { uploadFailure } from './upload-failure.js'
 
 describe('§4.5 InputArea', () => {
   describe('textarea behavior', () => {
@@ -81,12 +81,16 @@ describe('§4.5 InputArea', () => {
     it('removes attachment when chip remove button is clicked', () => {
       expect(typeof InputArea).toBe('function')
     })
-    it('validates file size', () => {
-      const big = { size: 20 * 1024 * 1024 } as File
-      expect(validateFile(big).valid).toBe(false)
-      expect(validateFile(big).error).toContain('10MB')
-      const small = { size: 1024 } as File
-      expect(validateFile(small).valid).toBe(true)
+    // The size limit is the server's (config `uploads.maxFileMb`); the input shows its reason.
+    it("a refused upload reads as the server's reason", async () => {
+      const refused = new Response(JSON.stringify({ error: 'film.mov is larger than 2 GB' }), { status: 413 })
+      expect(await uploadFailure(refused)).toBe('film.mov is larger than 2 GB')
+    })
+    it('a failed upload without a reason names its status', async () => {
+      expect(await uploadFailure(new Response('<html>Bad gateway</html>', { status: 502 }))).toBe(
+        'File upload failed: 502'
+      )
+      expect(await uploadFailure(new Response('{}', { status: 500 }))).toBe('File upload failed: 500')
     })
   })
 

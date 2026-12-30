@@ -14,6 +14,7 @@ import { acknowledged, serverCopies, type OutgoingMessage } from './outgoing.js'
 import { absorbFoldableTurn } from '@sovereign/core/fold-system-events'
 import { initQuestionsStore } from './questions-store.js'
 import { withTakeOver } from '../threads/model-lock.js'
+import { uploadFailure } from './upload-failure.js'
 import { afterPaint, createThreadOpenTiming } from './load-timing.js'
 import {
   showFaviconBadge,
@@ -437,7 +438,7 @@ export async function sendMessage(
       const formData = new FormData()
       for (const f of attachments) formData.append('files', f)
       const uploadRes = await apiFetch('/api/uploads', { method: 'POST', body: formData })
-      if (!uploadRes.ok) throw new Error(`File upload failed: ${uploadRes.status}`)
+      if (!uploadRes.ok) throw new Error(await uploadFailure(uploadRes))
       const { files: uploaded } = (await uploadRes.json()) as {
         files: { name: string; path: string; size: number; mediaType: string }[]
       }

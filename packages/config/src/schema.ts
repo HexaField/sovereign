@@ -353,6 +353,13 @@ export const schema = {
       },
       additionalProperties: false
     },
+    uploads: {
+      type: 'object',
+      properties: {
+        maxFileMb: { type: 'integer', minimum: 1 }
+      },
+      additionalProperties: false
+    },
     calls: {
       type: 'object',
       properties: {

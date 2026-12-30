@@ -768,6 +768,7 @@ describe('switching threads and sending messages', () => {
   let answers: Map<string, (turns: ParsedTurn[]) => void>
   let failHistory: boolean
   let sendStatus: number
+  let uploadAnswer: () => Response
   let releaseSend: () => void
   let answerDraft: (text: string) => void
   let answerOlder: (turns: unknown[]) => void
@@ -781,6 +782,7 @@ describe('switching threads and sending messages', () => {
     answers = new Map()
     failHistory = false
     sendStatus = 200
+    uploadAnswer = () => new Response('{}', { status: 500 })
     releaseSend = () => {}
     vi.stubGlobal('EventSource', FakeEventSource)
     vi.stubGlobal('fetch', (url: string) => {
@@ -802,7 +804,7 @@ describe('switching threads and sending messages', () => {
           answerDraft = (text) => resolve(new Response(JSON.stringify({ text })))
         })
       }
-      if (url.endsWith('/api/uploads')) return Promise.resolve(new Response('{}', { status: 500 }))
+      if (url.endsWith('/api/uploads')) return Promise.resolve(uploadAnswer())
       if (url.endsWith('/api/chat/send')) {
         return new Promise<Response>((resolve) => {
           releaseSend = () => resolve(new Response('{}', { status: sendStatus }))
@@ -952,6 +954,13 @@ describe('switching threads and sending messages', () => {
     await sendMessage('see attached', [new File(['x'], 'a.txt')])
     expect(outgoing()).toEqual([])
     expect(sendError()).toBe('File upload failed: 500')
+  })
+
+  it("shows the server's reason when it refuses a file as too large", async () => {
+    uploadAnswer = () => new Response(JSON.stringify({ error: 'film.mov is larger than 2 GB' }), { status: 413 })
+    await sendMessage('see attached', [new File(['x'], 'film.mov')])
+    expect(outgoing()).toEqual([])
+    expect(sendError()).toBe('film.mov is larger than 2 GB')
   })
 
   it('can load older messages again after a reload overtook a page in flight', async () => {
