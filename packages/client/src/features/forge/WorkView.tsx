@@ -3,8 +3,8 @@
 // Rows speak the Forge's vocabulary (state words, CI and review colours, the attention outline).
 // Add takes an item (an owned one moves here, its old thread is told), Move hands it to another thread,
 // Release leaves it unowned and ends its watches. The list is loaded by ThreadDecisions.
-// A row whose item has a Forge node opens its full Forge card (WorkCard.tsx), with Move and Release in the card's
-// top bar; a row with none says so and folds out Move and Release in place.
+// A row whose item has a Forge node opens its full Forge card in the workspace (WorkCard.tsx, through work-card.ts),
+// with Move and Release in the card's header row; a row with none says so and folds out Move and Release in place.
 
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Component } from 'solid-js'
 import {
@@ -19,9 +19,6 @@ import {
   type WorkSort
 } from './work-model.js'
 import type { ItemsApi } from './work-api.js'
-import type { ForgeApi } from './api.js'
-import type { ThreadChoice } from './NodeCard.js'
-import WorkCard from './WorkCard.js'
 import { ATTENTION, STATE_COLORS } from './state-words.js'
 import { CI_COLORS, REVIEW_COLORS, REVIEW_GLYPHS } from './style.js'
 
@@ -53,15 +50,21 @@ const REVIEW_STATE = {
 const field =
   'border: 1px solid var(--c-border); background: var(--c-bg); color: var(--c-text); border-radius: 4px; font-size: 12px;'
 
-/** An item's Move and Release: in its row, or in its card's top bar. */
-const ItemActions: Component<{
+/** An item's Move and Release: in its row, or in its card's header row. */
+export const ItemActions: Component<{
   item: WorkItem
   moveTargets: Array<{ id: string; label: string }>
   busy: boolean
+  /** One line in a phone's header row: a narrower select, no wrapping. */
+  compact?: boolean
   onMove: (to: string) => void
   onRelease: () => void
 }> = (props) => (
-  <div class="flex flex-wrap items-center gap-2" data-testid="work-item-actions">
+  <div
+    class="flex items-center gap-2"
+    classList={{ 'flex-wrap': !props.compact, 'shrink-0': props.compact }}
+    data-testid="work-item-actions"
+  >
     <select
       aria-label={`Move ${props.item.repo}#${props.item.number} to another thread`}
       disabled={props.busy || props.moveTargets.length === 0}
@@ -71,7 +74,7 @@ const ItemActions: Component<{
         e.currentTarget.value = ''
         if (to) props.onMove(to)
       }}
-      style={`${field} max-width: 180px; min-height: 28px;`}
+      style={`${field} max-width: ${props.compact ? 112 : 180}px; min-height: 28px;`}
     >
       <option value="">Move to thread…</option>
       <For each={props.moveTargets}>{(t) => <option value={t.id}>{t.label || t.id}</option>}</For>
@@ -88,15 +91,6 @@ const ItemActions: Component<{
     </button>
   </div>
 )
-
-/** What the rows need to open an item's Forge card. Unset: rows only fold out Move and Release. */
-export interface WorkCardHost {
-  api: ForgeApi
-  /** Every thread, for the card's assign picker. */
-  threads: () => ThreadChoice[]
-  narrow: boolean
-  onOpenThread: (id: string) => void
-}
 
 const Row: Component<{
   item: WorkItem
@@ -150,8 +144,7 @@ const Row: Component<{
         class="flex w-full cursor-pointer flex-col gap-1 border-none bg-transparent p-2 text-left"
         style={{ color: 'inherit', font: 'inherit' }}
         aria-expanded={!opens() && pending() ? open() : undefined}
-        aria-haspopup={opens() ? 'dialog' : undefined}
-        title={opens() ? 'Open its Forge card' : undefined}
+        title={opens() ? 'Open its Forge card in the workspace' : undefined}
         disabled={!opens() && !pending()}
         onClick={() => (props.onOpen ? props.onOpen() : props.onToggle())}
         data-testid="work-item-open"
@@ -245,8 +238,8 @@ const WorkView: Component<{
   api: ItemsApi
   /** Reload the list after a change. */
   reload: () => Promise<void>
-  /** A row opens its item's Forge card. */
-  card?: WorkCardHost
+  /** A row with a Forge node opens its card (in the workspace). Unset: rows only fold out Move and Release. */
+  onOpenCard?: (item: WorkItem) => void
 }> = (props) => {
   const [sort, setSortSignal] = createSignal<WorkSort>(storedSort())
   const setSort = (s: WorkSort) => {
@@ -275,10 +268,6 @@ const WorkView: Component<{
 
   const sections = createMemo(() => workSections(props.items, sort()))
   const targets = () => props.threads.filter((t) => t.id !== props.threadId)
-  /** The task id of the item whose card is open; the list stays mounted under it, so its sort and scroll are kept. */
-  const [opened, setOpened] = createSignal<string | null>(null)
-  /** Gone once moved or released: the card closes with it. */
-  const openedItem = () => props.items.find((i) => i.taskId === opened() && i.nodeId && i.membrane)
   const move = (item: WorkItem, to: string) => void run(() => props.api.move(props.threadId, item.taskId, to))
   const release = (item: WorkItem) => void run(() => props.api.release(props.threadId, item.taskId))
 
@@ -379,8 +368,10 @@ const WorkView: Component<{
                         busy={busy()}
                         open={expanded().has(item.taskId)}
                         onToggle={() => toggle(item.taskId)}
-                        onOpen={props.card && item.nodeId && item.membrane ? () => setOpened(item.taskId) : undefined}
-                        cards={!!props.card}
+                        onOpen={
+                          props.onOpenCard && item.nodeId && item.membrane ? () => props.onOpenCard!(item) : undefined
+                        }
+                        cards={!!props.onOpenCard}
                         onMove={(to) => move(item, to)}
                         onRelease={() => release(item)}
                       />
@@ -419,43 +410,6 @@ const WorkView: Component<{
         <div role="alert" class="px-3 pb-2 text-xs" style={{ color: 'var(--c-danger, #f85149)' }}>
           {failure()}
         </div>
-      </Show>
-      <Show when={props.card}>
-        {(host) => (
-          <Show when={openedItem()}>
-            {(item) => (
-              <WorkCard
-                nodeId={item().nodeId!}
-                membrane={item().membrane!}
-                api={host().api}
-                threads={host().threads}
-                narrow={host().narrow}
-                label={`${item().repo}#${item().number}`}
-                actions={
-                  <Show when={!isDone(item())}>
-                    <ItemActions
-                      item={item()}
-                      moveTargets={targets()}
-                      busy={busy()}
-                      onMove={(to) => move(item(), to)}
-                      onRelease={() => release(item())}
-                    />
-                    <Show when={failure()}>
-                      <span role="alert" class="text-xs" style={{ color: 'var(--c-danger, #f85149)' }}>
-                        {failure()}
-                      </span>
-                    </Show>
-                  </Show>
-                }
-                onClose={() => setOpened(null)}
-                onOpenThread={(id) => {
-                  setOpened(null)
-                  host().onOpenThread(id)
-                }}
-              />
-            )}
-          </Show>
-        )}
       </Show>
     </div>
   )

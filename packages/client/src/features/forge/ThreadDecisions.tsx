@@ -24,6 +24,7 @@ import { itemsApi, wsTaskEvents } from './work-api.js'
 import { openWorkCount, type WorkItem } from './work-model.js'
 import WorkView from './WorkView.js'
 import { panelOpen, panelTab, setPanelOpen, setPanelTab } from './thread-panel.js'
+import { closeWorkCard, openWorkCard, syncWorkCard, workCard } from './work-card.js'
 
 const [tab, setTab] = [panelTab, setPanelTab]
 const [open, setOpen] = [panelOpen, setPanelOpen]
@@ -88,6 +89,7 @@ const ThreadDecisions: Component = () => {
       const next = await itemsApi.list(id, true)
       if (id !== thread()) return
       setWork(next)
+      syncWorkCard(id, next)
       setWorkError(null)
     } catch (e) {
       if (id === thread()) setWorkError(e instanceof Error ? e.message : String(e))
@@ -112,8 +114,20 @@ const ThreadDecisions: Component = () => {
       thread,
       () => {
         setOpen(false)
+        closeWorkCard()
         setWork([])
         void loadWork()
+      },
+      { defer: true }
+    )
+  )
+
+  // A card closed after a Move or Release: read the list now, not on the next task event.
+  createEffect(
+    on(
+      workCard,
+      (card, prev) => {
+        if (prev && !card) void loadWork()
       },
       { defer: true }
     )
@@ -173,7 +187,7 @@ const ThreadDecisions: Component = () => {
       threads={storeThreads().filter((t) => t.presence !== 'internal' && !t.archived)}
       api={itemsApi}
       reload={loadWork}
-      card={{ api, threads: () => storeThreads(), narrow: narrow(), onOpenThread: openThread }}
+      onOpenCard={(item) => openWorkCard(thread(), item)}
     />
   )
   const body = () => (

@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
 // The Work tab in a DOM: rows, the three sorts, Add / Move / Release through the API, a refusal shown inline,
 // finished items collapsed, and an open row staying open across a reload. With cards on: a row with a Forge node
-// opens its Forge card (WorkCard) over the list, with Move and Release in its top bar, and Back, the card's close or
-// Escape return to the list as it was; a row with none says so.
+// opens its Forge card (it hands the item to `onOpenCard`), a row with none says so. Then the card itself (WorkCard,
+// drawn in the workspace): its header row (Back, the item, Move and Release, the view picker), the Forge's tabs, its
+// reads, and work-card.ts, the open card's one signal.
 
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import type { WorkNode } from '@sovereign/core/forge'
-import WorkView, { type WorkCardHost } from './WorkView.js'
+import WorkView from './WorkView.js'
+import WorkCard from './WorkCard.js'
 import { createForgeApi } from './api.js'
+import { panelOpen, setPanelOpen } from './thread-panel.js'
+import { closeWorkCard, openWorkCard, syncWorkCard, workCard } from './work-card.js'
+import { setSplitState, splitState, type WorkspaceView } from '../workspace/store.js'
 import { body, review, structure } from './review/review-fixture.js'
 import type { ItemsApi } from './work-api.js'
 import type { WorkItem } from './work-model.js'
@@ -104,7 +109,7 @@ function fakeApi(initial: WorkItem[]) {
   }
 }
 
-function mount(fake: ReturnType<typeof fakeApi>, card?: WorkCardHost) {
+function mount(fake: ReturnType<typeof fakeApi>, onOpenCard?: (item: WorkItem) => void) {
   const root = document.createElement('div')
   document.body.appendChild(root)
   const [items, setItems] = createSignal<WorkItem[]>(fake.get())
@@ -121,7 +126,7 @@ function mount(fake: ReturnType<typeof fakeApi>, card?: WorkCardHost) {
         threads={threads}
         api={fake.api}
         reload={reload}
-        card={card}
+        onOpenCard={onOpenCard}
       />
     ),
     root
@@ -282,14 +287,7 @@ function forgeServer(over: { graph?: number; node?: number } = {}) {
   }) as typeof globalThis.fetch
   // The card's graph and review parts read through the default fetch.
   vi.stubGlobal('fetch', fetch)
-  const opened: string[] = []
-  const host: WorkCardHost = {
-    api: createForgeApi(fetch),
-    threads: () => threads,
-    narrow: false,
-    onOpenThread: (id) => void opened.push(id)
-  }
-  return { host, calls, opened }
+  return { api: createForgeApi(fetch), calls }
 }
 
 const inForge = (item: WorkItem): WorkItem => ({
@@ -309,93 +307,174 @@ const openRow = (root: HTMLElement, i = 0) =>
   rows(root)[i].querySelector<HTMLButtonElement>('[data-testid="work-item-open"]')!.click()
 
 describe('WorkView with Forge cards', () => {
-  it('a row opens its Forge card, with the tabs, and Back returns to the list as it was', async () => {
-    const server = forgeServer()
-    const { root } = mount(fakeApi([inForge(failing), inForge(ready)]), server.host)
+  it('a row with a Forge node hands its item to onOpenCard; the list stays as it was', () => {
+    const opened: WorkItem[] = []
+    const { root } = mount(fakeApi([inForge(failing), inForge(ready)]), (item) => void opened.push(item))
     pick(root, 'own')
-    const list = root.querySelector('[data-testid="work-list"]')
-    expect(numbers(root)).toEqual(['app#8', 'app#7'])
     openRow(root, 1)
+    expect(opened.map((i) => i.taskId)).toEqual(['task://p7'])
+    expect(byId('work-card')).toBeNull()
+    expect(numbers(root)).toEqual(['app#8', 'app#7'])
+    expect(rows(root)[1].querySelector('select')).toBeNull()
+  })
+
+  it('a row with no Forge node says so and folds out Move and Release instead', () => {
+    const opened: WorkItem[] = []
+    const { root } = mount(fakeApi([failing, inForge(ready)]), (item) => void opened.push(item))
+    const [none, synced] = rows(root)
+    expect(none.querySelector('[data-testid="work-item-no-node"]')?.textContent).toBe('Not in the Forge yet')
+    expect(synced.querySelector('[data-testid="work-item-no-node"]')).toBeNull()
+    openRow(root)
+    expect(opened).toEqual([])
+    expect(rows(root)[0].querySelector('select')).not.toBeNull()
+  })
+})
+
+function mountCard(item: WorkItem, opts: { desktop?: boolean; graph?: number; node?: number } = {}) {
+  const server = forgeServer(opts)
+  const fake = fakeApi([item])
+  const log: string[] = []
+  const root = document.createElement('div')
+  document.body.appendChild(root)
+  dispose = render(
+    () => (
+      <div class="relative">
+        <WorkCard
+          threadId="thread-a"
+          item={item}
+          threads={() => threads}
+          narrow={false}
+          desktop={opts.desktop ?? true}
+          api={server.api}
+          items={fake.api}
+          onBack={() => void log.push('back')}
+          onClose={() => void log.push('close')}
+          onSelectView={(v: WorkspaceView) => void log.push(`view:${v}`)}
+          onOpenThread={(id) => void log.push(`thread:${id}`)}
+        />
+      </div>
+    ),
+    root
+  )
+  return { root, fake, log, calls: server.calls }
+}
+const header = () => byId('work-card-header')!
+const headerButton = (text: string) =>
+  [...header().querySelectorAll('button')].find((b) => b.textContent?.trim() === text) as HTMLButtonElement
+
+describe('WorkCard (in the workspace)', () => {
+  it("opens the item's Forge card expanded, with the Forge's tabs and the window's links", async () => {
+    const { calls } = mountCard(inForge(failing))
     await until(() => byId('forge-card-title'))
     expect(byId('forge-card-title')?.textContent).toBe('Fix the login loop')
-    expect(server.calls).toEqual(
+    expect(calls).toEqual(
       expect.arrayContaining([
         `/api/forge/node?membrane=acme&node=${encodeURIComponent(NODE)}`,
         '/api/forge/overlay?membrane=acme'
       ])
     )
-    expect(server.calls.some((c) => c.startsWith('/api/forge?membrane=acme'))).toBe(true)
-    // The Work card opens expanded, with the Forge's tabs
+    expect(calls.some((c) => c.startsWith('/api/forge?membrane=acme'))).toBe(true)
+    // Expanded over the whole area, under the header row
     expect(byId('forge-card-box')?.className).toContain('inset-0')
+    expect(byId('work-card')!.contains(byId('forge-card-box'))).toBe(true)
     for (const t of ['overview', 'review', 'graph']) expect(byId(`forge-card-tab-${t}`)).not.toBeNull()
     byId('forge-card-tab-graph')!.click()
     await until(() => byId('forge-card-tab-graph')?.getAttribute('aria-selected') === 'true')
-    // The linked PR from the window shows on the card
     byId('forge-card-tab-overview')!.click()
     await until(() => document.body.textContent?.includes('Login page'))
-
-    byId('work-card-back')!.click()
-    expect(byId('work-card')).toBeNull()
-    expect(root.querySelector('[data-testid="work-list"]')).toBe(list)
-    expect((root.querySelector('[data-testid="work-sort"]') as HTMLSelectElement).value).toBe('own')
-    expect(numbers(root)).toEqual(['app#8', 'app#7'])
   })
 
-  it("Escape and the card's own close return to the list", async () => {
-    const { root } = mount(fakeApi([inForge(failing)]), forgeServer().host)
-    openRow(root)
-    await until(() => byId('forge-card-close'))
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    expect(byId('work-card')).toBeNull()
-    openRow(root)
+  it('its header row holds Back, the item, Move and Release, and the view picker at the right end', async () => {
+    const { log } = mountCard(inForge(failing))
+    expect(header().className).toContain('h-10')
+    expect(byId('work-card-label')?.textContent).toBe('app#7')
+    expect(header().querySelector('select')).not.toBeNull()
+    expect(headerButton('Release')).toBeDefined()
+    expect(header().lastElementChild?.getAttribute('data-testid')).toBe('view-picker')
+
+    byId('view-picker')!.click()
+    const review = [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent === 'Review')
+    ;(review as HTMLButtonElement).click()
+    byId('work-card-back')!.click()
     await until(() => byId('forge-card-close'))
     byId('forge-card-close')!.click()
-    expect(byId('work-card')).toBeNull()
+    expect(log).toEqual(['view:review', 'back', 'close'])
   })
 
-  it("Move and Release sit in the card's top bar; a moved item's card closes with it", async () => {
-    const fake = fakeApi([inForge(failing)])
-    const { root } = mount(fake, forgeServer().host)
-    openRow(root)
-    await until(() => byId('forge-card-title'))
-    expect(rows(root)[0].querySelector('select')).toBeNull()
-    const select = byId('work-card')!.querySelector('select') as HTMLSelectElement
-    expect([...byId('work-card')!.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Release')).toBe(
-      true
-    )
+  it('on a phone the view picker starts the row, as on the Review row', () => {
+    mountCard(inForge(failing), { desktop: false })
+    expect(header().firstElementChild?.getAttribute('data-testid')).toBe('view-picker')
+    expect(byId('work-card-back')?.textContent?.trim()).toBe('‹')
+  })
+
+  it('Move and Release act on the item and close the card; a refusal shows in the row and keeps it', async () => {
+    const moved = mountCard(inForge(failing))
+    const select = header().querySelector('select') as HTMLSelectElement
+    expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['Move to thread…', 'Release'])
     select.value = 'thread-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await flush()
-    expect(fake.api.move).toHaveBeenCalledWith('thread-a', 'task://p7', 'thread-b')
-    expect(byId('work-card')).toBeNull()
-    expect(rows(root)).toHaveLength(0)
+    expect(moved.fake.api.move).toHaveBeenCalledWith('thread-a', 'task://p7', 'thread-b')
+    expect(moved.log).toEqual(['close'])
+    dispose?.()
+    document.body.innerHTML = ''
+
+    const released = mountCard(inForge(ready))
+    released.fake.api.release.mockRejectedValueOnce(new Error('the item is busy'))
+    headerButton('Release').click()
+    await flush()
+    expect(released.fake.api.release).toHaveBeenCalledWith('thread-a', 'task://p8')
+    expect(header().querySelector('[role="alert"]')?.textContent).toBe('the item is busy')
+    expect(released.log).toEqual([])
   })
 
-  it('a row with no Forge node says so and folds out Move and Release instead', () => {
-    const { root } = mount(fakeApi([failing, inForge(ready)]), forgeServer().host)
-    const [none, synced] = rows(root)
-    expect(none.querySelector('[data-testid="work-item-no-node"]')?.textContent).toBe('Not in the Forge yet')
-    expect(synced.querySelector('[data-testid="work-item-no-node"]')).toBeNull()
-    openRow(root)
-    expect(byId('work-card')).toBeNull()
-    expect(rows(root)[0].querySelector('select')).not.toBeNull()
+  it('a finished item has no Move or Release', () => {
+    mountCard(inForge(merged))
+    expect(header().querySelector('select')).toBeNull()
+    expect(headerButton('Release')).toBeUndefined()
   })
 
   it('opens from the node read when the window read fails, and says so when the node is gone', async () => {
-    const { root } = mount(fakeApi([inForge(failing)]), forgeServer({ graph: 500 }).host)
-    openRow(root)
+    mountCard(inForge(failing), { graph: 500 })
     await until(() => byId('forge-card-title'))
     expect(byId('forge-card-title')?.textContent).toBe('Fix the login loop')
-    byId('work-card-back')!.click()
-
     dispose?.()
     document.body.innerHTML = ''
-    const gone = mount(
-      fakeApi([{ ...inForge(failing), nodeId: 'github:github.com/acme/app#70' }]),
-      forgeServer({ node: 404 }).host
-    )
-    openRow(gone.root)
+
+    mountCard({ ...inForge(failing), nodeId: 'github:github.com/acme/app#70' }, { node: 404 })
     await until(() => byId('work-card')?.querySelector('[role="alert"]'))
     expect(byId('work-card')!.textContent).toContain('This item is not in the Forge yet.')
+  })
+})
+
+describe('work-card.ts: the open card', () => {
+  afterEach(() => closeWorkCard())
+
+  it('opening closes the thread panel and shows the workspace when the chat covers it', () => {
+    setSplitState('chat')
+    setPanelOpen(true)
+    openWorkCard('thread-a', inForge(failing))
+    expect(workCard()).toEqual({ threadId: 'thread-a', item: inForge(failing) })
+    expect(panelOpen()).toBe(false)
+    expect(splitState()).toBe('split')
+  })
+
+  it('an item with no Forge node opens nothing', () => {
+    openWorkCard('thread-a', failing)
+    expect(workCard()).toBeNull()
+  })
+
+  it("follows its item through the thread's list and closes once the item has left it", () => {
+    openWorkCard('thread-a', inForge(failing))
+    const fresher = { ...inForge(failing), title: 'Fix the login loop for good' }
+    syncWorkCard('thread-b', [])
+    expect(workCard()?.item.title).toBe('Fix the login loop')
+    syncWorkCard('thread-a', [fresher, inForge(ready)])
+    expect(workCard()?.item.title).toBe('Fix the login loop for good')
+    syncWorkCard('thread-a', [failing])
+    expect(workCard()).toBeNull()
+    openWorkCard('thread-a', inForge(failing))
+    syncWorkCard('thread-a', [inForge(ready)])
+    expect(workCard()).toBeNull()
   })
 })
