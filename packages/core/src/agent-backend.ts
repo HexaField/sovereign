@@ -57,7 +57,7 @@ export type AgentBackendKind = 'claude-code' | 'local-llm' | 'harness' | 'acp'
  * kind mapping here needs the id — keep the two in sync; this is the single
  * place to extend.
  */
-const ACP_THREAD_ADAPTERS: readonly string[] = ['devin', 'opencode', 'pi']
+const ACP_THREAD_ADAPTERS: readonly string[] = ['devin', 'opencode', 'pi', 'grok', 'antigravity']
 
 /**
  * The thread-capable backend kind a harness profile's adapter maps to, or

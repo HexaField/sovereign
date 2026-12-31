@@ -436,6 +436,9 @@ export function createHarnessRunner(opts: HarnessRunnerOptions): HarnessRunner {
       cwd: run.cwd,
       prompt: prompt.prompt,
       mcpServers: prompt.mcpServers,
+      authMethod: prompt.authMethod,
+      config: prompt.config,
+      loginHint: prompt.loginHint,
       onWait(info) {
         // The provider's rate limit is being waited out; the run continues in the same session.
         emitter.emit('chat.stream', {

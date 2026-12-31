@@ -26,12 +26,16 @@ import { codexAdapter } from './adapters/codex.js'
 import { devinAdapter } from './adapters/devin.js'
 import { opencodeAdapter } from './adapters/opencode.js'
 import { piAdapter } from './adapters/pi.js'
+import { grokAdapter } from './adapters/grok.js'
+import { antigravityAdapter } from './adapters/antigravity.js'
 
 export const HARNESS_ADAPTERS: Record<string, HarnessAdapter> = {
   devin: devinAdapter,
   codex: codexAdapter,
   opencode: opencodeAdapter,
-  pi: piAdapter
+  pi: piAdapter,
+  grok: grokAdapter,
+  antigravity: antigravityAdapter
 }
 
 /** Never a harness cwd unless the run stays local: Sovereign's own data and notes. */
@@ -57,7 +61,9 @@ const CREDENTIAL_PATHS = [
   '.local/share/opencode',
   '.config/opencode',
   '.local/share/devin',
-  '.config/devin'
+  '.config/devin',
+  '.grok',
+  '.gemini'
 ]
 
 const PASSED_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'TZ']

@@ -336,6 +336,25 @@ export async function acpLoadSession(
   await conn.request('session/load', { sessionId, cwd, mcpServers })
 }
 
+/** `session/set_config_option` for each entry, in order. Throws (JSON-RPC error) on the first refusal. */
+export async function acpSetConfig(
+  conn: AcpConnection,
+  sessionId: string,
+  config: Record<string, string> | undefined
+): Promise<void> {
+  for (const [configId, value] of Object.entries(config ?? {}))
+    await conn.request('session/set_config_option', { sessionId, configId, value })
+}
+
+/** A CLI's refusal for want of a login (Grok Build and Antigravity: -32000 "Authentication required"). */
+const NOT_LOGGED_IN_RE = /authentication required|not (?:logged|signed) in|unauthenticated/i
+
+/** A JSON-RPC error as text; a not-logged-in refusal with `loginHint` added. */
+export function acpErrorText(err: any, loginHint?: string): string {
+  const message = String(err?.message ?? JSON.stringify(err))
+  return loginHint && NOT_LOGGED_IN_RE.test(message) ? `${message} (not logged in: ${loginHint})` : message
+}
+
 export interface AcpPrompt {
   /** The prompt's end: its stopReason, or the error of the request that failed. Always resolves. */
   done: Promise<AcpEnd>
@@ -460,6 +479,12 @@ export function startAcpSession(opts: {
   onEnd: (end: AcpEnd) => void
   /** A retryable prompt error is being waited out: how long, which wait, and the provider's message. */
   onWait?: (info: { seconds: number; attempt: number; message: string }) => void
+  /** `authenticate` with this method after `initialize`. */
+  authMethod?: string
+  /** `session/set_config_option` entries for the new session, before the prompt. */
+  config?: Record<string, string>
+  /** Added to a not-logged-in refusal. */
+  loginHint?: string
 }): AcpSession {
   const conn = createAcpConnection({ write: opts.write })
   conn.onUpdate = opts.onUpdate
@@ -472,32 +497,33 @@ export function startAcpSession(opts: {
     ended = true
     opts.onEnd(e)
   }
-  const message = (err: any) => String(err?.message ?? JSON.stringify(err))
-  conn.requestNow(
+  // Each setup request in turn, answered synchronously as its response line is read.
+  const step = (method: string, params: object, next: (result: any) => void) =>
+    conn.requestNow(method, params, (err, r) => (err ? end({ error: acpErrorText(err, opts.loginHint) }) : next(r)))
+  const configure = (entries: [string, string][], then: () => void): void => {
+    const [first, ...rest] = entries
+    if (!first) return then()
+    step('session/set_config_option', { sessionId, configId: first[0], value: first[1] }, () => configure(rest, then))
+  }
+  const openSession = () =>
+    step('session/new', { cwd: opts.cwd, mcpServers: opts.mcpServers }, (r) => {
+      sessionId = String(r?.sessionId ?? '')
+      configure(Object.entries(opts.config ?? {}), () => {
+        if (cancelled) {
+          end({ stopReason: 'cancelled' })
+          return
+        }
+        prompt = acpPrompt(conn, sessionId!, opts.prompt, { onWait: opts.onWait, onEnd: end })
+      })
+    })
+  step(
     'initialize',
     {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'sovereign', version: '1' }
     },
-    (err) => {
-      if (err) {
-        end({ error: message(err) })
-        return
-      }
-      conn.requestNow('session/new', { cwd: opts.cwd, mcpServers: opts.mcpServers }, (err2, r) => {
-        if (err2) {
-          end({ error: message(err2) })
-          return
-        }
-        if (cancelled) {
-          end({ stopReason: 'cancelled' })
-          return
-        }
-        sessionId = String(r?.sessionId ?? '')
-        prompt = acpPrompt(conn, sessionId, opts.prompt, { onWait: opts.onWait, onEnd: end })
-      })
-    }
+    () => (opts.authMethod ? step('authenticate', { methodId: opts.authMethod }, openSession) : openSession())
   )
 
   return {
@@ -510,7 +536,7 @@ export function startAcpSession(opts: {
         return
       }
       if (sessionId) conn.notify('session/cancel', { sessionId })
-      else cancelled = true
+      cancelled = true
     }
   }
 }

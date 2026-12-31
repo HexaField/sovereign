@@ -1,11 +1,12 @@
 // UI lane: the thread settings' route picker with the CLI harnesses configured.
 //
 // The container has no harness CLIs, so the profiles point at /bin/true (the
-// picker only asks whether the binary is there) and Devin's login file is an
-// empty one: nothing here runs a turn. A local endpoint served by the mock lists
-// one model. The script opens the thread settings, shows every harness option at
-// once, then picks Devin, Local LLM, OpenCode and Pi in turn, then moves Pi to
-// another folder.
+// picker only asks whether the binary is there), Devin's and Grok's login files
+// are empty ones, and `agy` (asked `agy login --status`) is /bin/true: nothing
+// here runs a turn. A local endpoint served by the mock lists one model. The
+// script opens the thread settings, shows every harness option at once, then
+// picks Devin, Local LLM, OpenCode, Grok Build, Antigravity and Pi in turn, then
+// moves Pi to another folder.
 //
 //   ./wind-tunnel/run.sh --ui --ui-script route-picker-shots [--baseline]
 
@@ -16,14 +17,15 @@ import { chromium, type Page } from 'playwright-core'
 import { api, base, baseline, check, finish, outDir, prefix, until, waitUntilSteady } from './lib.js'
 
 const LABEL = 'Route picker'
-const HARNESSES = ['devin', 'local-llm', 'opencode', 'pi']
+const HARNESSES = ['devin', 'local-llm', 'opencode', 'grok', 'antigravity', 'pi']
 
 const inContainer = (script: string) =>
   execFileSync('docker', ['compose', '-f', 'docker/docker-compose.yml', 'exec', '-T', 'sovereign', 'sh', '-c', script])
 
 async function seed(): Promise<string> {
   inContainer(
-    'mkdir -p /root/workspaces/acme/site /root/.local/share/devin && touch /root/.local/share/devin/credentials.toml'
+    'mkdir -p /root/workspaces/acme/site /root/.local/share/devin /root/.grok /root/.local/bin' +
+      ' && touch /root/.local/share/devin/credentials.toml /root/.grok/auth.json && ln -sf /bin/true /root/.local/bin/agy'
   )
   // The lane's config file has a `summary` block the config schema does not know,
   // and the API then refuses every change.
@@ -34,7 +36,7 @@ async function seed(): Promise<string> {
   await api('PATCH', '/api/config', {
     agentBackend: {
       endpoints: { lab: { api: 'openai', baseUrl: 'http://mock-llm:8900/lab/v1', local: true } },
-      harnesses: { devin: { bin }, opencode: { bin }, pi: { bin } }
+      harnesses: { devin: { bin }, opencode: { bin }, pi: { bin }, grok: { bin }, antigravity: { bin } }
     }
   })
   return (await api('POST', '/api/threads', { label: LABEL })).thread.id

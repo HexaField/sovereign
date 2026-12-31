@@ -25,9 +25,11 @@ beforeEach(() => {
   bin = path.join(home, 'bin')
   work = path.join(home, 'workspaces', 'proj')
   for (const d of [dataDir, bin, work, path.join(home, '.sovereign', 'notes')]) fs.mkdirSync(d, { recursive: true })
-  for (const name of ['devin', 'opencode', 'pi']) {
+  for (const name of ['devin', 'opencode', 'pi', 'grok']) {
     fs.writeFileSync(path.join(bin, name), '#!/bin/sh\n', { mode: 0o755 })
   }
+  // `agy login --status` exits 0 when signed in; this one is not.
+  fs.writeFileSync(path.join(bin, 'agy'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
 })
 afterEach(() => fs.rmSync(home, { recursive: true, force: true }))
 
@@ -104,9 +106,31 @@ describe('routeCatalogue', () => {
 
 describe('loginsPresent', () => {
   it('reads presence from the login files or the token env var, never their contents', () => {
-    expect(loginsPresent(home, {})).toEqual({ claude: false, devin: false, codex: false })
+    const none = { claude: false, devin: false, codex: false, grok: false, antigravity: false }
+    expect(loginsPresent(home, {})).toEqual(none)
     login('.local/share/devin/credentials.toml')
-    expect(loginsPresent(home, { CLAUDE_CODE_OAUTH_TOKEN: 't' })).toEqual({ claude: true, devin: true, codex: false })
+    login('.grok/auth.json')
+    expect(loginsPresent(home, { CLAUDE_CODE_OAUTH_TOKEN: 't' })).toEqual({
+      ...none,
+      claude: true,
+      devin: true,
+      grok: true
+    })
+  })
+
+  it('asks the Antigravity CLI whether it is signed in (its login is in the OS keyring), once a minute', () => {
+    const signedIn = path.join(home, 'agy-in')
+    fs.mkdirSync(signedIn)
+    const calls = path.join(home, 'agy-calls')
+    fs.writeFileSync(
+      path.join(signedIn, 'agy'),
+      `#!/bin/sh\necho "$@" >> '${calls}'\n[ "$1 $2" = "login --status" ]\n`,
+      { mode: 0o755 }
+    )
+    expect(loginsPresent(home, { PATH: bin }).antigravity).toBe(false)
+    expect(loginsPresent(home, { PATH: signedIn }).antigravity).toBe(true)
+    expect(loginsPresent(home, { PATH: signedIn }).antigravity).toBe(true)
+    expect(fs.readFileSync(calls, 'utf8')).toBe('login --status\n')
   })
 })
 
@@ -153,7 +177,8 @@ describe('buildRouteContext', () => {
     const ctx = buildRouteContext(input({ hasSecret: (n) => n === 'deepseek-api-key' }))
     expect(ctx.secrets).toEqual({
       'openai-api-key': false,
-      'google-api-key': false,
+      'gemini-api-key': false,
+      'xai-api-key': false,
       'deepseek-api-key': true,
       'openrouter-api-key': false
     })
@@ -219,6 +244,26 @@ describe('createAgentRoutes', () => {
     expect(routeOptions(route, priv, 'harness').find((o) => o.id === 'devin')).toMatchObject({ ok: false })
   })
 
+  it('offers Grok Build on its login or the xAI key, and Antigravity on its login or the Gemini key, as threads', () => {
+    const secrets = new Set<string>()
+    const r = routes(config(), secrets)
+    const grok = { harness: 'grok', provider: 'grok', model: 'grok-4.7', version: 'grok-4.7' }
+    expect(routeAvailability(grok, r.context('thread', work))).toEqual({
+      ok: false,
+      level: 'provider',
+      reason: 'Not logged in to grok'
+    })
+    login('.grok/auth.json')
+    expect(routeAvailability(grok, r.context('thread', work))).toEqual({ ok: true })
+    const agy = { harness: 'antigravity', provider: 'google', model: 'gemini-4-neon', version: 'gemini-4-neon' }
+    expect(routeAvailability(agy, r.context('thread', work))).toMatchObject({ reason: 'No Google API key' })
+    secrets.add('gemini-api-key')
+    expect(routeAvailability(agy, r.context('thread', work))).toEqual({ ok: true })
+    expect(routeAvailability({ ...agy, provider: 'antigravity' }, r.context('thread', work))).toMatchObject({
+      reason: 'Not logged in to antigravity'
+    })
+  })
+
   it('makes DeepSeek selectable for OpenCode and Pi once the key is set, with no other change', () => {
     const secrets = new Set<string>()
     const r = routes(config(), secrets)
@@ -263,6 +308,39 @@ describe('routeRun', () => {
       adapter: 'claude',
       model: 'claude-opus-5-5'
     })
+  })
+
+  it("gives a vendor's own CLI the API endpoint only on the vendor's API provider; its login needs none", () => {
+    const profiles = { grok: { adapter: 'grok' as const }, antigravity: { adapter: 'antigravity' as const } }
+    const grok = { harness: 'grok', provider: 'xai', model: 'grok-4.7', version: 'grok-4.7' }
+    expect(routeRun(grok, profiles, cat)).toEqual({
+      profile: 'grok',
+      adapter: 'grok',
+      model: 'grok-4.7',
+      endpoint: 'xai'
+    })
+    expect(routeRun({ ...grok, provider: 'grok' }, profiles, cat)).toEqual({
+      profile: 'grok',
+      adapter: 'grok',
+      model: 'grok-4.7'
+    })
+    const agy = { harness: 'antigravity', provider: 'google', model: 'gemini-4-neon', version: 'gemini-4-neon' }
+    expect(routeRun(agy, profiles, cat)?.endpoint).toBe('gemini')
+    expect(routeRun({ ...agy, provider: 'antigravity' }, profiles, cat)?.endpoint).toBeUndefined()
+  })
+
+  it('maps a Grok or Antigravity profile to its login provider, or to the API its endpoint names', () => {
+    const at = (profile: Record<string, unknown>, model: string) =>
+      routeFromProfile({ profileName: 'p', profiles: { p: profile as never }, catalogue: cat, model })
+    expect(at({ adapter: 'grok' }, 'grok-4.6')).toEqual({
+      harness: 'grok',
+      provider: 'grok',
+      model: 'grok-4.6',
+      version: 'grok-4.6'
+    })
+    expect(at({ adapter: 'grok', endpoint: 'xai' }, 'grok-4.6').provider).toBe('xai')
+    expect(at({ adapter: 'antigravity' }, 'gemini-4-neon').provider).toBe('antigravity')
+    expect(at({ adapter: 'antigravity', endpoint: 'gemini' }, 'gemini-4-neon').provider).toBe('google')
   })
 
   it('maps a profile with no model to the harness default', () => {

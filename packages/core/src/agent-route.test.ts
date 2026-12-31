@@ -58,6 +58,16 @@ const harnesses: Record<string, RouteHarness> = {
     needsEndpoint: true,
     ...ready
   },
+  grok: {
+    label: 'Grok Build',
+    protocols: [],
+    vendors: ['xai'],
+    credentials: ['login', 'apiKey'],
+    logins: ['grok'],
+    roles: ['thread', 'subagent'],
+    remote: true,
+    ...ready
+  },
   opencode: {
     label: 'OpenCode',
     protocols: ['openai', 'anthropic'],
@@ -257,6 +267,83 @@ describe('catalogue helpers', () => {
     expect(DEFAULT_ROUTE_PROVIDERS.deepseek!.models.map((m) => m.versions[0]!.id)).toEqual([
       'deepseek-v4-pro',
       'deepseek-flash'
+    ])
+  })
+})
+
+describe('Gemini and Grok', () => {
+  const grokLogin: AgentRoute = { harness: 'grok', provider: 'grok', model: 'grok-4.7', version: 'grok-4.7' }
+  const grokKey: AgentRoute = { ...grokLogin, provider: 'xai' }
+
+  it("lets a vendor's own CLI use the vendor's API provider with its key, beside its login", () => {
+    const c = ctx({ logins: { grok: true }, secrets: { 'xai-api-key': true } })
+    expect(routeAvailability(grokLogin, c)).toEqual({ ok: true })
+    expect(routeAvailability(grokKey, c)).toEqual({ ok: true })
+    expect(reason(grokKey, ctx({ logins: { grok: true } }))).toBe('provider: No xAI API key')
+    expect(reason(grokLogin, ctx({ secrets: { 'xai-api-key': true } }))).toBe('provider: Not logged in to grok')
+    // Another vendor's API stays out of reach; OpenCode reaches xAI as an OpenAI-compatible API.
+    expect(reason({ ...grokKey, provider: 'deepseek' }, c)).toBe('provider: Grok Build cannot use DeepSeek')
+    const opencode = { ...grokKey, harness: 'opencode' }
+    expect(
+      routeAvailability(
+        opencode,
+        ctx({ role: 'subagent', secrets: { 'xai-api-key': true }, endpoints: { xai: { api: 'openai', local: false } } })
+      )
+    ).toEqual({ ok: true })
+  })
+
+  it('seeds the Gemini and xAI APIs and the Antigravity and Grok logins, priced per M tokens', () => {
+    const versions = (id: string) =>
+      DEFAULT_ROUTE_PROVIDERS[id]!.models.flatMap((m) => m.versions.map((v) => [v.id, v.price ?? null]))
+    expect(DEFAULT_ROUTE_PROVIDERS.google).toMatchObject({
+      protocol: 'openai',
+      vendor: 'google',
+      credential: { kind: 'apiKey', secret: 'gemini-api-key' },
+      endpoint: 'gemini'
+    })
+    expect(versions('google')).toEqual([
+      ['gemini-4-neon', { inPerM: 3, outPerM: 15 }],
+      ['gemini-4-carbon', { inPerM: 4, outPerM: 20 }],
+      ['gemini-helium', { inPerM: 1.5, outPerM: 7.5 }],
+      ['gemini-3.8-flash', { inPerM: 1.5, outPerM: 7.5 }],
+      ['gemini-3.5-flash-lite', { inPerM: 0.3, outPerM: 2.5 }]
+    ])
+    expect(DEFAULT_ROUTE_PROVIDERS.xai).toMatchObject({
+      protocol: 'openai',
+      vendor: 'xai',
+      credential: { kind: 'apiKey', secret: 'xai-api-key' },
+      endpoint: 'xai'
+    })
+    expect(versions('xai')).toEqual([
+      ['grok-4.7', { inPerM: 2, outPerM: 6 }],
+      ['grok-4.6', { inPerM: 2, outPerM: 6 }],
+      ['grok-4.3', { inPerM: 1.25, outPerM: 2.5 }],
+      ['grok-4.20-0309-reasoning', { inPerM: 1.25, outPerM: 2.5 }],
+      ['grok-4.20-0309-non-reasoning', { inPerM: 1.25, outPerM: 2.5 }]
+    ])
+    expect(DEFAULT_ROUTE_PROVIDERS.grok).toMatchObject({
+      protocol: 'vendor',
+      vendor: 'xai',
+      credential: { kind: 'login', login: 'grok' },
+      price: { note: 'subscription' }
+    })
+    expect(DEFAULT_ROUTE_PROVIDERS.antigravity).toMatchObject({
+      protocol: 'vendor',
+      vendor: 'google',
+      credential: { kind: 'login', login: 'antigravity' },
+      price: { note: 'subscription' }
+    })
+    // The logins run the models the CLIs offer (Antigravity 1.6.7's model option; Grok Build's model list).
+    expect(versions('grok')).toEqual([
+      ['grok-4.7', null],
+      ['grok-4.6', null],
+      ['grok-4.5', null]
+    ])
+    expect(versions('antigravity')).toEqual([
+      ['gemini-4-neon', null],
+      ['gemini-4-carbon', null],
+      ['gemini-4-hydrogen', null],
+      ['gemini-3.8-flash', null]
     ])
   })
 })

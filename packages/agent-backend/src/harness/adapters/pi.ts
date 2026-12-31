@@ -5,9 +5,43 @@
 // `pi --mode rpc` (pi-rpc.ts); it loads the folder's AGENTS.md itself, and no
 // extensions (their dialogs would wait for a terminal).
 
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ENDPOINT_KEY_ENV, plainText, requireEndpoint, requireModel, type HarnessAdapter } from '../adapter.js'
+import {
+  ENDPOINT_KEY_ENV,
+  endpointVendor,
+  geminiNativeBase,
+  plainText,
+  requireEndpoint,
+  requireModel,
+  type HarnessAdapter
+} from '../adapter.js'
+
+/** The provider entry of Pi's models.json for an endpoint (see `endpointVendor` for the vendor dialects). */
+function piProvider(endpoint: ReturnType<typeof requireEndpoint>, model: string): Record<string, unknown> {
+  // Pi reads `apiKey` as an env var name first: the key stays in the env.
+  const apiKey = endpoint.apiKey ? ENDPOINT_KEY_ENV : 'none'
+  const models = [{ id: model }]
+  const vendor = endpointVendor(endpoint)
+  // Pi's own Gemini API client sends thought signatures back; its OpenAI one drops them.
+  if (vendor === 'gemini')
+    return { baseUrl: geminiNativeBase(endpoint.baseUrl), api: 'google-generative-ai', apiKey, models }
+  if (endpoint.api === 'anthropic') return { baseUrl: endpoint.baseUrl, api: 'anthropic-messages', apiKey, models }
+  return {
+    baseUrl: endpoint.baseUrl,
+    api: 'openai-completions',
+    apiKey,
+    ...(vendor === 'xai'
+      ? {
+          // Pi knows xAI only at api.x.ai: the same compat for api.grok.com, and a conversation id for its cache.
+          compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false },
+          headers: { 'x-grok-conv-id': randomUUID() }
+        }
+      : { compat: { supportsDeveloperRole: false, supportsReasoningEffort: false } }),
+    models
+  }
+}
 import { createPiConnection } from '../pi-rpc.js'
 
 export const piAdapter: HarnessAdapter = {
@@ -33,20 +67,7 @@ export const piAdapter: HarnessAdapter = {
     const model = requireModel(run, 'pi')
     const agentDir = path.join(run.dir, 'pi')
     fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 })
-    const models = {
-      providers: {
-        sovereign: {
-          baseUrl: endpoint.baseUrl,
-          api: endpoint.api === 'anthropic' ? 'anthropic-messages' : 'openai-completions',
-          // Pi reads `apiKey` as an env var name first: the key stays in the env.
-          apiKey: endpoint.apiKey ? ENDPOINT_KEY_ENV : 'none',
-          ...(endpoint.api === 'openai'
-            ? { compat: { supportsDeveloperRole: false, supportsReasoningEffort: false } }
-            : {}),
-          models: [{ id: model }]
-        }
-      }
-    }
+    const models = { providers: { sovereign: piProvider(endpoint, model) } }
     fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify(models, null, 2), { mode: 0o600 })
     const env = { ...run.env, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' }
     const common = ['--provider', 'sovereign', '--model', model, '--session-dir', path.join(run.keepDir, 'sessions')]

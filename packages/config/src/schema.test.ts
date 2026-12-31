@@ -233,7 +233,19 @@ describe('Config Schema', () => {
     })
 
     it('accepts harness profiles and model endpoints, and rejects bad ones', () => {
-      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual(['claude', 'local', 'devin', 'opencode', 'pi'])
+      expect(Object.keys(defaults.agentBackend.harnesses)).toEqual([
+        'claude',
+        'local',
+        'devin',
+        'opencode',
+        'pi',
+        'grok',
+        'antigravity'
+      ])
+      // Grok Build and Antigravity start on their own logins: no endpoint, the CLI's default model.
+      for (const name of ['grok', 'antigravity'] as const) {
+        expect(defaults.agentBackend.harnesses[name]).toEqual({ adapter: name, allowedRoots: ['~/workspaces'] })
+      }
       // OpenCode and Pi start on DeepSeek's endpoint: a run needs only the key.
       for (const name of ['opencode', 'pi'] as const) {
         expect(defaults.agentBackend.harnesses[name]).toEqual({
@@ -254,7 +266,19 @@ describe('Config Schema', () => {
         maxConcurrent: 4
       })
       expect(defaults.agentBackend.endpoints).toEqual({
-        deepseek: { api: 'openai', baseUrl: 'https://api.deepseek.com', apiKeySecret: 'deepseek-api-key', local: false }
+        deepseek: {
+          api: 'openai',
+          baseUrl: 'https://api.deepseek.com',
+          apiKeySecret: 'deepseek-api-key',
+          local: false
+        },
+        gemini: {
+          api: 'openai',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+          apiKeySecret: 'gemini-api-key',
+          local: false
+        },
+        xai: { api: 'openai', baseUrl: 'https://api.grok.com/v1', apiKeySecret: 'xai-api-key', local: false }
       })
       const ab = defaults.agentBackend
       const endpoints = {
@@ -310,6 +334,9 @@ describe('Config Schema', () => {
         'cognition',
         'openai',
         'google',
+        'antigravity',
+        'xai',
+        'grok',
         'deepseek',
         'openrouter'
       ])

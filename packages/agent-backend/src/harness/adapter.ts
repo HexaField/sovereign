@@ -47,6 +47,15 @@ export interface HarnessCommand {
     prompt: string
     mcpServers: AcpMcpServer[]
     connect?: (io: { write: (line: string) => void }) => AcpConnection
+    /** `authenticate` with this method id after `initialize`: the CLI takes the API key from its env. */
+    authMethod?: string
+    /** `session/set_config_option` (config id → value) on each new or loaded session: the model, for a CLI
+     *  with no model flag in ACP mode. */
+    config?: Record<string, string>
+    /** Put before the first prompt of a new thread session: the thread rules, for a CLI with no rules flag. */
+    preamble?: string
+    /** How to log in, added to the CLI's not-logged-in refusal. */
+    loginHint?: string
   }
   /** Written first into the run's stderr.log (a fallback the adapter took). */
   notice?: string
@@ -104,4 +113,31 @@ export function requireEndpoint(run: HarnessRun, id: string): ModelEndpoint & { 
 export function requireModel(run: HarnessRun, id: string): string {
   if (!run.model) throw new Error(`agents_spawn: harness ${id} needs a model (profile model or agents_spawn model)`)
   return run.model
+}
+
+/**
+ * The vendor behind an OpenAI-compatible cloud endpoint whose dialect needs care, by its host:
+ * - `gemini` (generativelanguage.googleapis.com): a tool call carries a thought signature the next request must
+ *   send back unchanged, or the API refuses it (400). The OpenAI-compatible endpoint keeps it in
+ *   `extra_content.google`, which a generic client drops, so the CLIs speak Google's own API instead.
+ * - `xai` (*.x.ai, *.grok.com): refuses `stop`, `presence_penalty` and `frequency_penalty` (400) and routes
+ *   prompt caching by the `x-grok-conv-id` header, so the CLIs get xAI's dialect and a conversation id.
+ * Anything else (a local llama.cpp server, a proxy) is left as is.
+ */
+export function endpointVendor(endpoint: Pick<ModelEndpoint, 'api' | 'baseUrl'>): 'gemini' | 'xai' | undefined {
+  if (endpoint.api !== 'openai') return undefined
+  let host: string
+  try {
+    host = new URL(endpoint.baseUrl).hostname.toLowerCase()
+  } catch {
+    return undefined
+  }
+  if (host === 'generativelanguage.googleapis.com') return 'gemini'
+  if (['x.ai', 'grok.com'].some((d) => host === d || host.endsWith(`.${d}`))) return 'xai'
+  return undefined
+}
+
+/** The Gemini API's own base (`…/v1beta`) for its OpenAI-compatible one (`…/v1beta/openai/`). */
+export function geminiNativeBase(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '').replace(/\/openai$/, '')
 }

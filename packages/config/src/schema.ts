@@ -174,7 +174,10 @@ export const schema = {
           additionalProperties: {
             type: 'object',
             properties: {
-              adapter: { type: 'string', enum: ['claude', 'local-llm', 'devin', 'codex', 'opencode', 'pi'] },
+              adapter: {
+                type: 'string',
+                enum: ['claude', 'local-llm', 'devin', 'codex', 'opencode', 'pi', 'grok', 'antigravity']
+              },
               bin: { type: 'string' },
               model: { type: 'string' },
               endpoint: { type: 'string' },

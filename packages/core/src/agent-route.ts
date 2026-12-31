@@ -77,7 +77,8 @@ export interface RouteProvider {
   protocol: RouteProtocol
   /** Other protocols it also speaks (OpenAI: `openai-responses` beside `openai`). */
   protocols?: RouteWireProtocol[]
-  /** For `protocol: 'vendor'`: the vendor a harness must name (default: the provider id). */
+  /** The vendor behind it. For `protocol: 'vendor'` a harness must name it (default: the provider id); for a
+   *  wire protocol a harness that names it may drive the provider too (a vendor's own CLI on its API key). */
   vendor?: string
   credential: RouteCredential
   /** An `agentBackend.endpoints` name: how a harness that talks to an endpoint reaches it. */
@@ -179,7 +180,8 @@ function providerCheck(route: AgentRoute, ctx: RouteContext): RouteAvailability 
     if (!h.vendors.includes(p.vendor ?? route.provider)) return no('provider', `${h.label} cannot use ${pl}`)
   } else {
     const speaks = [p.protocol, ...(p.protocols ?? [])]
-    if (!h.protocols.some((proto) => speaks.includes(proto))) {
+    const ownVendor = p.vendor !== undefined && h.vendors.includes(p.vendor)
+    if (!ownVendor && !h.protocols.some((proto) => speaks.includes(proto))) {
       const needs = h.protocols.map((proto) => PROTOCOL_NAMES[proto]).join(' or ')
       return no('provider', needs ? `${h.label} needs ${needs}` : `${h.label} cannot use ${pl}`)
     }
@@ -329,13 +331,19 @@ export function formatRoutePrice(price: RoutePrice | undefined): string {
   return price.note ?? ''
 }
 
+/** A model with one version of the same id. */
+function one(id: string, label: string, versionLabel: string, price?: RoutePrice): RouteModel {
+  return { id, label, versions: [{ id, label: versionLabel, ...(price ? { price } : {}) }] }
+}
+
 /**
  * The catalogue a fresh install starts with (`agentBackend.providers`). Local
  * providers are not listed here: the server derives them from the config's own
  * endpoints. Prices are US dollars; Cognition's are what `devin models` lists
  * (checked 2026-11-18). The cloud providers with no credential yet are listed so
  * they can be chosen once a key is set; their model ids and prices come from
- * public price lists of November 2026 and are worth checking before use.
+ * public price lists of November 2026 (Google and xAI: January 2027) and are
+ * worth checking before use.
  */
 export const DEFAULT_ROUTE_PROVIDERS: RouteCatalogue = {
   anthropic: {
@@ -419,23 +427,59 @@ export const DEFAULT_ROUTE_PROVIDERS: RouteCatalogue = {
       }
     ]
   },
+  // https://aistudio.google.com/docs/pricing (2027-01-01): standard paid tier, prompts up to 200k tokens;
+  // 3.8 Flash at its price from 2027-01-01. The Gemini API's OpenAI-compatible endpoint.
   google: {
     label: 'Google',
     protocol: 'openai',
-    credential: { kind: 'apiKey', secret: 'google-api-key' },
-    endpoint: 'google',
+    vendor: 'google',
+    credential: { kind: 'apiKey', secret: 'gemini-api-key' },
+    endpoint: 'gemini',
     models: [
-      {
-        id: 'gemini-3.1-pro',
-        label: 'Gemini 3.1 Pro',
-        versions: [{ id: 'gemini-3.1-pro-preview', label: 'Preview', price: { inPerM: 2, outPerM: 12 } }]
-      },
-      {
-        id: 'gemini-3.8-flash',
-        label: 'Gemini 3.8 Flash',
-        versions: [{ id: 'gemini-3.8-flash', label: '3.8', price: { inPerM: 0.75, outPerM: 3.75 } }]
-      }
+      one('gemini-4-neon', 'Gemini 4 Neon', 'Neon', { inPerM: 3, outPerM: 15 }),
+      one('gemini-4-carbon', 'Gemini 4 Carbon', 'Carbon', { inPerM: 4, outPerM: 20 }),
+      one('gemini-helium', 'Gemini Helium', 'Helium', { inPerM: 1.5, outPerM: 7.5 }),
+      one('gemini-3.8-flash', 'Gemini 3.8 Flash', '3.8 Flash', { inPerM: 1.5, outPerM: 7.5 }),
+      one('gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite', '3.5 Flash-Lite', { inPerM: 0.3, outPerM: 2.5 })
     ]
+  },
+  // Antigravity CLI (`agy`) on its Google sign-in: the models its ACP `model` option offers (1.6.7).
+  antigravity: {
+    label: 'Antigravity',
+    protocol: 'vendor',
+    vendor: 'google',
+    credential: { kind: 'login', login: 'antigravity' },
+    price: { note: 'subscription' },
+    models: [
+      one('gemini-4-neon', 'Gemini 4 Neon', 'Neon'),
+      one('gemini-4-carbon', 'Gemini 4 Carbon', 'Carbon'),
+      one('gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'Hydrogen'),
+      one('gemini-3.8-flash', 'Gemini 3.8 Flash', '3.8 Flash')
+    ]
+  },
+  // https://docs.grok.com/docs/models and https://docs.grok.com/developers/pricing (2027-01-01).
+  xai: {
+    label: 'xAI',
+    protocol: 'openai',
+    vendor: 'xai',
+    credential: { kind: 'apiKey', secret: 'xai-api-key' },
+    endpoint: 'xai',
+    models: [
+      one('grok-4.7', 'Grok 4.7', '4.7', { inPerM: 2, outPerM: 6 }),
+      one('grok-4.6', 'Grok 4.6', '4.6', { inPerM: 2, outPerM: 6 }),
+      one('grok-4.3', 'Grok 4.3', '4.3', { inPerM: 1.25, outPerM: 2.5 }),
+      one('grok-4.20-0309-reasoning', 'Grok 4.20 Reasoning', '4.20 0309', { inPerM: 1.25, outPerM: 2.5 }),
+      one('grok-4.20-0309-non-reasoning', 'Grok 4.20', '4.20 0309', { inPerM: 1.25, outPerM: 2.5 })
+    ]
+  },
+  // Grok Build (`grok`) on its grok.com sign-in.
+  grok: {
+    label: 'Grok',
+    protocol: 'vendor',
+    vendor: 'xai',
+    credential: { kind: 'login', login: 'grok' },
+    price: { note: 'subscription' },
+    models: [one('grok-4.7', 'Grok 4.7', '4.7'), one('grok-4.6', 'Grok 4.6', '4.6'), one('grok-4.5', 'Grok 4.5', '4.5')]
   },
   // https://api-docs.deepseek.com (2026-11-18): chat completions at
   // https://api.deepseek.com; peak prices per M tokens (cache miss), off-peak half.

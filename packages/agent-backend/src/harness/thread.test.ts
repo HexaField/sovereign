@@ -84,9 +84,16 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
       : { initialize: true })
     send({ id: m.id, result: { protocolVersion: 1,
       agentCapabilities: { loadSession: !!process.env.FAKE_ACP_LOAD } } })
+  } else if (m.method === 'authenticate') {
+    log({ authenticate: m.params.methodId })
+    send({ id: m.id, result: {} })
+  } else if (m.method === 'session/set_config_option') {
+    log({ config: [m.params.sessionId, m.params.configId, m.params.value] })
+    send({ id: m.id, result: { configOptions: [] } })
   } else if (m.method === 'session/new') {
     log({ new: { cwd: m.params.cwd, mcpServers: m.params.mcpServers } })
-    send({ id: m.id, result: { sessionId: SID } })
+    if (process.env.FAKE_ACP_NOAUTH) send({ id: m.id, error: { code: -32000, message: 'Authentication required' } })
+    else send({ id: m.id, result: { sessionId: SID } })
   } else if (m.method === 'session/load') {
     log({ load: m.params.sessionId })
     if (process.env.FAKE_ACP_LOADFAIL) send({ id: m.id, error: { code: -32603, message: 'no such session' } })
@@ -119,6 +126,24 @@ const acpAdapter: HarnessAdapter = {
     }
   },
   report: () => 'not used by an ACP thread'
+}
+
+/** An adapter whose CLI authenticates over ACP, takes its model as a config option and its rules as a preamble. */
+const setupAdapter: HarnessAdapter = {
+  ...acpAdapter,
+  prepare(run) {
+    const cmd = acpAdapter.prepare(run)
+    return {
+      ...cmd,
+      acp: {
+        ...cmd.acp!,
+        authMethod: 'gemini-api-key',
+        config: { model: 'gemini-4-neon' },
+        preamble: 'THREAD RULES',
+        loginHint: 'run `agy login`'
+      }
+    }
+  }
 }
 
 /** The same adapter without threadCapable — a run-only harness. */
@@ -200,6 +225,20 @@ function make(opts: Partial<AcpThreadBackendOptions> = {}, profileOverrides: Par
       extraEnv: { FAKE_ACP_LOAD: '1', FAKE_ACP_LOADFAIL: '1' }
     },
     'fake-runonly': { adapter: 'codex', bin: path.join(bin, 'fake-acp'), sandbox: 'none', allowedRoots: [home] },
+    'fake-setup': {
+      adapter: 'setup' as HarnessProfile['adapter'],
+      bin: path.join(bin, 'fake-acp'),
+      sandbox: 'none',
+      allowedRoots: [home],
+      extraEnv: { FAKE_ACP_LOAD: '1' }
+    },
+    'fake-noauth': {
+      adapter: 'setup' as HarnessProfile['adapter'],
+      bin: path.join(bin, 'fake-acp'),
+      sandbox: 'none',
+      allowedRoots: [home],
+      extraEnv: { FAKE_ACP_NOAUTH: '1' }
+    },
     'fake-denying': {
       adapter: 'denying' as HarnessProfile['adapter'],
       bin: path.join(bin, 'fake-acp'),
@@ -226,7 +265,7 @@ function make(opts: Partial<AcpThreadBackendOptions> = {}, profileOverrides: Par
       lookupSession: (key) => [...registryRecords].reverse().find((r) => r.sessionKey === key) ?? null
     },
     slots,
-    adapters: { pi: acpAdapter, codex: runOnlyAdapter, denying: denyingAdapter },
+    adapters: { pi: acpAdapter, codex: runOnlyAdapter, denying: denyingAdapter, setup: setupAdapter },
     // A rate-limit wait resumes almost at once in tests (the seconds are still reported).
     scheduleWait: (_seconds, resume) => {
       const t = setTimeout(resume, 10)
@@ -286,6 +325,43 @@ describe('AcpBackend', () => {
     })
     const meta = await b.getSessionMeta(key)
     expect(meta).toMatchObject({ backendKind: 'acp', backendSessionId: 's1', model: null })
+  })
+
+  it('authenticates, sets the config on new and loaded sessions, and puts the preamble before the first prompt only', async () => {
+    const b = make()
+    const key = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake-setup', cwd: work })
+    await b.sendMessage(key, 'first')
+    await until(() => eventsOf(key, 'chat.status').some((e) => e.data.status === 'idle'))
+    await b.sendMessage(key, 'second')
+    await until(() => eventsOf(key, 'chat.status').filter((e) => e.data.status === 'idle').length === 2)
+    expect(acpLog().filter((e) => !e.initialize)).toEqual([
+      { authenticate: 'gemini-api-key' },
+      { new: { cwd: work, mcpServers: expect.any(Array) } },
+      { config: ['s1', 'model', 'gemini-4-neon'] },
+      { prompt: 'THREAD RULES\n\nfirst' },
+      { prompt: 'second' }
+    ])
+
+    // A new process loads the stored session: the config again, no second preamble.
+    await b.disconnect()
+    fs.rmSync(path.join(work, '.acp-thread-log'))
+    const again = make()
+    await again.sendMessage(key, 'third')
+    await until(() => prompts().length === 1)
+    expect(acpLog().filter((e) => !e.initialize)).toEqual([
+      { authenticate: 'gemini-api-key' },
+      { load: 's1' },
+      { config: ['s1', 'model', 'gemini-4-neon'] },
+      { prompt: 'third' }
+    ])
+  })
+
+  it('surfaces a not-logged-in refusal with the login hint', async () => {
+    const b = make()
+    const key = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake-noauth', cwd: work })
+    await b.sendMessage(key, 'hi')
+    await until(() => eventsOf(key, 'chat.error').length === 1)
+    expect(eventsOf(key, 'chat.error')[0].data.error).toBe('Authentication required (not logged in: run `agy login`)')
   })
 
   it('never runs a thread with a tool profile (a call): no process, no prompt', async () => {
