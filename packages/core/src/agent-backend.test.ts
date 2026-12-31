@@ -21,6 +21,8 @@ describe('threadBackendKindFor', () => {
     expect(threadBackendKindFor({ adapter: 'codex' })).toBeNull()
     expect(threadBackendKindFor({ adapter: 'opencode' })).toBe('acp')
     expect(threadBackendKindFor({ adapter: 'pi' })).toBe('acp')
+    expect(threadBackendKindFor({ adapter: 'grok' })).toBe('acp')
+    expect(threadBackendKindFor({ adapter: 'antigravity' })).toBe('acp')
     expect(threadBackendKindFor(null)).toBeNull()
     expect(threadBackendKindFor(undefined)).toBeNull()
   })

@@ -122,14 +122,27 @@ export const defaults: SovereignConfig = {
         maxConcurrent: 4
       },
       opencode: { adapter: 'opencode', endpoint: 'deepseek', allowedRoots: ['~/workspaces'] },
-      pi: { adapter: 'pi', endpoint: 'deepseek', allowedRoots: ['~/workspaces'] }
+      pi: { adapter: 'pi', endpoint: 'deepseek', allowedRoots: ['~/workspaces'] },
+      // Grok Build and Antigravity on their own logins (`grok login`, `agy login`); a route on the `xai` or
+      // `google` provider gives the run that endpoint, and the CLI then uses the API key instead.
+      grok: { adapter: 'grok', allowedRoots: ['~/workspaces'] },
+      antigravity: { adapter: 'antigravity', allowedRoots: ['~/workspaces'] }
     },
     defaultHarness: 'claude',
     // DeepSeek's OpenAI-compatible API (https://api-docs.deepseek.com). The
     // routes catalogue's `deepseek` provider reaches it; the key is the
     // `deepseek-api-key` secret (data/secrets.json), unset until the user adds it.
+    // Gemini's OpenAI-compatible API (https://ai.google.dev/gemini-api/docs/openai) and xAI's
+    // (https://docs.x.ai), keys in the `gemini-api-key` and `xai-api-key` secrets.
     endpoints: {
-      deepseek: { api: 'openai', baseUrl: 'https://api.deepseek.com', apiKeySecret: 'deepseek-api-key', local: false }
+      deepseek: { api: 'openai', baseUrl: 'https://api.deepseek.com', apiKeySecret: 'deepseek-api-key', local: false },
+      gemini: {
+        api: 'openai',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+        apiKeySecret: 'gemini-api-key',
+        local: false
+      },
+      xai: { api: 'openai', baseUrl: 'https://api.grok.com/v1', apiKeySecret: 'xai-api-key', local: false }
     },
     // The route catalogue: providers → models → versions. Local providers come from the endpoints, not from here.
     providers: structuredClone(DEFAULT_ROUTE_PROVIDERS)

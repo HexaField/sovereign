@@ -31,7 +31,7 @@ export interface ToolProfileConfig {
 /** A named, ready-to-run harness for `agents_spawn`. */
 export interface HarnessProfile {
   /** 'claude' runs a Claude Code subagent; 'local-llm' the local backend's; the rest run through the harness runner. */
-  adapter: 'claude' | 'local-llm' | 'devin' | 'codex' | 'opencode' | 'pi'
+  adapter: 'claude' | 'local-llm' | 'devin' | 'codex' | 'opencode' | 'pi' | 'grok' | 'antigravity'
   /** The CLI; default the adapter's binary name on PATH, then in ~/.local/bin. */
   bin?: string
   /** Model id the harness passes on. Claude: optional, after the thread's and the global subagent model. */

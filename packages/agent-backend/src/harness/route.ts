@@ -5,6 +5,7 @@
 // profile, model and endpoint that run a route. The pure parts live in
 // `@sovereign/core` (agent-route.ts), shared with the client.
 
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -59,19 +60,50 @@ export function harnessRouteCapabilities(
 
 /**
  * Where each login keeps its credentials (home-relative), and the env vars that
- * stand in for one. A login is present when any exists; nothing is read.
+ * stand in for one. A login is present when any exists; nothing is read. A login
+ * kept outside files (the OS keyring) names a `status` command of its CLI that
+ * exits 0 when signed in.
  */
-export const LOGIN_FILES: Record<string, { files: string[]; env?: string[] }> = {
+export const LOGIN_FILES: Record<
+  string,
+  { files: string[]; env?: string[]; status?: { bin: string; args: string[] } }
+> = {
   claude: { files: ['.claude/.credentials.json'], env: ['CLAUDE_CODE_OAUTH_TOKEN'] },
   devin: { files: ['.local/share/devin/credentials.toml'] },
-  codex: { files: ['.codex/auth.json'] }
+  codex: { files: ['.codex/auth.json'] },
+  grok: { files: ['.grok/auth.json'] },
+  antigravity: { files: [], status: { bin: 'agy', args: ['login', '--status'] } }
+}
+
+/** How long a status command's answer stands. */
+const LOGIN_STATUS_TTL_MS = 60_000
+const loginStatusCache = new Map<string, { at: number; ok: boolean }>()
+
+/** Whether the CLI says it is signed in, asked at most once a minute per binary and home. */
+function loginStatus(status: { bin: string; args: string[] }, home: string, env: NodeJS.ProcessEnv): boolean {
+  const bin = findBinary(status.bin, env.PATH, home)
+  if (!bin) return false
+  const key = `${bin}\0${home}`
+  const hit = loginStatusCache.get(key)
+  if (hit && Date.now() - hit.at < LOGIN_STATUS_TTL_MS) return hit.ok
+  const r = spawnSync(bin, status.args, {
+    // The whole env: a keyring is reached through the session bus (DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR).
+    env: { ...env, HOME: home },
+    stdio: 'ignore',
+    timeout: 5_000
+  })
+  const ok = r.status === 0
+  loginStatusCache.set(key, { at: Date.now(), ok })
+  return ok
 }
 
 export function loginsPresent(home: string, env: NodeJS.ProcessEnv = process.env): Record<string, boolean> {
   const out: Record<string, boolean> = {}
   for (const [login, where] of Object.entries(LOGIN_FILES)) {
     out[login] =
-      (where.env ?? []).some((name) => !!env[name]) || where.files.some((f) => fs.existsSync(path.join(home, f)))
+      (where.env ?? []).some((name) => !!env[name]) ||
+      where.files.some((f) => fs.existsSync(path.join(home, f))) ||
+      (!!where.status && loginStatus(where.status, home, env))
   }
   return out
 }
@@ -365,11 +397,14 @@ export function routeRun(
     names.find((n) => !profiles[n]?.endpoint) ??
     names[0]!
   const cap = harnessRouteCapabilities()[route.harness]
+  // A vendor's own CLI (Grok Build, Antigravity) on the vendor's API provider takes the endpoint for its key;
+  // on its login it needs none.
+  const ownApi = !!provider?.vendor && provider.credential.kind === 'apiKey' && !!cap?.vendors.includes(provider.vendor)
   return {
     profile: name,
     adapter: route.harness,
     model: route.version,
-    ...(cap?.needsEndpoint && endpoint ? { endpoint } : {})
+    ...((cap?.needsEndpoint || ownApi) && endpoint ? { endpoint } : {})
   }
 }
 
@@ -383,7 +418,10 @@ function defaultProvider(
   if (adapter === 'devin') return 'cognition'
   const ids = Object.keys(catalogue)
   if (adapter === 'local-llm') return ids.find((id) => catalogue[id]!.localLlmEndpoint)
-  return profile?.endpoint ? ids.find((id) => catalogue[id]!.endpoint === profile.endpoint) : undefined
+  if (profile?.endpoint) return ids.find((id) => catalogue[id]!.endpoint === profile.endpoint)
+  // Grok Build and Antigravity with no endpoint run on their own login.
+  if (adapter === 'grok' || adapter === 'antigravity') return adapter
+  return undefined
 }
 
 /**

@@ -10,6 +10,9 @@ import { codexAdapter, tomlConfig } from './adapters/codex.js'
 import { devinAdapter, stripDevinBanner, trustWorkspace } from './adapters/devin.js'
 import { opencodeAdapter, opencodeReport } from './adapters/opencode.js'
 import { piAdapter } from './adapters/pi.js'
+import { grokAdapter } from './adapters/grok.js'
+import { antigravityAdapter } from './adapters/antigravity.js'
+import { acpMcpServers } from './acp.js'
 import { harnessMcpServers, toMcpServerSpecs, type McpServerSpec } from './mcp.js'
 
 let tmp: string
@@ -53,6 +56,10 @@ describe('thread capability', () => {
     expect(devinAdapter.threadCapable).toBe(true)
     expect(opencodeAdapter.threadCapable).toBe(true)
     expect(piAdapter.threadCapable).toBe(true)
+    expect(grokAdapter.threadCapable).toBe(true)
+    expect(antigravityAdapter.threadCapable).toBe(true)
+    expect(HARNESS_ADAPTERS.grok).toBe(grokAdapter)
+    expect(HARNESS_ADAPTERS.antigravity).toBe(antigravityAdapter)
     expect(opencodeAdapter.route.roles).toEqual(['thread', 'subagent'])
     expect(piAdapter.route.roles).toEqual(['thread', 'subagent'])
     expect(codexAdapter.route.roles).toEqual(['subagent'])
@@ -441,6 +448,40 @@ describe('opencode adapter', () => {
     expect(() => opencodeAdapter.prepare(run({ adapter: 'opencode', model: 'm' }))).toThrow(/endpoint/)
   })
 
+  it("takes Google's own SDK for the Gemini API (thought signatures survive) and xAI's for Grok, with a conversation id", () => {
+    const gemini = {
+      api: 'openai' as const,
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+      local: false
+    }
+    const r = run(
+      { adapter: 'opencode', model: 'gemini-4-neon', endpoint: 'gemini' },
+      { endpoint: { ...gemini, apiKey: 'k' } }
+    )
+    fs.writeFileSync(r.briefFile, 'B')
+    opencodeAdapter.prepare(r)
+    const g = JSON.parse(fs.readFileSync(path.join(r.dir, 'opencode.json'), 'utf8')).provider.sovereign
+    expect(g).toEqual({
+      npm: '@ai-sdk/google',
+      name: 'sovereign',
+      options: { baseURL: 'https://generativelanguage.googleapis.com/v1beta', apiKey: `{env:${ENDPOINT_KEY_ENV}}` },
+      models: { 'gemini-4-neon': { name: 'gemini-4-neon' } }
+    })
+    const xai = { api: 'openai' as const, baseUrl: 'https://api.grok.com/v1', local: false }
+    const x = (n: string) => {
+      const rx = run({ adapter: 'opencode', model: 'grok-4.7', endpoint: 'xai' }, { endpoint: { ...xai, apiKey: 'k' } })
+      fs.writeFileSync(rx.briefFile, n)
+      opencodeAdapter.prepare(rx)
+      return JSON.parse(fs.readFileSync(path.join(rx.dir, 'opencode.json'), 'utf8')).provider.sovereign
+    }
+    const one = x('a')
+    expect(one.npm).toBe('@ai-sdk/xai')
+    expect(one.options).toMatchObject({ baseURL: 'https://api.grok.com/v1', apiKey: `{env:${ENDPOINT_KEY_ENV}}` })
+    expect(one.options.headers['x-grok-conv-id']).toMatch(/^[0-9a-f-]{36}$/)
+    // One id per process: a new run gets its own.
+    expect(x('b').options.headers['x-grok-conv-id']).not.toBe(one.options.headers['x-grok-conv-id'])
+  })
+
   it('reports the text parts of the last assistant message from the JSON events', () => {
     const events = [
       { type: 'step_start', part: { messageID: 'm1' } },
@@ -511,6 +552,34 @@ describe('pi adapter', () => {
     expect(piAdapter.mcp).toBe(false)
   })
 
+  it("speaks Google's own API to the Gemini API (thought signatures survive), and xAI's dialect with a conversation id", () => {
+    const gemini = {
+      api: 'openai' as const,
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      local: false
+    }
+    piAdapter.prepare(
+      run({ adapter: 'pi', model: 'gemini-4-neon', endpoint: 'gemini' }, { endpoint: { ...gemini, apiKey: 'k' } })
+    )
+    const provider = () =>
+      JSON.parse(fs.readFileSync(path.join(tmp, 'run', 'pi', 'models.json'), 'utf8')).providers.sovereign
+    expect(provider()).toEqual({
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      api: 'google-generative-ai',
+      apiKey: ENDPOINT_KEY_ENV,
+      models: [{ id: 'gemini-4-neon' }]
+    })
+    const xai = { api: 'openai' as const, baseUrl: 'https://api.x.ai/v1', local: false }
+    piAdapter.prepare(run({ adapter: 'pi', model: 'grok-4.7', endpoint: 'xai' }, { endpoint: { ...xai, apiKey: 'k' } }))
+    const x = provider()
+    expect(x).toMatchObject({
+      baseUrl: 'https://api.x.ai/v1',
+      api: 'openai-completions',
+      compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false }
+    })
+    expect(x.headers['x-grok-conv-id']).toMatch(/^[0-9a-f-]{36}$/)
+  })
+
   it('speaks anthropic-messages to an anthropic endpoint, needs an endpoint, reports stdout', () => {
     const r = run(
       { adapter: 'pi', model: 'm', endpoint: 'c' },
@@ -528,5 +597,102 @@ describe('pi adapter', () => {
 describe('devinAdapter.rulesFile', () => {
   it('is the user-level AGENTS.md under the XDG_CONFIG_HOME the adapter sets (<run dir>/config)', () => {
     expect(devinAdapter.rulesFile).toBe('config/devin/AGENTS.md')
+  })
+})
+
+describe('grok adapter', () => {
+  const xai = { api: 'openai' as const, baseUrl: 'https://api.grok.com/v1', local: false }
+
+  it('runs `grok agent stdio` over ACP on the grok login: model flag, auto-approve, MCP in session/new', () => {
+    const r = run({ adapter: 'grok', model: 'grok-4.7', extraArgs: ['--reasoning-effort', 'high'] })
+    fs.writeFileSync(r.briefFile, 'BRIEF')
+    const cmd = grokAdapter.prepare(r)
+    expect(cmd.command).toBe('/opt/bin/x')
+    expect(cmd.args).toEqual([
+      'agent',
+      '-m',
+      'grok-4.7',
+      '--always-approve',
+      '--no-leader',
+      '--reasoning-effort',
+      'high',
+      'stdio'
+    ])
+    expect(cmd.env).toEqual({ PATH: '/usr/bin', HOME: '/h' })
+    expect(cmd.acp).toEqual({
+      prompt: 'BRIEF',
+      mcpServers: acpMcpServers(MCP),
+      loginHint: expect.stringMatching(/grok login/)
+    })
+    // No model: the CLI's default.
+    expect(grokAdapter.prepare(run({ adapter: 'grok' })).args).toEqual([
+      'agent',
+      '--always-approve',
+      '--no-leader',
+      'stdio'
+    ])
+    expect(grokAdapter.route).toMatchObject({ vendors: ['xai'], logins: ['grok'], credentials: ['login', 'apiKey'] })
+    expect(grokAdapter.remote).toBe(true)
+    expect(grokAdapter.writable).toEqual(['.grok'])
+  })
+
+  it('on the xAI provider, hands the key to the CLI in XAI_API_KEY and authenticates with it', () => {
+    const r = run({ adapter: 'grok', model: 'grok-4.6' }, { endpoint: { ...xai, apiKey: 'sk-1' } })
+    fs.writeFileSync(r.briefFile, 'B')
+    const cmd = grokAdapter.prepare(r)
+    expect(cmd.env.XAI_API_KEY).toBe('sk-1')
+    expect(cmd.acp?.authMethod).toBe('xai.api_key')
+    expect(cmd.args).not.toContain('sk-1')
+    // An endpoint with no key leaves the login to the CLI.
+    const bare = grokAdapter.prepare(run({ adapter: 'grok' }, { endpoint: xai }))
+    expect(bare.env.XAI_API_KEY).toBeUndefined()
+    expect(bare.acp?.authMethod).toBeUndefined()
+  })
+
+  it('carries a thread: no prompt, the thread rules before the first message', () => {
+    const cmd = grokAdapter.prepare(
+      run({ adapter: 'grok', model: 'grok-4.7' }, { thread: { rules: 'Answer in the message.' } })
+    )
+    expect(cmd.acp).toMatchObject({ prompt: '', preamble: 'Answer in the message.' })
+    expect(cmd.args[cmd.args.length - 1]).toBe('stdio')
+  })
+})
+
+describe('antigravity adapter', () => {
+  const gemini = {
+    api: 'openai' as const,
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+    local: false
+  }
+
+  it('runs `agy acp` on the Google sign-in: the model as an ACP config option, MCP in session/new', () => {
+    const r = run({ adapter: 'antigravity', model: 'gemini-4-neon', extraArgs: ['--sandbox'] })
+    fs.writeFileSync(r.briefFile, 'BRIEF')
+    const cmd = antigravityAdapter.prepare(r)
+    expect(cmd.args).toEqual(['acp', '--dangerously-skip-permissions', '--disable-telemetry', '--sandbox'])
+    expect(cmd.env).toEqual({ PATH: '/usr/bin', HOME: '/h' })
+    expect(cmd.acp).toEqual({
+      prompt: 'BRIEF',
+      mcpServers: acpMcpServers(MCP),
+      config: { model: 'gemini-4-neon' },
+      loginHint: expect.stringMatching(/agy login/)
+    })
+    expect(antigravityAdapter.prepare(run({ adapter: 'antigravity' })).acp?.config).toBeUndefined()
+    expect(antigravityAdapter.route).toMatchObject({ vendors: ['google'], logins: ['antigravity'] })
+    expect(antigravityAdapter.remote).toBe(true)
+    expect(antigravityAdapter.writable).toEqual(['.gemini'])
+  })
+
+  it('on the Gemini API provider, hands the key to the CLI in GEMINI_API_KEY and authenticates with it', () => {
+    const r = run({ adapter: 'antigravity', model: 'gemini-3.8-flash' }, { endpoint: { ...gemini, apiKey: 'k-1' } })
+    fs.writeFileSync(r.briefFile, 'B')
+    const cmd = antigravityAdapter.prepare(r)
+    expect(cmd.env.GEMINI_API_KEY).toBe('k-1')
+    expect(cmd.acp?.authMethod).toBe('gemini-api-key')
+  })
+
+  it('carries a thread with the thread rules before the first message', () => {
+    const cmd = antigravityAdapter.prepare(run({ adapter: 'antigravity' }, { thread: { rules: 'R' } }))
+    expect(cmd.acp).toMatchObject({ prompt: '', preamble: 'R' })
   })
 })

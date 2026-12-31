@@ -115,3 +115,54 @@ describe('startAcpSession', () => {
     expect(a.prompts()).toHaveLength(1)
   })
 })
+
+describe('startAcpSession setup', () => {
+  function start(extra: Partial<Parameters<typeof startAcpSession>[0]>) {
+    const sent: any[] = []
+    let end: AcpEnd | undefined
+    const session = startAcpSession({
+      write: (line) => sent.push(JSON.parse(line)),
+      cwd: '/work',
+      prompt: 'Fix it.',
+      mcpServers: [],
+      onUpdate: () => {},
+      onEnd: (e) => {
+        end = e
+      },
+      ...extra
+    })
+    const answer = (m: object) => session.line(JSON.stringify({ jsonrpc: '2.0', id: sent[sent.length - 1].id, ...m }))
+    return { sent, answer, end: () => end }
+  }
+
+  it('authenticates with the method after initialize, then sets each config option on the new session', () => {
+    const a = start({ authMethod: 'xai.api_key', config: { model: 'gemini-4-neon' } })
+    a.answer({ result: { protocolVersion: 1, authMethods: [{ id: 'xai.api_key' }] } })
+    expect(a.sent[1]).toMatchObject({ method: 'authenticate', params: { methodId: 'xai.api_key' } })
+    a.answer({ result: {} })
+    expect(a.sent[2]).toMatchObject({ method: 'session/new', params: { cwd: '/work', mcpServers: [] } })
+    a.answer({ result: { sessionId: 's1' } })
+    expect(a.sent[3]).toMatchObject({
+      method: 'session/set_config_option',
+      params: { sessionId: 's1', configId: 'model', value: 'gemini-4-neon' }
+    })
+    a.answer({ result: { configOptions: [] } })
+    expect(a.sent[4]).toMatchObject({ method: 'session/prompt', params: { sessionId: 's1' } })
+    a.answer({ result: { stopReason: 'end_turn' } })
+    expect(a.end()).toEqual({ stopReason: 'end_turn' })
+  })
+
+  it('sends no authenticate without a method, and adds the login hint to a not-logged-in refusal', () => {
+    const a = start({ loginHint: 'run `grok login`' })
+    a.answer({ result: { protocolVersion: 1 } })
+    expect(a.sent[1].method).toBe('session/new')
+    // Grok Build 1.0.122 and Antigravity 1.6.7, with no login and no key.
+    a.answer({ error: { code: -32000, message: 'Authentication required', data: 'no auth method id provided' } })
+    expect(a.end()).toEqual({ error: 'Authentication required (not logged in: run `grok login`)' })
+
+    const b = start({ loginHint: 'run `grok login`' })
+    b.answer({ result: { protocolVersion: 1 } })
+    b.answer({ error: { code: -32603, message: 'Internal error' } })
+    expect(b.end()).toEqual({ error: 'Internal error' })
+  })
+})

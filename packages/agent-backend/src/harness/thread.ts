@@ -54,10 +54,12 @@ import { createBackendEmitter, parseTurns } from '@sovereign/primitives'
 import type { ActiveSessions } from '../active-sessions.js'
 import { appendToHistoryLog, mergeIntoHistoryLog, readHistoryLog } from '../history-log.js'
 import {
+  acpErrorText,
   acpInitialize,
   acpLoadSession,
   acpNewSession,
   acpPrompt,
+  acpSetConfig,
   createAcpConnection,
   createAcpTranscript,
   type AcpConnection,
@@ -440,8 +442,10 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
     child.on('error', () => dropProcess(sess, live))
     child.on('close', () => dropProcess(sess, live))
 
+    const acp = proc.cmd.acp
     try {
       const capabilities = await acpInitialize(conn)
+      if (acp.authMethod) await conn.request('authenticate', { methodId: acp.authMethod })
       const stored = sess.record.fresh
         ? undefined
         : (sess.record.acpSessionId ?? opts.registry?.lookupSession(sess.key)?.backendSessionId)
@@ -450,21 +454,23 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
       const moved = !!sess.record.cwd && sess.record.cwd !== proc.cwd
       if (stored && !moved && capabilities.loadSession) {
         try {
-          await acpLoadSession(conn, stored, proc.cwd, proc.cmd.acp.mcpServers)
+          await acpLoadSession(conn, stored, proc.cwd, acp.mcpServers)
           loaded = true
         } catch {
           loaded = false
         }
       }
       if (!loaded) {
-        live.sessionId = await acpNewSession(conn, proc.cwd, proc.cmd.acp.mcpServers)
-        if (stored) live.preamble = transcriptPreamble(sess.key)
+        live.sessionId = await acpNewSession(conn, proc.cwd, acp.mcpServers)
+        const preamble = [acp.preamble, stored ? transcriptPreamble(sess.key) : undefined].filter(Boolean)
+        if (preamble.length) live.preamble = preamble.join('\n\n')
       } else {
         live.sessionId = stored!
       }
+      await acpSetConfig(conn, live.sessionId, acp.config)
     } catch (err) {
       dropProcess(sess, live)
-      throw err
+      throw err instanceof Error ? err : new Error(acpErrorText(err, acp.loginHint))
     }
     sess.record.acpSessionId = live.sessionId
     sess.record.fresh = undefined

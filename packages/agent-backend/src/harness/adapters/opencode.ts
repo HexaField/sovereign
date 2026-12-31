@@ -5,9 +5,18 @@
 // database) to the kept dir, as the transcript. The package cache stays in ~/.cache.
 // https://opencode.ai/docs/config/ https://opencode.ai/docs/providers/ https://opencode.ai/docs/mcp-servers/
 
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ENDPOINT_KEY_ENV, plainText, requireEndpoint, requireModel, type HarnessAdapter } from '../adapter.js'
+import {
+  ENDPOINT_KEY_ENV,
+  endpointVendor,
+  geminiNativeBase,
+  plainText,
+  requireEndpoint,
+  requireModel,
+  type HarnessAdapter
+} from '../adapter.js'
 import { opencodeTurns } from '../transcript.js'
 
 /**
@@ -78,6 +87,16 @@ export const opencodeAdapter: HarnessAdapter = {
       fs.writeFileSync(rules, run.thread.rules + '\n', { mode: 0o600 })
       instructions = [rules]
     }
+    // Gemini: Google's SDK keeps thought signatures; xAI: its SDK, one conversation id per process for its cache.
+    const vendor = endpointVendor(endpoint)
+    const npm =
+      endpoint.api === 'anthropic'
+        ? '@ai-sdk/anthropic'
+        : vendor === 'gemini'
+          ? '@ai-sdk/google'
+          : vendor === 'xai'
+            ? '@ai-sdk/xai'
+            : '@ai-sdk/openai-compatible'
     const config = {
       ...(instructions ? { instructions } : {}),
       $schema: 'https://opencode.ai/config.json',
@@ -86,10 +105,14 @@ export const opencodeAdapter: HarnessAdapter = {
       model: `sovereign/${model}`,
       provider: {
         sovereign: {
-          npm: endpoint.api === 'anthropic' ? '@ai-sdk/anthropic' : '@ai-sdk/openai-compatible',
+          npm,
           name: 'sovereign',
           // The key is read from the env at run time, never written here.
-          options: { baseURL: endpoint.baseUrl, apiKey: endpoint.apiKey ? `{env:${ENDPOINT_KEY_ENV}}` : 'none' },
+          options: {
+            baseURL: vendor === 'gemini' ? geminiNativeBase(endpoint.baseUrl) : endpoint.baseUrl,
+            apiKey: endpoint.apiKey ? `{env:${ENDPOINT_KEY_ENV}}` : 'none',
+            ...(vendor === 'xai' ? { headers: { 'x-grok-conv-id': randomUUID() } } : {})
+          },
           models: { [model]: { name: model } }
         }
       },
