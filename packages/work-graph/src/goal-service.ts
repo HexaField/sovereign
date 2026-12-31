@@ -139,9 +139,10 @@ function cleanAnchor(anchor: unknown): GoalAnchor {
 // The keys a model may send. The service sets every other field of the record.
 const ASSESSMENT_KEYS = ['stateLine', 'stateText', 'drift', 'openQuestions', 'blockers', 'confidence']
 
+/** The trimmed refs of a list. A blank entry is no ref (a model writes "" for none) and is dropped; a non-text one is 400. */
 function cleanStrings(v: unknown, name: string): string[] {
-  if (!Array.isArray(v) || v.some((s) => !isText(s))) throw bad(`${name} must be a list of text`)
-  return v.map((s: string) => s.trim())
+  if (!Array.isArray(v) || v.some((s) => typeof s !== 'string')) throw bad(`${name} must be a list of text`)
+  return v.map((s: string) => s.trim()).filter(Boolean)
 }
 
 function cleanDrift(raw: unknown): GoalDrift {

@@ -45,7 +45,9 @@ const DATE = new RegExp(
 )
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [])
+// A blank string is no ref: a model writes "" for "none" (`decisionId: ""`, `evidence: [""]`), and it cites nothing.
+const isRef = (s: unknown): s is string => typeof s === 'string' && s.trim() !== ''
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter(isRef) : [])
 
 function eventListReasons(text: string): OutputFailure[] {
   const out: OutputFailure[] = []
@@ -75,7 +77,7 @@ export function checkAssessmentOutput(output: unknown, sheet: FactSheet): Output
   if (Array.isArray(output.blockers))
     for (const b of output.blockers) if (isObject(b)) cited.push(...strings(b.evidence))
   if (Array.isArray(output.openQuestions))
-    for (const q of output.openQuestions) if (isObject(q) && typeof q.decisionId === 'string') cited.push(q.decisionId)
+    for (const q of output.openQuestions) if (isObject(q) && isRef(q.decisionId)) cited.push(q.decisionId)
   const unknown = [...new Set(cited.filter((r) => !known.has(r)))]
   if (unknown.length)
     reasons.push({ code: 'unknown-evidence', message: `evidence not in the fact sheet: ${unknown.join(', ')}` })

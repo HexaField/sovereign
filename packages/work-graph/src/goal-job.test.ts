@@ -4,7 +4,7 @@ import path from 'node:path'
 import type { WorkNode, WorkStream } from '@sovereign/core'
 import { createForgeGoalStore, createForgeMetaStore } from '@sovereign/tasks'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createGoalRunner, type GoalJobConfig } from './goal-job.js'
+import { createGoalRunner, passSummary, type GoalJobConfig } from './goal-job.js'
 import type { GoalEndpoints, GoalModelPort, GoalModelRequest, GoalVisibility } from './goal-model.js'
 import { createGoalService, type GoalService } from './goal-service.js'
 import type { GoalReadFacts } from './goal-state.js'
@@ -126,6 +126,30 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
 
 const records = async () => goals.history('acme')
+
+describe('passSummary', () => {
+  const entry = (outcome: 'written' | 'failed' | 'unchanged', reason?: string) => ({
+    goalId: 'g',
+    title: 't',
+    outcome,
+    ...(reason ? { reason } : {})
+  })
+  it('is undefined when nothing failed', () => {
+    expect(passSummary('m', [entry('written'), entry('unchanged')])).toBeUndefined()
+  })
+  it('counts outcomes and lists the first three distinct reasons, then how many more', () => {
+    const line = passSummary('m', [
+      entry('written'),
+      entry('failed', 'r1'),
+      entry('failed', 'r1'),
+      entry('failed', 'r2'),
+      entry('failed', 'r3'),
+      entry('failed', 'r4'),
+      entry('failed', 'r5')
+    ])
+    expect(line).toBe('m: written 1, failed 6. Reasons: r1; r2; r3 (and 2 more)')
+  })
+})
 
 describe('goal-state job', () => {
   it('writes one record for each Behind goal, and none for a goal that is not Behind', async () => {
@@ -328,6 +352,39 @@ describe('goal-state job', () => {
       await goals.setTargetConcepts('goal://stream/a', 'acme', ['auth'], person)
       await job.run('acme')
       expect(model.calls).toHaveLength(3)
+    })
+
+    it('logs one line for a pass with failures: counts by outcome and the first distinct reasons', async () => {
+      const lines: string[] = []
+      model.reply = () => JSON.stringify({ ...good, confidence: 0.2 })
+      const job = runner({ log: (m) => lines.push(m) })
+      await job.run('acme')
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('acme')
+      expect(lines[0]).toContain('failed 2')
+      // Two goals fail for the same reason: it shows once.
+      expect(lines[0]!.match(/unsure: confidence 0\.2/g)).toHaveLength(1)
+      // The next pass finds only `unchanged`, which is no new failure: no line.
+      await job.run('acme')
+      expect(lines).toHaveLength(1)
+    })
+
+    it('names each distinct reason of a pass', async () => {
+      const lines: string[] = []
+      let n = 0
+      model.reply = () => JSON.stringify({ ...good, confidence: 0.1 + 0.1 * n++ })
+      nodes = [leaf(1, 'a'), leaf(2, 'b')]
+      await runner({ log: (m) => lines.push(m) }).run('acme')
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toMatch(/failed 2/)
+      expect(lines[0]).toContain('confidence 0.1')
+      expect(lines[0]).toContain('confidence 0.2')
+    })
+
+    it('logs nothing for a pass in which every goal is written', async () => {
+      const lines: string[] = []
+      await runner({ log: (m) => lines.push(m) }).run('acme')
+      expect(lines).toEqual([])
     })
 
     it('asks again after a model error, which cost nothing to keep', async () => {

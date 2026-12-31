@@ -17,7 +17,11 @@ export interface Intention {
 
 export interface IntentionPorts {
   /** A work stream's task. `TaskPort.get` (`PortTask.description`, `updatedAt`) fits. */
-  tasks: { get(taskId: string): Promise<{ description?: string | null; updatedAt?: string | null } | undefined> }
+  tasks: {
+    get(
+      taskId: string
+    ): Promise<{ description?: string | null; updatedAt?: string | null; key?: string | null } | undefined>
+  }
   /** The text of the plan file a plan key names. `{ read: planTextFromDirs(scope.planDirs) }` fits. */
   plans: { read(planKey: string): { text: string; at?: string } | undefined }
   /**
@@ -58,17 +62,27 @@ export function createIntentionReader(ports: IntentionPorts): IntentionReader {
     return { text: trimmed, source, ...(at ? { at } : {}) }
   }
 
+  /** The `## Goal` section of a plan, else its `## What` section (the shape of plans in practice). */
+  const readPlan = (ref: string): Intention | undefined => {
+    const plan = ports.plans.read(ref)
+    return plan
+      ? make({ kind: 'plan', ref }, goalSection(plan.text) ?? goalSection(plan.text, 'what'), plan.at)
+      : undefined
+  }
+
   return {
     async read(source) {
       switch (source.kind) {
         case 'stream': {
           const task = await ports.tasks.get(source.ref)
-          return make(source, task?.description, task?.updatedAt)
+          const own = make(source, task?.description, task?.updatedAt)
+          if (own) return own
+          // A stream a plan made has no description: its plan holds what it is for.
+          const planKey = task?.key
+          return planKey?.startsWith('plan:') ? readPlan(planKey) : undefined
         }
-        case 'plan': {
-          const plan = ports.plans.read(source.ref)
-          return plan ? make(source, goalSection(plan.text), plan.at) : undefined
-        }
+        case 'plan':
+          return readPlan(source.ref)
         case 'thread': {
           const message = await ports.threads.firstUserMessage(source.ref)
           return make(source, message?.text, message?.at)
