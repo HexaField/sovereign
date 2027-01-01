@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createAiSdkInferenceClient, toolCallFromJson } from './ai-sdk-inference.js'
+import { ContextOverflowError } from './inference.js'
 import type { InferenceClientConfig, ToolSchema } from './inference.js'
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -586,5 +587,185 @@ describe("toolChoice 'schema'", () => {
     expect(toolCallFromJson('"say"')).toBeUndefined()
     expect(toolCallFromJson('null')).toBeUndefined()
     expect(toolCallFromJson('{"tool": "say"')).toBeUndefined()
+  })
+})
+
+/** An SSE response of the given chunk deltas; the last chunk carries finish_reason and usage. */
+function sseResponse(
+  deltas: Array<Record<string, unknown>>,
+  finish: { reason: string; usage?: Record<string, unknown> } = { reason: 'stop' }
+): Response {
+  const enc = new TextEncoder()
+  const chunk = (delta: Record<string, unknown>, finish_reason: string | null, usage?: unknown) => ({
+    id: 'c1',
+    object: 'chat.completion.chunk',
+    model: 'test-model',
+    choices: [{ index: 0, delta, finish_reason }],
+    ...(usage ? { usage } : {})
+  })
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const d of deltas) controller.enqueue(enc.encode(`data: ${JSON.stringify(chunk(d, null))}\n\n`))
+      controller.enqueue(enc.encode(`data: ${JSON.stringify(chunk({}, finish.reason, finish.usage))}\n\n`))
+      controller.enqueue(enc.encode('data: [DONE]\n\n'))
+      controller.close()
+    }
+  })
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+}
+
+describe('completion measures and failure handling', () => {
+  let fetchSpy: ReturnType<typeof vi.fn>
+  let originalFetch: typeof globalThis.fetch
+  let originalWarn: typeof console.warn
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch
+    originalWarn = console.warn
+    console.warn = vi.fn() as unknown as typeof console.warn
+    fetchSpy = vi.fn()
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    console.warn = originalWarn
+    vi.useRealTimers()
+  })
+
+  const chatCalls = () => fetchSpy.mock.calls.filter((c: unknown[]) => String(c[0]).endsWith('/chat/completions'))
+
+  it('reports cached prompt tokens, reasoning tokens and the time to the first token', async () => {
+    fetchSpy.mockResolvedValue(
+      sseResponse([{ role: 'assistant', content: 'Hi.' }], {
+        reason: 'stop',
+        usage: {
+          prompt_tokens: 6374,
+          completion_tokens: 40,
+          total_tokens: 6414,
+          prompt_tokens_details: { cached_tokens: 6369 },
+          completion_tokens_details: { reasoning_tokens: 30 }
+        }
+      })
+    )
+    const res = await createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }])
+    expect(res.usage).toMatchObject({
+      prompt_tokens: 6374,
+      completion_tokens: 40,
+      cached_prompt_tokens: 6369,
+      reasoning_tokens: 30
+    })
+    expect(res.timing?.firstTokenMs).toBeGreaterThanOrEqual(0)
+    expect(res.timing!.totalMs).toBeGreaterThanOrEqual(res.timing!.firstTokenMs!)
+  })
+
+  it('leaves cached and reasoning tokens out when the server does not report them', async () => {
+    fetchSpy.mockResolvedValue(new Response(sseStream('ok'), { status: 200 }))
+    const res = await createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }])
+    expect(res.usage?.prompt_tokens).toBe(10)
+    expect(res.usage?.cached_prompt_tokens).toBeUndefined()
+    expect(res.usage?.reasoning_tokens).toBeUndefined()
+  })
+
+  it('does not present reasoning as the answer when the reply has no text', async () => {
+    fetchSpy.mockResolvedValue(sseResponse([{ role: 'assistant', reasoning_content: 'Let me think about it.' }]))
+    const res = await createAiSdkInferenceClient(
+      makeConfig({ reasoning: { enabled: true, effort: 'low', maxTokens: 0 } })
+    ).complete([{ role: 'user', content: 'hi' }])
+    expect(res.choices[0].message.content).toBeNull()
+    expect(res.reasoning).toBe('Let me think about it.')
+  })
+
+  it('reports finish_reason length', async () => {
+    fetchSpy.mockResolvedValue(sseResponse([{ role: 'assistant', content: 'The answer is' }], { reason: 'length' }))
+    const res = await createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }])
+    expect(res.choices[0].finish_reason).toBe('length')
+  })
+
+  it('turns the context overflow error of oMLX into a ContextOverflowError, with no retry', async () => {
+    const body = JSON.stringify({
+      error: {
+        message: 'Prompt is too long: 155727 tokens > 131072 maximum context length',
+        type: 'invalid_request_error',
+        param: null,
+        code: 'context_length_exceeded'
+      }
+    })
+    fetchSpy.mockResolvedValue(new Response(body, { status: 400 }))
+    await expect(
+      createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }])
+    ).rejects.toBeInstanceOf(ContextOverflowError)
+    expect(chatCalls()).toHaveLength(1)
+  })
+
+  it.each([503, 429])('retries an HTTP %i with backoff and returns the reply that follows', async (status) => {
+    vi.useFakeTimers()
+    let chat = 0
+    fetchSpy.mockImplementation(async (url: unknown) => {
+      if (String(url).endsWith('/models')) return new Response('{}', { status: 200 })
+      chat++
+      return chat === 1 ? new Response('busy', { status }) : new Response(sseStream('done'), { status: 200 })
+    })
+    const pending = createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(chatCalls()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    const res = await pending
+    expect(res.choices[0].message.content).toBe('done')
+    expect(chatCalls()).toHaveLength(2)
+  })
+
+  it('gives up after the last retry of a server error and reports it', async () => {
+    vi.useFakeTimers()
+    fetchSpy.mockImplementation(async () => new Response('down', { status: 500 }))
+    const pending = createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }])
+    const outcome = pending.then(
+      () => 'resolved',
+      (err: unknown) => err
+    )
+    await vi.advanceTimersByTimeAsync(60_000)
+    const err = await outcome
+    expect(err).toBeInstanceOf(Error)
+    expect(chatCalls()).toHaveLength(4)
+  })
+
+  it('rejects with an AbortError when the caller aborts, not an empty reply', async () => {
+    fetchSpy.mockImplementation(
+      (_url: unknown, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          const fail = () => reject(new DOMException('Aborted', 'AbortError'))
+          if (init?.signal?.aborted) fail()
+          init?.signal?.addEventListener('abort', fail)
+        })
+    )
+    const ac = new AbortController()
+    const pending = createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }], {
+      signal: ac.signal
+    })
+    setTimeout(() => ac.abort(), 10)
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('does not retry a client error other than 429', async () => {
+    fetchSpy.mockResolvedValue(new Response('bad request', { status: 400 }))
+    await expect(createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }])).rejects.toThrow()
+    expect(chatCalls()).toHaveLength(1)
+  })
+
+  it('sends the sampling fields that are set, and only those', async () => {
+    fetchSpy.mockResolvedValue(new Response(sseStream('ok'), { status: 200 }))
+    await createAiSdkInferenceClient(makeConfig({ sampling: { topP: 0.95, topK: 20, minP: 0 } })).complete([
+      { role: 'user', content: 'hi' }
+    ])
+    const body = JSON.parse((findStreamingCall(fetchSpy) as any)[1].body)
+    expect(body).toMatchObject({ top_p: 0.95, top_k: 20, min_p: 0 })
+    expect(body.presence_penalty).toBeUndefined()
+  })
+
+  it('sends no sampling fields when none are set', async () => {
+    fetchSpy.mockResolvedValue(new Response(sseStream('ok'), { status: 200 }))
+    await createAiSdkInferenceClient(makeConfig()).complete([{ role: 'user', content: 'hi' }])
+    const body = JSON.parse((findStreamingCall(fetchSpy) as any)[1].body)
+    for (const k of ['top_p', 'top_k', 'min_p', 'presence_penalty']) expect(body[k]).toBeUndefined()
   })
 })

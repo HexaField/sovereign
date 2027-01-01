@@ -4,7 +4,9 @@ import {
   type ToolCallMetric,
   type CompactionMetric,
   type ContextSnapshotMetric,
-  type ContextStrategyMetric
+  type ContextStrategyMetric,
+  type CompletionMetric,
+  type TurnMetric
 } from './metrics.js'
 
 function toolMetric(overrides: Partial<ToolCallMetric> = {}): ToolCallMetric {
@@ -392,3 +394,93 @@ function strategyMetric(overrides: Partial<ContextStrategyMetric> = {}): Context
     ...overrides
   }
 }
+
+describe('MetricsAccumulator — completions and turns', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const completion = (overrides: Partial<CompletionMetric> = {}): CompletionMetric => ({
+    ts: Date.now(),
+    sessionKey: 'session-abcdef123',
+    backendKind: 'local-llm',
+    model: 'qwen4-35b-a3b',
+    isSubagent: false,
+    ttftMs: 139,
+    durationMs: 900,
+    promptTokens: 6374,
+    cachedPromptTokens: 6369,
+    completionTokens: 40,
+    reasoningTokens: 30,
+    finishReason: 'stop',
+    toolCalls: 0,
+    ...overrides
+  })
+
+  const turn = (overrides: Partial<TurnMetric> = {}): TurnMetric => ({
+    ts: Date.now(),
+    sessionKey: 'session-abcdef123',
+    backendKind: 'local-llm',
+    model: 'qwen4-35b-a3b',
+    isSubagent: false,
+    completions: 3,
+    toolRounds: 2,
+    toolCalls: 2,
+    durationMs: 4200,
+    endCause: 'reply',
+    ...overrides
+  })
+
+  it('logs one structured line per completion with every measure it has', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const m = createMetricsAccumulator()
+    m.recordCompletion(completion())
+    const line = String(log.mock.calls[0][0])
+    expect(line).toMatch(/^\[metrics\] completion session=session- model=qwen4-35b-a3b /)
+    for (const part of [
+      'ttft=139ms',
+      'dur=900ms',
+      'prompt=6374',
+      'cached=6369',
+      'completion=40',
+      'reasoning=30',
+      'finish=stop',
+      'tools=0'
+    ]) {
+      expect(line).toContain(part)
+    }
+    expect(m.recentCompletions()).toHaveLength(1)
+  })
+
+  it('leaves out of the line what the server did not report', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const m = createMetricsAccumulator()
+    m.recordCompletion(
+      completion({
+        ttftMs: undefined,
+        cachedPromptTokens: undefined,
+        reasoningTokens: undefined,
+        finishReason: null,
+        isSubagent: true
+      })
+    )
+    const line = String(log.mock.calls[0][0])
+    expect(line).toMatch(/^\[metrics\] subagent-completion /)
+    expect(line).not.toContain('ttft=')
+    expect(line).not.toContain('cached=')
+    expect(line).not.toContain('reasoning=')
+    expect(line).toContain('finish=none')
+  })
+
+  it('logs one line per turn with its rounds and the cause it ended on', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const m = createMetricsAccumulator()
+    m.recordTurn(turn({ endCause: 'timeout' }))
+    const line = String(log.mock.calls[0][0])
+    expect(line).toMatch(/^\[metrics\] turn session=session- model=qwen4-35b-a3b /)
+    for (const part of ['completions=3', 'rounds=2', 'tools=2', 'dur=4200ms', 'end=timeout']) {
+      expect(line).toContain(part)
+    }
+    expect(m.recentTurns()).toEqual([expect.objectContaining({ endCause: 'timeout', toolRounds: 2 })])
+  })
+})

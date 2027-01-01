@@ -10,6 +10,9 @@ import type { ReasoningConfig, ToolChoice } from './inference.js'
 
 export type { ReasoningConfig }
 
+/** A subagent turn's time limit when config sets none: 30 min. */
+export const DEFAULT_SUBAGENT_TIMEOUT_MS = 1_800_000
+
 // ── Per-endpoint override block ───────────────────────────────────────────
 
 /** Per-endpoint overrides merged on top of the flat localLlm defaults. */
@@ -20,6 +23,11 @@ export interface EndpointOverrides {
   compactThreshold?: number
   timeoutMs?: number
   reasoning?: { enabled?: boolean; effort?: string; maxTokens?: number }
+  /** Sampling fields, sent as top_p, top_k, min_p and presence_penalty when set. */
+  topP?: number
+  topK?: number
+  minP?: number
+  presencePenalty?: number
 }
 
 /** A single named inference endpoint. */
@@ -67,6 +75,8 @@ export interface LocalLlmConfig {
   /** Per-completion timeout in ms. At ~20 t/s decode, 32k tokens needs ~27 min.
    *  Default 600000 (10 min). The old 60s default starved slow models of output. */
   timeoutMs: number
+  /** Time limit of one subagent turn in ms (a subagent turn gets no `timeoutMs`). Default DEFAULT_SUBAGENT_TIMEOUT_MS. */
+  subagentTimeoutMs?: number
   /** Reasoning/thinking mode configuration. Controls chain-of-thought via
    *  chat_template_kwargs on llama.cpp servers. Derived from the raw config's
    *  `reasoning` block; falls back to the deprecated `thinking` boolean. */
@@ -108,6 +118,7 @@ interface RawLocalLlmConfig {
   temperature?: number
   maxTokens?: number
   timeoutMs?: number
+  subagentTimeoutMs?: number
   /** @deprecated Use `reasoning` instead. Auto-synthesised into a ReasoningConfig. */
   thinking?: boolean
   /** Reasoning/thinking mode configuration. Takes precedence over `thinking`. */
@@ -130,14 +141,7 @@ interface RawLocalLlmConfig {
     baseUrl?: string
     models?: string[]
     defaultModel?: string
-    overrides?: {
-      temperature?: number
-      maxTokens?: number
-      contextWindow?: number
-      compactThreshold?: number
-      timeoutMs?: number
-      reasoning?: { enabled?: boolean; effort?: string; maxTokens?: number }
-    }
+    overrides?: EndpointOverrides
   }>
 }
 
@@ -204,6 +208,7 @@ export function localLlmConfigFromStore(configStore: ConfigStore, dataDir: strin
     temperature: cfg.temperature ?? 0.1,
     maxTokens: cfg.maxTokens ?? 4096,
     timeoutMs: cfg.timeoutMs ?? 600_000,
+    subagentTimeoutMs: cfg.subagentTimeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS,
     reasoning: resolveReasoning(cfg),
     toolCallFormat: cfg.toolCallFormat?.trim() || 'auto',
     modelsRegistry:

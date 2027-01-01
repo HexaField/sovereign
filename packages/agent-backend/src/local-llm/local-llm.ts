@@ -27,7 +27,8 @@ import type {
 import { subagentEndedError } from '@sovereign/core'
 import { createBackendEmitter, createWriteThroughStore, parseTurns } from '@sovereign/primitives'
 import type { WriteThroughStore } from '@sovereign/primitives'
-import type { LocalLlmConfig } from './config.js'
+import { DEFAULT_SUBAGENT_TIMEOUT_MS, type LocalLlmConfig } from './config.js'
+import type { TurnEndCause } from '../metrics.js'
 import { createAiSdkInferenceClient } from './ai-sdk-inference.js'
 import type { ChatMessage as WireChatMessage, InferenceClient, ToolChoice } from './inference.js'
 import { createToolExecutor } from './tools/index.js'
@@ -70,7 +71,7 @@ const KIND: AgentBackendKind = 'local-llm'
 const PROVIDER = 'local-llm'
 const SESSION_STATE_SCHEMA_VERSION = 1
 const HISTORY_LIMIT = 1000
-const DEFAULT_MAX_ITERATIONS = 20
+const DEFAULT_MAX_ITERATIONS = 200
 
 /** Completions of one turn on a profile with a reply tool: ask, then say, plus one spare. */
 const REPLY_PROFILE_MAX_ITERATIONS = 3
@@ -316,7 +317,7 @@ interface LocalLlmSessionState {
    *  compaction threshold checks instead of the inaccurate char estimate.
    *  Updated after each tool-loop completion. */
   lastPromptTokens?: number
-  /** Files Read this session — Write/Edit refuse to touch unread files. Reset on restart. */
+  /** Files Read this session — Write/Edit refuse to touch unread files. Persisted with the session. */
   filesRead: Set<string>
   toolExecutor: ReturnType<typeof createToolExecutor>
   /** Bound to this session's own model — never shared across sessions, so a
@@ -343,6 +344,8 @@ interface PersistedLocalLlmSession {
   updatedAt: number
   lastPromptTokens?: number
   reasoning?: import('./inference.js').ReasoningConfig
+  /** Files Read in the session, so Write/Edit still accept them after a restart. */
+  filesRead?: string[]
 }
 
 export function createLocalLlmBackend(
@@ -413,16 +416,6 @@ export function createLocalLlmBackend(
   }
 
   // ── Tool schemas + executors ──────────────────────────────────────
-  // Mutable session ref — set before each turn so sovereign tools know the
-  // calling session. Local-llm processes turns sequentially, so a single
-  // mutable variable suffices (no concurrent-stomp risk like Claude Code had).
-  let activeLocalSession: string | undefined
-  const sovereignExecutor = deps.sovereignTools
-    ? createSovereignToolExecutor({
-        ...deps.sovereignTools,
-        currentSessionKey: () => activeLocalSession
-      })
-    : null
 
   // Semble code search — enabled by default when the binary exists
   const sembleEnabled = deps.enableSemble !== false
@@ -815,7 +808,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       createdAt: state.createdAt,
       updatedAt: state.updatedAt,
       lastPromptTokens: state.lastPromptTokens,
-      reasoning: state.reasoning
+      reasoning: state.reasoning,
+      filesRead: [...state.filesRead]
     })
   }
 
@@ -826,7 +820,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       const model = value.model || cfg.model
       // Restore persisted reasoning override; fall back to global config default.
       const reasoning = value.reasoning ?? cfg.reasoning
-      const filesRead = new Set<string>() // nothing survives the process boundary
+      // The files Read before a restart stay read: Edit and Write still work on them.
+      const filesRead = new Set<string>(Array.isArray(value.filesRead) ? value.filesRead : [])
       sessions.set(key, {
         sessionKey: value.sessionKey,
         backendSessionId: value.backendSessionId,
@@ -991,9 +986,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     text: string,
     attachments?: import('@sovereign/core').Attachment[]
   ): Promise<{ outcome: 'ok' | 'aborted' | 'error'; errorMessage: string }> {
-    // Pin the calling session so sovereign tools (cron, agents_spawn, presence)
-    // resolve the correct thread for this turn.
-    activeLocalSession = state.sessionKey
     state.agentStatus = 'working'
     emitter.emit('chat.status', { sessionKey: state.sessionKey, status: 'working' })
 
@@ -1017,21 +1009,23 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // the reason lets the catch block distinguish timeout (→ visible error) from
     // an explicit user abort (→ silent '(stopped)' turn).
     //
-    // Subagent sessions have NO turn timeout — local inference is slow and the
-    // task duration is unbounded. Failures still propagate to the parent via the
-    // subagent.failed event in the catch block below.
-    const turnTimeoutMs = getConfig().timeoutMs
-    const turnTimeoutHandle = state.parentSessionKey
-      ? undefined
-      : setTimeout(() => {
-          if (!controller.signal.aborted) {
-            console.warn(`[local-llm] turn timed out after ${turnTimeoutMs / 1000}s for ${state.sessionKey} — aborting`)
-            const reason = Object.assign(new Error(`Turn timed out after ${turnTimeoutMs / 1000}s`), {
-              isTurnTimeout: true
-            })
-            controller.abort(reason)
-          }
-        }, turnTimeoutMs)
+    // A subagent turn gets its own, longer limit (subagentTimeoutMs, 30 min by
+    // default): local inference is slow and a task runs long, but not forever.
+    // Failures still propagate to the parent via the subagent.failed event in
+    // the catch block below.
+    const turnStartedAt = Date.now()
+    const turnTimeoutMs = state.parentSessionKey
+      ? (getConfig().subagentTimeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS)
+      : getConfig().timeoutMs
+    const turnTimeoutHandle = setTimeout(() => {
+      if (!controller.signal.aborted) {
+        console.warn(`[local-llm] turn timed out after ${turnTimeoutMs / 1000}s for ${state.sessionKey} — aborting`)
+        const reason = Object.assign(new Error(`Turn timed out after ${turnTimeoutMs / 1000}s`), {
+          isTurnTimeout: true
+        })
+        controller.abort(reason)
+      }
+    }, turnTimeoutMs)
 
     // Refresh the system prompt each turn — reads live files (personality,
     // membrane CONTEXT.md, repo AGENTS.md/CLAUDE.md) that change between turns.
@@ -1165,6 +1159,11 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     const callExecutor = deps.callTools
       ? createCallToolExecutor({ ...deps.callTools, currentThreadId: () => state.sessionKey }, profileTools?.replyTool)
       : null
+    // Bound to this turn's session: turns of different sessions run at the same time,
+    // so a shared "current session" would let one session's tools act for another.
+    const sovereignExecutor = deps.sovereignTools
+      ? createSovereignToolExecutor({ ...deps.sovereignTools, currentSessionKey: () => state.sessionKey })
+      : null
     const executeTool = async (name: string, input: Record<string, unknown>): Promise<ToolResult> => {
       // A tool profile is enforced here as well as in the schemas the model is sent:
       // a call to anything outside it is refused, whatever the model emits.
@@ -1201,6 +1200,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       const startTime = Date.now()
       const inputChars = JSON.stringify(input).length
       const result = await executeTool(name, input)
+      turnToolCalls++
       const outputChars = (result.content?.length ?? 0) + (result.error?.length ?? 0)
       if (deps.metrics) {
         deps.metrics.recordToolCall({
@@ -1233,18 +1233,44 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // onThinking callback and included in the final chat.turn event so the
     // UI can render thinking alongside the assistant response.
     const turnThinkingBlocks: string[] = []
+    // Measures of this turn, for its metrics line.
+    let turnCompletions = 0
+    let turnToolRounds = 0
+    let turnToolCalls = 0
 
     const loopDeps: ToolLoopDeps = {
       spillResult: (text, toolName) => saveSpill(spillDirFor(state.sessionKey), text, toolName),
       complete: (msgs, opts) =>
         _runQueued(
           state,
-          () =>
-            state.client.complete(toWireMessages(msgs), {
+          async () => {
+            // Timed from the request, not from the queue: the wait for another session is not this completion.
+            const sentAt = Date.now()
+            const res = await state.client.complete(toWireMessages(msgs), {
               tools: opts?.tools,
               toolChoice: opts?.toolChoice,
               signal: opts?.signal
-            }),
+            })
+            const calls = res.choices?.[0]?.message?.tool_calls?.length ?? 0
+            turnCompletions++
+            if (calls > 0) turnToolRounds++
+            deps.metrics?.recordCompletion({
+              ts: Date.now(),
+              sessionKey: state.sessionKey,
+              backendKind: 'local-llm',
+              model: state.model,
+              isSubagent: !!state.parentSessionKey,
+              ttftMs: res.timing?.firstTokenMs,
+              durationMs: res.timing?.totalMs ?? Date.now() - sentAt,
+              promptTokens: res.usage?.prompt_tokens,
+              cachedPromptTokens: res.usage?.cached_prompt_tokens,
+              completionTokens: res.usage?.completion_tokens,
+              reasoningTokens: res.usage?.reasoning_tokens,
+              finishReason: res.choices?.[0]?.finish_reason ?? null,
+              toolCalls: calls
+            })
+            return res
+          },
           // Subagent turns yield to interactive sessions within their tier.
           { signal: opts?.signal, priority: state.parentSessionKey ? 'low' : 'normal' }
         ),
@@ -1261,6 +1287,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       replyTool: profileTools?.replyTool,
       // The answer arrives as a new message, so a turn that asked has nothing to say yet.
       silentAfter: [ASK_PRESENCE],
+      // Tool results say when half and 80% of the turn's time is gone.
+      timeBudget: { startedAt: turnStartedAt, totalMs: turnTimeoutMs },
       // Collect thinking blocks per-turn so the final chat.turn event carries them.
       onThinking: (content: string) => {
         turnThinkingBlocks.push(content)
@@ -1529,11 +1557,13 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     let toolCallCount = 0
     let outcome: 'ok' | 'aborted' | 'error' = 'ok'
     let errorMessage = ''
+    let endCause: TurnEndCause = 'reply'
 
     try {
       const result = await runToolLoop(state.sessionKey, transcript, loopDeps, controller.signal)
       finalContent = result.finalContent
       toolCallCount = result.toolCallCount
+      if (result.stoppedAtCap) endCause = 'cap'
       // Record server-reported prompt tokens for accurate compaction checks
       if (result.lastPromptTokens) {
         state.lastPromptTokens = result.lastPromptTokens
@@ -1547,17 +1577,31 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         const reason = controller.signal.reason
         const isTimeout = (reason as { isTurnTimeout?: boolean } | undefined)?.isTurnTimeout === true
         outcome = isTimeout ? 'error' : 'aborted'
+        endCause = isTimeout ? 'timeout' : 'abort'
         if (isTimeout) {
           errorMessage = (reason as Error)?.message ?? `Turn timed out`
           emitter.emit('chat.error', { sessionKey: state.sessionKey, error: errorMessage })
         }
       } else {
         outcome = 'error'
+        endCause = 'error'
         errorMessage = (err as Error)?.message ?? String(err)
         emitter.emit('chat.error', { sessionKey: state.sessionKey, error: errorMessage })
       }
     } finally {
       clearTimeout(turnTimeoutHandle)
+      deps.metrics?.recordTurn({
+        ts: Date.now(),
+        sessionKey: state.sessionKey,
+        backendKind: 'local-llm',
+        model: state.model,
+        isSubagent: !!state.parentSessionKey,
+        completions: turnCompletions,
+        toolRounds: turnToolRounds,
+        toolCalls: turnToolCalls,
+        durationMs: Date.now() - turnStartedAt,
+        endCause
+      })
       // Whatever the loop appended — on success, on abort, or before a
       // failure — is real conversation state (e.g. a tool call that
       // actually ran) and belongs in the persisted transcript either way.

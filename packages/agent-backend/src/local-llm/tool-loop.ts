@@ -77,6 +77,8 @@ export interface ToolLoopDeps {
    *  this callback is for callers that want to accumulate blocks separately
    *  (e.g. to populate ParsedTurn.thinkingBlocks on the final turn). */
   onThinking?: (content: string) => void
+  /** The turn's time limit. Past half and past 80% of it, the next tool result says so (once each). */
+  timeBudget?: { startedAt: number; totalMs: number }
   /** Saves a tool result that is over the model cap and returns the file path. Throws when it
    *  cannot save. Without it, the model gets the head and the tail with no path. */
   spillResult?: (text: string, toolName: string) => string
@@ -93,9 +95,27 @@ export interface ToolLoopResult {
   /** Last server-reported prompt token count — the most accurate measure
    *  of actual context usage. Used by the caller for compaction decisions. */
   lastPromptTokens?: number
+  /** True when the loop ran out of rounds (`maxIterations`) rather than ending on an answer. */
+  stoppedAtCap: boolean
 }
 
 const DEFAULT_MAX_ITERATIONS = 50
+
+/** Failures of one identical call (tool and raw arguments) before its result says so. */
+const REPEAT_FAILURE_LIMIT = 3
+const REPEAT_FAILURE_NOTE = 'This exact call failed 3 times. Change the arguments or the approach.'
+
+/** Sent once in a turn when a reply had reasoning and no answer, or ran out of tokens. */
+const FINAL_ANSWER_REQUEST =
+  '(Sovereign) Your last reply had no final answer: it was reasoning only, or it was cut off at the ' +
+  'token limit. Write a short final answer now.'
+
+function timeNote(fraction: 0.5 | 0.8, totalMs: number): string {
+  const minutes = Math.round(totalMs / 60_000)
+  return fraction === 0.5
+    ? `[Time: over half of this turn's ${minutes} min is used. Plan to finish.]`
+    : `[Time: 80% of this turn's ${minutes} min is used. Finish now and give your answer.]`
+}
 
 // Local models typically run with small context windows (32k tokens by
 // default) — an unbounded tool result (e.g. Bash `cat` on a large file) fed
@@ -269,8 +289,17 @@ export async function runToolLoop(
   let lastPromptTokens: number | undefined
   const executedTools = new Set<string>()
   let silent = false
+  let stoppedAtCap = false
+  // Failures per identical call, and the time notes given.
+  const failures = new Map<string, number>()
+  let timeNotesGiven = 0
+  let askedForAnswer = false
 
-  while (iterations < maxIter) {
+  for (;;) {
+    if (iterations >= maxIter) {
+      stoppedAtCap = true
+      break
+    }
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     iterations++
 
@@ -388,7 +417,28 @@ export async function runToolLoop(
     // finish_reason: 'tool_calls' correctly even when tool_calls IS present.
     // Trust the presence of tool_calls over finish_reason for cross-server
     // compatibility rather than gating on finish_reason.
-    if (!toolCalls || toolCalls.length === 0) break
+    if (!toolCalls || toolCalls.length === 0) {
+      // Reasoning is not an answer, and a reply cut off at the token limit is not one either:
+      // ask once for a short one. A reply-tool profile never speaks plain text, so it is not asked.
+      const noAnswer = (!cleanContent && !!fullReasoning) || choice.finish_reason === 'length'
+      if (noAnswer && !deps.replyTool && !askedForAnswer && !signal?.aborted) {
+        askedForAnswer = true
+        messages.push({ role: 'user', content: FINAL_ANSWER_REQUEST, timestamp: Date.now() })
+        continue
+      }
+      break
+    }
+
+    // The time note due, if any, goes on this round's last tool result.
+    let dueTimeNote: string | undefined
+    if (deps.timeBudget && deps.timeBudget.totalMs > 0) {
+      const used = (Date.now() - deps.timeBudget.startedAt) / deps.timeBudget.totalMs
+      const mark = used >= 0.8 ? 2 : used >= 0.5 ? 1 : 0
+      if (mark > timeNotesGiven) {
+        dueTimeNote = timeNote(mark === 2 ? 0.8 : 0.5, deps.timeBudget.totalMs)
+        timeNotesGiven = mark
+      }
+    }
 
     let stopAfterThisRound = false
     for (const toolCall of toolCalls) {
@@ -431,8 +481,15 @@ export async function runToolLoop(
       const resultText = result.error
         ? `Error: ${result.error}${result.content ? `\n${result.content}` : ''}`
         : result.content
-      const outputText =
+      let outputText =
         repaired && repaired.notes.length > 0 ? `${repairNote(repaired.notes)}\n${resultText}` : resultText
+      if (result.error) {
+        const key = `${fnName}\u0000${String(toolCall.function?.arguments ?? '')}`
+        const count = (failures.get(key) ?? 0) + 1
+        failures.set(key, count)
+        if (count >= REPEAT_FAILURE_LIMIT) outputText += `\n\n${REPEAT_FAILURE_NOTE}`
+      }
+      if (dueTimeNote && toolCall === toolCalls[toolCalls.length - 1]) outputText += `\n\n${dueTimeNote}`
 
       deps.emit('chat.work', {
         sessionKey,
@@ -473,7 +530,7 @@ export async function runToolLoop(
     }
   }
 
-  if (iterations >= maxIter && !deps.replyTool) {
+  if (stoppedAtCap && !deps.replyTool) {
     // Force a synthesis turn — one final no-tools completion so the user
     // always gets an answer instead of silence when the loop hits its cap.
     // Best-effort: if the synthesis fails, the error still fires below.
@@ -513,5 +570,5 @@ export async function runToolLoop(
     })
   }
 
-  return { messages, finalContent, toolCallCount, lastPromptTokens }
+  return { messages, finalContent, toolCallCount, lastPromptTokens, stoppedAtCap }
 }

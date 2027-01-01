@@ -168,6 +168,17 @@ describe('resolveEndpoint — per-endpoint overrides', () => {
     expect(result.config.reasoning.maxTokens).toBe(2048)
   })
 
+  it('endpoint sampling overrides reach the client config; unset fields stay unset', () => {
+    const ep: EndpointConfig = { ...ROCMFPX_EP, overrides: { topP: 0.95, topK: 20, presencePenalty: 1.5 } }
+    const result = resolveEndpoint('qwen3-fast', makeGlobal({ endpoints: [ep] }))
+    expect(result.config.sampling).toEqual({ topP: 0.95, topK: 20, presencePenalty: 1.5 })
+  })
+
+  it('an endpoint without sampling overrides sends no sampling fields', () => {
+    const result = resolveEndpoint('qwen3-fast', makeGlobal({ endpoints: [ROCMFPX_EP] }))
+    expect(result.config.sampling ?? {}).toEqual({})
+  })
+
   it('absent overrides pass global values through unchanged', () => {
     const ep: EndpointConfig = { ...ROCMFPX_EP, overrides: undefined }
     const cfg = makeGlobal({ endpoints: [ep] })
