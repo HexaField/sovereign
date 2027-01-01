@@ -37,11 +37,14 @@ function ref(baseUrl: string, model: string): LocalModelRef {
 }
 
 /** The local model a run uses, undefined for a cloud one. `local` overrides the endpoint's own flag. */
-export function localModelRef(run: ModelRun & { local?: boolean }, cfg: LocalModelConfig): LocalModelRef | undefined {
+export function localModelRef(
+  run: ModelRun & { local?: boolean; localLlmEndpoint?: string },
+  cfg: LocalModelConfig
+): LocalModelRef | undefined {
   if (run.adapter === 'local-llm') {
-    // The local backend picks the server and may send another id (resolveEndpoint).
+    // The local backend picks the server (the route's, else by model) and may send another id (resolveEndpoint).
     // A session with no model of its own takes the configured one (local-llm.ts ensureSession).
-    const sent = resolveEndpoint(run.model || cfg.localLlm.model, cfg.localLlm)
+    const sent = resolveEndpoint(run.model || cfg.localLlm.model, cfg.localLlm, run.localLlmEndpoint)
     return ref(sent.baseUrl, sent.model)
   }
   const endpoint = run.endpoint ? cfg.endpoints[run.endpoint] : undefined
@@ -56,7 +59,13 @@ export function routeModelRef(
 ): LocalModelRef | undefined {
   const provider = catalogue[route.provider]
   return localModelRef(
-    { adapter: route.harness, model: route.version, endpoint: provider?.endpoint, local: !!provider?.local },
+    {
+      adapter: route.harness,
+      model: route.version,
+      endpoint: provider?.endpoint,
+      local: !!provider?.local,
+      localLlmEndpoint: provider?.localLlmEndpoint
+    },
     cfg
   )
 }

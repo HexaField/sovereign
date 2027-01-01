@@ -464,11 +464,11 @@ describe('local-llm backend: sendMessage (tool calling)', () => {
 })
 
 describe('local-llm backend: turn timeout', () => {
-  it('per-turn timeout fires chat.error and emits a sendFailed turn', async () => {
+  it('a thread turn has no time limit: it still runs after timeoutMs', async () => {
     vi.useFakeTimers()
     try {
       const { client } = makePendingClient()
-      // makeConfig() sets timeoutMs: 60_000 — that value drives the per-turn timeout
+      // makeConfig() sets timeoutMs: 60_000, the limit of each model call (the inference client's), not of the turn.
       const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: client })
       const errors: string[] = []
       const turns: Array<{ content: string; sendFailed?: boolean }> = []
@@ -476,20 +476,41 @@ describe('local-llm backend: turn timeout', () => {
       backend.on('chat.turn', (d) => turns.push(d.turn))
 
       const key = await backend.createSession('t')
-      await backend.sendMessage(key, 'hang forever')
-      // Let the async turn reach the pending complete() call
+      await backend.sendMessage(key, 'a long task')
+      // Let the async turn reach the pending complete() call, then pass an hour.
       await vi.advanceTimersByTimeAsync(10)
-      // Advance past the 60s timeout configured in makeConfig()
-      await vi.advanceTimersByTimeAsync(61_000)
+      await vi.advanceTimersByTimeAsync(60 * 60_000)
 
-      expect(errors).toHaveLength(1)
-      expect(errors[0]).toContain('timed out')
-      // Timeout surfaces as a sendFailed turn so the user sees something in the thread
-      expect(turns).toHaveLength(1)
-      expect(turns[0].sendFailed).toBe(true)
+      expect(errors).toEqual([])
+      expect(turns).toEqual([])
+      await backend.abort(key)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a model call that times out fires chat.error and emits a sendFailed turn', async () => {
+    const timedOut = Object.assign(new Error('Model call timed out after 60s'), { name: 'TimeoutError' })
+    const client: InferenceClient = {
+      complete: vi.fn().mockRejectedValue(timedOut),
+      healthCheck: vi.fn().mockResolvedValue(true),
+      updateConfig: vi.fn()
+    }
+    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: client })
+    const errors: string[] = []
+    const turns: Array<{ content: string; sendFailed?: boolean }> = []
+    backend.on('chat.error', (d) => errors.push(d.error))
+    backend.on('chat.turn', (d) => turns.push(d.turn))
+
+    const key = await backend.createSession('t')
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(key, 'hi')
+    await idle
+
+    expect(errors).toEqual(['Model call timed out after 60s'])
+    // The user sees the failure in the thread.
+    expect(turns).toHaveLength(1)
+    expect(turns[0].sendFailed).toBe(true)
   })
 
   it('explicit abort() produces silent (stopped) — no chat.error, no sendFailed turn', async () => {
@@ -1422,6 +1443,55 @@ describe('local-llm backend: compaction budget, active request, announced steps'
     expect(await run('ep-over', 26000)).toBeGreaterThan(0)
   })
 
+  it("uses the endpoint the thread's route names when two endpoints serve the same model", async () => {
+    // Both list test-model. The first (the match by model) has a large window; the route names the small one.
+    const config: LocalLlmConfig = {
+      ...makeConfig(),
+      endpoints: [
+        {
+          id: 'big',
+          baseUrl: 'http://127.0.0.1:1',
+          models: ['test-model'],
+          overrides: { contextWindow: 32768, compactThreshold: 24576 }
+        },
+        {
+          id: 'small',
+          baseUrl: 'http://127.0.0.1:2',
+          models: ['test-model'],
+          overrides: { contextWindow: 4096, compactThreshold: 3072 }
+        }
+      ]
+    }
+    const seeded = Array.from({ length: 14 }, (_, i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `m${i} ${'x'.repeat(2000)}`
+    }))
+    const run = async (key: string, endpoint: string | undefined) => {
+      seed(key, seeded)
+      let first = true
+      const complete = vi.fn().mockImplementation((msgs: WireMsg[]) => {
+        if (isSummaryCall(msgs)) return Promise.resolve(textResponse(SUMMARY))
+        if (first) {
+          first = false
+          return Promise.resolve(bashCall('tc1', 'echo ok', 9000))
+        }
+        return Promise.resolve(textResponse('done'))
+      })
+      const backend = createLocalLlmBackend(config, {
+        dataDir,
+        inferenceClient: clientOf(complete),
+        threadEndpoint: () => endpoint
+      })
+      const idle = waitForIdle(backend)
+      await backend.sendMessage(key, 'go')
+      await idle
+      return (await backend.getSessionMeta(key))?.compactionCount ?? 0
+    }
+    // ~9k tokens: under big's threshold, over small's.
+    expect(await run('route-none', undefined)).toBe(0)
+    expect(await run('route-small', 'small')).toBeGreaterThan(0)
+  })
+
   it('a long tool turn that compacts mid-loop keeps the request verbatim and every tool pair valid', async () => {
     const config = { ...makeConfig(), contextWindow: 16384 }
     const key = 'active-request'
@@ -1855,25 +1925,22 @@ describe('local-llm backend: turn measures and budget', () => {
     await idle
     expect(metrics.recentTurns().map((t) => t.endCause)).toEqual(['abort'])
 
-    vi.useFakeTimers()
-    try {
-      const timed = createMetricsAccumulator()
-      const slow = createLocalLlmBackend(makeConfig(), {
-        dataDir,
-        inferenceClient: makePendingClient().client,
-        metrics: timed
-      })
-      const slowKey = await slow.createSession('slow')
-      await slow.sendMessage(slowKey, 'hang')
-      await vi.advanceTimersByTimeAsync(10)
-      await vi.advanceTimersByTimeAsync(61_000)
-      expect(timed.recentTurns().map((t) => t.endCause)).toEqual(['timeout'])
-    } finally {
-      vi.useRealTimers()
-    }
+    // A model call past timeoutMs: the inference client throws an Error named TimeoutError.
+    const timed = createMetricsAccumulator()
+    const timedOut = Object.assign(new Error('Model call timed out after 60s'), { name: 'TimeoutError' })
+    const slow = createLocalLlmBackend(makeConfig(), {
+      dataDir,
+      inferenceClient: { complete: vi.fn().mockRejectedValue(timedOut), healthCheck: vi.fn(), updateConfig: vi.fn() },
+      metrics: timed
+    })
+    const slowKey = await slow.createSession('slow')
+    const slowIdle = waitForIdle(slow)
+    await slow.sendMessage(slowKey, 'hang')
+    await slowIdle
+    expect(timed.recentTurns().map((t) => t.endCause)).toEqual(['timeout'])
   })
 
-  it('gives a subagent turn its own long time limit, not the thread turn limit', async () => {
+  it('gives a subagent turn a time limit of its own (subagentTimeoutMs), not timeoutMs', async () => {
     vi.useFakeTimers()
     try {
       const metrics = createMetricsAccumulator()
@@ -1883,7 +1950,7 @@ describe('local-llm backend: turn measures and budget', () => {
       const childKey = await backend.spawnSubagent!(parentKey, { task: 'long work' })
       await vi.advanceTimersByTimeAsync(10)
 
-      // Past the thread limit (60 s): the subagent still works.
+      // Past timeoutMs (60 s): the subagent still works.
       await vi.advanceTimersByTimeAsync(61_000)
       expect(metrics.recentTurns()).toEqual([])
 
