@@ -75,7 +75,7 @@ export interface LocalLlmConfig {
   /** Per-completion timeout in ms. At ~20 t/s decode, 32k tokens needs ~27 min.
    *  Default 600000 (10 min). The old 60s default starved slow models of output. */
   timeoutMs: number
-  /** Time limit of one subagent turn in ms (a subagent turn gets no `timeoutMs`). Default DEFAULT_SUBAGENT_TIMEOUT_MS. */
+  /** Time limit of one subagent turn in ms. A thread turn has none (only each completion has, `timeoutMs`). Default DEFAULT_SUBAGENT_TIMEOUT_MS. */
   subagentTimeoutMs?: number
   /** Reasoning/thinking mode configuration. Controls chain-of-thought via
    *  chat_template_kwargs on llama.cpp servers. Derived from the raw config's

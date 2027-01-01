@@ -72,11 +72,12 @@ function mergeConfig(
  * Resolve which endpoint serves `model`.
  *
  * Resolution order:
- * 1. Exact match — find the endpoint whose `models` array contains `model`.
- * 2. Fallback — no match; use the first endpoint with its `defaultModel`.
+ * 1. Named — the endpoint whose id is `endpointId` (the one a thread's route names),
+ *    so two endpoints can serve the same model id.
+ * 2. Exact match — the first endpoint whose `models` array contains `model`, then its `aliases`. — no match; use the first endpoint with its `defaultModel`.
  * 3. Synthesised — no endpoints configured; use flat localLlm fields directly.
  */
-export function resolveEndpoint(model: string, cfg: LocalLlmConfig): ResolvedEndpoint {
+export function resolveEndpoint(model: string, cfg: LocalLlmConfig, endpointId?: string): ResolvedEndpoint {
   if (cfg.endpoints.length === 0) {
     // Backward-compat path: no endpoints — flat fields only.
     return {
@@ -92,7 +93,9 @@ export function resolveEndpoint(model: string, cfg: LocalLlmConfig): ResolvedEnd
   // Exact model match — O(n·m) but n endpoints and m models are tiny.
   // A current name wins over another endpoint's earlier one.
   const ep =
-    cfg.endpoints.find((e) => e.models.includes(model)) ?? cfg.endpoints.find((e) => e.aliases?.includes(model))
+    cfg.endpoints.find((e) => e.id === endpointId) ??
+    cfg.endpoints.find((e) => e.models.includes(model)) ??
+    cfg.endpoints.find((e) => e.aliases?.includes(model))
   if (ep) {
     return {
       id: ep.id,

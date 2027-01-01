@@ -769,3 +769,40 @@ describe('completion measures and failure handling', () => {
     for (const k of ['top_p', 'top_k', 'min_p', 'presence_penalty']) expect(body[k]).toBeUndefined()
   })
 })
+
+describe('createAiSdkInferenceClient — timeoutMs', () => {
+  let originalFetch: typeof globalThis.fetch
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch
+    // A server that accepts the request and never sends a token.
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          init?.signal?.addEventListener('abort', () => c.error(init.signal!.reason), { once: true })
+        }
+      })
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as unknown as typeof globalThis.fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  it('ends a model call that runs past timeoutMs with an Error named TimeoutError', async () => {
+    const client = createAiSdkInferenceClient(makeConfig({ timeoutMs: 50 }))
+    const err = await client.complete([{ role: 'user', content: 'hi' }]).catch((e: Error) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).name).toBe('TimeoutError')
+    expect((err as Error).message).toBe('Model call timed out after 0.05s')
+  })
+
+  it('keeps a caller abort an abort', async () => {
+    const client = createAiSdkInferenceClient(makeConfig({ timeoutMs: 60_000 }))
+    const abort = new AbortController()
+    const call = client.complete([{ role: 'user', content: 'hi' }], { signal: abort.signal }).catch((e: Error) => e)
+    setTimeout(() => abort.abort(), 20)
+    expect(((await call) as Error).name).not.toBe('TimeoutError')
+  })
+})
