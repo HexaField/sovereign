@@ -13,6 +13,7 @@ import {
   type ToolSchema
 } from './inference.js'
 import type { ToolResult } from './tools/index.js'
+import { ANNOUNCEMENT_NUDGE, announcesNextStep } from './announcement.js'
 import { headAndTail } from './tools/spill.js'
 import { repairNote, repairToolCall } from './tool-repair.js'
 
@@ -77,6 +78,10 @@ export interface ToolLoopDeps {
    *  this callback is for callers that want to accumulate blocks separately
    *  (e.g. to populate ParsedTurn.thinkingBlocks on the final turn). */
   onThinking?: (content: string) => void
+  /** After a tool round, a reply with no tool call whose last sentence announces a next step
+   *  ("Committing:") gets one user-role note (`ANNOUNCEMENT_NUDGE`) and the loop goes on. At
+   *  most once per turn; never with `replyTool`. */
+  nudgeAnnouncedSteps?: boolean
   /** The turn's time limit. Past half and past 80% of it, the next tool result says so (once each). */
   timeBudget?: { startedAt: number; totalMs: number }
   /** Saves a tool result that is over the model cap and returns the file path. Throws when it
@@ -294,6 +299,7 @@ export async function runToolLoop(
   const failures = new Map<string, number>()
   let timeNotesGiven = 0
   let askedForAnswer = false
+  let nudged = false
 
   for (;;) {
     if (iterations >= maxIter) {
@@ -424,6 +430,18 @@ export async function runToolLoop(
       if (noAnswer && !deps.replyTool && !askedForAnswer && !signal?.aborted) {
         askedForAnswer = true
         messages.push({ role: 'user', content: FINAL_ANSWER_REQUEST, timestamp: Date.now() })
+        continue
+      }
+      if (
+        deps.nudgeAnnouncedSteps &&
+        !deps.replyTool &&
+        !nudged &&
+        toolCallCount > 0 &&
+        assistantMsg.content &&
+        announcesNextStep(assistantMsg.content)
+      ) {
+        nudged = true
+        messages.push({ role: 'user', content: ANNOUNCEMENT_NUDGE, timestamp: Date.now() })
         continue
       }
       break

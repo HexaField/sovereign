@@ -54,6 +54,15 @@ import type { ToolSearchRegistry } from './tools/tool-search.js'
 import { runToolLoop } from './tool-loop.js'
 import type { ChatMessage, ToolLoopDeps } from './tool-loop.js'
 import { resolveEndpoint } from './endpoint-resolver.js'
+import {
+  buildCompactionTranscript,
+  compactionBudget,
+  isCompactionSummary,
+  isHarnessNote,
+  planCompaction,
+  type CompactionBudget,
+  type CompactionPlan
+} from './compaction.js'
 import { EndpointQueue } from './endpoint-queue.js'
 import { runContextStrategies } from '../context-strategies/index.js'
 import { archiveMessagesBeforeStrategies, listStrategyArchives, readStrategyArchive } from '../history-archive.js'
@@ -249,6 +258,8 @@ function toGenericMessages(messages: ChatMessage[]): Array<Record<string, unknow
   const out: Array<Record<string, unknown>> = []
   for (const m of messages) {
     if (m.role === 'user') {
+      // The harness's own in-band note is not a user turn.
+      if (isHarnessNote(m)) continue
       out.push({ role: 'user', content: typeof m.content === 'string' ? m.content : '', timestamp: m.timestamp })
       continue
     }
@@ -473,12 +484,9 @@ export function createLocalLlmBackend(
   // ── On-demand compaction ──────────────────────────────────────────
   // Production-grade context management. Uses the session's own model to
   // generate a summary of dropped messages. Falls back to heuristic
-  // summary when the model call fails. Respects round boundaries so
-  // tool_call/tool_result pairs never split.
-  const COMPACT_THRESHOLD_RATIO = 0.75
-  const COMPACT_KEEP_RECENT = 10
-  /** Max chars of dropped content fed into the summarisation prompt. */
-  const COMPACT_SUMMARY_INPUT_CHARS = 40_000
+  // summary when the model call fails. What to drop, the budget and the
+  // rules (active request kept, round boundaries, hysteresis) are in
+  // compaction.ts.
   /** Timeout for the summarisation inference call. */
   const COMPACT_SUMMARY_TIMEOUT_MS = 60_000
 
@@ -528,17 +536,18 @@ Your response MUST contain a <summary> block with these sections:
 Omit: verbose tool output already captured in section 7, intermediate reasoning that was superseded, redundant greetings, and anything that would not help the assistant continue the task.`
 
   /** Prefix prepended to every compaction summary stored in the transcript.
-   *  Hermes-style REFERENCE ONLY directive — prevents the model from treating
-   *  historical task descriptions as active instructions. */
+   *  The summary is background for the current request, which compaction
+   *  always keeps verbatim after it (compaction.ts): the header sends the
+   *  model to that request and never tells it to set a request aside. */
   const COMPACTION_SUMMARY_PREFIX =
-    '[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. ' +
-    'This summary is background context, NOT active instructions. Respond to the latest user ' +
-    'message after this summary, not to tasks described within it. Your tools remain fully active.'
+    '[CONTEXT COMPACTION — REFERENCE ONLY] Earlier messages were compacted into the summary below. ' +
+    'It is background for the current request: the latest user message, kept verbatim after this ' +
+    'summary, is what to act on and answer. Your tools remain fully active.'
 
   /** End-of-summary delimiter — makes it unambiguous where the summary stops
    *  and the live conversation resumes. */
   const COMPACTION_SUMMARY_SUFFIX =
-    '--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---'
+    '--- END OF CONTEXT SUMMARY — the conversation continues below; answer the latest user message ---'
 
   /** Extract the `<summary>...</summary>` block from the model's compaction
    *  response. Falls back to the full response if no tags found (the model
@@ -564,49 +573,87 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     return estimateTokens(systemChars + toolSchemaChars + messageChars)
   }
 
-  /** Find the boundary index where we can safely split messages into
-   *  "drop" and "keep" segments without breaking tool_call/tool_result
-   *  pairs. Returns the number of messages to drop. Walks backwards from
-   *  the desired split point to ensure the kept segment starts at a round
-   *  boundary (a user message or a system message). */
-  function findSafeDropCount(messages: ChatMessage[], desiredKeep: number): number {
-    if (messages.length <= desiredKeep) return 0
-    let splitIdx = messages.length - desiredKeep
-
-    // Walk forward from the split point to find a safe boundary — the
-    // kept segment should start with a user or system message (never an
-    // assistant or tool mid-round).
-    while (splitIdx < messages.length) {
-      const msg = messages[splitIdx]
-      if (msg.role === 'user' || msg.role === 'system') break
-      splitIdx++
-    }
-    // If we walked all the way to the end, fall back to the original split
-    if (splitIdx >= messages.length) splitIdx = messages.length - desiredKeep
-    return splitIdx
+  /** This session's compaction budget — the one source for every compaction
+   *  path and for the window the UI and metrics show. Window: the session's
+   *  own (setSessionContextWindow), else its endpoint's override, else the
+   *  global value. Threshold: the endpoint's override, else the global value,
+   *  else window × 0.75. */
+  function sessionBudget(state: LocalLlmSessionState): CompactionBudget {
+    const cfg = getConfig()
+    const resolved = resolveEndpoint(state.model, cfg)
+    return compactionBudget(
+      state.contextWindow ?? resolved.config.contextWindow ?? cfg.contextWindow,
+      resolved.compactThreshold
+    )
   }
 
-  /** Build a serialised transcript of dropped messages for the
-   *  summarisation model. Truncates to COMPACT_SUMMARY_INPUT_CHARS. */
-  function buildCompactionTranscript(dropped: ChatMessage[]): string {
-    const parts: string[] = []
-    let totalChars = 0
-    for (const msg of dropped) {
-      const role = msg.role === 'tool' ? `tool(${msg.name ?? '?'})` : msg.role
-      const content = msg.content ?? ''
-      // Truncate individual messages to avoid one giant tool result
-      // consuming the entire budget
-      const maxPerMsg = 2000
-      const truncated = content.length > maxPerMsg ? content.slice(0, maxPerMsg) + ' [truncated]' : content
-      const line = `[${role}]: ${truncated}`
-      if (totalChars + line.length > COMPACT_SUMMARY_INPUT_CHARS) {
-        parts.push(`[...${dropped.length - parts.length} earlier messages omitted for brevity...]`)
-        break
+  /** The summary text for a compaction plan. The session's model writes it,
+   *  updating `priorSummary` when there is one, and is told the active request
+   *  (kept verbatim after the summary). Heuristic summary when the call fails. */
+  async function summarizeCompaction(
+    state: LocalLlmSessionState,
+    plan: CompactionPlan,
+    priorSummary: string,
+    label: string
+  ): Promise<string> {
+    const transcript = buildCompactionTranscript(plan.dropped)
+    const request = typeof plan.activeRequest?.content === 'string' ? plan.activeRequest.content : ''
+    try {
+      // When a prior compaction summary exists, instruct the model to UPDATE
+      // it (Hermes-style iterative summaries) rather than re-summarize from
+      // scratch — this preserves information across multiple compactions.
+      const summariseMessages: WireChatMessage[] = [
+        { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
+        ...(priorSummary
+          ? [
+              {
+                role: 'user' as const,
+                content:
+                  'A previous compaction summary exists. UPDATE it with new information from the ' +
+                  'conversation excerpt below — move completed items to "Done", update "In Progress", ' +
+                  'and revise "Next Step". Do not discard prior context that remains relevant.\n\n' +
+                  `Previous summary:\n\n${priorSummary}`
+              }
+            ]
+          : []),
+        {
+          role: 'user',
+          content:
+            `Summarize this conversation excerpt:\n\n${transcript}` +
+            (request
+              ? '\n\nThe user\'s current request stays verbatim after your summary; write "Next Step" ' +
+                `toward it. The request:\n\n${request}`
+              : '')
+        }
+      ]
+      const signal = AbortSignal.timeout(COMPACT_SUMMARY_TIMEOUT_MS)
+      const response = await _runQueued(state, () => state.client.complete(summariseMessages, { signal }), {
+        signal,
+        priority: 'low'
+      })
+      const rawSummary = response.choices?.[0]?.message?.content?.trim()
+      if (rawSummary && rawSummary.length > 50) {
+        return [COMPACTION_SUMMARY_PREFIX, '', extractSummary(rawSummary), '', COMPACTION_SUMMARY_SUFFIX].join('\n')
       }
-      parts.push(line)
-      totalChars += line.length
+    } catch (err) {
+      console.error(`[local-llm] ${label} summary failed for ${state.sessionKey}: ${(err as Error).message}`)
     }
-    return parts.join('\n\n')
+    // Model failed or returned too little — fall back
+    return buildHeuristicSummary(plan.dropped)
+  }
+
+  function recordCompactionMetric(state: LocalLlmSessionState, preTokens: number, postTokens: number): void {
+    deps.metrics?.recordCompaction({
+      ts: Date.now(),
+      sessionKey: state.sessionKey,
+      backendKind: 'local-llm',
+      model: state.model,
+      preTokens,
+      postTokens,
+      tokensReclaimed: Math.max(preTokens - postTokens, 0),
+      method: 'compaction',
+      isSubagent: !!state.parentSessionKey
+    })
   }
 
   /** Heuristic fallback summary — used when the model call fails. */
@@ -652,14 +699,12 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     return lines.join('\n')
   }
 
-  async function maybeCompact(state: LocalLlmSessionState, contextWindow: number): Promise<void> {
-    const estimatedTokens = estimateSessionTokens(state)
-    const threshold = getConfig().compactThreshold ?? Math.floor(contextWindow * COMPACT_THRESHOLD_RATIO)
-    if (estimatedTokens < threshold) return
-    if (state.messages.length <= COMPACT_KEEP_RECENT + 2) return
-
-    const dropCount = findSafeDropCount(state.messages, COMPACT_KEEP_RECENT)
-    if (dropCount <= 0) return
+  /** Pre-turn compaction of `state.messages`. `fixedChars` is what the request
+   *  sends besides the messages (system prompt, tool schemas). */
+  async function maybeCompact(state: LocalLlmSessionState, fixedChars: number): Promise<void> {
+    const budget = sessionBudget(state)
+    const plan = planCompaction(state.messages, { promptTokens: estimateSessionTokens(state), budget, fixedChars })
+    if (!plan) return
 
     // Emit a work item so the UI shows compaction activity
     emitter.emit('chat.work', {
@@ -668,97 +713,20 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         type: 'tool_call',
         toolCallId: `compaction-${Date.now()}`,
         name: '_compaction',
-        input: `Compacting ${dropCount} messages (${estimateTokens(state.messages.slice(0, dropCount).reduce((n, m) => n + (m.content?.length ?? 0), 0))} est. tokens)`,
+        input: `Compacting ${plan.dropped.length} messages (${plan.preTokens} → ~${plan.postTokens} est. tokens, threshold ${budget.compactThreshold})`,
         timestamp: Date.now()
       } as any
     })
 
-    // Archive full message array before the splice destroys old messages.
-    // The pre-strategy archive (line ~903) only runs when messages.length > 20,
-    // but compaction can fire with as few as 13 messages. This ensures no data
-    // loss regardless of message count.
+    // Archive the full message array before compaction replaces old messages.
+    // The pre-strategy archive only runs when messages.length > 20.
     archiveMessagesBeforeStrategies(deps.dataDir, state.sessionKey, state.messages)
 
-    const dropped = state.messages.splice(0, dropCount)
-
-    // Check for an existing compaction summary — include it in the prompt
-    // so accumulated context carries forward across multiple compactions.
-    // Match both the new prefix ("[CONTEXT COMPACTION") and the legacy prefix
-    // ("[Compacted conversation") for sessions that compacted before the upgrade.
-    let priorSummary = ''
-    if (
-      dropped.length > 0 &&
-      dropped[0].role === 'system' &&
-      (dropped[0].content?.startsWith('[CONTEXT COMPACTION') || dropped[0].content?.startsWith('[Compacted'))
-    ) {
-      priorSummary = dropped[0].content
-      dropped.shift()
-    }
-
-    const transcript = buildCompactionTranscript(dropped)
-    let summaryContent: string
-
-    try {
-      // Use the session's model to generate a proper structured summary.
-      // When a prior compaction summary exists, instruct the model to UPDATE
-      // it (Hermes-style iterative summaries) rather than re-summarize from
-      // scratch — this preserves information across multiple compactions.
-      const summariseMessages: WireChatMessage[] = [
-        { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
-        ...(priorSummary
-          ? [
-              {
-                role: 'user' as const,
-                content:
-                  'A previous compaction summary exists. UPDATE it with new information from the ' +
-                  'conversation excerpt below — move completed items to "Done", update "In Progress", ' +
-                  'and revise "Next Step". Do not discard prior context that remains relevant.\n\n' +
-                  `Previous summary:\n\n${priorSummary}`
-              }
-            ]
-          : []),
-        {
-          role: 'user',
-          content: `Summarize this conversation excerpt:\n\n${transcript}`
-        }
-      ]
-      const compactSignal1 = AbortSignal.timeout(COMPACT_SUMMARY_TIMEOUT_MS)
-      const response = await _runQueued(
-        state,
-        () => state.client.complete(summariseMessages, { signal: compactSignal1 }),
-        { signal: compactSignal1, priority: 'low' }
-      )
-
-      const rawSummary = response.choices?.[0]?.message?.content?.trim()
-      if (rawSummary && rawSummary.length > 50) {
-        const extracted = extractSummary(rawSummary)
-        summaryContent = [COMPACTION_SUMMARY_PREFIX, '', extracted, '', COMPACTION_SUMMARY_SUFFIX].join('\n')
-      } else {
-        // Model returned too little — fall back
-        summaryContent = buildHeuristicSummary(dropped)
-      }
-    } catch (err) {
-      console.error(`[local-llm] compaction summary failed for ${state.sessionKey}: ${(err as Error).message}`)
-      summaryContent = buildHeuristicSummary(dropped)
-    }
-
-    state.messages.unshift({
-      role: 'system',
-      content: summaryContent,
-      timestamp: Date.now()
-    })
-
+    const summaryContent = await summarizeCompaction(state, plan, plan.priorSummary, 'compaction')
+    state.messages = [{ role: 'system', content: summaryContent, timestamp: Date.now() }, ...plan.kept]
     state.compactionCount = (state.compactionCount ?? 0) + 1
-
-    // If still over budget after compaction (e.g. massive system prompt
-    // or very long recent messages), log a warning but don't recurse —
-    // the model will get a truncated context on this turn.
-    const postTokens = estimateSessionTokens(state)
-    if (postTokens > contextWindow) {
-      console.warn(
-        `[local-llm] post-compaction tokens (${postTokens}) still exceed context window (${contextWindow}) for ${state.sessionKey}`
-      )
-    }
+    // The last server count is stale now: estimate from chars until the next completion reports one.
+    state.lastPromptTokens = undefined
 
     emitter.emit('chat.work', {
       sessionKey: state.sessionKey,
@@ -766,26 +734,11 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         type: 'tool_result',
         toolCallId: `compaction-${Date.now()}`,
         name: '_compaction',
-        output: `Compacted ${dropped.length} messages into summary (${summaryContent.length} chars). Compaction #${state.compactionCount}.`,
+        output: `Compacted ${plan.dropped.length} messages into summary (${summaryContent.length} chars). Compaction #${state.compactionCount}.`,
         timestamp: Date.now()
       } as any
     })
-
-    // Record compaction metric
-    if (deps.metrics) {
-      deps.metrics.recordCompaction({
-        ts: Date.now(),
-        sessionKey: state.sessionKey,
-        backendKind: 'local-llm',
-        model: state.model,
-        preTokens: estimatedTokens,
-        postTokens,
-        tokensReclaimed: estimatedTokens - postTokens,
-        method: 'compaction',
-        isSubagent: !!state.parentSessionKey
-      })
-    }
-
+    recordCompactionMetric(state, plan.preTokens, plan.postTokens)
     persist(state)
   }
 
@@ -1125,8 +1078,10 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // ── On-demand compaction ──────────────────────────────────────────
     // Before sending to the model, check whether the conversation exceeds
     // the context budget. If so, compact older messages into a summary.
-    const contextWindow = state.contextWindow ?? getConfig().contextWindow
-    await maybeCompact(state, contextWindow)
+    // The schemas sent on each completion: core + any loaded via ToolSearch, or the profile's.
+    const activeSchemas = (): ToolSchema[] =>
+      profileTools ? profileTools.schemas : [...coreSchemas, ...toolSearchRegistry.getLoadedSchemas()]
+    await maybeCompact(state, state.systemPrompt.length + JSON.stringify(activeSchemas()).length)
 
     // The system prompt is prepended fresh for the wire request only — it is
     // never stored in `state.messages`, so getHistory/getContextBudget never
@@ -1149,6 +1104,21 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       ...conversationMsgs
     ]
     const beforeLen = transcript.length
+    // What the transcript held when the turn started; whatever else it holds
+    // at the end, the tool loop added (compaction keeps message identity).
+    const startMsgs = new Set<ChatMessage>(transcript)
+    // A mid-loop compaction rewrites the leading system message as the system
+    // prompt and non-summary notes, then the one current summary.
+    const baseSystem = [
+      state.systemPrompt,
+      ...inlineSystemMsgs.filter((m) => !isCompactionSummary(m.content)).map((m) => m.content)
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    let loopSummary = inlineSystemMsgs
+      .filter((m) => isCompactionSummary(m.content))
+      .map((m) => m.content)
+      .join('\n\n')
 
     // Resolve tool executor — routes tool calls to the correct handler:
     //   0. ToolSearch → progressive tool disclosure (returns schemas, expands active set)
@@ -1223,11 +1193,63 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // does, the post-loop reconciliation must replace state.messages
     // entirely rather than appending a suffix.
     let midLoopCompacted = false
-    let midLoopCompactionSummary: string | null = null
-    // Total messages dropped by mid-loop + emergency compaction. Used to
-    // adjust beforeLen so only loop-added messages get appended to the
-    // history log (not the surviving old messages already in the log).
-    let midLoopTotalDropped = 0
+
+    /** Compact the loop's transcript in place: the plan's kept messages after
+     *  a system message of `baseSystem` and the one updated summary. `force`
+     *  plans under the threshold (the server said the context overflowed).
+     *  Returns false when there is no plan (nothing safe, or too little to free). */
+    const compactLoop = async (loopMessages: ChatMessage[], promptTokens: number, force: boolean) => {
+      const budget = sessionBudget(state)
+      const plan = planCompaction(loopMessages.slice(1), {
+        promptTokens,
+        budget,
+        fixedChars: (loopMessages[0].content?.length ?? 0) + JSON.stringify(activeSchemas()).length,
+        replacedChars: loopSummary.length,
+        force
+      })
+      if (!plan) return false
+      const kind = force ? 'Emergency' : 'Mid-loop'
+      const id = `${force ? 'overflow' : 'mid'}-compact-${Date.now()}`
+      if (force) {
+        console.warn(
+          `[local-llm] emergency compaction: dropping ${plan.dropped.length} messages after context overflow for ${state.sessionKey}`
+        )
+      }
+      emitter.emit('chat.work', {
+        sessionKey: state.sessionKey,
+        work: {
+          type: 'tool_call',
+          toolCallId: id,
+          name: '_compaction',
+          input: `${kind} compaction: ${plan.dropped.length} messages (${promptTokens} → ~${plan.postTokens} prompt tokens, threshold ${budget.compactThreshold})`,
+          timestamp: Date.now()
+        } as any
+      })
+      // Archive state.messages before compaction drops old turns.
+      archiveMessagesBeforeStrategies(deps.dataDir, state.sessionKey, state.messages)
+
+      loopSummary = await summarizeCompaction(state, plan, plan.priorSummary || loopSummary, `${kind} compaction`)
+      const system = { ...loopMessages[0], content: [baseSystem, loopSummary].join('\n\n') }
+      loopMessages.length = 0
+      loopMessages.push(system, ...plan.kept)
+
+      state.compactionCount = (state.compactionCount ?? 0) + 1
+      state.lastPromptTokens = undefined // stale; the next completion reports the new count
+      midLoopCompacted = true
+      emitter.emit('chat.work', {
+        sessionKey: state.sessionKey,
+        work: {
+          type: 'tool_result',
+          toolCallId: id,
+          name: '_compaction',
+          output: `${kind} compacted ${plan.dropped.length} messages into summary. Compaction #${state.compactionCount}.`,
+          timestamp: Date.now()
+        } as any
+      })
+      recordCompactionMetric(state, plan.preTokens, plan.postTokens)
+      persist(state)
+      return true
+    }
 
     // Accumulate thinking blocks emitted during this turn. Populated by the
     // onThinking callback and included in the final chat.turn event so the
@@ -1279,14 +1301,15 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       toolSchemas: profileTools ? profileTools.schemas : coreSchemas,
       // Progressive tool disclosure: each iteration sends core schemas +
       // any schemas the model has loaded via ToolSearch this session.
-      getActiveSchemas: () =>
-        profileTools ? profileTools.schemas : [...coreSchemas, ...toolSearchRegistry.getLoadedSchemas()],
+      getActiveSchemas: activeSchemas,
       // A profile turn with a reply tool is one lookup and one spoken line at most.
       maxIterations: profileTools?.replyTool ? REPLY_PROFILE_MAX_ITERATIONS : DEFAULT_MAX_ITERATIONS,
       toolChoice: profileTools?.toolChoice,
       replyTool: profileTools?.replyTool,
       // The answer arrives as a new message, so a turn that asked has nothing to say yet.
       silentAfter: [ASK_PRESENCE],
+      // "Committing:" and no call: one note, and the loop goes on (never on a reply-tool profile).
+      nudgeAnnouncedSteps: !profileTools?.replyTool,
       // Tool results say when half and 80% of the turn's time is gone.
       timeBudget: { startedAt: turnStartedAt, totalMs: turnTimeoutMs },
       // Collect thinking blocks per-turn so the final chat.turn event carries them.
@@ -1297,260 +1320,14 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       // the context window without triggering compaction.
       onIterationEnd: async (promptTokens, loopMessages) => {
         state.lastPromptTokens = promptTokens
-        const ctxWin = state.contextWindow ?? getConfig().contextWindow
-        const threshold = getConfig().compactThreshold ?? Math.floor(ctxWin * COMPACT_THRESHOLD_RATIO)
-        if (promptTokens < threshold) return
-        // loopMessages[0] = system message; conversation starts at [1].
-        const conversationLen = loopMessages.length - 1
-        if (conversationLen <= COMPACT_KEEP_RECENT + 2) return
-
-        const conversation = loopMessages.slice(1)
-        const dropCount = findSafeDropCount(conversation, COMPACT_KEEP_RECENT)
-        if (dropCount <= 0) return
-
-        // Emit compaction activity to the UI
-        emitter.emit('chat.work', {
-          sessionKey: state.sessionKey,
-          work: {
-            type: 'tool_call',
-            toolCallId: `mid-compact-${Date.now()}`,
-            name: '_compaction',
-            input: `Mid-loop compaction: ${dropCount} messages (${promptTokens} prompt tokens, threshold ${threshold})`,
-            timestamp: Date.now()
-          } as any
-        })
-
-        // Archive state.messages before mid-loop compaction destroys old turns.
-        archiveMessagesBeforeStrategies(deps.dataDir, state.sessionKey, state.messages)
-
-        // Splice out old conversation messages (keep system at [0])
-        const dropped = loopMessages.splice(1, dropCount)
-        midLoopTotalDropped += dropCount
-
-        // Check for prior compaction summary at the start of dropped segment
-        let priorSummary = ''
-        if (
-          dropped.length > 0 &&
-          dropped[0].role === 'system' &&
-          (dropped[0].content?.startsWith('[CONTEXT COMPACTION') || dropped[0].content?.startsWith('[Compacted'))
-        ) {
-          priorSummary = dropped[0].content
-          dropped.shift()
-        }
-
-        // Generate summary
-        const transcript = buildCompactionTranscript(dropped)
-        let summaryContent: string
-
-        try {
-          const summariseMessages: WireChatMessage[] = [
-            { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
-            ...(priorSummary
-              ? [
-                  {
-                    role: 'user' as const,
-                    content:
-                      'A previous compaction summary exists. UPDATE it with new information from the ' +
-                      'conversation excerpt below — move completed items to "Done", update "In Progress", ' +
-                      'and revise "Next Step". Do not discard prior context that remains relevant.\n\n' +
-                      `Previous summary:\n\n${priorSummary}`
-                  }
-                ]
-              : []),
-            { role: 'user', content: `Summarize this conversation excerpt:\n\n${transcript}` }
-          ]
-          const compactSignal2 = AbortSignal.timeout(COMPACT_SUMMARY_TIMEOUT_MS)
-          const response = await _runQueued(
-            state,
-            () => state.client.complete(summariseMessages, { signal: compactSignal2 }),
-            { signal: compactSignal2, priority: 'low' }
-          )
-          const rawSummary = response.choices?.[0]?.message?.content?.trim()
-          if (rawSummary && rawSummary.length > 50) {
-            summaryContent = [
-              COMPACTION_SUMMARY_PREFIX,
-              '',
-              extractSummary(rawSummary),
-              '',
-              COMPACTION_SUMMARY_SUFFIX
-            ].join('\n')
-          } else {
-            summaryContent = buildHeuristicSummary(dropped)
-          }
-        } catch (err) {
-          console.error(
-            `[local-llm] mid-loop compaction summary failed for ${state.sessionKey}: ${(err as Error).message}`
-          )
-          summaryContent = buildHeuristicSummary(dropped)
-        }
-
-        // Merge summary into the leading system message to avoid
-        // multi-system-message issues with model templates.
-        loopMessages[0] = {
-          ...loopMessages[0],
-          content: loopMessages[0].content + '\n\n' + summaryContent
-        }
-
-        // Capture the summary so post-loop reconciliation can restore it
-        // (transcript[0] gets dropped by slice(1) below).
-        midLoopCompactionSummary = summaryContent
-
-        state.compactionCount = (state.compactionCount ?? 0) + 1
-        midLoopCompacted = true
-
-        emitter.emit('chat.work', {
-          sessionKey: state.sessionKey,
-          work: {
-            type: 'tool_result',
-            toolCallId: `mid-compact-${Date.now()}`,
-            name: '_compaction',
-            output: `Mid-loop compacted ${dropped.length} messages into summary. Compaction #${state.compactionCount}.`,
-            timestamp: Date.now()
-          } as any
-        })
-
-        if (deps.metrics) {
-          const postTokens = promptTokens - estimateTokens(dropped.reduce((n, m) => n + (m.content?.length ?? 0), 0))
-          deps.metrics.recordCompaction({
-            ts: Date.now(),
-            sessionKey: state.sessionKey,
-            backendKind: 'local-llm',
-            model: state.model,
-            preTokens: promptTokens,
-            postTokens: Math.max(postTokens, 0),
-            tokensReclaimed: Math.max(promptTokens - postTokens, 0),
-            method: 'compaction',
-            isSubagent: !!state.parentSessionKey
-          })
-        }
+        await compactLoop(loopMessages, promptTokens, false)
       },
 
       // Emergency compaction — triggered when the server rejects a request
-      // because context exceeds n_ctx. Forces compaction regardless of the
-      // threshold estimate (which may have underestimated).
-      onContextOverflow: async (loopMessages) => {
-        const conversationLen = loopMessages.length - 1
-        if (conversationLen <= COMPACT_KEEP_RECENT + 2) return false
-
-        const conversation = loopMessages.slice(1)
-        const dropCount = findSafeDropCount(conversation, COMPACT_KEEP_RECENT)
-        if (dropCount <= 0) return false
-
-        console.warn(
-          `[local-llm] emergency compaction: dropping ${dropCount} messages after context overflow for ${state.sessionKey}`
-        )
-
-        // Emit compaction activity
-        emitter.emit('chat.work', {
-          sessionKey: state.sessionKey,
-          work: {
-            type: 'tool_call',
-            toolCallId: `overflow-compact-${Date.now()}`,
-            name: '_compaction',
-            input: `Emergency compaction: context overflow, dropping ${dropCount} messages`,
-            timestamp: Date.now()
-          } as any
-        })
-
-        // Archive state.messages before emergency compaction destroys old turns.
-        archiveMessagesBeforeStrategies(deps.dataDir, state.sessionKey, state.messages)
-
-        const dropped = conversation.splice(0, dropCount)
-        midLoopTotalDropped += dropCount
-        loopMessages.length = 1 // keep system message
-        loopMessages.push(...conversation)
-
-        // Check for prior compaction summary
-        let priorSummary = ''
-        if (
-          dropped.length > 0 &&
-          dropped[0].role === 'system' &&
-          (dropped[0].content?.startsWith('[CONTEXT COMPACTION') || dropped[0].content?.startsWith('[Compacted'))
-        ) {
-          priorSummary = dropped[0].content!
-          dropped.shift()
-        }
-
-        const transcript = buildCompactionTranscript(dropped)
-        let summaryContent: string
-
-        try {
-          const summariseMessages: WireChatMessage[] = [
-            { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
-            ...(priorSummary
-              ? [
-                  {
-                    role: 'user' as const,
-                    content:
-                      'A previous compaction summary exists. UPDATE it with new information from the ' +
-                      'conversation excerpt below — move completed items to "Done", update "In Progress", ' +
-                      'and revise "Next Step". Do not discard prior context that remains relevant.\n\n' +
-                      `Previous summary:\n\n${priorSummary}`
-                  }
-                ]
-              : []),
-            { role: 'user', content: `Summarize this conversation excerpt:\n\n${transcript}` }
-          ]
-          const compactSignal3 = AbortSignal.timeout(COMPACT_SUMMARY_TIMEOUT_MS)
-          const response = await _runQueued(
-            state,
-            () => state.client.complete(summariseMessages, { signal: compactSignal3 }),
-            { signal: compactSignal3, priority: 'low' }
-          )
-          const rawSummary = response.choices?.[0]?.message?.content?.trim()
-          if (rawSummary && rawSummary.length > 50) {
-            const extracted = extractSummary(rawSummary)
-            summaryContent = [COMPACTION_SUMMARY_PREFIX, '', extracted, '', COMPACTION_SUMMARY_SUFFIX].join('\n')
-          } else {
-            summaryContent = buildHeuristicSummary(dropped)
-          }
-        } catch (err) {
-          console.error(
-            `[local-llm] emergency compaction summary failed for ${state.sessionKey}: ${(err as Error).message}`
-          )
-          summaryContent = buildHeuristicSummary(dropped)
-        }
-
-        // Merge summary into the leading system message (same approach as mid-loop)
-        loopMessages[0] = {
-          ...loopMessages[0],
-          content: loopMessages[0].content + '\n\n' + summaryContent
-        }
-
-        // Capture the summary so post-loop reconciliation can restore it.
-        midLoopCompactionSummary = summaryContent
-
-        state.compactionCount = (state.compactionCount ?? 0) + 1
-        midLoopCompacted = true
-
-        emitter.emit('chat.work', {
-          sessionKey: state.sessionKey,
-          work: {
-            type: 'tool_result',
-            toolCallId: `overflow-compact-${Date.now()}`,
-            name: '_compaction',
-            output: `Emergency compacted ${dropped.length} messages into summary. Compaction #${state.compactionCount}.`,
-            timestamp: Date.now()
-          } as any
-        })
-
-        if (deps.metrics) {
-          deps.metrics.recordCompaction({
-            ts: Date.now(),
-            sessionKey: state.sessionKey,
-            backendKind: 'local-llm',
-            model: state.model,
-            preTokens: state.lastPromptTokens ?? 0,
-            postTokens: 0, // unknown until next inference
-            tokensReclaimed: 0,
-            method: 'compaction',
-            isSubagent: !!state.parentSessionKey
-          })
-        }
-
-        persist(state)
-        return true
-      }
+      // because context exceeds n_ctx. Plans regardless of the threshold: the
+      // prompt is at least the window, whatever the last count said.
+      onContextOverflow: (loopMessages) =>
+        compactLoop(loopMessages, Math.max(state.lastPromptTokens ?? 0, sessionBudget(state).contextWindow), true)
     }
 
     let finalContent = ''
@@ -1606,42 +1383,24 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       // failure — is real conversation state (e.g. a tool call that
       // actually ran) and belongs in the persisted transcript either way.
       if (midLoopCompacted) {
-        // Mid-loop compaction spliced the transcript — beforeLen is stale.
-        // Replace state.messages with the full conversation from the
-        // transcript (everything after the leading system message).
-        const newMsgs = transcript.slice(1)
-        state.messages = newMsgs
-        // Preserve compaction summary for future turns — without this, the
-        // summary merged into transcript[0] (system message) gets dropped
-        // by slice(1) and the model loses all pre-compaction context.
-        if (midLoopCompactionSummary) {
-          state.messages.unshift({
-            role: 'system',
-            content: midLoopCompactionSummary,
-            timestamp: Date.now()
-          })
-        }
-        // Append only messages ADDED during this turn's tool loop to the
-        // permanent history log. Messages from prior turns + this turn's
-        // user message were already appended earlier (line 865 / prior turns).
-        // Compaction spliced midLoopTotalDropped messages out of the
-        // transcript, so adjust beforeLen to find the loop-added boundary.
-        const adjustedStart = Math.max(1, beforeLen - midLoopTotalDropped)
-        const newTurnMsgs = transcript.slice(adjustedStart)
-        const conversationMsgsForLog = newTurnMsgs.filter((m) => m.role !== 'system')
-        if (conversationMsgsForLog.length > 0) {
-          appendBatchToHistoryLog(deps.dataDir, state.sessionKey, conversationMsgsForLog)
-        }
+        // Mid-loop compaction rewrote the transcript: it is the conversation
+        // now, after the one current summary (merged into transcript[0]).
+        state.messages = [
+          ...(loopSummary ? [{ role: 'system' as const, content: loopSummary, timestamp: Date.now() }] : []),
+          ...transcript.slice(1)
+        ]
       } else {
-        const newTurnMsgs = transcript.slice(beforeLen)
-        state.messages.push(...newTurnMsgs)
-        // Append new turn messages to the permanent history log.
-        // Skip system-role messages (compaction summaries) — the log
-        // preserves original conversation only.
-        const conversationMsgsForLog = newTurnMsgs.filter((m) => m.role !== 'system')
-        if (conversationMsgsForLog.length > 0) {
-          appendBatchToHistoryLog(deps.dataDir, state.sessionKey, conversationMsgsForLog)
-        }
+        state.messages.push(...transcript.slice(beforeLen))
+      }
+      // Append only messages the tool loop added to the permanent history log
+      // (this turn's user message and earlier ones are in it already). Skip
+      // system-role messages (compaction summaries) and the harness's own note
+      // — the log preserves the original conversation only.
+      const conversationMsgsForLog = transcript
+        .slice(1)
+        .filter((m) => !startMsgs.has(m) && m.role !== 'system' && !isHarnessNote(m))
+      if (conversationMsgsForLog.length > 0) {
+        appendBatchToHistoryLog(deps.dataDir, state.sessionKey, conversationMsgsForLog)
       }
       state.abortController = undefined
     }
@@ -1670,7 +1429,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
 
     // Record context snapshot after each turn
     if (deps.metrics) {
-      const contextWindow = state.contextWindow ?? getConfig().contextWindow
+      const contextWindow = sessionBudget(state).contextWindow
       const totalTokens = estimateSessionTokens(state)
       deps.metrics.recordContextSnapshot({
         ts: Date.now(),
@@ -2082,7 +1841,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       sessionKey,
       model: state.model,
       modelProvider: PROVIDER,
-      contextTokens: state.contextWindow ?? getConfig().contextWindow,
+      contextTokens: sessionBudget(state).contextWindow,
       totalTokens: estimatedTokens,
       inputTokens: estimatedTokens,
       outputTokens: null,

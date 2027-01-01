@@ -232,3 +232,40 @@ describe('resolveEndpoint — label handling', () => {
     expect(result.label).toBe('ROCmFPX Vulkan')
   })
 })
+
+// ── Compaction budget fields ──────────────────────────────────────────────
+
+describe('resolveEndpoint — compactThreshold', () => {
+  const BIG: EndpointConfig = {
+    id: 'worker',
+    baseUrl: 'http://worker.example:8090/v1',
+    models: ['big-model'],
+    overrides: { contextWindow: 131072, compactThreshold: 98304 }
+  }
+  const SMALL: EndpointConfig = {
+    id: 'small',
+    baseUrl: 'http://127.0.0.1:9091',
+    models: ['small-model'],
+    overrides: { contextWindow: 8192 }
+  }
+
+  it('carries the endpoint override of contextWindow and compactThreshold', () => {
+    const cfg = makeGlobal({ contextWindow: 65536, compactThreshold: 49152, endpoints: [BIG, SMALL] })
+    const r = resolveEndpoint('big-model', cfg)
+    expect(r.config.contextWindow).toBe(131072)
+    expect(r.compactThreshold).toBe(98304)
+  })
+
+  it('falls back to the global compactThreshold when the endpoint sets none', () => {
+    const cfg = makeGlobal({ contextWindow: 65536, compactThreshold: 49152, endpoints: [BIG, SMALL] })
+    const r = resolveEndpoint('small-model', cfg)
+    expect(r.config.contextWindow).toBe(8192)
+    expect(r.compactThreshold).toBe(49152)
+  })
+
+  it('leaves compactThreshold unset when neither level sets it, and on the default endpoint', () => {
+    expect(resolveEndpoint('small-model', makeGlobal({ endpoints: [SMALL] })).compactThreshold).toBeUndefined()
+    expect(resolveDefaultEndpoint(makeGlobal({ compactThreshold: 20000 })).compactThreshold).toBe(20000)
+    expect(resolveDefaultEndpoint(makeGlobal({ endpoints: [BIG] })).compactThreshold).toBe(98304)
+  })
+})

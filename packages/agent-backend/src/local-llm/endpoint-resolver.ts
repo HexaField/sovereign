@@ -26,6 +26,9 @@ export interface ResolvedEndpoint {
   model: string
   /** Fully merged InferenceClientConfig ready to pass to createAiSdkInferenceClient. */
   config: InferenceClientConfig
+  /** Compact when a prompt reaches this many tokens: the endpoint override, else the global
+   *  value; unset means window × 0.75 (see compaction.ts `compactionBudget`). */
+  compactThreshold?: number
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────
@@ -81,7 +84,8 @@ export function resolveEndpoint(model: string, cfg: LocalLlmConfig): ResolvedEnd
       label: 'Default',
       baseUrl: cfg.baseUrl,
       model,
-      config: mergeConfig(model, cfg.baseUrl, cfg, undefined)
+      config: mergeConfig(model, cfg.baseUrl, cfg, undefined),
+      compactThreshold: cfg.compactThreshold
     }
   }
 
@@ -95,7 +99,8 @@ export function resolveEndpoint(model: string, cfg: LocalLlmConfig): ResolvedEnd
       label: ep.label ?? ep.id,
       baseUrl: ep.baseUrl,
       model,
-      config: mergeConfig(model, ep.baseUrl, cfg, ep.overrides)
+      config: mergeConfig(model, ep.baseUrl, cfg, ep.overrides),
+      compactThreshold: ep.overrides?.compactThreshold ?? cfg.compactThreshold
     }
   }
 
@@ -115,7 +120,8 @@ export function resolveDefaultEndpoint(cfg: LocalLlmConfig): ResolvedEndpoint {
       label: 'Default',
       baseUrl: cfg.baseUrl,
       model: cfg.model,
-      config: mergeConfig(cfg.model, cfg.baseUrl, cfg, undefined)
+      config: mergeConfig(cfg.model, cfg.baseUrl, cfg, undefined),
+      compactThreshold: cfg.compactThreshold
     }
   }
 
@@ -126,6 +132,7 @@ export function resolveDefaultEndpoint(cfg: LocalLlmConfig): ResolvedEndpoint {
     label: ep.label ?? ep.id,
     baseUrl: ep.baseUrl,
     model,
-    config: mergeConfig(model, ep.baseUrl, cfg, ep.overrides)
+    config: mergeConfig(model, ep.baseUrl, cfg, ep.overrides),
+    compactThreshold: ep.overrides?.compactThreshold ?? cfg.compactThreshold
   }
 }
