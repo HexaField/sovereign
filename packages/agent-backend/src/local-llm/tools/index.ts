@@ -3,10 +3,12 @@
 // a real, working implementation against the local filesystem/shell; none of
 // them are stubs.
 //
-// All filesystem/shell-touching tools are constrained to `config.allowedCwds`
-// (the "sandbox" from local-llm's config) when that list is non-empty. Paths
-// are resolved through symlinks (`fs.realpathSync`) before the containment
-// check so a symlink can't be used to escape the sandbox.
+// The file tools' paths and Bash's cwd must sit inside `config.allowedCwds`
+// (local-llm's `sandbox` config) when that list is non-empty; Read, Grep, Glob
+// and LS may also read the session's spill dir. Paths are resolved through
+// symlinks (`fs.realpathSync`) before the check, so a symlink cannot escape.
+// This is a path check, not a sandbox: a Bash command runs with the user's
+// permissions and can touch any file the user can.
 
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -14,6 +16,16 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import type { Dirent } from 'node:fs'
 import { publishDenial, publishReason } from '../../publish-guard.js'
+import {
+  adaptLineEndings,
+  changeSnippets,
+  findMatches,
+  lineOf,
+  missHint,
+  type MatchTier,
+  type Span
+} from './edit-match.js'
+import { headAndTail, saveSpill } from './spill.js'
 
 export interface ToolResult {
   content: string
@@ -29,11 +41,21 @@ export interface ToolExecutorConfig {
   filesRead: Set<string>
   /** Default working directory for Bash/Grep/Glob/LS when the tool call omits one. */
   cwd: string
+  /** The session's folder for large outputs. Bash output over `BASH_SPILL_CHARS` goes to a file
+   *  here; Read, Grep, Glob and LS may read it even outside `allowedCwds`. Unset: head and tail only. */
+  spillDir?: string
+  /** Spill files kept in `spillDir`, newest first. Default `DEFAULT_MAX_SPILL_FILES`. */
+  maxSpillFiles?: number
 }
 
 const DEFAULT_READ_LIMIT = 2000
 const MAX_LINE_CHARS = 2000
-const MAX_BASH_OUTPUT_CHARS = 30_000
+/** Bash output above this is cut to its head and tail; the full text goes to the spill dir. */
+export const BASH_SPILL_CHARS = 10_000
+/** Read refuses a file above this size unless the call gives offset or limit. */
+const READ_WHOLE_MAX_BYTES = 256 * 1024
+/** Bytes sniffed for a NUL byte to call a file binary. */
+const BINARY_SNIFF_BYTES = 8192
 const GREP_DEFAULT_HEAD_LIMIT = 250
 const GLOB_MAX_RESULTS = 500
 const LS_SKIP_DIRS = new Set(['.git', 'node_modules'])
@@ -44,8 +66,11 @@ export function createToolExecutor(config: ToolExecutorConfig) {
   // Resolve the sandbox roots through symlinks once up front — cheap, and
   // means every per-call containment check is a plain string comparison.
   const allowedRoots = config.allowedCwds.map((dir) => realpathBestEffort(path.resolve(dir)))
+  // The read-only tools may also open the session's spill files, wherever the spill dir is.
+  const spillRoot = config.spillDir ? realpathBestEffort(path.resolve(config.spillDir)) : undefined
+  const readRoots = spillRoot && allowedRoots.length > 0 ? [...allowedRoots, spillRoot] : allowedRoots
 
-  async function execute(toolName: string, input: Record<string, unknown>): Promise<ToolResult> {
+  async function execute(toolName: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
     try {
       switch (toolName) {
         case 'Read':
@@ -55,9 +80,9 @@ export function createToolExecutor(config: ToolExecutorConfig) {
         case 'Edit':
           return await executeEdit(input)
         case 'Bash':
-          return await executeBash(input)
+          return await executeBash(input, signal)
         case 'Grep':
-          return await executeGrep(input)
+          return await executeGrep(input, signal)
         case 'Glob':
           return await executeGlob(input)
         case 'LS':
@@ -97,12 +122,23 @@ export function createToolExecutor(config: ToolExecutorConfig) {
   }
 
   /** Returns an error string if `target` falls outside every allowed root, else null. */
-  function checkAllowedPath(target: string): string | null {
-    if (allowedRoots.length === 0) return null
+  function checkAllowedPath(target: string, roots: string[] = allowedRoots): string | null {
+    if (roots.length === 0) return null
     const resolved = realpathBestEffort(path.resolve(target))
-    const ok = allowedRoots.some((root) => resolved === root || resolved.startsWith(root + path.sep))
+    const ok = roots.some((root) => resolved === root || resolved.startsWith(root + path.sep))
     if (ok) return null
     return `Path outside allowed sandbox directories: ${resolved}. Allowed: ${allowedRoots.join(', ')}`
+  }
+
+  /** `text` as the model gets it: whole when short, else head and tail plus the spill file's path. */
+  function spillIfLarge(text: string, label: string, limit: number): string {
+    if (text.length <= limit) return text
+    if (!config.spillDir) return headAndTail(text, limit)
+    try {
+      return headAndTail(text, limit, saveSpill(config.spillDir, text, label, config.maxSpillFiles))
+    } catch (err) {
+      return headAndTail(text, limit, undefined, (err as Error).message)
+    }
   }
 
   // ── Read ─────────────────────────────────────────────────────────────
@@ -111,18 +147,31 @@ export function createToolExecutor(config: ToolExecutorConfig) {
     const filePath = typeof input.file_path === 'string' ? input.file_path.trim() : ''
     if (!filePath) return { content: '', error: 'file_path is required' }
     const resolved = path.resolve(filePath)
-    const pathError = checkAllowedPath(resolved)
+    const pathError = checkAllowedPath(resolved, readRoots)
     if (pathError) return { content: '', error: pathError }
     if (!fs.existsSync(resolved)) return { content: '', error: `File not found: ${resolved}` }
     const stat = await fsp.stat(resolved)
     if (stat.isDirectory()) return { content: '', error: `Path is a directory, not a file: ${resolved}` }
+    const paged = input.offset !== undefined || input.limit !== undefined
+    if (!paged && stat.size > READ_WHOLE_MAX_BYTES) {
+      return {
+        content: '',
+        error:
+          `File is ${stat.size} bytes, over the ${READ_WHOLE_MAX_BYTES}-byte limit for a whole read: ${resolved}. ` +
+          'Pass offset and limit to read a part, or use Grep to find the lines you need.'
+      }
+    }
 
-    let raw: string
+    let buf: Buffer
     try {
-      raw = await fsp.readFile(resolved, 'utf-8')
+      buf = await fsp.readFile(resolved)
     } catch (err) {
       return { content: '', error: `Failed to read file: ${(err as Error).message}` }
     }
+    if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
+      return { content: '', error: `File is binary (it has NUL bytes), so Read cannot show it: ${resolved}` }
+    }
+    const raw = buf.toString('utf-8')
 
     const lines = raw.split('\n')
     const offset = Number.isInteger(input.offset) && (input.offset as number) >= 0 ? (input.offset as number) : 0
@@ -188,15 +237,36 @@ export function createToolExecutor(config: ToolExecutorConfig) {
 
   async function executeEdit(input: Record<string, unknown>): Promise<ToolResult> {
     const filePath = typeof input.file_path === 'string' ? input.file_path.trim() : ''
-    const oldString = typeof input.old_string === 'string' ? input.old_string : undefined
-    const newString = typeof input.new_string === 'string' ? input.new_string : undefined
     const replaceAll = input.replace_all === true
-
     if (!filePath) return { content: '', error: 'file_path is required' }
-    if (oldString === undefined) return { content: '', error: 'old_string is required' }
-    if (newString === undefined) return { content: '', error: 'new_string is required' }
-    if (oldString === newString) return { content: '', error: 'old_string and new_string must differ' }
-    if (oldString === '') return { content: '', error: 'old_string must not be empty — use Write for new files' }
+
+    // One edit (old_string/new_string) and/or several (edits[]); all match the original file.
+    const pairs: Array<{ old: unknown; new: unknown }> = []
+    if (input.old_string !== undefined || input.new_string !== undefined) {
+      pairs.push({ old: input.old_string, new: input.new_string })
+    }
+    if (input.edits !== undefined) {
+      if (!Array.isArray(input.edits))
+        return { content: '', error: 'edits must be an array of {old_string, new_string}' }
+      for (const e of input.edits) {
+        const item = (e && typeof e === 'object' ? e : {}) as Record<string, unknown>
+        pairs.push({ old: item.old_string, new: item.new_string })
+      }
+    }
+    if (pairs.length === 0) return { content: '', error: 'old_string is required' }
+    const multi = pairs.length > 1
+    if (multi && replaceAll) return { content: '', error: 'replace_all works with one edit only, not with edits[]' }
+    const name = (i: number) => (multi ? `edits[${i}].old_string` : 'old_string')
+    const edits: Array<{ old: string; new: string }> = []
+    for (const [i, p] of pairs.entries()) {
+      if (typeof p.old !== 'string') return { content: '', error: `${name(i)} is required` }
+      if (typeof p.new !== 'string') return { content: '', error: `${name(i).replace('old_', 'new_')} is required` }
+      if (p.old === '') return { content: '', error: `${name(i)} must not be empty — use Write for new files` }
+      if (p.old === p.new) {
+        return { content: '', error: `${name(i)} and ${name(i).replace('old_', 'new_')} must differ` }
+      }
+      edits.push({ old: p.old, new: p.new })
+    }
 
     const resolved = path.resolve(filePath)
     const pathError = checkAllowedPath(resolved)
@@ -213,27 +283,74 @@ export function createToolExecutor(config: ToolExecutorConfig) {
       return { content: '', error: `Failed to read file: ${(err as Error).message}` }
     }
 
-    const occurrences = countOccurrences(raw, oldString)
-    if (occurrences === 0) return { content: '', error: `old_string not found in ${resolved}` }
-    if (occurrences > 1 && !replaceAll) {
-      return {
-        content: '',
-        error: `old_string found ${occurrences} times in ${resolved}. Include more context to make it unique, or pass replace_all: true.`
+    const noneApplied = multi ? ' No edits were applied.' : ''
+    const replacements: Array<Span & { text: string; edit: number }> = []
+    const tiers = new Set<MatchTier>()
+    for (const [i, edit] of edits.entries()) {
+      const match = findMatches(raw, edit.old)
+      if (!match) {
+        return {
+          content: '',
+          error: `${name(i)} not found in ${resolved}.${noneApplied} ${missHint(raw, edit.old, edit.new)}`
+        }
+      }
+      if (match.spans.length > 1 && !replaceAll) {
+        const lines = match.spans.slice(0, 5).map((s) => lineOf(raw, s.start))
+        const more = match.spans.length > 5 ? ', …' : ''
+        return {
+          content: '',
+          error:
+            `${name(i)} found ${match.spans.length} times in ${resolved} (lines ${lines.join(', ')}${more}).${noneApplied} ` +
+            `Include more surrounding context to make it unique${multi ? '' : ', or pass replace_all: true'}.`
+        }
+      }
+      tiers.add(match.tier)
+      for (const span of match.spans) {
+        const text = match.tier === 'exact' ? edit.new : adaptLineEndings(raw.slice(span.start, span.end), edit.new)
+        replacements.push({ ...span, text, edit: i })
+      }
+    }
+    replacements.sort((a, b) => a.start - b.start)
+    for (let k = 1; k < replacements.length; k++) {
+      const [a, b] = [replacements[k - 1], replacements[k]]
+      if (b.start < a.end) {
+        return {
+          content: '',
+          error: `edits[${Math.min(a.edit, b.edit)}] and edits[${Math.max(a.edit, b.edit)}] overlap in ${resolved}. Merge them into one edit.${noneApplied}`
+        }
       }
     }
 
-    const updated = replaceAll ? splitJoinReplace(raw, oldString, newString) : replaceOnce(raw, oldString, newString)
+    // Replace the file's real text at each span; record where the new text lands for the snippet.
+    let updated = ''
+    let cursor = 0
+    const written: Span[] = []
+    for (const r of replacements) {
+      updated += raw.slice(cursor, r.start)
+      written.push({ start: updated.length, end: updated.length + r.text.length })
+      updated += r.text
+      cursor = r.end
+    }
+    updated += raw.slice(cursor)
     try {
       await fsp.writeFile(resolved, updated, 'utf-8')
     } catch (err) {
       return { content: '', error: `Failed to write file: ${(err as Error).message}` }
     }
-    return { content: `Edited ${resolved} (${occurrences} replacement${occurrences === 1 ? '' : 's'})` }
+
+    const n = replacements.length
+    const how = [
+      tiers.has('unicode') ? ' Matched after folding Unicode quotes, dashes and spaces.' : '',
+      tiers.has('trailing-whitespace') ? ' Matched with trailing whitespace ignored.' : ''
+    ].join('')
+    return {
+      content: `Edited ${resolved} (${n} replacement${n === 1 ? '' : 's'}).${how}\n${changeSnippets(updated, written)}`
+    }
   }
 
   // ── Bash ─────────────────────────────────────────────────────────────
 
-  async function executeBash(input: Record<string, unknown>): Promise<ToolResult> {
+  async function executeBash(input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
     const command = typeof input.command === 'string' ? input.command : ''
     if (!command.trim()) return { content: '', error: 'command is required' }
     const blocked = publishReason(command)
@@ -247,8 +364,14 @@ export function createToolExecutor(config: ToolExecutorConfig) {
       Number.isInteger(input.timeout) && (input.timeout as number) > 0 ? (input.timeout as number) : undefined
     const timeoutMs = requested ? Math.min(requested, config.bashTimeout) : config.bashTimeout
 
-    const { stdout, stderr, code, timedOut } = await runCommand(command, [], { cwd, timeoutMs, shell: true })
-    const combined = combineOutput(stdout, stderr)
+    const { stdout, stderr, code, timedOut, aborted } = await runCommand(command, [], {
+      cwd,
+      timeoutMs,
+      shell: true,
+      signal
+    })
+    const combined = spillIfLarge(combineOutput(stdout, stderr), 'Bash', BASH_SPILL_CHARS)
+    if (aborted) return { content: combined, error: 'Command aborted' }
     if (timedOut) return { content: combined, error: `Command timed out after ${timeoutMs}ms` }
     if (code !== 0) return { content: combined, error: `Command exited with code ${code}` }
     return { content: combined || '(command produced no output)' }
@@ -256,11 +379,11 @@ export function createToolExecutor(config: ToolExecutorConfig) {
 
   // ── Grep ─────────────────────────────────────────────────────────────
 
-  async function executeGrep(input: Record<string, unknown>): Promise<ToolResult> {
+  async function executeGrep(input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
     const pattern = typeof input.pattern === 'string' ? input.pattern : ''
     if (!pattern) return { content: '', error: 'pattern is required' }
     const searchPath = typeof input.path === 'string' && input.path.trim() ? path.resolve(input.path) : config.cwd
-    const pathError = checkAllowedPath(searchPath)
+    const pathError = checkAllowedPath(searchPath, readRoots)
     if (pathError) return { content: '', error: pathError }
     if (!fs.existsSync(searchPath)) return { content: '', error: `Path not found: ${searchPath}` }
 
@@ -282,10 +405,12 @@ export function createToolExecutor(config: ToolExecutorConfig) {
     if (input.multiline === true) args.push('--multiline', '--multiline-dotall')
     args.push('--color', 'never', '--no-heading', '--', pattern, searchPath)
 
-    const { stdout, stderr, code, timedOut } = await runCommand('rg', args, {
+    const { stdout, stderr, code, timedOut, aborted } = await runCommand('rg', args, {
       cwd: config.cwd,
-      timeoutMs: config.bashTimeout
+      timeoutMs: config.bashTimeout,
+      signal
     })
+    if (aborted) return { content: '', error: 'rg aborted' }
     if (timedOut) return { content: '', error: `rg timed out after ${config.bashTimeout}ms` }
     // rg exit codes: 0 = matches found, 1 = no matches (not an error), 2 = real error.
     if (code !== 0 && code !== 1) {
@@ -310,13 +435,17 @@ export function createToolExecutor(config: ToolExecutorConfig) {
     const pattern = typeof input.pattern === 'string' ? input.pattern : ''
     if (!pattern) return { content: '', error: 'pattern is required' }
     const base = typeof input.path === 'string' && input.path.trim() ? path.resolve(input.path) : config.cwd
-    const pathError = checkAllowedPath(base)
+    const pathError = checkAllowedPath(base, readRoots)
     if (pathError) return { content: '', error: pathError }
     if (!fs.existsSync(base)) return { content: '', error: `Path not found: ${base}` }
 
     const regex = globToRegExp(pattern)
-    const results: Array<{ file: string; mtimeMs: number }> = []
-    await walkDir(base, results)
+    // ripgrep lists the files .gitignore keeps; without rg, walk the tree.
+    let results = await listWithRipgrep(base)
+    if (!results) {
+      results = []
+      await walkDir(base, results)
+    }
 
     const matched = results.filter((r) => regex.test(toPosixRelative(base, r.file)))
     matched.sort((a, b) => b.mtimeMs - a.mtimeMs)
@@ -334,7 +463,7 @@ export function createToolExecutor(config: ToolExecutorConfig) {
 
   async function executeLS(input: Record<string, unknown>): Promise<ToolResult> {
     const target = typeof input.path === 'string' && input.path.trim() ? path.resolve(input.path) : config.cwd
-    const pathError = checkAllowedPath(target)
+    const pathError = checkAllowedPath(target, readRoots)
     if (pathError) return { content: '', error: pathError }
     if (!fs.existsSync(target)) return { content: '', error: `Path not found: ${target}` }
     const stat = await fsp.stat(target)
@@ -375,6 +504,25 @@ export function createToolExecutor(config: ToolExecutorConfig) {
 
   // ── Shared helpers ───────────────────────────────────────────────────
 
+  /** Files under `dir` that ripgrep lists (it honours .gitignore, .ignore and .rgignore; hidden files
+   *  stay in, `.git` and `node_modules` stay out), with mtimes. Null when rg cannot run. */
+  async function listWithRipgrep(dir: string): Promise<Array<{ file: string; mtimeMs: number }> | null> {
+    const args = ['--files', '--hidden', '--no-require-git', '--glob', '!.git/', '--glob', '!node_modules/', dir]
+    const { stdout, code } = await runCommand('rg', args, { cwd: dir, timeoutMs: config.bashTimeout })
+    // 0 = files listed, 1 = none, 2 = some paths unreadable (the rest still listed); -1 = rg did not start.
+    if (code === null || code === -1 || (code === 2 && !stdout)) return null
+    const out: Array<{ file: string; mtimeMs: number }> = []
+    for (const file of stdout.split('\n')) {
+      if (!file) continue
+      try {
+        out.push({ file, mtimeMs: (await fsp.stat(file)).mtimeMs })
+      } catch {
+        /* removed since rg listed it — skip */
+      }
+    }
+    return out
+  }
+
   /** Recursively collect files (not directories) under `dir`, skipping `.git`/`node_modules`. */
   async function walkDir(dir: string, out: Array<{ file: string; mtimeMs: number }>): Promise<void> {
     let entries: Dirent[]
@@ -404,25 +552,8 @@ export function createToolExecutor(config: ToolExecutorConfig) {
 
 // ── Free functions (no closure state — pure helpers) ─────────────────────
 
-function countOccurrences(haystack: string, needle: string): number {
-  if (!needle) return 0
-  return haystack.split(needle).length - 1
-}
-
-function replaceOnce(haystack: string, needle: string, replacement: string): string {
-  const idx = haystack.indexOf(needle)
-  if (idx === -1) return haystack
-  return haystack.slice(0, idx) + replacement + haystack.slice(idx + needle.length)
-}
-
-function splitJoinReplace(haystack: string, needle: string, replacement: string): string {
-  return haystack.split(needle).join(replacement)
-}
-
 function combineOutput(stdout: string, stderr: string): string {
-  const combined = stderr ? (stdout ? `${stdout}\n${stderr}` : stderr) : stdout
-  if (combined.length <= MAX_BASH_OUTPUT_CHARS) return combined
-  return `${combined.slice(0, MAX_BASH_OUTPUT_CHARS)}\n\n[output truncated — ${combined.length - MAX_BASH_OUTPUT_CHARS} more characters]`
+  return stderr ? (stdout ? `${stdout}\n${stderr}` : stderr) : stdout
 }
 
 function toPosixRelative(base: string, file: string): string {
@@ -500,20 +631,29 @@ interface RunCommandResult {
   stderr: string
   code: number | null
   timedOut: boolean
+  aborted: boolean
 }
 
-/** Spawn `cmd` (argv-style, or shell:true for a raw command string) and collect output with a timeout. */
+/**
+ * Spawn `cmd` (argv-style, or shell:true for a raw command string) and collect output with a timeout.
+ * The child leads its own process group, so a timeout or an abort kills the whole group: the shell
+ * and every process it started, not only the shell.
+ */
 function runCommand(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; timeoutMs: number; shell?: boolean }
+  opts: { cwd?: string; timeoutMs: number; shell?: boolean; signal?: AbortSignal }
 ): Promise<RunCommandResult> {
   return new Promise((resolve) => {
+    if (opts.signal?.aborted) {
+      resolve({ stdout: '', stderr: '', code: null, timedOut: false, aborted: true })
+      return
+    }
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn(cmd, args, { cwd: opts.cwd, shell: opts.shell ?? false })
+      child = spawn(cmd, args, { cwd: opts.cwd, shell: opts.shell ?? false, detached: process.platform !== 'win32' })
     } catch (err) {
-      resolve({ stdout: '', stderr: (err as Error).message, code: -1, timedOut: false })
+      resolve({ stdout: '', stderr: (err as Error).message, code: -1, timedOut: false, aborted: false })
       return
     }
 
@@ -521,12 +661,39 @@ function runCommand(
     let stderr = ''
     let settled = false
 
-    const timer = setTimeout(() => {
+    const killGroup = () => {
+      try {
+        if (child.pid !== undefined && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL')
+        else child.kill('SIGKILL')
+      } catch {
+        child.kill('SIGKILL') // the group is already gone; make sure the child is too
+      }
+    }
+    const finish = (result: Omit<RunCommandResult, 'stdout' | 'stderr'> & { stderr?: string }) => {
       if (settled) return
       settled = true
-      child.kill('SIGKILL')
-      resolve({ stdout, stderr, code: null, timedOut: true })
+      clearTimeout(timer)
+      opts.signal?.removeEventListener('abort', onAbort)
+      resolve({
+        stdout,
+        stderr: result.stderr ?? stderr,
+        code: result.code,
+        timedOut: result.timedOut,
+        aborted: result.aborted
+      })
+    }
+    const onAbort = () => {
+      if (settled) return
+      killGroup()
+      finish({ code: null, timedOut: false, aborted: true })
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      killGroup()
+      finish({ code: null, timedOut: true, aborted: false })
     }, opts.timeoutMs)
+    opts.signal?.addEventListener('abort', onAbort, { once: true })
 
     child.stdout?.on('data', (d: Buffer) => {
       stdout += d.toString('utf-8')
@@ -535,16 +702,10 @@ function runCommand(
       stderr += d.toString('utf-8')
     })
     child.on('error', (err) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve({ stdout, stderr: stderr || err.message, code: -1, timedOut: false })
+      finish({ code: -1, timedOut: false, aborted: false, stderr: stderr || err.message })
     })
     child.on('close', (code) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve({ stdout, stderr, code, timedOut: false })
+      finish({ code, timedOut: false, aborted: false })
     })
   })
 }

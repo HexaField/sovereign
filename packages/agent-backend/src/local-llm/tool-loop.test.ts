@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { runToolLoop, type ChatMessage, type ToolLoopDeps } from './tool-loop.js'
 import { ContextOverflowError, type CompletionResponse } from './inference.js'
+import { CORE_TOOL_SCHEMAS } from './tools/schemas.js'
 
 function response(
   message: { content: string | null; tool_calls?: CompletionResponse['choices'][number]['message']['tool_calls'] },
@@ -498,5 +499,112 @@ describe('runToolLoop — soft budget and answers', () => {
       baseDeps({ complete: vi.fn().mockResolvedValue(response({ content: 'hi' })), maxIterations: 1 })
     )
     expect(answered.stoppedAtCap).toBe(false)
+  })
+})
+
+describe('runToolLoop: tool-call repair', () => {
+  const bashSchema = CORE_TOOL_SCHEMAS.find((s) => s.function.name === 'Bash')!
+  const readSchema = CORE_TOOL_SCHEMAS.find((s) => s.function.name === 'Read')!
+
+  function oneCall(name: string, args: string) {
+    return vi
+      .fn()
+      .mockResolvedValueOnce(
+        response({ content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name, arguments: args } }] })
+      )
+      .mockResolvedValueOnce(response({ content: 'done' }))
+  }
+
+  it('runs an aliased tool name and coerced arguments, with a repair note first in the result', async () => {
+    const executeTool = vi.fn().mockResolvedValue({ content: 'file text' })
+    const messages = [userMsg('read it')]
+    await runToolLoop(
+      'sess',
+      messages,
+      baseDeps({
+        complete: oneCall('read_file', '{"file_path":"/x","limit":"20","offset":null}'),
+        executeTool,
+        toolSchemas: [readSchema, bashSchema]
+      })
+    )
+    expect(executeTool).toHaveBeenCalledWith('Read', { file_path: '/x', limit: 20 })
+    const tool = messages.find((m) => m.role === 'tool')!
+    const [first, ...rest] = String(tool.content).split('\n')
+    expect(first).toMatch(/^\[repaired\]/)
+    expect(first).toMatch(/read_file/)
+    expect(rest.join('\n')).toBe('file text')
+  })
+
+  it('parses arguments that arrive as a JSON string inside a string', async () => {
+    const executeTool = vi.fn().mockResolvedValue({ content: 'ok' })
+    await runToolLoop(
+      'sess',
+      [userMsg('x')],
+      baseDeps({
+        complete: oneCall('Bash', JSON.stringify(JSON.stringify({ command: 'ls' }))),
+        executeTool,
+        toolSchemas: [bashSchema]
+      })
+    )
+    expect(executeTool).toHaveBeenCalledWith('Bash', { command: 'ls' })
+  })
+
+  it('returns validation errors as the tool result and does not run the tool', async () => {
+    const executeTool = vi.fn()
+    const messages = [userMsg('x')]
+    await runToolLoop(
+      'sess',
+      messages,
+      baseDeps({ complete: oneCall('Bash', '{"timeout":"soon"}'), executeTool, toolSchemas: [bashSchema] })
+    )
+    expect(executeTool).not.toHaveBeenCalled()
+    const tool = messages.find((m) => m.role === 'tool')!
+    expect(tool.content).toMatch(/^Error: Invalid arguments for Bash/)
+    expect(tool.content).toMatch(/"command" is required/)
+    expect(tool.content).toMatch(/timeout/)
+  })
+})
+
+describe('runToolLoop: large results', () => {
+  function oneRead() {
+    return vi
+      .fn()
+      .mockResolvedValueOnce(
+        response({
+          content: null,
+          tool_calls: [{ id: 'c1', type: 'function', function: { name: 'Read', arguments: '{"file_path":"/x"}' } }]
+        })
+      )
+      .mockResolvedValueOnce(response({ content: 'done' }))
+  }
+  const big = Array.from({ length: 20_000 }, (_, i) => `line ${i + 1}`).join('\n')
+
+  it('saves an over-cap result through spillResult and keeps the head and the tail', async () => {
+    const spillResult = vi.fn().mockReturnValue('/spill/read-1.txt')
+    const messages = [userMsg('x')]
+    await runToolLoop(
+      'sess',
+      messages,
+      baseDeps({ complete: oneRead(), executeTool: vi.fn().mockResolvedValue({ content: big }), spillResult })
+    )
+    expect(spillResult).toHaveBeenCalledWith(big, 'Read')
+    const content = String(messages.find((m) => m.role === 'tool')!.content)
+    expect(content.length).toBeLessThan(50_000)
+    expect(content.startsWith('line 1\n')).toBe(true)
+    expect(content).toContain('line 20000')
+    expect(content).toMatch(/characters elided/)
+    expect(content).toContain('Full output saved to /spill/read-1.txt. Use Grep or Read with offset to see more.')
+  })
+
+  it('keeps the head and the tail when no spill is wired', async () => {
+    const messages = [userMsg('x')]
+    await runToolLoop(
+      'sess',
+      messages,
+      baseDeps({ complete: oneRead(), executeTool: vi.fn().mockResolvedValue({ content: big }) })
+    )
+    const content = String(messages.find((m) => m.role === 'tool')!.content)
+    expect(content).toContain('line 20000')
+    expect(content).not.toMatch(/Full output saved/)
   })
 })

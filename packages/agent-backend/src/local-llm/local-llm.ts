@@ -33,6 +33,7 @@ import { createAiSdkInferenceClient } from './ai-sdk-inference.js'
 import type { ChatMessage as WireChatMessage, InferenceClient, ToolChoice } from './inference.js'
 import { createToolExecutor } from './tools/index.js'
 import type { ToolResult } from './tools/index.js'
+import { saveSpill } from './tools/spill.js'
 import { CORE_TOOL_SCHEMAS } from './tools/schemas.js'
 import type { ToolSchema } from './tools/schemas.js'
 import {
@@ -854,7 +855,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
           allowedCwds: cfg.sandbox.allowedCwds,
           bashTimeout: cfg.sandbox.bashTimeout,
           filesRead,
-          cwd
+          cwd,
+          spillDir: spillDirFor(key)
         }),
         client: makeClient(model, reasoning)
       })
@@ -923,7 +925,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         allowedCwds: cfg.sandbox.allowedCwds,
         bashTimeout: cfg.sandbox.bashTimeout,
         filesRead,
-        cwd
+        cwd,
+        spillDir: spillDirFor(sessionKey)
       }),
       client: makeClient(model, reasoning)
     }
@@ -936,6 +939,11 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
    *  write-through-store.ts's own `pathFor` key encoding exactly. */
   function sessionFilePath(sessionKey: string): string {
     return path.join(deps.dataDir, 'agent-backend', 'local-llm-state', `${encodeURIComponent(sessionKey)}.json`)
+  }
+
+  /** Where a session's large tool outputs are saved (tools/spill.ts keeps the newest few). */
+  function spillDirFor(sessionKey: string): string {
+    return path.join(deps.dataDir, 'agent-backend', 'local-llm-spill', encodeURIComponent(sessionKey))
   }
 
   /** The exact tools of a profile: its configured names that exist, as schemas and as a name set.
@@ -1184,7 +1192,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         }
       }
       // Core tools
-      return state.toolExecutor.execute(name, input)
+      return state.toolExecutor.execute(name, input, controller.signal)
     }
 
     // Wrap executeTool with metrics timing + char measurement
@@ -1231,6 +1239,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     let turnToolCalls = 0
 
     const loopDeps: ToolLoopDeps = {
+      spillResult: (text, toolName) => saveSpill(spillDirFor(state.sessionKey), text, toolName),
       complete: (msgs, opts) =>
         _runQueued(
           state,

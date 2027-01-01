@@ -19,8 +19,9 @@ const readSchema: ToolSchema = {
   function: {
     name: 'Read',
     description:
-      'Reads a file from the local filesystem. Returns the content prefixed with line numbers (like `cat -n`). ' +
-      'Lines longer than 2000 characters are truncated. Use offset/limit to page through large files.',
+      'Reads a text file. Returns the lines with line numbers (like `cat -n`). ' +
+      'Lines longer than 2000 characters are cut. Use offset and limit to page through a large file. ' +
+      'Refuses binary files. Refuses files over 256 KB unless you give offset or limit.',
     parameters: {
       type: 'object',
       required: ['file_path'],
@@ -58,23 +59,38 @@ const editSchema: ToolSchema = {
   function: {
     name: 'Edit',
     description:
-      'Replaces an exact string match in a file with a new string. `old_string` must appear exactly once in the ' +
-      'file unless `replace_all` is true — include enough surrounding context to make it unique. The file must ' +
-      'have been Read in this session before it can be edited.',
+      'Replaces text in a file. Read the file first. `old_string` must match one place in the file, ' +
+      'unless `replace_all` is true. If the exact text is not found, the tool also accepts straight quotes and ' +
+      'hyphens for curly quotes and dashes, and ignores trailing whitespace at line ends. Indentation must match. ' +
+      'On a miss, the error shows the closest lines of the file. On success, the result shows the changed lines. ' +
+      'Use `edits` for several changes to one file: each matches the original file, and all apply or none do.',
     parameters: {
       type: 'object',
-      required: ['file_path', 'old_string', 'new_string'],
+      required: ['file_path'],
       properties: {
         file_path: { type: 'string', description: 'Absolute path to the file to edit.' },
         old_string: {
           type: 'string',
-          description: 'Exact text to find. Must be unique in the file unless replace_all is set.'
+          description: 'Text to find. Must be unique in the file unless replace_all is set.'
         },
         new_string: { type: 'string', description: 'Text to replace old_string with. Must differ from old_string.' },
         replace_all: {
           type: 'boolean',
           description:
             'Replace every occurrence of old_string instead of requiring exactly one match. Defaults to false.'
+        },
+        edits: {
+          type: 'array',
+          description: 'Several replacements in this file, instead of old_string and new_string.',
+          items: {
+            type: 'object',
+            required: ['old_string', 'new_string'],
+            properties: {
+              old_string: { type: 'string', description: 'Text to find. Must be unique in the original file.' },
+              new_string: { type: 'string', description: 'Text to replace it with.' }
+            },
+            additionalProperties: false
+          }
         }
       },
       additionalProperties: false
@@ -87,8 +103,11 @@ const bashSchema: ToolSchema = {
   function: {
     name: 'Bash',
     description:
-      'Executes a shell command and returns its stdout and stderr. Commands run under a timeout and are ' +
-      'restricted to the configured sandbox directories.',
+      'Runs a shell command and returns its stdout and stderr. The working directory must be in an allowed ' +
+      'directory. The command itself is not sandboxed: it runs with your user permissions. ' +
+      'A timeout or a stop kills the command and every process it started. ' +
+      'Output over 10,000 characters is cut to its start and end, and the full output is saved to a file ' +
+      'that you can read with Grep or Read.',
     parameters: {
       type: 'object',
       required: ['command'],
@@ -162,8 +181,8 @@ const globSchema: ToolSchema = {
   function: {
     name: 'Glob',
     description:
-      'Finds files matching a glob pattern (e.g. "**/*.ts", "src/**/*.test.js"). Results are sorted by ' +
-      'modification time, most recently modified first.',
+      'Finds files matching a glob pattern (e.g. "**/*.ts", "src/**/*.test.js"). Skips files that .gitignore ' +
+      'ignores. Results are sorted by modification time, most recently modified first.',
     parameters: {
       type: 'object',
       required: ['pattern'],
