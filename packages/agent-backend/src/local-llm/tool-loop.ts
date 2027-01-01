@@ -13,6 +13,8 @@ import {
   type ToolSchema
 } from './inference.js'
 import type { ToolResult } from './tools/index.js'
+import { headAndTail } from './tools/spill.js'
+import { repairNote, repairToolCall } from './tool-repair.js'
 
 /**
  * A chat message as stored in a local-llm session: the OpenAI wire shape
@@ -75,6 +77,9 @@ export interface ToolLoopDeps {
    *  this callback is for callers that want to accumulate blocks separately
    *  (e.g. to populate ParsedTurn.thinkingBlocks on the final turn). */
   onThinking?: (content: string) => void
+  /** Saves a tool result that is over the model cap and returns the file path. Throws when it
+   *  cannot save. Without it, the model gets the head and the tail with no path. */
+  spillResult?: (text: string, toolName: string) => string
 }
 
 export interface ToolLoopResult {
@@ -100,10 +105,18 @@ const DEFAULT_MAX_ITERATIONS = 50
 const MAX_TOOL_RESULT_CHARS_FOR_MODEL = 48_000
 const MAX_TOOL_RESULT_CHARS_FOR_UI = 4_000
 
-function truncateForModel(text: string): string {
+function truncateForModel(text: string, toolName: string, deps: ToolLoopDeps): string {
   if (text.length <= MAX_TOOL_RESULT_CHARS_FOR_MODEL) return text
-  const cut = text.length - MAX_TOOL_RESULT_CHARS_FOR_MODEL
-  return `${text.slice(0, MAX_TOOL_RESULT_CHARS_FOR_MODEL)}\n\n[truncated — ${cut} more characters]`
+  let savedPath: string | undefined
+  let saveError: string | undefined
+  if (deps.spillResult) {
+    try {
+      savedPath = deps.spillResult(text, toolName)
+    } catch (err) {
+      saveError = (err as Error).message
+    }
+  }
+  return headAndTail(text, MAX_TOOL_RESULT_CHARS_FOR_MODEL, savedPath, saveError)
 }
 
 /** Parse a tool call's `function.arguments` (JSON string, or occasionally
@@ -115,7 +128,15 @@ function parseToolArguments(rawArgs: unknown): { input: Record<string, unknown>;
     const trimmed = rawArgs.trim()
     if (!trimmed) return { input: {} }
     try {
-      const parsed = JSON.parse(trimmed)
+      let parsed: unknown = JSON.parse(trimmed)
+      // Some models send the arguments object JSON-encoded twice.
+      if (typeof parsed === 'string' && /^\s*\{/.test(parsed)) {
+        try {
+          parsed = JSON.parse(parsed)
+        } catch {
+          /* a plain string: no object reading */
+        }
+      }
       return { input: (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown> }
     } catch (err) {
       return {
@@ -372,9 +393,12 @@ export async function runToolLoop(
     let stopAfterThisRound = false
     for (const toolCall of toolCalls) {
       toolCallCount++
-      const fnName = toolCall.function?.name ?? ''
       const toolCallId = toolCall.id // already normalized to a non-empty id above
-      const { input, error: parseError } = parseToolArguments(toolCall.function?.arguments)
+      const { input: rawInput, error: parseError } = parseToolArguments(toolCall.function?.arguments)
+      // Fix the name and the arguments where the schema allows one reading only.
+      const repaired = parseError ? undefined : repairToolCall(toolCall.function?.name ?? '', rawInput, activeTools)
+      const fnName = repaired?.name ?? toolCall.function?.name ?? ''
+      const input = repaired?.input ?? rawInput
 
       deps.emit('chat.work', {
         sessionKey,
@@ -390,6 +414,11 @@ export async function runToolLoop(
       let result: ToolResult
       if (parseError) {
         result = { content: '', error: parseError }
+      } else if (repaired && repaired.errors.length > 0) {
+        result = {
+          content: '',
+          error: `Invalid arguments for ${fnName}: ${repaired.errors.join('; ')}. Fix the arguments and call ${fnName} again.`
+        }
       } else if (deps.replyTool && executedTools.has(callKey(fnName, input))) {
         // A second ask in one turn is a loop, not progress: refuse it and end the turn.
         result = { content: '', error: `${fnName} was already called this turn` }
@@ -399,9 +428,11 @@ export async function runToolLoop(
         result = await deps.executeTool(fnName, input)
         if (!result.error && deps.silentAfter?.includes(fnName)) silent = true
       }
-      const outputText = result.error
+      const resultText = result.error
         ? `Error: ${result.error}${result.content ? `\n${result.content}` : ''}`
         : result.content
+      const outputText =
+        repaired && repaired.notes.length > 0 ? `${repairNote(repaired.notes)}\n${resultText}` : resultText
 
       deps.emit('chat.work', {
         sessionKey,
@@ -417,7 +448,7 @@ export async function runToolLoop(
       messages.push({
         role: 'tool',
         name: fnName,
-        content: truncateForModel(outputText),
+        content: truncateForModel(outputText, fnName, deps),
         tool_call_id: toolCallId,
         timestamp: Date.now()
       })

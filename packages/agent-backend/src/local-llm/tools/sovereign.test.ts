@@ -84,6 +84,37 @@ describe('sovereign tools: WebFetch body truncation', () => {
     expect(result.content).not.toContain('[truncated')
   })
 
+  it('converts an HTML page to text before the cap', async () => {
+    const page =
+      '<!DOCTYPE html><html><head><title>T</title><style>body{color:red}</style>' +
+      `<script>${'var junk = 1;'.repeat(3000)}</script></head>` +
+      '<body><h1>Title</h1><p>Hello <b>world</b> &amp; friends&nbsp;&#8212; &lt;ok&gt;</p>' +
+      '<ul><li>one</li><li>two</li></ul><!-- hidden --></body></html>'
+    fetchSpy.mockResolvedValue(
+      new Response(page, { status: 200, statusText: 'OK', headers: { 'content-type': 'text/html; charset=utf-8' } })
+    )
+    const execute = createSovereignToolExecutor(makeDeps())
+    const result = await execute('WebFetch', { url: 'https://example.com/page' })
+    expect(result.content).toContain('Hello world & friends — <ok>')
+    expect(result.content).toMatch(/Title\n/)
+    expect(result.content).toMatch(/one\n+two/)
+    expect(result.content).not.toContain('junk')
+    expect(result.content).not.toContain('color:red')
+    expect(result.content).not.toContain('<b>')
+    expect(result.content).not.toContain('hidden')
+    expect(result.content).not.toContain('[truncated')
+  })
+
+  it('keeps a non-HTML body as it is', async () => {
+    const json = '{"a":"<b>x</b>"}'
+    fetchSpy.mockResolvedValue(
+      new Response(json, { status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' } })
+    )
+    const execute = createSovereignToolExecutor(makeDeps())
+    const result = await execute('WebFetch', { url: 'https://example.com/api' })
+    expect(result.content).toContain(json)
+  })
+
   it('returns an error when the URL is missing', async () => {
     const execute = createSovereignToolExecutor(makeDeps())
     const result = await execute('WebFetch', {})
