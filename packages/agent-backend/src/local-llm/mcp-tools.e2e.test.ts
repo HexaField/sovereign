@@ -25,9 +25,10 @@ rl.on('line', (line) => {
   if (msg.id === undefined) return
   if (msg.method === 'initialize') return send({ jsonrpc: '2.0', id: msg.id, result: {
     protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'notes', version: '1' } } })
-  if (msg.method === 'tools/list') return send({ jsonrpc: '2.0', id: msg.id, result: { tools: [{
-    name: 'note_write', description: 'Write a note to the scratch pad',
-    inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }] } })
+  if (msg.method === 'tools/list') return send({ jsonrpc: '2.0', id: msg.id, result: { tools: process.env.TOOLS
+    ? JSON.parse(process.env.TOOLS).map((t) => ({ ...t, inputSchema: { type: 'object', properties: {} } }))
+    : [{ name: 'note_write', description: 'Write a note to the scratch pad',
+      inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }] } })
   if (msg.method === 'tools/call') return send({ jsonrpc: '2.0', id: msg.id, result: { content: [
     { type: 'text', text: 'noted: ' + msg.params.arguments.text + ' in ' + process.env.NOTES_DIR } ] } })
   send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'no such method' } })
@@ -48,6 +49,7 @@ function fakeDeps(skillRoot: () => string): SovereignToolDeps {
     orgs: { list: vi.fn().mockReturnValue([]) },
     meetings: { list: vi.fn().mockResolvedValue([]), read: vi.fn() },
     browser: { open: vi.fn(), act: vi.fn(), close: vi.fn() },
+    tasks: { create: vi.fn(), update: vi.fn(), get: vi.fn(), list: vi.fn().mockResolvedValue([]) },
     currentSessionKey: () => undefined,
     // The registry knows no kind for these sessions: not Claude Code, so `skill` is served.
     skills: { roots: () => [skillRoot()], backendKindOf: () => undefined }
@@ -149,7 +151,15 @@ describe('local-llm session tools over MCP (e2e)', () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  function start(complete: ReturnType<typeof vi.fn>): LocalLlmBackend {
+  /** A stdio server that lists these tools (name and description each). */
+  const listing = (tools: Array<{ name: string; description: string }>) => ({
+    type: 'stdio',
+    command: process.execPath,
+    args: [path.join(dir, 'notes.cjs')],
+    env: { TOOLS: JSON.stringify(tools) }
+  })
+
+  function start(complete: ReturnType<typeof vi.fn>, more: Record<string, unknown> = {}): LocalLlmBackend {
     const client: InferenceClient = {
       complete: complete as unknown as InferenceClient['complete'],
       healthCheck: vi.fn().mockResolvedValue(true) as unknown as InferenceClient['healthCheck'],
@@ -161,7 +171,8 @@ describe('local-llm session tools over MCP (e2e)', () => {
         command: process.execPath,
         args: [path.join(dir, 'notes.cjs')],
         env: { NOTES_DIR: 'pad' }
-      }
+      },
+      ...more
     }
     const config: LocalLlmConfig = {
       baseUrl: 'http://127.0.0.1:1',
@@ -207,7 +218,8 @@ describe('local-llm session tools over MCP (e2e)', () => {
     const b = start(complete)
     const key = await b.createSession('t', { cwd })
     const done = idle(b, key)
-    await b.sendMessage(key, 'list my crons, then write a note')
+    // A message that names no tool: the model finds them with ToolSearch.
+    await b.sendMessage(key, 'go ahead')
     await done
 
     const calls = complete.mock.calls
@@ -230,6 +242,56 @@ describe('local-llm session tools over MCP (e2e)', () => {
     const system = (calls[0][0] as Wire)[0].content
     expect(system).toContain('- Sovereign (')
     expect(system).toContain('- notes (MCP server)')
+  })
+
+  it('loads the tools a user message asks for at turn start, appended, and none for small talk', async () => {
+    // Stand-ins for the code search servers, with their real tool descriptions.
+    const code = {
+      semble: listing([
+        {
+          name: 'search',
+          description:
+            'Search once with a focused query describing what the code does or its name. Write queries using function/class names or behavior descriptions, not error messages. Returns file paths and line numbers — navigate directly there, do not repeat the search.'
+        },
+        {
+          name: 'find_related',
+          description:
+            'Find code similar to a known location. Useful for discovering all implementations of an interface, all callers of a function, or all tests for a class.'
+        }
+      ]),
+      codegraph: listing([
+        {
+          name: 'codegraph_explore',
+          description:
+            'Returns the verbatim source of the relevant symbols grouped by file in one capped call, plus the call path among them. Query can be a natural-language question or a bag of symbol/file names.'
+        }
+      ])
+    }
+    const complete = vi.fn().mockResolvedValue(text('ok'))
+    const b = start(complete, code)
+    const key = await b.createSession('t', { cwd })
+    const tools: string[][] = []
+    const ask = async (message: string) => {
+      const done = idle(b, key)
+      await b.sendMessage(key, message)
+      await done
+      tools.push(toolNames(complete.mock.calls[complete.mock.calls.length - 1]))
+    }
+    const core = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'LS', 'ToolSearch']
+
+    await ask('hello')
+    expect(tools[0].filter((t) => !core.includes(t))).toEqual([])
+    await ask('schedule a reminder tomorrow at 9')
+    expect(tools[1]).toContain('mcp__sovereign__cron_create')
+    await ask('what tasks are open')
+    expect(tools[2]).toContain('mcp__sovereign__task_list')
+    await ask('search the code for the config loader')
+    expect(tools[3].some((t) => t === 'mcp__semble__search' || t === 'mcp__codegraph__codegraph_explore')).toBe(true)
+    await ask('thanks, that is all')
+    // Each request carries the one before it at its start: loaded tools only append.
+    for (let i = 1; i < tools.length; i++) expect(tools[i].slice(0, tools[i - 1].length)).toEqual(tools[i - 1])
+    expect(tools[4]).toEqual(tools[3])
+    console.log(`[turn-load] loaded: ${tools[4].filter((t) => !core.includes(t)).join(', ')}`)
   })
 
   it('a local session lists and loads a skill through the Sovereign skill tool', async () => {

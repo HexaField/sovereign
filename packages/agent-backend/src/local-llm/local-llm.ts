@@ -59,6 +59,7 @@ import {
 } from './compaction.js'
 import { EndpointQueue } from './endpoint-queue.js'
 import { runContextStrategies } from '../context-strategies/index.js'
+import type { GenericMessage } from '../context-strategies/types.js'
 import { archiveMessagesBeforeStrategies, listStrategyArchives, readStrategyArchive } from '../history-archive.js'
 import { buildLocalLlmContent } from '../claude-code/attachment.js'
 import {
@@ -218,13 +219,15 @@ const buildUserContent = buildLocalLlmContent
  *    Without this, the wire content is `{text}` while the cache holds
  *    `<think>\n{reasoning}\n</think>\n\n{text}`, causing a prefix mismatch
  *    every turn and defeating KV cache reuse entirely.
+ *  - Puts a user message's `reminder` before its text, the same on every request.
  */
 function toWireMessages(messages: ChatMessage[]): WireChatMessage[] {
-  return messages.map(({ timestamp: _timestamp, reasoning, ...rest }) => {
+  return messages.map(({ timestamp: _timestamp, reasoning, reminder, ...rest }) => {
     if (rest.role === 'assistant' && reasoning && typeof rest.content === 'string') {
       // Re-embed the thinking block so the token sequence matches the cache.
       return { ...rest, content: `<think>\n${reasoning}\n</think>\n\n${rest.content}` }
     }
+    if (reminder) return { ...rest, content: `${reminder}\n\n${rest.content ?? ''}` }
     return rest
   })
 }
@@ -241,6 +244,11 @@ function toWireMessages(messages: ChatMessage[]): WireChatMessage[] {
 function toGenericMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = []
   for (const m of messages) {
+    // A compaction summary shows as a system turn.
+    if (m.role === 'user' && isCompactionSummary(m.content)) {
+      out.push({ role: 'system', content: m.content, timestamp: m.timestamp })
+      continue
+    }
     if (m.role === 'user') {
       // The harness's own in-band note is not a user turn.
       if (isHarnessNote(m)) continue
@@ -271,16 +279,36 @@ function toGenericMessages(messages: ChatMessage[]): Array<Record<string, unknow
       })
       continue
     }
-    // System messages in the persisted transcript come from compaction
-    // summaries. Pass them through so parseTurns renders them as visible
-    // system turns in the history (the fallback at parseTurns:262 handles
-    // unknown roles by extracting text into a system ParsedTurn).
-    if (m.role === 'system') {
-      out.push({ role: 'system', content: typeof m.content === 'string' ? m.content : '', timestamp: m.timestamp })
-      continue
-    }
   }
   return out
+}
+
+/** The live files a thread's system prompt is built from. */
+interface PromptSections {
+  /** The global personality file. */
+  personality: string
+  /** Membrane CONTEXT.md, presence files and memory (`resolveSystemPromptAppend`). */
+  context: string
+  /** The repo's CLAUDE.md or AGENTS.md above the cwd. */
+  repo: string
+}
+
+const SECTION_TITLES: Record<keyof PromptSections, string> = {
+  personality: 'Personality',
+  context: 'Thread context',
+  repo: 'Repository instructions'
+}
+
+/** A `<system-reminder>` with the sections that changed since `before`, or undefined when none did. */
+function contextReminder(before: PromptSections, now: PromptSections): string | undefined {
+  const changed = (Object.keys(SECTION_TITLES) as Array<keyof PromptSections>).filter((k) => before[k] !== now[k])
+  if (changed.length === 0) return undefined
+  return [
+    '<system-reminder>',
+    'This context changed since the system prompt was written. Each section replaces the same part of the system prompt.',
+    ...changed.map((k) => `\n## ${SECTION_TITLES[k]}\n\n${now[k] || '(now empty)'}`),
+    '</system-reminder>'
+  ].join('\n')
 }
 
 /** Live, in-memory state for one session. Transient fields (client, tool
@@ -295,7 +323,12 @@ interface LocalLlmSessionState {
   parentSessionKey?: string
   agentStatus: AgentStatus
   contextWindow?: number
+  /** Frozen when the session starts (and at a compaction), so the request prefix stays the same. */
   systemPrompt: string
+  /** A thread's prompt context as the model last saw it, in the prompt or in a reminder. */
+  promptSections?: PromptSections
+  /** Tools loaded in the session, in load order, as restored from disk (the registry keeps them after). */
+  loadedTools?: string[]
   /** Pure conversation transcript — user/assistant/tool only, no system prompt. */
   messages: ChatMessage[]
   createdAt: number
@@ -338,6 +371,8 @@ interface PersistedLocalLlmSession {
   contextWindow?: number
   compactionCount?: number
   systemPrompt: string
+  promptSections?: PromptSections
+  loadedTools?: string[]
   messages: ChatMessage[]
   createdAt: number
   updatedAt: number
@@ -441,7 +476,7 @@ export function createLocalLlmBackend(
   }
 
   function toolSearchOf(state: LocalLlmSessionState): ToolSearchRegistry {
-    state.toolSearch ??= createToolSearchRegistry([webFetchSchema])
+    state.toolSearch ??= createToolSearchRegistry([webFetchSchema], state.loadedTools)
     return state.toolSearch
   }
 
@@ -545,7 +580,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // Fallback: character-based estimate (inaccurate for structured content)
     const toolSchemaChars = JSON.stringify(coreSchemas).length
     const systemChars = state.systemPrompt.length
-    const messageChars = state.messages.reduce((n, m) => n + (m.content?.length ?? 0), 0)
+    const messageChars = state.messages.reduce((n, m) => n + (m.content?.length ?? 0) + (m.reminder?.length ?? 0), 0)
     return estimateTokens(systemChars + toolSchemaChars + messageChars)
   }
 
@@ -675,6 +710,91 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     return lines.join('\n')
   }
 
+  /** Shrink `messages` in place (age-decay stubs, dedup, stale-read prune). Runs only at a compaction:
+   *  an edit of old messages on any other turn would throw away the server's prefix cache. */
+  function pruneWithStrategies(state: LocalLlmSessionState, messages: ChatMessage[]): void {
+    const result = runContextStrategies(messages as GenericMessage[])
+    if (result.totalPrunedChars === 0 && result.totalRemoved === 0) return
+    console.log(
+      `[local-llm] context strategies pruned ${(result.totalPrunedChars / 1024).toFixed(0)}KB, ` +
+        `removed ${result.totalRemoved}, replaced ${result.totalReplaced} ` +
+        `(${result.durationMs.toFixed(0)}ms) for ${state.sessionKey}`
+    )
+    deps.metrics?.recordContextStrategy({
+      ts: Date.now(),
+      sessionKey: state.sessionKey,
+      backendKind: KIND,
+      model: state.model,
+      strategies: result.strategies.map((r) => ({
+        name: r.strategyName,
+        charsSaved: r.prunedChars,
+        messagesAffected: r.messagesAffected,
+        messagesRemoved: r.messagesRemoved,
+        messagesReplaced: r.messagesReplaced
+      })),
+      originalChars: result.totalOriginalChars,
+      prunedChars: result.totalPrunedChars,
+      messagesRemoved: result.totalRemoved,
+      messagesReplaced: result.totalReplaced,
+      durationMs: result.durationMs
+    })
+  }
+
+  /** The live prompt context of a thread: personality, membrane and presence context, repo instructions. */
+  function readPromptSections(state: LocalLlmSessionState): PromptSections {
+    let personality = ''
+    if (deps.globalPersonalityFile) {
+      try {
+        personality = fs.readFileSync(deps.globalPersonalityFile, 'utf-8').trim()
+      } catch {
+        /* missing — skip */
+      }
+    }
+    return {
+      personality,
+      context: deps.resolveSystemPromptAppend?.(state.sessionKey)?.trim() ?? '',
+      repo: findRepoContext(state.cwd) ?? ''
+    }
+  }
+
+  function composeThreadPrompt(state: LocalLlmSessionState, sections: PromptSections): string {
+    return [sections.personality, sections.context, sections.repo, defaultSystemPrompt(state.cwd, mcpOf(state).servers)]
+      .filter(Boolean)
+      .join('\n\n')
+  }
+
+  /** At a compaction: write the context the model has now into the system prompt. The reminders
+   *  that carried it leave the kept messages, or the model would read it twice. */
+  function refreezePrompt(state: LocalLlmSessionState, kept: ChatMessage[]): void {
+    if (!state.promptSections) return
+    state.systemPrompt = composeThreadPrompt(state, state.promptSections)
+    for (const m of kept) delete m.reminder
+  }
+
+  /** How long turn-start loading waits for the MCP servers to list; a slower one is left out this turn. */
+  const TURN_LOAD_LIST_MS = 5_000
+
+  /** Load the deferred tools a user message asks for, at the end of the session's loaded tools.
+   *  A server that is down is skipped; when the listing takes longer than TURN_LOAD_LIST_MS, the
+   *  MCP tools are left out this turn (the listing goes on, and the next turn has it). The model
+   *  can still use ToolSearch. */
+  async function loadToolsForTurn(state: LocalLlmSessionState, text: string): Promise<void> {
+    const registry = toolSearchOf(state)
+    let timer: NodeJS.Timeout | undefined
+    const listed = await Promise.race([
+      mcpOf(state)
+        .list()
+        .catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), TURN_LOAD_LIST_MS)
+      })
+    ])
+    clearTimeout(timer)
+    if (listed) registry.addSchemas(listed.schemas)
+    const loaded = registry.loadFor(text)
+    if (loaded.length > 0) console.log(`[local-llm] turn start loaded ${loaded.join(', ')} for ${state.sessionKey}`)
+  }
+
   /** Pre-turn compaction of `state.messages`. `fixedChars` is what the request
    *  sends besides the messages (system prompt, tool schemas). */
   async function maybeCompact(state: LocalLlmSessionState, fixedChars: number): Promise<void> {
@@ -699,7 +819,11 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     archiveMessagesBeforeStrategies(deps.dataDir, state.sessionKey, state.messages)
 
     const summaryContent = await summarizeCompaction(state, plan, plan.priorSummary, 'compaction')
-    state.messages = [{ role: 'system', content: summaryContent, timestamp: Date.now() }, ...plan.kept]
+    // The cut rewrites the prefix anyway: prune what stays and take the prompt context the model has now.
+    const kept = [...plan.kept]
+    pruneWithStrategies(state, kept)
+    state.messages = [{ role: 'user', content: summaryContent, timestamp: Date.now() }, ...kept]
+    refreezePrompt(state, kept)
     state.compactionCount = (state.compactionCount ?? 0) + 1
     // The last server count is stale now: estimate from chars until the next completion reports one.
     state.lastPromptTokens = undefined
@@ -733,6 +857,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       contextWindow: state.contextWindow,
       compactionCount: state.compactionCount,
       systemPrompt: state.systemPrompt,
+      promptSections: state.promptSections,
+      loadedTools: state.toolSearch?.loadedNames() ?? state.loadedTools,
       messages: state.messages,
       createdAt: state.createdAt,
       updatedAt: state.updatedAt,
@@ -762,7 +888,10 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         contextWindow: value.contextWindow,
         compactionCount: value.compactionCount ?? 0,
         systemPrompt: value.systemPrompt,
-        messages: value.messages ?? [],
+        promptSections: value.promptSections,
+        loadedTools: value.loadedTools,
+        // Sessions saved before summaries and notes were user-role messages held them as `system`.
+        messages: (value.messages ?? []).map((m) => (m.role === 'system' ? { ...m, role: 'user' as const } : m)),
         createdAt: value.createdAt,
         updatedAt: value.updatedAt,
         lastPromptTokens: value.lastPromptTokens,
@@ -944,82 +1073,26 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       }
     }, turnTimeoutMs)
 
-    // Refresh the system prompt each turn — reads live files (personality,
-    // membrane CONTEXT.md, repo AGENTS.md/CLAUDE.md) that change between turns.
-    // Skip for subagent sessions — they keep their lean task-focused prompt.
-    // A thread on a tool profile gets the profile's prompt alone and exactly the
-    // profile's tools; the general prompt, personality and membrane stay out.
+    // The system prompt is frozen when the session starts, so the request prefix (system prompt,
+    // tools, earlier messages) stays byte-identical and the server's prefix cache holds. A thread's
+    // prompt is built from live files (personality, membrane CONTEXT.md, presence memory, the repo's
+    // AGENTS.md/CLAUDE.md); when one changes, the new text reaches the model once, as a
+    // <system-reminder> in this turn's user message. A compaction writes it into the prompt.
+    // A subagent keeps its lean task prompt. A thread on a tool profile gets the profile's prompt
+    // alone and exactly the profile's tools; the general prompt, personality and membrane stay out.
     const profileName = deps.threadToolProfile?.(state.sessionKey)
     const profileTools = profileName !== undefined ? await profileToolSet(profileName, state) : undefined
     if (profileName !== undefined) {
       state.systemPrompt = getConfig().profilePrompts?.[profileName] ?? ''
+      state.promptSections = undefined
     } else if (!state.parentSessionKey) {
-      const parts: string[] = []
-      // 1. Global personality (~/.claude/CLAUDE.md)
-      if (deps.globalPersonalityFile) {
-        try {
-          const txt = fs.readFileSync(deps.globalPersonalityFile, 'utf-8').trim()
-          if (txt) parts.push(txt)
-        } catch {
-          /* missing — skip */
-        }
-      }
-      // 2. Membrane context (per-thread CONTEXT.md, presence files, etc.)
-      if (deps.resolveSystemPromptAppend) {
-        const append = deps.resolveSystemPromptAppend(state.sessionKey)
-        if (append) parts.push(append)
-      }
-      // 3. Repo context (walk up from cwd for CLAUDE.md / AGENTS.md)
-      const repoCtx = findRepoContext(state.cwd)
-      if (repoCtx) parts.push(repoCtx)
-      // 4. Base tool/rules prompt
-      parts.push(defaultSystemPrompt(state.cwd, mcpOf(state).servers))
-      state.systemPrompt = parts.join('\n\n')
+      const live = readPromptSections(state)
+      if (!state.promptSections) state.systemPrompt = composeThreadPrompt(state, live)
+      else userMsg.reminder = contextReminder(state.promptSections, live)
+      state.promptSections = live
     }
-
-    // ── Context strategies (Cozempic-inspired progressive pruning) ────
-    // Run the strategy pipeline BEFORE compaction — it shrinks messages
-    // without information loss (age-decay stubs, dedup, stale-read prune).
-    // Compaction runs on the leaner result and produces a better summary.
-    if (state.messages.length > 20) {
-      // Archive the full message array BEFORE strategies mutate it.
-      // The archive preserves the complete, unmodified conversation history.
-      archiveMessagesBeforeStrategies(deps.dataDir, state.sessionKey, state.messages)
-
-      const pipelineResult = runContextStrategies(
-        state.messages as import('../context-strategies/types.js').GenericMessage[]
-      )
-      if (pipelineResult.totalPrunedChars > 0 || pipelineResult.totalRemoved > 0) {
-        console.log(
-          `[local-llm] context strategies pruned ${(pipelineResult.totalPrunedChars / 1024).toFixed(0)}KB, ` +
-            `removed ${pipelineResult.totalRemoved}, replaced ${pipelineResult.totalReplaced} ` +
-            `(${pipelineResult.durationMs.toFixed(0)}ms) for ${state.sessionKey}`
-        )
-        persist(state)
-
-        // Record context strategy metrics
-        if (deps.metrics) {
-          deps.metrics.recordContextStrategy({
-            ts: Date.now(),
-            sessionKey: state.sessionKey,
-            backendKind: KIND,
-            model: state.model,
-            strategies: pipelineResult.strategies.map((r) => ({
-              name: r.strategyName,
-              charsSaved: r.prunedChars,
-              messagesAffected: r.messagesAffected,
-              messagesRemoved: r.messagesRemoved,
-              messagesReplaced: r.messagesReplaced
-            })),
-            originalChars: pipelineResult.totalOriginalChars,
-            prunedChars: pipelineResult.totalPrunedChars,
-            messagesRemoved: pipelineResult.totalRemoved,
-            messagesReplaced: pipelineResult.totalReplaced,
-            durationMs: pipelineResult.durationMs
-          })
-        }
-      }
-    }
+    // The deferred tools this message asks for join the loaded ones, at the end.
+    if (!profileTools) await loadToolsForTurn(state, text)
 
     // ── On-demand compaction ──────────────────────────────────────────
     // Before sending to the model, check whether the conversation exceeds
@@ -1029,42 +1102,18 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       profileTools ? profileTools.schemas : [...coreSchemas, ...toolSearchOf(state).getLoadedSchemas()]
     await maybeCompact(state, state.systemPrompt.length + JSON.stringify(activeSchemas()).length)
 
-    // The system prompt is prepended fresh for the wire request only — it is
-    // never stored in `state.messages`, so getHistory/getContextBudget never
-    // need to filter it back out.
-    //
-    // Compaction summaries stored in state.messages use role:'system'.
-    // Many model templates (Qwen3, Llama 3.x) reject multiple system
-    // messages — merge any system-role messages from the transcript into
-    // the single leading system message.
-    const inlineSystemMsgs = state.messages.filter((m) => m.role === 'system')
-    const conversationMsgs =
-      inlineSystemMsgs.length > 0 ? state.messages.filter((m) => m.role !== 'system') : state.messages
-    const systemContent =
-      inlineSystemMsgs.length > 0
-        ? [state.systemPrompt, ...inlineSystemMsgs.map((m) => m.content).filter(Boolean)].join('\n\n')
-        : state.systemPrompt
-
+    // The system prompt leads the wire request only — it is never stored in
+    // `state.messages`, so getHistory/getContextBudget never filter it back out.
+    // Compaction summaries and the harness's notes are user-role messages: a
+    // system message would be merged into the leading system block and rewrite the prefix.
     const transcript: ChatMessage[] = [
-      { role: 'system', content: systemContent, timestamp: state.createdAt },
-      ...conversationMsgs
+      { role: 'system', content: state.systemPrompt, timestamp: state.createdAt },
+      ...state.messages
     ]
     const beforeLen = transcript.length
     // What the transcript held when the turn started; whatever else it holds
     // at the end, the tool loop added (compaction keeps message identity).
     const startMsgs = new Set<ChatMessage>(transcript)
-    // A mid-loop compaction rewrites the leading system message as the system
-    // prompt and non-summary notes, then the one current summary.
-    const baseSystem = [
-      state.systemPrompt,
-      ...inlineSystemMsgs.filter((m) => !isCompactionSummary(m.content)).map((m) => m.content)
-    ]
-      .filter(Boolean)
-      .join('\n\n')
-    let loopSummary = inlineSystemMsgs
-      .filter((m) => isCompactionSummary(m.content))
-      .map((m) => m.content)
-      .join('\n\n')
 
     // Resolve tool executor — routes tool calls to the correct handler:
     //   0. ToolSearch → progressive tool disclosure (returns schemas, expands active set)
@@ -1122,8 +1171,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // entirely rather than appending a suffix.
     let midLoopCompacted = false
 
-    /** Compact the loop's transcript in place: the plan's kept messages after
-     *  a system message of `baseSystem` and the one updated summary. `force`
+    /** Compact the loop's transcript in place: the system prompt, the one updated
+     *  summary, then the plan's kept messages. `force`
      *  plans under the threshold (the server said the context overflowed).
      *  Returns false when there is no plan (nothing safe, or too little to free). */
     const compactLoop = async (loopMessages: ChatMessage[], promptTokens: number, force: boolean) => {
@@ -1132,7 +1181,6 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         promptTokens,
         budget,
         fixedChars: (loopMessages[0].content?.length ?? 0) + JSON.stringify(activeSchemas()).length,
-        replacedChars: loopSummary.length,
         force
       })
       if (!plan) return false
@@ -1156,10 +1204,11 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       // Archive state.messages before compaction drops old turns.
       archiveMessagesBeforeStrategies(deps.dataDir, state.sessionKey, state.messages)
 
-      loopSummary = await summarizeCompaction(state, plan, plan.priorSummary || loopSummary, `${kind} compaction`)
-      const system = { ...loopMessages[0], content: [baseSystem, loopSummary].join('\n\n') }
+      const summary = await summarizeCompaction(state, plan, plan.priorSummary, `${kind} compaction`)
+      refreezePrompt(state, plan.kept)
+      const system = { ...loopMessages[0], content: state.systemPrompt }
       loopMessages.length = 0
-      loopMessages.push(system, ...plan.kept)
+      loopMessages.push(system, { role: 'user', content: summary, timestamp: Date.now() }, ...plan.kept)
 
       state.compactionCount = (state.compactionCount ?? 0) + 1
       state.lastPromptTokens = undefined // stale; the next completion reports the new count
@@ -1311,22 +1360,16 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       // failure — is real conversation state (e.g. a tool call that
       // actually ran) and belongs in the persisted transcript either way.
       if (midLoopCompacted) {
-        // Mid-loop compaction rewrote the transcript: it is the conversation
-        // now, after the one current summary (merged into transcript[0]).
-        state.messages = [
-          ...(loopSummary ? [{ role: 'system' as const, content: loopSummary, timestamp: Date.now() }] : []),
-          ...transcript.slice(1)
-        ]
+        // Mid-loop compaction rewrote the transcript: it is the conversation now.
+        state.messages = transcript.slice(1)
       } else {
         state.messages.push(...transcript.slice(beforeLen))
       }
       // Append only messages the tool loop added to the permanent history log
       // (this turn's user message and earlier ones are in it already). Skip
-      // system-role messages (compaction summaries) and the harness's own note
-      // — the log preserves the original conversation only.
-      const conversationMsgsForLog = transcript
-        .slice(1)
-        .filter((m) => !startMsgs.has(m) && m.role !== 'system' && !isHarnessNote(m))
+      // the harness's own notes and compaction summaries — the log preserves
+      // the original conversation only.
+      const conversationMsgsForLog = transcript.slice(1).filter((m) => !startMsgs.has(m) && !isHarnessNote(m))
       if (conversationMsgsForLog.length > 0) {
         appendBatchToHistoryLog(deps.dataDir, state.sessionKey, conversationMsgsForLog)
       }

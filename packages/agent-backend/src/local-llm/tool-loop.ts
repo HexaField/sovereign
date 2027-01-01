@@ -31,6 +31,9 @@ export interface ChatMessage extends WireChatMessage {
    *  Local-only — never sent on the wire. Stored so the caller can populate
    *  ParsedTurn.thinkingBlocks from history and emit chat.work thinking events. */
   reasoning?: string
+  /** A `<system-reminder>` block the harness put in this user message (context that changed
+   *  since the system prompt was frozen). Sent before `content`; never shown as the user's text. */
+  reminder?: string
 }
 
 export interface ToolLoopDeps {
@@ -111,9 +114,15 @@ const REPEAT_FAILURE_LIMIT = 3
 const REPEAT_FAILURE_NOTE = 'This exact call failed 3 times. Change the arguments or the approach.'
 
 /** Sent once in a turn when a reply had reasoning and no answer, or ran out of tokens. */
-const FINAL_ANSWER_REQUEST =
+export const FINAL_ANSWER_REQUEST =
   '(Sovereign) Your last reply had no final answer: it was reasoning only, or it was cut off at the ' +
   'token limit. Write a short final answer now.'
+
+/** Sent when the loop ran out of rounds, for one last completion without tools. */
+export const CAP_SYNTHESIS_REQUEST =
+  'You have reached the maximum number of tool calls for this turn. ' +
+  'Write a concise summary of what you accomplished and any remaining work. ' +
+  'Do not call any more tools.'
 
 function timeNote(fraction: 0.5 | 0.8, totalMs: number): string {
   const minutes = Math.round(totalMs / 60_000)
@@ -553,14 +562,8 @@ export async function runToolLoop(
     // always gets an answer instead of silence when the loop hits its cap.
     // Best-effort: if the synthesis fails, the error still fires below.
     try {
-      messages.push({
-        role: 'system',
-        content:
-          'You have reached the maximum number of tool calls for this turn. ' +
-          'Write a concise summary of what you accomplished and any remaining work. ' +
-          'Do not call any more tools.',
-        timestamp: Date.now()
-      })
+      // A user-role note: a system message would join the leading system block and rewrite the prefix.
+      messages.push({ role: 'user', content: CAP_SYNTHESIS_REQUEST, timestamp: Date.now() })
       if (!signal?.aborted) {
         const synthesis = await deps.complete(messages, { signal })
         const synText = synthesis.choices?.[0]?.message?.content

@@ -2,13 +2,29 @@
 // tool pattern. Models start with core tools + a ToolSearch meta-tool. When
 // the model needs a capability beyond the core set, it calls ToolSearch with
 // a query; the search returns matching tool schemas that get added to the
-// active set for subsequent loop iterations.
+// active set for subsequent loop iterations. At each user turn's start the
+// harness also loads the tools the message asks for (`loadFor`, BM25). Loaded
+// tools only append, so the request's tools array keeps its prefix.
 //
 // This keeps the per-request token budget small (~7 core tools vs 98+)
 // while giving models access to the full tool inventory on demand.
 
 import type { ToolSchema } from '../inference.js'
 import type { ToolResult } from './index.js'
+import { createBm25Index, tokenize, type Bm25Index } from './bm25.js'
+
+/** Turn-start loading: at most this many tools per user message. */
+export const TURN_LOAD_MAX = 5
+/** A tool loads at turn start only at or above this BM25 score (about one distinctive word of its
+ *  name, or two of its description)... */
+export const TURN_LOAD_MIN_SCORE = 4
+/** ...and when its rank (score times the share of the message's terms it holds) is at or above
+ *  this share of the best rank: a tool that matches one word of three gives way to one that
+ *  matches two ("what tasks are open" is task_list, not browser_open). */
+const TURN_LOAD_MIN_SHARE = 0.7
+/** "What tasks are open", "which crons run", "show me the threads": a question of what there
+ *  is asks for a list, though it never says so. */
+const LIST_QUESTION = /^\s*(what|which|show( me)?|are there|any)\b/i
 
 // ── Schema for the ToolSearch meta-tool ─────────────────────────────────
 
@@ -149,23 +165,32 @@ function buildSearchText(schema: ToolSchema): string {
 export interface ToolSearchRegistry {
   /** Execute a ToolSearch query — returns matching schemas as a tool result. */
   execute(input: Record<string, unknown>): ToolResult
-  /** Get the schemas that have been loaded (searched for) this session. */
+  /** The loaded schemas, in the order they were loaded: a load appends, nothing reorders or leaves. */
   getLoadedSchemas(): ToolSchema[]
+  /** Names of the loaded tools in load order, including ones whose schema is not listed yet. */
+  loadedNames(): string[]
   /** Register additional tool schemas into the searchable index. */
   addSchemas(schemas: ToolSchema[]): void
-  /** Check whether a tool name has been loaded into the active set. */
-  hasLoaded(toolName: string): boolean
-  /** Total tools available in the registry (for system prompt info). */
-  totalAvailable(): number
+  /** Load the tools a user message asks for (BM25 over names and descriptions). Returns the new ones. */
+  loadFor(text: string): string[]
 }
 
 export function createToolSearchRegistry(
   /** Initial deferred schemas — not sent on the wire, but searchable. */
-  deferredSchemas: ToolSchema[]
+  deferredSchemas: ToolSchema[],
+  /** Tools the session loaded before (persisted), in load order. */
+  loaded: string[] = []
 ): ToolSearchRegistry {
   const entries: ToolEntry[] = []
-  const loadedSet = new Set<string>()
-  const loadedSchemas: ToolSchema[] = []
+  const loadedNames: string[] = []
+  let bm25: { index: Bm25Index; size: number } | undefined
+
+  function load(names: string[]): string[] {
+    const added = names.filter((name, i) => !loadedNames.includes(name) && names.indexOf(name) === i)
+    loadedNames.push(...added)
+    return added
+  }
+  load(loaded)
 
   function addSchemas(schemas: ToolSchema[]): void {
     for (const schema of schemas) {
@@ -186,8 +211,9 @@ export function createToolSearchRegistry(
     const q = query.toLowerCase().trim()
     if (!q) return entries.slice(0, maxResults)
 
-    const terms = q.split(/\s+/)
-    const keyTerms = terms.filter((t) => t.length > 2 && !STOP_WORDS.has(t))
+    // Terms of one or two letters ("a", "to") sit inside nearly every tool's text: they pick nothing.
+    const terms = q.split(/\s+/).filter((t) => t.length >= 3)
+    const keyTerms = terms.filter((t) => !STOP_WORDS.has(t))
 
     // Phase 1: exact category match via keyword mapping
     const matchedCategories = new Set<string>()
@@ -243,14 +269,7 @@ export function createToolSearchRegistry(
       }
     }
 
-    // Mark matched tools as loaded
-    for (const match of matches) {
-      const name = match.schema.function.name
-      if (!loadedSet.has(name)) {
-        loadedSet.add(name)
-        loadedSchemas.push(match.schema)
-      }
-    }
+    load(matches.map((m) => m.schema.function.name))
 
     // Format the response — return the schemas so the model knows how to call them
     const toolSummaries = matches.map((m) => {
@@ -275,11 +294,34 @@ export function createToolSearchRegistry(
     }
   }
 
+  function loadFor(text: string): string[] {
+    if (!bm25 || bm25.size !== entries.length) {
+      // A tool's own name words count three times: they say what it does most exactly. Its
+      // server's name counts once (every tool of a server carries it).
+      const docs = entries.map((e) => {
+        const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(e.schema.function.name) ?? ['', '', e.schema.function.name]
+        const name = tokenize(tool)
+        return [...tokenize(server), ...name, ...name, ...name, ...tokenize(e.schema.function.description ?? '')]
+      })
+      bm25 = { index: createBm25Index(docs), size: entries.length }
+    }
+    const ranked = bm25.index
+      .score(LIST_QUESTION.test(text) ? `${text} list` : text)
+      .map((s, i) => ({ name: entries[i].schema.function.name, score: s.score, rank: s.score * s.coverage }))
+    const best = Math.max(0, ...ranked.map((r) => r.rank))
+    const picked = ranked
+      .filter((r) => r.score >= TURN_LOAD_MIN_SCORE && r.rank >= best * TURN_LOAD_MIN_SHARE)
+      .sort((a, b) => b.rank - a.rank)
+      .slice(0, TURN_LOAD_MAX)
+    return load(picked.map((s) => s.name))
+  }
+
   return {
     execute,
-    getLoadedSchemas: () => [...loadedSchemas],
+    getLoadedSchemas: () =>
+      loadedNames.flatMap((name) => entries.find((e) => e.schema.function.name === name)?.schema ?? []),
+    loadedNames: () => [...loadedNames],
     addSchemas,
-    hasLoaded: (name: string) => loadedSet.has(name),
-    totalAvailable: () => entries.length
+    loadFor
   }
 }

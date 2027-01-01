@@ -57,3 +57,47 @@ describe('ToolSearch over bridged MCP tools', () => {
     expect(loaded).toEqual(['mcp__sovereign__cron_list'])
   })
 })
+
+describe('ToolSearch query terms', () => {
+  it('drops terms shorter than three letters: "a" and "to" sit in every tool', () => {
+    expect(found('a cron to me', 10).loaded).toEqual(['mcp__sovereign__cron_list'])
+  })
+})
+
+describe('turn-start loading (loadFor)', () => {
+  // A catalogue of a session's size (Sovereign alone lists dozens): the score floor is set for one.
+  const FILLER = Array.from({ length: 40 }, (_, i) => tool(`mcp__other__gadget_${i}`, `Gadget number ${i}`))
+  const registry = () => {
+    const r = createToolSearchRegistry([webFetchSchema])
+    r.addSchemas([...BRIDGED, ...FILLER])
+    return r
+  }
+
+  it('loads the tool a message names and nothing for small talk', () => {
+    const r = registry()
+    expect(r.loadFor('hello there, how are you?')).toEqual([])
+    expect(r.loadFor('fetch https://example.com for me')).toEqual(['WebFetch'])
+    expect(r.loadedNames()).toEqual(['WebFetch'])
+  })
+
+  it('appends: a later load goes after the earlier ones, and a loaded tool does not move', () => {
+    const r = registry()
+    r.execute({ query: 'cron', max_results: 1 })
+    expect(r.loadFor('fetch the web page')).toEqual(['WebFetch'])
+    expect(r.loadFor('fetch it again, then send it to the user')).toEqual(['mcp__sovereign__notifications_send'])
+    expect(r.getLoadedSchemas().map((s) => s.function.name)).toEqual([
+      'mcp__sovereign__cron_list',
+      'WebFetch',
+      'mcp__sovereign__notifications_send'
+    ])
+  })
+
+  it('keeps the loaded names it starts with, in order, and sends each once its schema is listed', () => {
+    const r = createToolSearchRegistry([webFetchSchema], ['mcp__semble__search', 'WebFetch'])
+    // The MCP tools are not listed yet: only WebFetch has a schema.
+    expect(r.getLoadedSchemas().map((s) => s.function.name)).toEqual(['WebFetch'])
+    r.addSchemas(BRIDGED)
+    expect(r.getLoadedSchemas().map((s) => s.function.name)).toEqual(['mcp__semble__search', 'WebFetch'])
+    expect(r.loadedNames()).toEqual(['mcp__semble__search', 'WebFetch'])
+  })
+})
