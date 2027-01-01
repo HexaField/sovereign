@@ -295,6 +295,11 @@ export interface SovereignConfig {
     /** A job's request is aborted after this long, in milliseconds. */
     timeoutMs: number
   }
+  /** Web search (`web_search` on Sovereign's MCP server) for every harness but Claude Code, which has its own WebSearch. */
+  webSearch: {
+    /** Base URL of a SearXNG instance with the `json` format on, e.g. `http://127.0.0.1:8888`. Empty: the tool is off. Read when a session's tools are listed and at each call. */
+    searxngUrl: string
+  }
   /** Files attached in the chat input (`POST /api/uploads`, streamed to `<dataDir>/uploads`). */
   uploads: {
     /** Largest file one upload takes, in MiB; a larger one gets a 413 naming it. Read per request. Default 2048 (2 GiB). */

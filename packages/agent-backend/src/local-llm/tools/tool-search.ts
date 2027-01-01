@@ -27,7 +27,7 @@ export const toolSearchSchema: ToolSchema = {
       '- "sessions" / "threads" — list, send to, read history from other threads\n' +
       '- "agents" / "subagent" — spawn and list subagents\n' +
       '- "browser" — open, act on, close browser sessions\n' +
-      '- "web" / "fetch" / "http" — fetch web pages and APIs\n' +
+      '- "web" / "fetch" / "http" / "web search" / "google" — search the web, fetch web pages and APIs\n' +
       '- "notifications" / "notify" — send push notifications\n' +
       '- "planning" / "issues" — create and update planning nodes/issues\n' +
       '- "orgs" / "meetings" — list orgs, read meeting transcripts\n' +
@@ -77,7 +77,7 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
   sessions: ['session', 'thread', 'send', 'history', 'message'],
   agents: ['agent', 'subagent', 'spawn', 'worker'],
   browser: ['browser', 'navigate', 'click', 'screenshot', 'webpage', 'tab'],
-  web: ['web', 'fetch', 'http', 'url', 'download', 'request', 'api'],
+  web: ['web', 'fetch', 'http', 'url', 'download', 'request', 'api', 'google', 'internet'],
   notifications: ['notification', 'notify', 'alert', 'push'],
   planning: ['planning', 'issue', 'project', 'ticket', 'task', 'node'],
   orgs: ['org', 'organization', 'workspace', 'meeting', 'transcript'],
@@ -120,7 +120,7 @@ function categorize(schema: ToolSchema): string {
   if (tool.includes('session')) return 'sessions'
   if (tool.includes('agent')) return 'agents'
   if (tool.includes('browser')) return 'browser'
-  if (tool.includes('webfetch') || tool.includes('web_fetch')) return 'web'
+  if (tool.includes('webfetch') || tool.includes('web_fetch') || tool === 'web_search') return 'web'
   if (tool.includes('notification')) return 'notifications'
   if (tool.includes('issue') || tool.includes('planning')) return 'planning'
   if (tool.includes('org') || tool.includes('meeting')) return 'orgs'

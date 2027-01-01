@@ -13,6 +13,7 @@ import type {
 import type { ActionMcpDeps } from './mcp/action-tools.js'
 import type { GoalMcpDeps } from './mcp/goal-tools.js'
 import type { SkillMcpDeps } from './mcp/skill-tools.js'
+import type { WebSearchMcpDeps } from './mcp/web-search-tools.js'
 import type { DecisionMcpDeps } from './mcp/decision-tools.js'
 import type { ForgeMcpDeps } from './mcp/forge-tools.js'
 import type { ImageGenToolDeps } from './image-gen/image-gen.js'
@@ -85,6 +86,8 @@ export interface SovereignMcpDepsInput {
   imageGen?: ImageGenToolDeps
   /** `skill`, for every caller that is not a Claude Code session. */
   skills?: SkillMcpDeps
+  /** `web_search`, for every caller that is not a Claude Code session, while config webSearch.searxngUrl is set. */
+  webSearch?: WebSearchMcpDeps
   /** Harness profiles (config `agentBackend.harnesses`) and the runner for the
    *  non-claude ones. Unset: only claude runs. */
   harnesses?: {
@@ -429,6 +432,7 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
     ...(input.actions ? { actions: input.actions } : {}),
     ...(input.goals ? { goals: input.goals } : {}),
     ...(input.imageGen ? { imageGen: input.imageGen } : {}),
-    ...(input.skills ? { skills: input.skills } : {})
+    ...(input.skills ? { skills: input.skills } : {}),
+    ...(input.webSearch ? { webSearch: input.webSearch } : {})
   }
 }

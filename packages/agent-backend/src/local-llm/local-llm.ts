@@ -136,7 +136,8 @@ export interface LocalLlmBackendDeps {
 
 /** What each MCP server offers, for the system prompt's list of ToolSearch capabilities. */
 const MCP_CAPABILITIES: Record<string, string> = {
-  sovereign: 'Sovereign (threads, subagents, cron, tasks, notifications, browser, embeddings, planning, orgs, skills)',
+  sovereign:
+    'Sovereign (threads, subagents, cron, tasks, notifications, browser, web search, embeddings, planning, orgs, skills)',
   semble: 'semble (semantic code search)',
   codegraph: 'codegraph (symbols, callers and call paths of the code)',
   code: 'code (edit a named symbol instead of quoting its text)',
