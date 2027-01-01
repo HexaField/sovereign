@@ -367,10 +367,10 @@ describe('local-llm backend: sendMessage (no tools)', () => {
     expect(turns.map((t) => t.content)).toEqual(['first answer', 'second answer'])
   })
 
-  it('merges compaction summary system messages into the single leading system message on the wire', async () => {
-    // Regression: Qwen3/Llama templates reject multiple system messages.
-    // A compaction summary stored as role:'system' in state.messages MUST
-    // get folded into the leading system message, not sent separately.
+  it('sends a compaction summary saved as a system message as a user message after the one system message', async () => {
+    // Qwen3/Llama templates reject a second system message, and a summary inside the system
+    // message would change the prefix the server caches. A session saved before summaries
+    // became user-role messages holds one as role:'system': it loads as a user message.
     //
     // Pre-populate the state directory with a session file that has a
     // compaction summary, then construct a fresh backend so rehydrate()
@@ -415,10 +415,11 @@ describe('local-llm backend: sendMessage (no tools)', () => {
     const wireMessages = complete.mock.calls[0][0] as Array<{ role: string; content: string }>
     const systemMsgs = wireMessages.filter((m) => m.role === 'system')
     expect(systemMsgs).toHaveLength(1)
-    // The single system message must contain the compaction summary (old or new prefix)
-    const sysContent = systemMsgs[0].content
-    expect(sysContent.includes('[Compacted') || sysContent.includes('[CONTEXT COMPACTION')).toBe(true)
-    // Non-system messages must still appear
+    // The system message is the prompt alone; the summary follows it as a user message.
+    expect(wireMessages[0].role).toBe('system')
+    expect(systemMsgs[0].content).not.toContain('[Compacted')
+    expect(wireMessages[1]).toMatchObject({ role: 'user' })
+    expect(wireMessages[1].content).toContain('[Compacted conversation')
     const nonSystem = wireMessages.filter((m) => m.role !== 'system')
     expect(nonSystem.some((m) => m.role === 'user' && m.content === 'follow up on X')).toBe(true)
     expect(nonSystem.some((m) => m.role === 'user' && m.content === 'continue')).toBe(true)
@@ -1047,6 +1048,59 @@ describe('local-llm backend: compaction', () => {
     expect(hasUpdateInstruction).toBe(true)
   })
 
+  it('a pre-turn compaction keeps the system message and puts the summary after it as a user message', async () => {
+    const config = { ...makeConfig(), contextWindow: 4096 }
+    const complete = vi
+      .fn()
+      .mockImplementation((msgs: Array<{ role: string; content: string }>) =>
+        Promise.resolve(
+          textResponse(
+            msgs[0].content.includes('context compaction engine')
+              ? '<summary>\n1. **Goal:** PRETURN_MARKER — the summary goes after the system prompt, not into it.\n</summary>'
+              : 'ack'
+          )
+        )
+      )
+    const client: InferenceClient = {
+      complete: complete as unknown as InferenceClient['complete'],
+      healthCheck: vi.fn().mockResolvedValue(true) as unknown as InferenceClient['healthCheck'],
+      updateConfig: vi.fn() as unknown as InferenceClient['updateConfig']
+    }
+    let memory = 'MEMORY_0'
+    const backend = createLocalLlmBackend(config, {
+      dataDir,
+      inferenceClient: client,
+      resolveSystemPromptAppend: () => memory
+    })
+    const key = await backend.createSession('t')
+    for (let i = 0; i < 8; i++) {
+      memory = `MEMORY_${i}` // a change at every turn: each turn's message carries a reminder
+      const idle = waitForIdle(backend)
+      await backend.sendMessage(key, 'x'.repeat(2000))
+      await idle
+    }
+    expect((await backend.getSessionMeta(key))?.compactionCount).toBeGreaterThan(0)
+
+    const turns = complete.mock.calls
+      .map((call) => call[0] as Array<{ role: string; content: string }>)
+      .filter((msgs) => !msgs[0].content.includes('context compaction engine'))
+    // Up to the compaction every request has the first request's system message, byte for byte,
+    // and the change comes as a reminder.
+    const compacted = turns.findIndex((msgs) => msgs.some((m) => m.content?.includes('PRETURN_MARKER')))
+    expect(compacted).toBeGreaterThan(0)
+    for (const msgs of turns.slice(0, compacted)) expect(msgs[0]).toEqual(turns[0][0])
+    for (const msgs of turns.slice(1, compacted)) expect(msgs[msgs.length - 1].content).toContain('<system-reminder>')
+    // The compacting request: one system message with the memory the model has now, the summary
+    // next as a user message, and no reminder left to say it twice.
+    const at = turns[compacted]
+    expect(at.filter((m) => m.role === 'system')).toHaveLength(1)
+    expect(at[0].content).toContain(`MEMORY_${compacted}`)
+    expect(at[0].content).not.toContain('MEMORY_0')
+    expect(at[1].role).toBe('user')
+    expect(at[1].content).toContain('PRETURN_MARKER')
+    expect(at.some((m) => m.content?.includes('<system-reminder>'))).toBe(false)
+  })
+
   it('recognises legacy [Compacted prefix for prior summary detection', async () => {
     // Seed a session with the OLD prefix format — maybeCompact should still
     // detect it as a prior summary and pass it to the iterative prompt.
@@ -1203,8 +1257,8 @@ describe('local-llm backend: compaction', () => {
     const meta = await backend.getSessionMeta(sessionKey)
     expect(meta?.compactionCount).toBeGreaterThan(0)
 
-    // Turn 2: follow-up message — the wire system message should contain
-    // the compaction summary from the mid-loop compaction (proving it persisted)
+    // Turn 2: follow-up message — the summary of the mid-loop compaction is still there
+    // (proving it persisted), as a user message after the system message
     const idle2 = waitForIdle(backend)
     await backend.sendMessage(sessionKey, 'follow-up question')
     await idle2
@@ -1219,9 +1273,11 @@ describe('local-llm backend: compaction', () => {
       return sys && !sys.content.includes('context compaction engine')
     })
     expect(followUpCall).toBeDefined()
-    const wireSys = (followUpCall![0] as Array<{ role: string; content: string }>).find((m) => m.role === 'system')
-    // The compaction summary marker must appear in the follow-up's system message
-    expect(wireSys?.content).toContain(SUMMARY_MARKER)
+    const wire = followUpCall![0] as Array<{ role: string; content: string }>
+    expect(wire.find((m) => m.role === 'system')?.content).not.toContain(SUMMARY_MARKER)
+    const summaries = wire.filter((m) => m.content?.includes(SUMMARY_MARKER))
+    expect(summaries).toHaveLength(1)
+    expect(summaries[0].role).toBe('user')
   })
 
   it('history log contains no duplicate user messages after compaction', async () => {

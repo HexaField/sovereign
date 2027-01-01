@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { runToolLoop, type ChatMessage, type ToolLoopDeps } from './tool-loop.js'
+import { CAP_SYNTHESIS_REQUEST, runToolLoop, type ChatMessage, type ToolLoopDeps } from './tool-loop.js'
 import { ContextOverflowError, type CompletionResponse } from './inference.js'
 import { ANNOUNCEMENT_NUDGE } from './announcement.js'
 import { CORE_TOOL_SCHEMAS } from './tools/schemas.js'
@@ -168,6 +168,12 @@ describe('runToolLoop', () => {
     expect(complete).toHaveBeenCalledTimes(4)
     // The synthesis becomes finalContent
     expect(result.finalContent).toBe('Here is what I did.')
+    // The request for it is a user-role harness note: a system message there would be a second
+    // system message, which the chat templates reject.
+    const synthesisRequest = (complete.mock.calls[3][0] as Array<{ role: string; content: string }>).filter(
+      (m) => m.content === CAP_SYNTHESIS_REQUEST
+    )
+    expect(synthesisRequest).toEqual([expect.objectContaining({ role: 'user' })])
     // Error still emitted so the caller knows the loop hit its cap
     const errorCalls = emit.mock.calls.filter((c) => c[0] === 'chat.error')
     expect(errorCalls).toHaveLength(1)

@@ -14,7 +14,7 @@
 //   boundary so every tool result keeps its tool call.
 
 import { ANNOUNCEMENT_NUDGE } from './announcement.js'
-import type { ChatMessage } from './tool-loop.js'
+import { CAP_SYNTHESIS_REQUEST, FINAL_ANSWER_REQUEST, type ChatMessage } from './tool-loop.js'
 
 export const COMPACT_THRESHOLD_RATIO = 0.75
 /** After a compaction the context should sit at or below this share of the window. */
@@ -65,9 +65,12 @@ export function isCompactionSummary(content: string | null | undefined): boolean
   )
 }
 
-/** True for a user-role note the harness wrote (not the user). */
+/** The user-role notes the harness writes in the loop. */
+const HARNESS_NOTES = new Set([ANNOUNCEMENT_NUDGE, FINAL_ANSWER_REQUEST, CAP_SYNTHESIS_REQUEST])
+
+/** True for a user-role message the harness wrote (a loop note or a compaction summary), not the user. */
 export function isHarnessNote(m: ChatMessage): boolean {
-  return m.role === 'user' && m.content === ANNOUNCEMENT_NUDGE
+  return m.role === 'user' && (HARNESS_NOTES.has(m.content ?? '') || isCompactionSummary(m.content))
 }
 
 /** Index of the latest user message the user wrote, or -1. */
@@ -81,7 +84,7 @@ export function latestUserIndex(messages: ChatMessage[]): number {
 function messageChars(m: ChatMessage): number {
   const content = typeof m.content === 'string' ? m.content.length : 0
   const calls = m.tool_calls ? JSON.stringify(m.tool_calls).length : 0
-  return content + calls
+  return content + calls + (m.reminder?.length ?? 0)
 }
 
 export interface CompactionPlan {
@@ -104,8 +107,6 @@ export interface PlanOptions {
   budget: CompactionBudget
   /** Chars sent besides `messages` (system prompt, tool schemas) — calibrates chars to tokens. */
   fixedChars: number
-  /** Chars of a prior summary that lives outside `messages` and the new summary replaces. */
-  replacedChars?: number
   /** Plan even under the threshold (context overflow). */
   force?: boolean
 }
@@ -135,7 +136,6 @@ export function planCompaction(messages: ChatMessage[], opts: PlanOptions): Comp
   while (maxSplit > 0 && messages[maxSplit].role === 'tool') maxSplit--
   if (maxSplit <= 0) return null
 
-  const replaced = tokensOf(opts.replacedChars ?? 0)
   let droppedChars = 0
   let chosen = -1
   let postTokens = promptTokens
@@ -150,7 +150,7 @@ export function planCompaction(messages: ChatMessage[], opts: PlanOptions): Comp
     const dropCount = userIdx >= 0 && userIdx < split ? split - 1 : split
     if (dropCount === 0) continue
     chosen = split
-    const droppedTokens = tokensOf(droppedChars) + replaced
+    const droppedTokens = tokensOf(droppedChars)
     const summaryTokens = Math.min(COMPACT_SUMMARY_ALLOWANCE_TOKENS, Math.ceil(droppedTokens / 4))
     postTokens = promptTokens - droppedTokens + summaryTokens
     if (postTokens <= budget.target) break
@@ -162,7 +162,8 @@ export function planCompaction(messages: ChatMessage[], opts: PlanOptions): Comp
   const activeRequest = userIdx >= 0 && userIdx < chosen ? messages[userIdx] : undefined
   const dropped = span.filter((m) => m !== activeRequest)
   let priorSummary = ''
-  if (dropped.length > 0 && dropped[0].role === 'system' && isCompactionSummary(dropped[0].content)) {
+  // A summary is a user-role message (a `system` one in sessions saved before that).
+  if (dropped.length > 0 && isCompactionSummary(dropped[0].content)) {
     priorSummary = dropped[0].content ?? ''
     dropped.shift()
   }

@@ -1,7 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { buildCompactionTranscript, compactionBudget, latestUserIndex, planCompaction } from './compaction.js'
+import {
+  buildCompactionTranscript,
+  compactionBudget,
+  isHarnessNote,
+  latestUserIndex,
+  planCompaction
+} from './compaction.js'
 import { ANNOUNCEMENT_NUDGE } from './announcement.js'
-import type { ChatMessage } from './tool-loop.js'
+import { CAP_SYNTHESIS_REQUEST, FINAL_ANSWER_REQUEST, type ChatMessage } from './tool-loop.js'
 
 const T = 1_000
 const user = (content: string): ChatMessage => ({ role: 'user', content, timestamp: T })
@@ -20,6 +26,9 @@ function round(tokens: number, name = 'Bash'): ChatMessage[] {
     { role: 'tool', name, tool_call_id: id, content: 'x'.repeat(tokens * 4), timestamp: T }
   ]
 }
+/** A compaction summary of `chars` chars, a user-role message as compaction writes it. */
+const summaryOf = (chars: number): ChatMessage =>
+  user(`[CONTEXT COMPACTION — REFERENCE ONLY] ${'s'.repeat(Math.max(0, chars - 40))}`)
 const charsOf = (ms: ChatMessage[]) =>
   ms.reduce((n, m) => n + (m.content?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0)
 
@@ -57,6 +66,18 @@ describe('latestUserIndex', () => {
   it('skips the harness note', () => {
     expect(latestUserIndex([user('a'), text('b'), user(ANNOUNCEMENT_NUDGE)])).toBe(0)
     expect(latestUserIndex([text('b')])).toBe(-1)
+  })
+})
+
+describe('isHarnessNote', () => {
+  it("knows every note the harness writes as a user message, and no one else's", () => {
+    for (const note of [ANNOUNCEMENT_NUDGE, FINAL_ANSWER_REQUEST, CAP_SYNTHESIS_REQUEST]) {
+      expect(isHarnessNote(user(note))).toBe(true)
+      expect(latestUserIndex([user('ask'), text('b'), user(note)])).toBe(0)
+    }
+    expect(isHarnessNote(user('[CONTEXT COMPACTION — REFERENCE ONLY] earlier work'))).toBe(true)
+    expect(isHarnessNote(user('please summarise what you did'))).toBe(false)
+    expect(isHarnessNote({ role: 'assistant', content: FINAL_ANSWER_REQUEST, timestamp: T })).toBe(false)
   })
 })
 
@@ -106,21 +127,39 @@ describe('planCompaction', () => {
     const plan = planCompaction(ms, { promptTokens: prompt, budget, fixedChars })!
     // It can drop the two middle rounds (10k tokens): enough.
     expect(plan).not.toBeNull()
-    // Once those are gone the same shape frees almost nothing, and the plan is refused.
-    const after = [...plan.kept]
-    const prompt2 = Math.ceil((fixedChars + 8000 + charsOf(after)) / 4)
-    expect(
-      planCompaction(after, { promptTokens: prompt2, budget, fixedChars: fixedChars + 8000, replacedChars: 8000 })
-    ).toBeNull()
+    // Once those are gone (a summary in their place) the same shape frees almost nothing, and the plan is refused.
+    const after = [summaryOf(8000), ...plan.kept]
+    const prompt2 = Math.ceil((fixedChars + charsOf(after)) / 4)
+    expect(planCompaction(after, { promptTokens: prompt2, budget, fixedChars })).toBeNull()
   })
 
   it('counts a prior summary at the start of the span as replaced, and returns it', () => {
-    const summary: ChatMessage = { role: 'system', content: '[CONTEXT COMPACTION — REFERENCE ONLY] old', timestamp: T }
-    const ms = [summary, user('a'), ...round(20000), text('b'), user('c'), ...round(20000), text('d'), user('now')]
+    // A user-role message now; `system` in sessions saved before.
+    for (const role of ['user', 'system'] as const) {
+      const summary: ChatMessage = { role, content: '[CONTEXT COMPACTION — REFERENCE ONLY] old', timestamp: T }
+      const ms = [summary, user('a'), ...round(20000), text('b'), user('c'), ...round(20000), text('d'), user('now')]
+      const prompt = Math.ceil((fixedChars + charsOf(ms)) / 4)
+      const plan = planCompaction(ms, { promptTokens: prompt, budget, fixedChars })!
+      expect(plan.priorSummary).toContain('old')
+      expect(plan.dropped).not.toContain(summary)
+    }
+  })
+
+  it('counts a context reminder as part of its message', () => {
+    const ms = [user('a'), ...round(20000), text('b'), user('c'), ...round(20000), text('d'), user('now')]
     const prompt = Math.ceil((fixedChars + charsOf(ms)) / 4)
-    const plan = planCompaction(ms, { promptTokens: prompt, budget, fixedChars })!
-    expect(plan.priorSummary).toContain('old')
-    expect(plan.dropped).not.toContain(summary)
+    const plain = planCompaction(ms, { promptTokens: prompt, budget, fixedChars })!
+    // A 10k-token reminder on the first request, which the plan drops: dropping it frees those tokens too.
+    const withReminder = ms.map((m) => (m.content === 'a' ? { ...m, reminder: 'r'.repeat(40_000) } : m))
+    const reminded = planCompaction(withReminder, { promptTokens: prompt + 10_000, budget, fixedChars })!
+    expect(reminded.kept).toEqual(plain.kept)
+    expect(reminded.postTokens - plain.postTokens).toBeLessThan(10_000)
+  })
+
+  it('never takes a user-role summary for the active request', () => {
+    const summary = summaryOf(400)
+    expect(latestUserIndex([summary])).toBe(-1)
+    expect(latestUserIndex([user('ask'), summary])).toBe(0)
   })
 })
 
@@ -162,10 +201,9 @@ function replay(budget: ReturnType<typeof compactionBudget>) {
   for (let i = 1; i < CASE_LOG.length; i++) growth.push(Math.max(0, CASE_LOG[i][0] - CASE_LOG[i - 1][1]))
   const request = user('Explain to me clearly and simply what the state of our plans is.')
   let ms: ChatMessage[] = [request]
-  let summaryChars = 0
   const runs: Array<{ pre: number; post: number; roundsSinceLast: number }> = []
   let rounds = 0
-  const prompt = () => Math.ceil((fixedChars + summaryChars + charsOf(ms)) / 4)
+  const prompt = () => Math.ceil((fixedChars + charsOf(ms)) / 4)
   for (const g of growth) {
     let left = g
     while (left > 0) {
@@ -174,17 +212,11 @@ function replay(budget: ReturnType<typeof compactionBudget>) {
       ms.push(...round(t))
       rounds++
       const pre = prompt()
-      const plan = planCompaction(ms, {
-        promptTokens: pre,
-        budget,
-        fixedChars: fixedChars + summaryChars,
-        replacedChars: summaryChars
-      })
+      const plan = planCompaction(ms, { promptTokens: pre, budget, fixedChars })
       if (!plan) continue
       expect(plan.kept).toContain(request)
       expect(pairsValid(plan.kept)).toBe(true)
-      ms = plan.kept
-      summaryChars = 7000 // the case's summaries ran ~7k chars
+      ms = [summaryOf(7000), ...plan.kept] // the case's summaries ran ~7k chars
       runs.push({ pre, post: prompt(), roundsSinceLast: rounds })
       rounds = 0
     }

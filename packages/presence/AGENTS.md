@@ -11,7 +11,7 @@ The internal thread does NOT handle direct work. It observes the periphery — t
 
 ## Prompt layers
 
-`makePresenceAwareAppendResolver` in `packages/agent-backend/src/wiring.ts` controls injection. The internal thread receives PRESENCE_INTERNAL.md + memory; the gateway thread receives PRESENCE_GATEWAY.md; all other threads receive nothing from the presence layer. All three files live in the config directory and are read at each session start; a missing file is skipped. Each thread's file holds only what is true of that thread's role, so the two never contradict each other.
+`makePresenceAwareAppendResolver` in `packages/agent-backend/src/wiring.ts` controls injection. The internal thread receives PRESENCE_INTERNAL.md + memory; the gateway thread receives PRESENCE_GATEWAY.md; all other threads receive nothing from the presence layer. All three files live in the config directory and are read at each session start; a missing file is skipped. The local-llm harness reads them at every turn start and sends a change as a reminder in that turn's user message, not in its frozen system prompt (`packages/agent-backend/src/local-llm/AGENTS.md`). Each thread's file holds only what is true of that thread's role, so the two never contradict each other.
 
 ## In the UI: one thread among many
 

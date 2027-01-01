@@ -6,7 +6,8 @@
 //   there is one per edit root.
 // - An HTTP server connects per tool set (one per session): the sovereign URL holds the
 //   session key, and the server binds its tools to it at initialize.
-// - Nothing connects until a session lists its tools (ToolSearch) or calls one.
+// - Nothing connects until a session lists its tools (its first user turn, or ToolSearch)
+//   or calls one.
 // - A call that finds the connection gone before the tool ran (the server forgot the
 //   session and answers 404) reconnects once and tries again. One cut
 //   off mid-call (a process that exited) fails; the next call starts the server again.

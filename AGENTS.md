@@ -112,7 +112,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `packages/agent-backend/src/mcp/AGENTS.md` — Sovereign's MCP tools and each session's MCP set by role (thread, subagent, call), the same for every harness; MCP opt-outs; the `skill` and `web_search` tools.
 - `packages/agent-backend/src/image-canvas/AGENTS.md` — the `image_canvas_*` tools.
 - `packages/agent-backend/src/harness/AGENTS.md` — subagent harnesses (other coding-agent CLIs).
-- `packages/agent-backend/src/local-llm/AGENTS.md` — the local-LLM harness: measures, loop budget, time limits, sampling, oMLX probe findings; context management (budget, hysteresis, the kept request, announced steps); tools: the MCP client and ToolSearch, Edit match tiers, large-output spill files, tool-call repair, Bash/Glob/Read limits.
+- `packages/agent-backend/src/local-llm/AGENTS.md` — the local-LLM harness: measures, loop budget, time limits, sampling, oMLX probe findings; the byte-stable request prefix (frozen system prompt, reminders, append-only tools); context management (budget, hysteresis, the kept request, announced steps); tools: the MCP client, turn-start tool loading and ToolSearch, Edit match tiers, large-output spill files, tool-call repair, Bash/Glob/Read limits.
 - `packages/context-metrics/AGENTS.md` — context metrics.
 - `packages/browser/AGENTS.md` — managed browser sessions: lifetime, cap, idle expiry.
 - `packages/client/AGENTS.md` — dictation draft bubble, file quick-open, file panel tree, file chips and Mermaid in messages, the jsdom render-test exception to the solid-js rule above.
