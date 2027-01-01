@@ -51,6 +51,8 @@ const execute = createCallToolExecutor(
 )
 
 const profile = defaults.agentBackend.localLlm.toolProfiles!.call as { tools: string[]; toolChoice: string }
+const maxIterations = 3 // REPLY_PROFILE_MAX_ITERATIONS in local-llm.ts; the gate copies it deliberately
+
 const PROFILE = {
   prompt: defaults.agentBackend.localLlm.profilePrompts!.call,
   schemas: CALL_TOOL_SCHEMAS.filter((s: any) => profile.tools.includes(s.function.name)),
@@ -152,7 +154,7 @@ async function turn(test: Case): Promise<Turn> {
     )
   }
   const out: Turn = { said: [], tools: [], text: [] }
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < maxIterations; i++) {
     const res = await client.complete(messages, { tools: PROFILE.schemas, toolChoice: PROFILE.toolChoice })
     const { message } = res.choices[0]
     const text = (message.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim()
