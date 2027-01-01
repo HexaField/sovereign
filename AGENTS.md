@@ -110,6 +110,7 @@ Each file holds the sections named here. Where a section spans several packages,
 - `packages/ad4m/AGENTS.md` — SDK API changes to know, the mention waker, wake text config, routing a reply to the thread that wrote.
 - `packages/agent-backend/AGENTS.md` — post-rebuild session conflicts, model lock, one session per thread, Claude Agent SDK and model catalog, subagents (`agents_spawn`), turns cut short, context management.
 - `packages/agent-backend/src/harness/AGENTS.md` — subagent harnesses (other coding-agent CLIs).
+- `packages/agent-backend/src/local-llm/AGENTS.md` — the local-LLM harness: measures, loop budget, time limits, sampling, oMLX probe findings.
 - `packages/context-metrics/AGENTS.md` — context metrics.
 - `packages/browser/AGENTS.md` — managed browser sessions: lifetime, cap, idle expiry.
 - `packages/client/AGENTS.md` — dictation draft bubble, file quick-open, file panel tree, file chips and Mermaid in messages, the jsdom render-test exception to the solid-js rule above.

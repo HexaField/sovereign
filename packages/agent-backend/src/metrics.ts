@@ -73,6 +73,44 @@ export interface ContextStrategyMetric {
   durationMs: number
 }
 
+/** One model completion (local-llm). Token fields are what the server reported, absent when it did not. */
+export interface CompletionMetric {
+  ts: number
+  sessionKey: string
+  backendKind: string
+  model: string
+  isSubagent: boolean
+  /** Ms from the request to the first streamed token (text, reasoning or tool call). */
+  ttftMs?: number
+  durationMs: number
+  promptTokens?: number
+  /** Prompt tokens served from the server's prefix cache. */
+  cachedPromptTokens?: number
+  completionTokens?: number
+  reasoningTokens?: number
+  finishReason: string | null
+  /** Tool calls the completion asked for. */
+  toolCalls: number
+}
+
+/** How a turn ended: an answer, the round cap, the turn timeout, a user stop, or an error. */
+export type TurnEndCause = 'reply' | 'cap' | 'timeout' | 'abort' | 'error'
+
+/** One agent turn (local-llm): its completions, tool rounds and the cause it ended on. */
+export interface TurnMetric {
+  ts: number
+  sessionKey: string
+  backendKind: string
+  model: string
+  isSubagent: boolean
+  completions: number
+  /** Completions that asked for tools, each followed by a round of tool results. */
+  toolRounds: number
+  toolCalls: number
+  durationMs: number
+  endCause: TurnEndCause
+}
+
 export interface SessionAggregate {
   sessionKey: string
   backendKind: string
@@ -136,12 +174,20 @@ const TOOL_RING_SIZE = 500
 const COMPACTION_RING_SIZE = 100
 const SNAPSHOT_RING_SIZE = 200
 const STRATEGY_RING_SIZE = 100
+const COMPLETION_RING_SIZE = 500
+const TURN_RING_SIZE = 200
 
 export interface MetricsAccumulator {
   recordToolCall(m: ToolCallMetric): void
   recordCompaction(m: CompactionMetric): void
   recordContextSnapshot(m: ContextSnapshotMetric): void
   recordContextStrategy(m: ContextStrategyMetric): void
+  recordCompletion(m: CompletionMetric): void
+  recordTurn(m: TurnMetric): void
+  /** Recent completions (ring buffer, newest last). */
+  recentCompletions(): CompletionMetric[]
+  /** Recent turns (ring buffer, newest last). */
+  recentTurns(): TurnMetric[]
   /** Recent tool-call entries (ring buffer, newest last). */
   recentToolCalls(): ToolCallMetric[]
   /** Recent compaction entries. */
@@ -177,6 +223,8 @@ export function createMetricsAccumulator(): MetricsAccumulator {
   const compactRing = new RingBuffer<CompactionMetric>(COMPACTION_RING_SIZE)
   const snapRing = new RingBuffer<ContextSnapshotMetric>(SNAPSHOT_RING_SIZE)
   const strategyRing = new RingBuffer<ContextStrategyMetric>(STRATEGY_RING_SIZE)
+  const completionRing = new RingBuffer<CompletionMetric>(COMPLETION_RING_SIZE)
+  const turnRing = new RingBuffer<TurnMetric>(TURN_RING_SIZE)
 
   // Per-session aggregates
   const sessions = new Map<string, SessionAggregate>()
@@ -313,11 +361,35 @@ export function createMetricsAccumulator(): MetricsAccumulator {
     )
   }
 
+  function recordCompletion(m: CompletionMetric): void {
+    completionRing.push(m)
+    const opt = (name: string, v: number | undefined, unit = '') => (v === undefined ? '' : ` ${name}=${v}${unit}`)
+    console.log(
+      `[metrics] ${m.isSubagent ? 'subagent-completion' : 'completion'} session=${short(m.sessionKey)} model=${m.model}` +
+        `${opt('ttft', m.ttftMs, 'ms')} dur=${m.durationMs}ms${opt('prompt', m.promptTokens)}` +
+        `${opt('cached', m.cachedPromptTokens)}${opt('completion', m.completionTokens)}` +
+        `${opt('reasoning', m.reasoningTokens)} finish=${m.finishReason ?? 'none'} tools=${m.toolCalls} at=${now()}`
+    )
+  }
+
+  function recordTurn(m: TurnMetric): void {
+    turnRing.push(m)
+    console.log(
+      `[metrics] ${m.isSubagent ? 'subagent-turn' : 'turn'} session=${short(m.sessionKey)} model=${m.model} ` +
+        `completions=${m.completions} rounds=${m.toolRounds} tools=${m.toolCalls} dur=${m.durationMs}ms ` +
+        `end=${m.endCause} at=${now()}`
+    )
+  }
+
   return {
     recordToolCall,
     recordCompaction,
     recordContextSnapshot,
     recordContextStrategy,
+    recordCompletion,
+    recordTurn,
+    recentCompletions: () => completionRing.toArray(),
+    recentTurns: () => turnRing.toArray(),
     recentToolCalls: () => toolRing.toArray(),
     recentCompactions: () => compactRing.toArray(),
     recentSnapshots: () => snapRing.toArray(),

@@ -56,7 +56,10 @@ function mergeConfig(
     temperature: o.temperature ?? global.temperature,
     maxTokens: o.maxTokens ?? global.maxTokens,
     timeoutMs: o.timeoutMs ?? global.timeoutMs,
-    reasoning
+    reasoning,
+    sampling: Object.fromEntries(
+      (['topP', 'topK', 'minP', 'presencePenalty'] as const).flatMap((k) => (o[k] === undefined ? [] : [[k, o[k]]]))
+    )
   }
 }
 

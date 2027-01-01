@@ -5,6 +5,8 @@ import path from 'node:path'
 import { createLocalLlmBackend, type LocalLlmBackend } from './local-llm.js'
 import type { LocalLlmConfig } from './config.js'
 import type { CompletionResponse, InferenceClient } from './inference.js'
+import type { SovereignToolsDeps } from './tools/sovereign.js'
+import { createMetricsAccumulator } from '../metrics.js'
 
 let tmpDir: string
 let dataDir: string
@@ -1509,5 +1511,201 @@ describe('local-llm backend: reasoning / thinking', () => {
     const meta = await backendB.getSessionMeta(key)
     expect(meta?.thinkingLevel).toBe('low')
     expect(meta?.reasoningEffort).toBe('low')
+  })
+})
+
+describe('local-llm backend: turn measures and budget', () => {
+  it('runs a long task past 20 tool rounds and reports the turn as ended by a reply', async () => {
+    const rounds = Array.from({ length: 25 }, (_, i) => toolCallResponse('LS', { path: tmpDir }, `call_${i}`))
+    const { client, complete } = makeFakeClient(...rounds, textResponse('done'))
+    const metrics = createMetricsAccumulator()
+    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: client, metrics })
+    const { turns } = collectEvents(backend)
+    const key = await backend.createSession('t', { cwd: tmpDir })
+
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(key, 'look around')
+    await idle
+
+    expect(complete).toHaveBeenCalledTimes(26)
+    expect(turns.map((t) => t.content)).toEqual(['done'])
+    expect(metrics.recentTurns()).toEqual([
+      expect.objectContaining({
+        sessionKey: key,
+        isSubagent: false,
+        completions: 26,
+        toolRounds: 25,
+        toolCalls: 25,
+        endCause: 'reply'
+      })
+    ])
+  })
+
+  it('records each completion with its timing, token counts and finish reason', async () => {
+    const measured: CompletionResponse = {
+      ...textResponse('hi'),
+      usage: {
+        prompt_tokens: 900,
+        completion_tokens: 40,
+        total_tokens: 940,
+        cached_prompt_tokens: 800,
+        reasoning_tokens: 30
+      },
+      timing: { firstTokenMs: 120, totalMs: 700 }
+    }
+    const { client } = makeFakeClient(measured)
+    const metrics = createMetricsAccumulator()
+    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: client, metrics })
+    const key = await backend.createSession('t')
+
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(key, 'hello')
+    await idle
+
+    expect(metrics.recentCompletions()).toEqual([
+      expect.objectContaining({
+        sessionKey: key,
+        model: 'test-model',
+        ttftMs: 120,
+        durationMs: 700,
+        promptTokens: 900,
+        cachedPromptTokens: 800,
+        completionTokens: 40,
+        reasoningTokens: 30,
+        finishReason: 'stop',
+        toolCalls: 0
+      })
+    ])
+  })
+
+  it('reports a failed completion as a turn ended by an error', async () => {
+    const client: InferenceClient = {
+      complete: vi.fn().mockRejectedValue(new Error('HTTP 500')) as unknown as InferenceClient['complete'],
+      healthCheck: vi.fn().mockResolvedValue(true) as unknown as InferenceClient['healthCheck'],
+      updateConfig: vi.fn() as unknown as InferenceClient['updateConfig']
+    }
+    const metrics = createMetricsAccumulator()
+    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: client, metrics })
+    const key = await backend.createSession('t')
+
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(key, 'hi')
+    await idle
+
+    expect(metrics.recentTurns().map((t) => t.endCause)).toEqual(['error'])
+  })
+
+  it('tells a user abort from a timeout in the turn measures', async () => {
+    const metrics = createMetricsAccumulator()
+    const backend = createLocalLlmBackend(makeConfig(), {
+      dataDir,
+      inferenceClient: makePendingClient().client,
+      metrics
+    })
+    const key = await backend.createSession('t')
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(key, 'hi')
+    await new Promise((r) => setTimeout(r, 20))
+    await backend.abort(key)
+    await idle
+    expect(metrics.recentTurns().map((t) => t.endCause)).toEqual(['abort'])
+
+    vi.useFakeTimers()
+    try {
+      const timed = createMetricsAccumulator()
+      const slow = createLocalLlmBackend(makeConfig(), {
+        dataDir,
+        inferenceClient: makePendingClient().client,
+        metrics: timed
+      })
+      const slowKey = await slow.createSession('slow')
+      await slow.sendMessage(slowKey, 'hang')
+      await vi.advanceTimersByTimeAsync(10)
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(timed.recentTurns().map((t) => t.endCause)).toEqual(['timeout'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives a subagent turn its own long time limit, not the thread turn limit', async () => {
+    vi.useFakeTimers()
+    try {
+      const metrics = createMetricsAccumulator()
+      const config = { ...makeConfig(), subagentTimeoutMs: 300_000 }
+      const backend = createLocalLlmBackend(config, { dataDir, inferenceClient: makePendingClient().client, metrics })
+      const parentKey = await backend.createSession('parent')
+      const childKey = await backend.spawnSubagent!(parentKey, { task: 'long work' })
+      await vi.advanceTimersByTimeAsync(10)
+
+      // Past the thread limit (60 s): the subagent still works.
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(metrics.recentTurns()).toEqual([])
+
+      // Past its own limit: the turn ends as a timeout.
+      await vi.advanceTimersByTimeAsync(240_000)
+      expect(metrics.recentTurns()).toEqual([
+        expect.objectContaining({ sessionKey: childKey, isSubagent: true, endCause: 'timeout' })
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('acts for the calling session when two sessions run turns at once', async () => {
+    let releaseA: ((r: CompletionResponse) => void) | undefined
+    const complete = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<CompletionResponse>((resolve) => (releaseA = resolve)))
+      .mockResolvedValue(textResponse('done'))
+    const client: InferenceClient = {
+      complete: complete as unknown as InferenceClient['complete'],
+      healthCheck: vi.fn().mockResolvedValue(true) as unknown as InferenceClient['healthCheck'],
+      updateConfig: vi.fn() as unknown as InferenceClient['updateConfig']
+    }
+    const send = vi.fn().mockReturnValue({ id: 'n1' })
+    const sovereignTools = { notifications: { send } } as unknown as SovereignToolsDeps
+    const backend = createLocalLlmBackend(makeConfig(), {
+      dataDir,
+      inferenceClient: client,
+      sovereignTools,
+      enableSemble: false
+    })
+    const keyA = await backend.createSession('A')
+    const keyB = await backend.createSession('B')
+
+    await backend.sendMessage(keyA, 'notify me')
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1))
+    // B's turn starts while A waits for its completion.
+    await backend.sendMessage(keyB, 'something else')
+    await new Promise((r) => setTimeout(r, 20))
+    releaseA!(toolCallResponse('sovereign_notifications_send', { title: 'hi' }))
+
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    expect(send.mock.calls[0][0]).toMatchObject({ title: 'hi', sessionKey: keyA })
+  })
+
+  it('keeps the files a session has read across a restart, so Edit still works', async () => {
+    const target = path.join(tmpDir, 'notes.txt')
+    fs.writeFileSync(target, 'old line\n')
+    const config = makeConfig()
+    const first = makeFakeClient(toolCallResponse('Read', { file_path: target }), textResponse('read it'))
+    const backendA = createLocalLlmBackend(config, { dataDir, inferenceClient: first.client })
+    const key = await backendA.createSession('t', { cwd: tmpDir })
+    const idleA = waitForIdle(backendA)
+    await backendA.sendMessage(key, 'read the notes')
+    await idleA
+    backendA.flushState()
+
+    const second = makeFakeClient(
+      toolCallResponse('Edit', { file_path: target, old_string: 'old line', new_string: 'new line' }),
+      textResponse('edited')
+    )
+    const backendB = createLocalLlmBackend(config, { dataDir, inferenceClient: second.client })
+    const idleB = waitForIdle(backendB)
+    await backendB.sendMessage(key, 'now change it')
+    await idleB
+
+    expect(fs.readFileSync(target, 'utf-8')).toBe('new line\n')
   })
 })

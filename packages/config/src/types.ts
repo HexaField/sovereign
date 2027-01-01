@@ -170,6 +170,8 @@ export interface SovereignConfig {
       maxTokens: number
       /** Per-completion timeout in ms. Default 600000 (10 min). */
       timeoutMs: number
+      /** Time limit of one subagent turn in ms. Default 1800000 (30 min). */
+      subagentTimeoutMs?: number
       /**
        * @deprecated Use `reasoning` instead. When set and `reasoning` is absent,
        * the config layer synthesises `reasoning: { enabled: thinking, effort: 'medium', maxTokens: 2048 }`.
@@ -227,6 +229,11 @@ export interface SovereignConfig {
           compactThreshold?: number
           timeoutMs?: number
           reasoning?: { enabled?: boolean; effort?: string; maxTokens?: number }
+          /** Sampling fields, sent as top_p, top_k, min_p and presence_penalty when set. */
+          topP?: number
+          topK?: number
+          minP?: number
+          presencePenalty?: number
         }
       }>
     }

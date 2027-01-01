@@ -164,6 +164,36 @@ describe('Config Schema', () => {
       expect(bad({ profilePrompts: { call: 3 } })).not.toEqual([])
     })
 
+    it('gives local subagent turns a generous timeout; junk is rejected', () => {
+      const ll = defaults.agentBackend.localLlm
+      expect(ll.subagentTimeoutMs).toBe(1_800_000)
+      const bad = (patch: Record<string, unknown>) =>
+        invalidConfigPaths({ agentBackend: { ...defaults.agentBackend, localLlm: { ...ll, ...patch } } })
+      expect(bad({ subagentTimeoutMs: 3_600_000 })).toEqual([])
+      expect(bad({ subagentTimeoutMs: 10 })).not.toEqual([])
+      expect(bad({ subagentTimeoutMs: 'long' })).not.toEqual([])
+    })
+
+    it('accepts per-endpoint sampling overrides; junk is rejected', () => {
+      const ll = defaults.agentBackend.localLlm
+      const withOverrides = (overrides: Record<string, unknown>) =>
+        invalidConfigPaths({
+          agentBackend: {
+            ...defaults.agentBackend,
+            localLlm: {
+              ...ll,
+              endpoints: [{ id: 'worker', baseUrl: 'http://192.0.2.10:8090', models: ['m'], overrides }]
+            }
+          }
+        })
+      expect(withOverrides({ topP: 0.95, topK: 20, minP: 0, presencePenalty: 1.5 })).toEqual([])
+      expect(withOverrides({ topP: 1.5 })).not.toEqual([])
+      expect(withOverrides({ topK: -1 })).not.toEqual([])
+      expect(withOverrides({ minP: 2 })).not.toEqual([])
+      expect(withOverrides({ presencePenalty: 3 })).not.toEqual([])
+      expect(withOverrides({ topK: 'twenty' })).not.toEqual([])
+    })
+
     // A key a release stops reading must stay valid in a config that sets it:
     // the build refuses to deploy a schema the live config fails.
     it('accepts the retired localLlm.toolCallFormat a config may still set', () => {

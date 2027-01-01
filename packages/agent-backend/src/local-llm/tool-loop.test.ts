@@ -344,3 +344,159 @@ describe('runToolLoop', () => {
     expect(callArgs.tools).not.toContainEqual(staticSchema)
   })
 })
+
+describe('runToolLoop — soft budget and answers', () => {
+  const call = (id: string, name: string, args: string) =>
+    response({ content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: args } }] })
+  const toolResults = (messages: ChatMessage[]) => messages.filter((m) => m.role === 'tool').map((m) => m.content)
+  const REPEAT_NOTE = 'This exact call failed 3 times. Change the arguments or the approach.'
+
+  it('tells the model, in the result, when the same call has failed 3 times, and keeps going', async () => {
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce(call('a1', 'Read', '{"file_path":"/nope"}'))
+      .mockResolvedValueOnce(call('a2', 'Read', '{"file_path":"/nope"}'))
+      .mockResolvedValueOnce(call('a3', 'Read', '{"file_path":"/nope"}'))
+      .mockResolvedValueOnce(call('a4', 'Read', '{"file_path":"/nope"}'))
+      .mockResolvedValueOnce(response({ content: 'It does not exist.' }))
+    const executeTool = vi.fn().mockResolvedValue({ content: '', error: 'ENOENT' })
+    const messages = [userMsg('read /nope')]
+    const result = await runToolLoop('sess', messages, baseDeps({ complete, executeTool }))
+    const results = toolResults(messages)
+    expect(results).toHaveLength(4)
+    expect(results[0]).not.toContain(REPEAT_NOTE)
+    expect(results[1]).not.toContain(REPEAT_NOTE)
+    expect(results[2]).toContain(REPEAT_NOTE)
+    expect(results[3]).toContain(REPEAT_NOTE)
+    expect(executeTool).toHaveBeenCalledTimes(4)
+    expect(result.finalContent).toBe('It does not exist.')
+  })
+
+  it('counts a failing call apart from the same tool with other arguments, and not a call that worked', async () => {
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce(call('b1', 'Read', '{"file_path":"/a"}'))
+      .mockResolvedValueOnce(call('b2', 'Read', '{"file_path":"/b"}'))
+      .mockResolvedValueOnce(call('b3', 'Read', '{"file_path":"/a"}'))
+      .mockResolvedValueOnce(call('b4', 'Read', '{"file_path":"/ok"}'))
+      .mockResolvedValueOnce(call('b5', 'Read', '{"file_path":"/ok"}'))
+      .mockResolvedValueOnce(call('b6', 'Read', '{"file_path":"/ok"}'))
+      .mockResolvedValueOnce(response({ content: 'done' }))
+    const executeTool = vi.fn(async (_n: string, input: Record<string, unknown>) =>
+      input.file_path === '/ok' ? { content: 'fine' } : { content: '', error: 'ENOENT' }
+    )
+    const messages = [userMsg('read')]
+    await runToolLoop('sess', messages, baseDeps({ complete, executeTool }))
+    for (const r of toolResults(messages)) expect(r).not.toContain(REPEAT_NOTE)
+  })
+
+  it('adds a time note to the tool result once past half and once past 80% of the turn time', async () => {
+    let now = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const complete = vi
+        .fn()
+        .mockImplementationOnce(async () => ((now = 100), call('t1', 'LS', '{}')))
+        .mockImplementationOnce(async () => ((now = 550), call('t2', 'LS', '{"p":1}')))
+        .mockImplementationOnce(async () => ((now = 600), call('t3', 'LS', '{"p":2}')))
+        .mockImplementationOnce(async () => ((now = 850), call('t4', 'LS', '{"p":3}')))
+        .mockImplementationOnce(async () => ((now = 900), call('t5', 'LS', '{"p":4}')))
+        .mockResolvedValueOnce(response({ content: 'done' }))
+      const executeTool = vi.fn().mockResolvedValue({ content: 'ok' })
+      const messages = [userMsg('list')]
+      await runToolLoop(
+        'sess',
+        messages,
+        baseDeps({ complete, executeTool, timeBudget: { startedAt: 0, totalMs: 1000 } })
+      )
+      const results = toolResults(messages)
+      expect(results[0]).toBe('ok')
+      expect(results[1]).toMatch(/^ok\n\n.*half/i)
+      expect(results[2]).toBe('ok')
+      expect(results[3]).toMatch(/^ok\n\n.*80%/)
+      expect(results[4]).toBe('ok')
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('gives only the 80% note when one round crosses both marks', async () => {
+    let now = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const complete = vi
+        .fn()
+        .mockImplementationOnce(async () => ((now = 900), call('u1', 'LS', '{}')))
+        .mockResolvedValueOnce(response({ content: 'done' }))
+      const executeTool = vi.fn().mockResolvedValue({ content: 'ok' })
+      const messages = [userMsg('list')]
+      await runToolLoop(
+        'sess',
+        messages,
+        baseDeps({ complete, executeTool, timeBudget: { startedAt: 0, totalMs: 1000 } })
+      )
+      const [only] = toolResults(messages)
+      expect(only).toMatch(/80%/)
+      expect(only).not.toMatch(/half/i)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('asks once for a short final answer when a reply is reasoning alone, and does not show the reasoning', async () => {
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce(response({ content: null }, 'stop', 'Let me think. The answer is 17.'))
+      .mockResolvedValueOnce(response({ content: '17' }))
+    const emit = vi.fn()
+    const messages = [userMsg('how many primes below 60?')]
+    const result = await runToolLoop('sess', messages, baseDeps({ complete, emit }))
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(result.finalContent).toBe('17')
+    const streamed = emit.mock.calls.filter((c) => c[0] === 'chat.stream').map((c) => (c[1] as { text: string }).text)
+    expect(streamed).toEqual(['17'])
+    // user, assistant (reasoning only), the request, assistant (answer)
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    const asked = messages[2]
+    expect(asked?.content).toMatch(/short final answer/)
+  })
+
+  it('asks once for a short final answer when a reply was cut off at the token limit', async () => {
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce(response({ content: 'The answer depends on' }, 'length'))
+      .mockResolvedValueOnce(response({ content: 'It is 17.' }))
+    const result = await runToolLoop('sess', [userMsg('q')], baseDeps({ complete }))
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(result.finalContent).toBe('It is 17.')
+  })
+
+  it('asks for a final answer at most once per turn', async () => {
+    const complete = vi.fn().mockResolvedValue(response({ content: null }, 'length', 'thinking forever'))
+    const result = await runToolLoop('sess', [userMsg('q')], baseDeps({ complete }))
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(result.finalContent).toBe('')
+  })
+
+  it('does not ask again on a reply-tool profile: its plain text is never spoken anyway', async () => {
+    const complete = vi.fn().mockResolvedValue(response({ content: null }, 'stop', 'hmm'))
+    await runToolLoop('sess', [userMsg('q')], baseDeps({ complete, replyTool: 'say' }))
+    expect(complete).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports whether the turn stopped at the round cap', async () => {
+    const loops = vi.fn().mockImplementation(async () => call(`c${Math.random()}`, 'LS', '{}'))
+    const capped = await runToolLoop(
+      'sess',
+      [userMsg('loop')],
+      baseDeps({ complete: loops, executeTool: vi.fn().mockResolvedValue({ content: 'ok' }), maxIterations: 2 })
+    )
+    expect(capped.stoppedAtCap).toBe(true)
+    const answered = await runToolLoop(
+      'sess',
+      [userMsg('hi')],
+      baseDeps({ complete: vi.fn().mockResolvedValue(response({ content: 'hi' })), maxIterations: 1 })
+    )
+    expect(answered.stoppedAtCap).toBe(false)
+  })
+})
