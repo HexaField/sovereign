@@ -8,6 +8,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { actionTools, type ActionMcpDeps } from './action-tools.js'
 import { goalTools, type GoalMcpDeps } from './goal-tools.js'
 import { skillTools, type SkillMcpDeps } from './skill-tools.js'
+import { webSearchTools, type WebSearchMcpDeps } from './web-search-tools.js'
 import { decisionTools, type DecisionMcpDeps } from './decision-tools.js'
 import { CALL_TILE, TILE_ACTIONS, callTile } from '../call-tile.js'
 import { CALL_TOOL_SCHEMAS, SAY, createCallToolExecutor, type CallToolsDeps } from '../local-llm/tools/call.js'
@@ -157,6 +158,8 @@ export interface SovereignToolDeps {
   imageGen?: ImageGenToolDeps
   /** Skill roots and the caller's backend kind. When bound, registers `skill` for every caller but a Claude Code session. */
   skills?: SkillMcpDeps
+  /** SearXNG URL and the caller's backend kind. When bound, registers `web_search` for every caller but a Claude Code session while the URL is set. */
+  webSearch?: WebSearchMcpDeps
 }
 
 /** What a PR watch can tell a thread about: the fine kinds, plus the `ci` and `reviews` aliases (@sovereign/core). */
@@ -1241,6 +1244,8 @@ export function createSovereignMcpServer(
   tools.push(...goalTools(deps.goals, caller ? bareThreadKey(caller) : undefined))
   // ── Skills (every caller but Claude Code, which loads skills itself) ────
   tools.push(...skillTools(deps.skills, caller))
+  // ── Web search (every caller but Claude Code, which has WebSearch; only with a SearXNG URL) ──
+  tools.push(...webSearchTools(deps.webSearch, caller))
 
   const filteredTools = opts?.include ? tools.filter((t) => opts.include!.includes(t.name)) : tools
 

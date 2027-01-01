@@ -361,6 +361,13 @@ export const schema = {
       },
       additionalProperties: false
     },
+    webSearch: {
+      type: 'object',
+      properties: {
+        searxngUrl: { type: 'string' }
+      },
+      additionalProperties: false
+    },
     uploads: {
       type: 'object',
       properties: {

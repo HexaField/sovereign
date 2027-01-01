@@ -479,6 +479,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
       })
     : undefined
 
+  const backendKindOf = (key: string) => sessionsRegistry.getBySession(key)?.backendKind
   const sharedMcpDeps = buildSovereignMcpDeps({
     bus,
     ...(modelLock ? { modelLock } : {}),
@@ -513,7 +514,11 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
         ...(input.configDir ? [path.join(input.configDir, 'skills')] : []),
         path.join(os.homedir(), '.claude', 'skills')
       ],
-      backendKindOf: (key) => sessionsRegistry.getBySession(key)?.backendKind
+      backendKindOf
+    },
+    webSearch: {
+      searxngUrl: () => configStore.get<string>('webSearch.searxngUrl') ?? '',
+      backendKindOf
     }
   })
   const sovereignMcpServer = createSovereignMcpServer(sharedMcpDeps)
