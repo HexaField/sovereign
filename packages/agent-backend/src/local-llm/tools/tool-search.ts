@@ -20,6 +20,8 @@ export const toolSearchSchema: ToolSchema = {
       'Search for additional tools by keyword or capability. Returns matching tool schemas ' +
       'that become available for use in subsequent calls. Use this when you need a capability ' +
       'not provided by the core tools (Read, Write, Edit, Bash, Grep, Glob, LS).\n\n' +
+      'Tools from MCP servers are named mcp__<server>__<tool> (for example mcp__sovereign__cron_list); ' +
+      'a server name as the query finds all of its tools.\n\n' +
       'Available tool categories:\n' +
       '- "cron" / "schedule" — create, list, delete scheduled jobs\n' +
       '- "sessions" / "threads" — list, send to, read history from other threads\n' +
@@ -29,8 +31,11 @@ export const toolSearchSchema: ToolSchema = {
       '- "notifications" / "notify" — send push notifications\n' +
       '- "planning" / "issues" — create and update planning nodes/issues\n' +
       '- "orgs" / "meetings" — list orgs, read meeting transcripts\n' +
-      '- "embeddings" / "search" / "index" — semantic search and indexing\n' +
-      '- "semble" / "code search" — semantic code search\n' +
+      '- "embeddings" / "index" — semantic search and indexing of notes and documents\n' +
+      '- "skill" — list and load skills (task instructions)\n' +
+      '- "semble" / "code search" — find code by meaning\n' +
+      '- "codegraph" / "callers" / "explore" — symbol source, callers and call paths\n' +
+      '- "code" / "edit symbol" — edit code by naming a symbol\n' +
       '- "ad4m" / "perspective" / "entity" / "note" / "link" — AD4M knowledge graph\n\n' +
       'Pass a keyword query to find relevant tools. Returns up to 10 matching tool schemas.',
     parameters: {
@@ -77,7 +82,10 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
   planning: ['planning', 'issue', 'project', 'ticket', 'task', 'node'],
   orgs: ['org', 'organization', 'workspace', 'meeting', 'transcript'],
   embeddings: ['embedding', 'vector', 'semantic', 'index', 'collection'],
-  semble: ['semble', 'code search', 'find related', 'symbol'],
+  skill: ['skill', 'instructions', 'playbook'],
+  semble: ['semble', 'code search', 'find related'],
+  codegraph: ['codegraph', 'caller', 'calls', 'callee', 'call path', 'blast', 'explore', 'architecture', 'flow'],
+  code: ['edit', 'symbol', 'rename', 'refactor', 'declaration'],
   ad4m: [
     'ad4m',
     'perspective',
@@ -93,21 +101,36 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
   ]
 }
 
+/** MCP servers whose tools all share one category, by the `mcp__<server>__` prefix. */
+const SERVER_CATEGORIES: Record<string, string> = {
+  ad4m: 'ad4m',
+  semble: 'semble',
+  codegraph: 'codegraph',
+  code: 'code'
+}
+
 function categorize(schema: ToolSchema): string {
   const name = schema.function.name.toLowerCase()
-  if (name.startsWith('ad4m_')) return 'ad4m'
-  if (name.includes('cron')) return 'cron'
-  if (name.includes('session')) return 'sessions'
-  if (name.includes('agent')) return 'agents'
-  if (name.includes('browser')) return 'browser'
-  if (name.includes('webfetch') || name.includes('web_fetch')) return 'web'
-  if (name.includes('notification')) return 'notifications'
-  if (name.includes('issue') || name.includes('planning')) return 'planning'
-  if (name.includes('org') || name.includes('meeting')) return 'orgs'
-  if (name.includes('embedding')) return 'embeddings'
-  if (name.includes('semble')) return 'semble'
+  const server = /^mcp__(.+?)__/.exec(name)?.[1]
+  if (server && SERVER_CATEGORIES[server]) return SERVER_CATEGORIES[server]
+  const tool = server ? name.slice(`mcp__${server}__`.length) : name
+  if (tool.startsWith('ad4m_')) return 'ad4m'
+  if (tool === 'skill') return 'skill'
+  if (tool.includes('cron')) return 'cron'
+  if (tool.includes('session')) return 'sessions'
+  if (tool.includes('agent')) return 'agents'
+  if (tool.includes('browser')) return 'browser'
+  if (tool.includes('webfetch') || tool.includes('web_fetch')) return 'web'
+  if (tool.includes('notification')) return 'notifications'
+  if (tool.includes('issue') || tool.includes('planning')) return 'planning'
+  if (tool.includes('org') || tool.includes('meeting')) return 'orgs'
+  if (tool.includes('embedding')) return 'embeddings'
   return 'other'
 }
+
+/** Short and filler words ("a", "the", "who") match a keyword inside every category;
+ *  only content words pick a category. */
+const STOP_WORDS = new Set(['the', 'this', 'that', 'who', 'how', 'what', 'for', 'and', 'with', 'does', 'use'])
 
 function buildSearchText(schema: ToolSchema): string {
   const fn = schema.function
@@ -164,11 +187,16 @@ export function createToolSearchRegistry(
     if (!q) return entries.slice(0, maxResults)
 
     const terms = q.split(/\s+/)
+    const keyTerms = terms.filter((t) => t.length > 2 && !STOP_WORDS.has(t))
 
     // Phase 1: exact category match via keyword mapping
     const matchedCategories = new Set<string>()
     for (const [cat, keywords] of Object.entries(CATEGORY_KEYWORDS)) {
-      if (keywords.some((kw) => terms.some((t) => t.includes(kw) || kw.includes(t)))) {
+      if (
+        keywords.some(
+          (kw) => (kw.includes(' ') && q.includes(kw)) || keyTerms.some((t) => t.includes(kw) || kw.includes(t))
+        )
+      ) {
         matchedCategories.add(cat)
       }
     }

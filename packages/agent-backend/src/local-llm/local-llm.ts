@@ -16,6 +16,7 @@ import type {
   ContextBudget,
   CreateSessionOptions,
   DeviceInfo,
+  McpServerStatus,
   ParsedTurn,
   SessionKind,
   SessionMeta,
@@ -36,16 +37,9 @@ import type { ToolResult } from './tools/index.js'
 import { saveSpill } from './tools/spill.js'
 import { CORE_TOOL_SCHEMAS } from './tools/schemas.js'
 import type { ToolSchema } from './tools/schemas.js'
-import {
-  SOVEREIGN_TOOL_SCHEMAS,
-  EMBEDDINGS_TOOL_SCHEMAS,
-  PRESENCE_TOOL_SCHEMAS,
-  createSovereignToolExecutor
-} from './tools/sovereign.js'
-import type { SovereignToolsDeps } from './tools/sovereign.js'
-import { SEMBLE_TOOL_SCHEMAS, createSembleToolExecutor } from './tools/semble.js'
-import { createMcpBridge } from './tools/mcp-bridge.js'
-import type { McpBridge, McpBridgeConfig } from './tools/mcp-bridge.js'
+import { webFetch, webFetchSchema } from './tools/web-fetch.js'
+import { createMcpClientPool, type McpToolSet } from './tools/mcp-client.js'
+import type { McpRole, McpServerSpec } from '../mcp/servers.js'
 import { toolSearchSchema, createToolSearchRegistry } from './tools/tool-search.js'
 import { ASK_PRESENCE, CALL_TOOL_SCHEMAS, LEAVE_CALL, createCallToolExecutor } from './tools/call.js'
 import { CALL_TILE } from '../call-tile.js'
@@ -125,16 +119,12 @@ export interface LocalLlmBackendDeps {
    *  turn and prepended to the system prompt — gives local models the same
    *  identity/context as Claude Code. */
   globalPersonalityFile?: string
-  /** Sovereign-native tool deps (cron, sessions, browser, agents, etc.).
-   *  When provided, Sovereign tools + WebFetch register as native tools
-   *  alongside the core 7. */
-  sovereignTools?: SovereignToolsDeps
-  /** Enable semble code search tools (semble_search, semble_find_related).
-   *  Default: true when the semble binary exists on PATH. */
-  enableSemble?: boolean
-  /** External MCP servers to bridge — auto-discovers tools and proxies calls.
-   *  Each entry becomes a set of tools with the `name` as prefix. */
-  mcpBridges?: McpBridgeConfig[]
+  /** A session's MCP servers for its role, the same set every harness gets
+   *  (mcp/servers.ts `sessionMcpSpecs`). Their tools sit behind ToolSearch as
+   *  `mcp__<server>__<tool>`. Unset: no MCP tools. */
+  mcpServers?: (role: McpRole, opts: { cwd: string; sessionKey: string }) => Record<string, McpServerSpec>
+  /** Whether a thread is a call thread, which gets the call MCP set. */
+  callSession?: (sessionKey: string) => unknown
   /** Shared metrics accumulator. Optional — when absent, no metrics emitted. */
   metrics?: import('../metrics.js').MetricsAccumulator
   /** The tool profile a thread runs on (`agentBackend.localLlm.toolProfiles`), read each turn.
@@ -144,24 +134,22 @@ export interface LocalLlmBackendDeps {
   callTools?: Omit<CallToolsDeps, 'currentThreadId'>
 }
 
-function defaultSystemPrompt(
-  cwd: string,
-  hasSovereignTools: boolean,
-  hasSemble: boolean,
-  hasEmbeddings: boolean,
-  mcpBridgeNames: string[],
-  deferredToolCount?: number
-): string {
+/** What each MCP server offers, for the system prompt's list of ToolSearch capabilities. */
+const MCP_CAPABILITIES: Record<string, string> = {
+  sovereign: 'Sovereign (threads, subagents, cron, tasks, notifications, browser, embeddings, planning, orgs, skills)',
+  semble: 'semble (semantic code search)',
+  codegraph: 'codegraph (symbols, callers and call paths of the code)',
+  code: 'code (edit a named symbol instead of quoting its text)',
+  ad4m: 'ad4m (the AD4M knowledge graph: perspectives, neighbourhoods, entities)'
+}
+
+function defaultSystemPrompt(cwd: string, mcpServers: string[]): string {
   // Extra capabilities available via ToolSearch — listed in the system prompt
   // so the model knows they exist and how to access them.
-  const extraCapabilities: string[] = []
-  if (hasSovereignTools)
-    extraCapabilities.push('Sovereign (cron, sessions, browser, agents, notifications, planning, WebFetch)')
-  if (hasEmbeddings) extraCapabilities.push('embeddings (semantic search and indexing)')
-  if (hasSemble) extraCapabilities.push('semble (semantic code search)')
-  if (mcpBridgeNames.length > 0) extraCapabilities.push('external services')
-
-  const hasDeferred = extraCapabilities.length > 0
+  const extraCapabilities = [
+    'WebFetch (fetch a web page or an API)',
+    ...mcpServers.map((name) => MCP_CAPABILITIES[name] ?? `${name} (MCP server)`)
+  ]
 
   return [
     'You are a helpful assistant with access to a local filesystem and shell through core tools (Read, Write, Edit, Bash, Grep, Glob, LS).',
@@ -172,19 +160,15 @@ function defaultSystemPrompt(
     '- Use Grep and Glob to find things instead of guessing paths.',
     '- Keep Bash commands short and check their output before proceeding.',
     '- Only call a tool when it is actually needed to answer. Otherwise, answer directly and concisely.',
-    ...(hasDeferred
-      ? [
-          '',
-          '## Additional tools',
-          '',
-          `You also have access to ${deferredToolCount ?? 'many'} additional tools via the ToolSearch function.`,
-          'Call ToolSearch with a keyword query to discover and load tools for:',
-          ...extraCapabilities.map((c) => `- ${c}`),
-          '',
-          'Example: to fetch a web page, call ToolSearch(query: "web fetch"). The matching tools will be returned and become available for subsequent calls.',
-          'Only search for tools when you actually need a capability beyond the core set.'
-        ]
-      : []),
+    '',
+    '## Additional tools',
+    '',
+    'You also have more tools behind the ToolSearch function.',
+    'Call ToolSearch with a keyword query to discover and load tools for:',
+    ...extraCapabilities.map((c) => `- ${c}`),
+    '',
+    'Example: to fetch a web page, call ToolSearch(query: "web fetch"). The matching tools will be returned and become available for subsequent calls.',
+    'Only search for tools when you actually need a capability beyond the core set.',
     '',
     `Your current working directory is: ${cwd}`
   ].join('\n')
@@ -337,6 +321,10 @@ interface LocalLlmSessionState {
   /** Per-session reasoning config — starts from the global config default and
    *  can be updated via setSessionEffort or setSessionReasoning. */
   reasoning: import('./inference.js').ReasoningConfig
+  /** The session's MCP servers; opened on first use (`mcpOf`). */
+  mcp?: McpToolSet
+  /** The deferred tools the session can find with ToolSearch, and those it has loaded (`toolSearchOf`). */
+  toolSearch?: ToolSearchRegistry
 }
 
 /** Persisted subset of `LocalLlmSessionState` — everything serialisable. */
@@ -428,57 +416,45 @@ export function createLocalLlmBackend(
 
   // ── Tool schemas + executors ──────────────────────────────────────
 
-  // Semble code search — enabled by default when the binary exists
-  const sembleEnabled = deps.enableSemble !== false
-  const sembleExecutor = sembleEnabled ? createSembleToolExecutor() : null
-
-  // External MCP bridges (e.g. AD4M) — lazy-connect on first tool call
-  const mcpBridges: McpBridge[] = (deps.mcpBridges ?? []).map(createMcpBridge)
-
   // ── Progressive tool disclosure ────────────────────────────────────
   // Core tools (Read/Write/Edit/Bash/Grep/Glob/LS) go on every request.
-  // Everything else (sovereign, semble, embeddings, MCP bridges) sits in
-  // a searchable registry — the model calls ToolSearch to discover and
-  // load them on demand. This keeps the per-request schema payload small
-  // (~7 tools instead of 98+) and avoids blowing the context window.
-  const hasEmbeddings = !!deps.sovereignTools?.embeddings
-  const hasPresence = !!deps.sovereignTools?.presence
+  // WebFetch and every MCP tool of the session sit in its own searchable
+  // registry — the model calls ToolSearch to discover and load them on demand.
+  // This keeps the per-request schema payload small and avoids blowing the
+  // context window.
 
   /** Schemas sent on every completion call — small, always available. */
   const coreSchemas: ToolSchema[] = [...CORE_TOOL_SCHEMAS, toolSearchSchema]
 
-  /** Schemas available via ToolSearch — NOT sent on the wire until loaded. */
-  const deferredSchemas: ToolSchema[] = [
-    ...(deps.sovereignTools ? SOVEREIGN_TOOL_SCHEMAS : []),
-    ...(hasPresence ? PRESENCE_TOOL_SCHEMAS : []),
-    ...(hasEmbeddings ? EMBEDDINGS_TOOL_SCHEMAS : []),
-    ...(sembleEnabled ? SEMBLE_TOOL_SCHEMAS : [])
-  ]
+  /** One client pool for the backend: stdio servers are shared across sessions. */
+  const mcpPool = createMcpClientPool()
 
-  // The registry holds deferred schemas and tracks which ones the model
-  // has loaded via ToolSearch. Per-session registries allow different
-  // sessions to have different active tool sets.
-  let toolSearchRegistry: ToolSearchRegistry = createToolSearchRegistry(deferredSchemas)
+  const mcpRole = (state: LocalLlmSessionState): McpRole =>
+    state.parentSessionKey ? 'subagent' : deps.callSession?.(state.sessionKey) ? 'call' : 'thread'
 
-  // Legacy flat list — kept for back-compat with callers that read
-  // allToolSchemas directly (e.g. getSessionMeta tool count).
-  let allToolSchemas: ToolSchema[] = [...coreSchemas, ...deferredSchemas]
-
-  // Kick off MCP bridge discovery (non-blocking) — discovered tools go
-  // into the ToolSearch registry, not the core set.
-  if (mcpBridges.length > 0) {
-    Promise.allSettled(
-      mcpBridges.map(async (bridge) => {
-        const schemas = await bridge.getSchemas()
-        if (schemas.length > 0) {
-          toolSearchRegistry.addSchemas(schemas)
-          allToolSchemas = [...coreSchemas, ...deferredSchemas, ...mcpBridges.flatMap((b) => b.getCachedSchemas())]
-          console.log(
-            `[local-llm] MCP bridge "${bridge.name}" added ${schemas.length} tools to ToolSearch registry (total searchable: ${toolSearchRegistry.totalAvailable()})`
-          )
-        }
-      })
+  /** The session's MCP tool set. Nothing connects until a tool is listed or called. */
+  function mcpOf(state: LocalLlmSessionState): McpToolSet {
+    state.mcp ??= mcpPool.toolSet(
+      deps.mcpServers?.(mcpRole(state), { cwd: state.cwd, sessionKey: state.sessionKey }) ?? {}
     )
+    return state.mcp
+  }
+
+  function toolSearchOf(state: LocalLlmSessionState): ToolSearchRegistry {
+    state.toolSearch ??= createToolSearchRegistry([webFetchSchema])
+    return state.toolSearch
+  }
+
+  /** ToolSearch over WebFetch and the session's MCP tools, which it lists first. */
+  async function toolSearch(state: LocalLlmSessionState, input: Record<string, unknown>): Promise<ToolResult> {
+    const registry = toolSearchOf(state)
+    const { schemas, errors } = await mcpOf(state).list()
+    registry.addSchemas(schemas)
+    const result = registry.execute(input)
+    const down = Object.entries(errors).map(([name, why]) => `- ${name}: ${why.split('\n')[0]}`)
+    return down.length
+      ? { ...result, content: `${result.content}\n\nThese MCP servers are not reachable now:\n${down.join('\n')}` }
+      : result
   }
 
   // ── On-demand compaction ──────────────────────────────────────────
@@ -775,7 +751,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       const reasoning = value.reasoning ?? cfg.reasoning
       // The files Read before a restart stay read: Edit and Write still work on them.
       const filesRead = new Set<string>(Array.isArray(value.filesRead) ? value.filesRead : [])
-      sessions.set(key, {
+      const state: LocalLlmSessionState = {
         sessionKey: value.sessionKey,
         backendSessionId: value.backendSessionId,
         cwd,
@@ -785,16 +761,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         agentStatus: 'idle', // reset any non-idle status on restart — nothing is actually running
         contextWindow: value.contextWindow,
         compactionCount: value.compactionCount ?? 0,
-        systemPrompt:
-          value.systemPrompt ||
-          defaultSystemPrompt(
-            cwd,
-            !!deps.sovereignTools,
-            sembleEnabled,
-            hasEmbeddings,
-            mcpBridges.map((b) => b.name),
-            toolSearchRegistry.totalAvailable()
-          ),
+        systemPrompt: value.systemPrompt,
         messages: value.messages ?? [],
         createdAt: value.createdAt,
         updatedAt: value.updatedAt,
@@ -812,7 +779,9 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
           spillDir: spillDirFor(key)
         }),
         client: makeClient(model, reasoning)
-      })
+      }
+      state.systemPrompt ||= defaultSystemPrompt(cwd, mcpOf(state).servers)
+      sessions.set(key, state)
       // Seed the history log from existing messages — one-time migration
       // for sessions that predate the permanent log. seedHistoryLog is
       // a no-op when the log file already exists.
@@ -857,15 +826,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       parentSessionKey: opts?.parentSessionKey,
       agentStatus: 'idle',
       contextWindow: opts?.contextWindow,
-      systemPrompt:
-        opts?.systemPromptOverride?.trim() ||
-        defaultSystemPrompt(
-          cwd,
-          !!deps.sovereignTools,
-          sembleEnabled,
-          hasEmbeddings,
-          mcpBridges.map((b) => b.name)
-        ),
+      systemPrompt: opts?.systemPromptOverride?.trim() ?? '',
       messages: [],
       createdAt: now,
       updatedAt: now,
@@ -883,6 +844,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       }),
       client: makeClient(model, reasoning)
     }
+    state.systemPrompt ||= defaultSystemPrompt(cwd, mcpOf(state).servers)
     sessions.set(sessionKey, state)
     persist(state)
     return state
@@ -900,22 +862,24 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
   }
 
   /** The exact tools of a profile: its configured names that exist, as schemas and as a name set.
-   *  A profile with no config entry has no tools; a thread with no tile has no `call_tile` or `leave_call`. */
-  function profileToolSet(
+   *  A profile with no config entry has no tools; a thread with no tile has no `call_tile` or `leave_call`.
+   *  A profile that names `mcp__` tools waits for the session's MCP servers to list theirs. */
+  async function profileToolSet(
     profile: string,
-    sessionKey: string
-  ): {
+    state: LocalLlmSessionState
+  ): Promise<{
     names: Set<string>
     schemas: ToolSchema[]
     toolChoice?: ToolChoice
     replyTool?: string
-  } {
+  }> {
     const entry = getConfig().toolProfiles?.[profile]
     const spec = Array.isArray(entry) ? { tools: entry } : (entry ?? { tools: [] })
     const wanted = new Set(spec.tools)
-    const catalogue = [...coreSchemas, ...deferredSchemas, ...(deps.callTools ? CALL_TOOL_SCHEMAS : [])]
+    const mcpSchemas = spec.tools.some((name) => name.startsWith('mcp__')) ? (await mcpOf(state).list()).schemas : []
+    const catalogue = [...coreSchemas, webFetchSchema, ...(deps.callTools ? CALL_TOOL_SCHEMAS : []), ...mcpSchemas]
     // Both go to the participant, over the thread's tile URL.
-    if (!deps.callTools?.tileOf(sessionKey)) for (const name of [CALL_TILE, LEAVE_CALL]) wanted.delete(name)
+    if (!deps.callTools?.tileOf(state.sessionKey)) for (const name of [CALL_TILE, LEAVE_CALL]) wanted.delete(name)
     const schemas = catalogue.filter((s) => wanted.has(s.function.name))
     for (const name of wanted) {
       if (!schemas.some((s) => s.function.name === name)) {
@@ -986,7 +950,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // A thread on a tool profile gets the profile's prompt alone and exactly the
     // profile's tools; the general prompt, personality and membrane stay out.
     const profileName = deps.threadToolProfile?.(state.sessionKey)
-    const profileTools = profileName !== undefined ? profileToolSet(profileName, state.sessionKey) : undefined
+    const profileTools = profileName !== undefined ? await profileToolSet(profileName, state) : undefined
     if (profileName !== undefined) {
       state.systemPrompt = getConfig().profilePrompts?.[profileName] ?? ''
     } else if (!state.parentSessionKey) {
@@ -1009,26 +973,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       const repoCtx = findRepoContext(state.cwd)
       if (repoCtx) parts.push(repoCtx)
       // 4. Base tool/rules prompt
-      parts.push(
-        defaultSystemPrompt(
-          state.cwd,
-          !!deps.sovereignTools,
-          sembleEnabled,
-          hasEmbeddings,
-          mcpBridges.map((b) => b.name)
-        )
-      )
+      parts.push(defaultSystemPrompt(state.cwd, mcpOf(state).servers))
       state.systemPrompt = parts.join('\n\n')
-    }
-
-    // Refresh MCP bridge tool schemas — newly connected bridges get added
-    // to the ToolSearch registry (not the core set sent on every request).
-    if (mcpBridges.length > 0) {
-      const cachedMcpSchemas = mcpBridges.flatMap((b) => b.getCachedSchemas())
-      if (cachedMcpSchemas.length > 0) {
-        toolSearchRegistry.addSchemas(cachedMcpSchemas)
-        allToolSchemas = [...coreSchemas, ...deferredSchemas, ...cachedMcpSchemas]
-      }
     }
 
     // ── Context strategies (Cozempic-inspired progressive pruning) ────
@@ -1080,7 +1026,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     // the context budget. If so, compact older messages into a summary.
     // The schemas sent on each completion: core + any loaded via ToolSearch, or the profile's.
     const activeSchemas = (): ToolSchema[] =>
-      profileTools ? profileTools.schemas : [...coreSchemas, ...toolSearchRegistry.getLoadedSchemas()]
+      profileTools ? profileTools.schemas : [...coreSchemas, ...toolSearchOf(state).getLoadedSchemas()]
     await maybeCompact(state, state.systemPrompt.length + JSON.stringify(activeSchemas()).length)
 
     // The system prompt is prepended fresh for the wire request only — it is
@@ -1122,18 +1068,13 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
 
     // Resolve tool executor — routes tool calls to the correct handler:
     //   0. ToolSearch → progressive tool disclosure (returns schemas, expands active set)
-    //   1. sovereign_ prefix or WebFetch → sovereign executor
-    //   2. semble_ prefix → semble CLI executor
-    //   3. MCP bridge prefix match → MCP bridge proxy
-    //   4. everything else → core tool executor (Read/Write/Edit/Bash/Grep/Glob/LS)
+    //   1. WebFetch → native fetch
+    //   2. mcp__<server>__<tool> → the session's MCP server
+    //   3. everything else → core tool executor (Read/Write/Edit/Bash/Grep/Glob/LS)
     const callExecutor = deps.callTools
       ? createCallToolExecutor({ ...deps.callTools, currentThreadId: () => state.sessionKey }, profileTools?.replyTool)
       : null
-    // Bound to this turn's session: turns of different sessions run at the same time,
-    // so a shared "current session" would let one session's tools act for another.
-    const sovereignExecutor = deps.sovereignTools
-      ? createSovereignToolExecutor({ ...deps.sovereignTools, currentSessionKey: () => state.sessionKey })
-      : null
+    const mcp = mcpOf(state)
     const executeTool = async (name: string, input: Record<string, unknown>): Promise<ToolResult> => {
       // A tool profile is enforced here as well as in the schemas the model is sent:
       // a call to anything outside it is refused, whatever the model emits.
@@ -1143,24 +1084,11 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         }
         if (callExecutor && CALL_TOOL_SCHEMAS.some((s) => s.function.name === name)) return callExecutor(name, input)
       }
-      // ToolSearch — progressive disclosure meta-tool
-      if (name === 'ToolSearch') {
-        return toolSearchRegistry.execute(input)
-      }
-      // Sovereign tools
-      if (sovereignExecutor && (name.startsWith('sovereign_') || name === 'WebFetch')) {
-        return sovereignExecutor(name, input)
-      }
-      // Semble code search
-      if (sembleExecutor && name.startsWith('semble_')) {
-        return sembleExecutor(name, input)
-      }
-      // MCP bridges — check each bridge for ownership
-      for (const bridge of mcpBridges) {
-        if (bridge.owns(name)) {
-          return bridge.execute(name, input)
-        }
-      }
+      if (name === 'ToolSearch') return toolSearch(state, input)
+      if (name === 'WebFetch') return webFetch(input, controller.signal)
+      // The server binds its tools to this session (the sovereign URL holds its key),
+      // so turns of different sessions never act for each other.
+      if (mcp.owns(name)) return mcp.call(name, input, controller.signal)
       // Core tools
       return state.toolExecutor.execute(name, input, controller.signal)
     }
@@ -1446,6 +1374,13 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     return { outcome, errorMessage }
   }
 
+  /** A finished subagent run takes no more messages: close its own MCP connections. */
+  function releaseMcp(state: LocalLlmSessionState): void {
+    const set = state.mcp
+    state.mcp = undefined
+    void set?.close()
+  }
+
   async function drainQueue(state: LocalLlmSessionState): Promise<void> {
     state.processing = true
     try {
@@ -1460,6 +1395,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       // Emit lifecycle event when a subagent session finishes its queue.
       const parentKey = subagentParents.get(state.sessionKey)
       if (parentKey) {
+        releaseMcp(state)
         if (lastResult.outcome === 'error') {
           emitter.emit('subagent.failed', {
             parentKey,
@@ -1485,6 +1421,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       // Safety net — in case a future change makes runTurn throw again.
       const parentKey = subagentParents.get(state.sessionKey)
       if (parentKey) {
+        releaseMcp(state)
         emitter.emit('subagent.failed', {
           parentKey,
           childKey: state.sessionKey,
@@ -1535,6 +1472,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       state.pendingQueue = []
       state.abortController?.abort()
     }
+    await mcpPool.close()
     setConnectionStatus('disconnected')
   }
 
@@ -2049,6 +1987,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     if (!state) return null
     // Use estimateSessionTokens — the same single source of truth that
     // drives compaction and getSessionMeta.
+    // What goes on the wire: the core tools and those the session loaded with ToolSearch.
+    const wire = [...coreSchemas, ...toolSearchOf(state).getLoadedSchemas()]
     return {
       source: 'sovereign',
       generatedAt: Date.now(),
@@ -2057,9 +1997,9 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       workspaceDir: state.cwd,
       systemPrompt: { chars: state.systemPrompt.length },
       tools: {
-        listChars: allToolSchemas.map((t) => t.function.name).join(', ').length,
-        schemaChars: JSON.stringify(allToolSchemas).length,
-        entries: allToolSchemas.map((t) => ({ name: t.function.name, chars: JSON.stringify(t).length }))
+        listChars: wire.map((t) => t.function.name).join(', ').length,
+        schemaChars: JSON.stringify(wire).length,
+        entries: wire.map((t) => ({ name: t.function.name, chars: JSON.stringify(t).length }))
       },
       session: { contextTokens: estimateSessionTokens(state) },
       disabledTools: [],
@@ -2093,29 +2033,16 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     return map
   }
 
-  /** Query MCP bridge connection status. */
-  async function getMcpStatus(): Promise<import('@sovereign/core').McpServerStatus[]> {
-    return mcpBridges.map((bridge) => ({
-      name: bridge.name,
-      status: bridge.connected ? ('connected' as const) : ('disconnected' as const),
-      ...(bridge.error ? { error: bridge.error } : {})
-    }))
+  /** The session's MCP servers: connected, or not and why. */
+  async function getMcpStatus(sessionKey: string): Promise<McpServerStatus[]> {
+    const state = sessions.get(sessionKey)
+    return state ? mcpOf(state).status() : []
   }
 
-  /** Reconnect all MCP bridges. */
-  async function reconnectMcp(): Promise<{ reconnected: string[]; failed: string[] }> {
-    const reconnected: string[] = []
-    const failed: string[] = []
-    for (const bridge of mcpBridges) {
-      try {
-        await bridge.reconnect()
-        reconnected.push(bridge.name)
-      } catch (err: any) {
-        console.warn(`[local-llm] MCP bridge "${bridge.name}" reconnect failed:`, err?.message)
-        failed.push(bridge.name)
-      }
-    }
-    return { reconnected, failed }
+  /** Reopens every MCP connection of the session. */
+  async function reconnectMcp(sessionKey: string): Promise<{ reconnected: string[]; failed: string[] }> {
+    const state = sessions.get(sessionKey)
+    return state ? mcpOf(state).reconnect() : { reconnected: [], failed: [] }
   }
 
   const backend: LocalLlmBackend = {

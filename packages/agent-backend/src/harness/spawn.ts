@@ -20,7 +20,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { HarnessProfile, ModelEndpoint } from '@sovereign/config'
-import type { McpServerSpec } from './mcp.js'
+import { onlyEditRoot, type McpServerSpec } from '../mcp/servers.js'
 import { ENDPOINT_KEY_ENV, type HarnessAdapter, type HarnessCommand } from './adapter.js'
 import { codexAdapter } from './adapters/codex.js'
 import { devinAdapter } from './adapters/devin.js'
@@ -359,8 +359,8 @@ export interface HarnessSpawnContext {
   endpoints: () => Record<string, ModelEndpoint>
   /** A secret store value by name. */
   secret: (name: string) => string | undefined
-  /** The subagent MCP set for a process in `cwd`. */
-  mcpServers: (cwd: string) => Record<string, McpServerSpec>
+  /** A process's MCP set by role (`sessionMcpSpecs`): a thread process gets the thread set, a run the subagent set. */
+  mcpServers: (role: 'thread' | 'subagent', opts: { cwd: string; sessionKey?: string }) => Record<string, McpServerSpec>
   /** Where to look for the CLIs and bwrap; default the process PATH. */
   pathEnv?: string
   /** The child's environment before filtering; default the process env. */
@@ -383,8 +383,10 @@ export interface HarnessSpawnRequest {
   rules: (info: { adapter: HarnessAdapter; cwd: string; mcp: string[] }) => string
   /** The brief's task (one-shot runs); absent for a thread process. */
   task?: string
-  /** The process carries a chat thread (`HarnessRun.thread`). */
+  /** The process carries a chat thread (`HarnessRun.thread`): it gets the thread MCP set. */
   thread?: boolean
+  /** The thread's session key, sent to the Sovereign endpoint as `?session=`. */
+  sessionKey?: string
   /** A dir the caller keeps after the process ends (the runner's run record). */
   keepDir: string
   /** Prefix for the scratch dir under os.tmpdir() (mode 0700; caller deletes). */
@@ -419,9 +421,10 @@ export interface PreparedHarnessProcess {
 /**
  * Everything a harness process needs, validated and laid out: profile and
  * endpoint resolution, the cwd guard, sandbox selection, the CLI and bwrap
- * lookups, the scratch dir with the rules/brief files, the MCP set (with the
- * private `sovereign` endpoint stripped for non-local runs and stdio servers
- * bwrap-wrapped under `sandbox: 'harness'`), the filtered env, the adapter's
+ * lookups, the scratch dir with the rules/brief files, the MCP set (the code
+ * server's edit root narrowed to the cwd, the private `sovereign` endpoint
+ * stripped for non-local runs and stdio servers bwrap-wrapped under
+ * `sandbox: 'harness'`), the filtered env, the adapter's
  * command line, and the bwrap wrap itself.
  *
  * Throws (and removes the scratch dir) before anything runs when the request
@@ -494,7 +497,12 @@ export function prepareHarnessProcess(ctx: HarnessSpawnContext, req: HarnessSpaw
     const sandboxArgs = (writable: string[], adapterWritable?: string[]) =>
       bwrapArgs({ home: ctx.home, cwd, writable, hidden, adapterWritable, readable: configFile ? [configFile] : [] })
 
-    let mcp = profile.mcp === false || !adapter.mcp ? {} : (req.mcpServers ?? ctx.mcpServers(cwd))
+    let mcp =
+      profile.mcp === false || !adapter.mcp
+        ? {}
+        : (req.mcpServers ?? ctx.mcpServers(req.thread ? 'thread' : 'subagent', { cwd, sessionKey: req.sessionKey }))
+    // A harness process's symbol editor writes only where the process runs.
+    if (mcp.code) mcp = { ...mcp, code: onlyEditRoot(mcp.code, cwd) }
     // Sovereign's own endpoint searches the user's private notes (embeddings):
     // only a run whose model stays on the user's machines gets it.
     if (!(endpoint?.local && !adapter.remote)) {

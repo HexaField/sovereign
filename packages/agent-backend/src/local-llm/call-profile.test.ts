@@ -1,7 +1,7 @@
 // Call threads: a local-llm thread on the `call` tool profile gets exactly the
 // profile's tools, takes context-only lines without a turn, and stops when ended.
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,7 +10,8 @@ import type { LocalLlmConfig, ToolProfile } from './config.js'
 import type { CompletionResponse, InferenceClient } from './inference.js'
 import { createCallToolExecutor, formatPresenceQuestion } from './tools/call.js'
 import { createTileServer, listen, type TileTarget } from '../../../call-presence/src/tile-server.js'
-import type { SovereignToolsDeps } from './tools/sovereign.js'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 
 const PROMPT = 'You are Hex in a live call.'
 const PRESENCE_ID = 'presence-thread'
@@ -22,6 +23,18 @@ beforeEach(() => {
   tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'call-cwd-')))
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'call-data-'))
 })
+/** A stand-in MCP endpoint that counts every request: a refused tool must never reach it. */
+let mcpHits = 0
+let mcpUrl: string
+const mcpServer = http.createServer((_req, res) => {
+  mcpHits++
+  res.writeHead(500).end()
+})
+beforeAll(async () => {
+  await new Promise<void>((resolve) => mcpServer.listen(0, '127.0.0.1', resolve))
+  mcpUrl = `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/api/mcp`
+})
+afterAll(() => new Promise<void>((resolve) => mcpServer.close(() => resolve())))
 afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true })
   fs.rmSync(dataDir, { recursive: true, force: true })
@@ -108,10 +121,7 @@ function setup(
     { role: 'assistant', content: 'sunny' },
     { role: 'system', content: 'hidden' }
   ])
-  const sovereignSend = vi.fn().mockResolvedValue(undefined)
-  const sovereignTools = {
-    sessions: { send: sovereignSend, history: vi.fn(), list: vi.fn() }
-  } as unknown as SovereignToolsDeps
+  mcpHits = 0
   const backend = createLocalLlmBackend(makeConfig(opts.profile), {
     dataDir,
     inferenceClient: client,
@@ -123,10 +133,9 @@ function setup(
       send,
       tileOf: (id) => (id === CALL_ID ? opts.tile : undefined)
     },
-    sovereignTools,
-    enableSemble: false
+    mcpServers: () => ({ sovereign: { type: 'http', url: mcpUrl } })
   })
-  return { backend, complete, send, history, sovereignSend }
+  return { backend, complete, send, history }
 }
 
 const toolNames = (complete: ReturnType<typeof vi.fn>, call = 0): string[] =>
@@ -150,8 +159,7 @@ describe('call profile: exact tools', () => {
       dataDir,
       inferenceClient: client,
       threadToolProfile: () => 'unknown-profile',
-      callTools: { presenceThreadId: () => null, history: vi.fn(), send: vi.fn(), tileOf: () => undefined },
-      enableSemble: false
+      callTools: { presenceThreadId: () => null, history: vi.fn(), send: vi.fn(), tileOf: () => undefined }
     })
     await backend.createSession('x', { threadKey: 't' })
     const idle = waitForIdle(backend)
@@ -164,11 +172,11 @@ describe('call profile: exact tools', () => {
 describe('call profile: executor refuses other tools', () => {
   it.each([
     ['Bash', { command: 'touch pwned' }],
-    ['ToolSearch', { query: 'select:sovereign_sessions_send' }],
-    ['sovereign_sessions_send', { sessionKey: 'other', text: 'hi' }],
+    ['ToolSearch', { query: 'sessions send' }],
+    ['mcp__sovereign__sessions_send', { sessionKey: 'other', text: 'hi' }],
     ['WebFetch', { url: 'http://127.0.0.1:1/' }]
   ])('refuses %s even when the model emits it', async (name, args) => {
-    const { backend, complete, sovereignSend } = setup([toolCall(name, args), text('ok')])
+    const { backend, complete } = setup([toolCall(name, args), text('ok')])
     await backend.createSession('call', { threadKey: CALL_ID })
     const idle = waitForIdle(backend)
     await backend.sendMessage(CALL_ID, 'Alex: Hex, do it')
@@ -176,7 +184,7 @@ describe('call profile: executor refuses other tools', () => {
     const second = complete.mock.calls[1][0] as Array<{ role: string; content: string }>
     const toolMsg = second.find((m) => m.role === 'tool')
     expect(toolMsg?.content).toContain('not available to this thread')
-    expect(sovereignSend).not.toHaveBeenCalled()
+    expect(mcpHits).toBe(0)
     expect(fs.existsSync(path.join(tmpDir, 'pwned'))).toBe(false)
   })
 })
@@ -275,8 +283,7 @@ describe('call profile: context-only lines', () => {
       dataDir,
       inferenceClient: client,
       threadToolProfile: () => 'call',
-      callTools: { presenceThreadId: () => PRESENCE_ID, history: vi.fn(), send: vi.fn(), tileOf: () => undefined },
-      enableSemble: false
+      callTools: { presenceThreadId: () => PRESENCE_ID, history: vi.fn(), send: vi.fn(), tileOf: () => undefined }
     })
     await backend.createSession('call', { threadKey: CALL_ID })
     const firstIdle = waitForIdle(backend)

@@ -38,7 +38,6 @@ import {
 } from '../claude-code/subagent-runner.js'
 import { createAcpTranscript, startAcpSession, type AcpEnd, type AcpSession, type AcpTranscript } from './acp.js'
 import { plainText, type HarnessAdapter, type HarnessCommand } from './adapter.js'
-import type { McpServerSpec } from './mcp.js'
 import {
   buildHarnessRules,
   createHarnessSlots,
@@ -49,7 +48,8 @@ import {
   liveGroups,
   prepareHarnessProcess,
   spawnHarnessProcess,
-  type HarnessSlots
+  type HarnessSlots,
+  type HarnessSpawnContext
 } from './spawn.js'
 
 // The spawn machinery (cwd guard, env allowlist, bwrap, rules/brief files,
@@ -152,8 +152,8 @@ export interface HarnessRunnerOptions {
   endpoints: () => Record<string, ModelEndpoint>
   /** A secret store value by name. */
   secret: (name: string) => string | undefined
-  /** The subagent MCP set for a run in `cwd`. */
-  mcpServers: (cwd: string) => Record<string, McpServerSpec>
+  /** The MCP set by role (`sessionMcpSpecs`); a run gets the subagent set. */
+  mcpServers: HarnessSpawnContext['mcpServers']
   /** Tracks each run under its parent, as for a Claude Code subagent. */
   activeSessions?: Pick<ActiveSessions, 'addSubagent' | 'removeSubagent'>
   /** Where to look for the CLIs and bwrap; default the process PATH. */

@@ -65,7 +65,7 @@ function parseResult(result: { content: Array<{ type: string; text: string }> })
   return JSON.parse(result.content[0].text)
 }
 
-describe('claude-code/mcp-server', () => {
+describe('mcp/mcp-server', () => {
   it('creates an MCP server config with the expected name', () => {
     const cfg = createSovereignMcpServer(makeDeps())
     expect(cfg.type).toBe('sdk')

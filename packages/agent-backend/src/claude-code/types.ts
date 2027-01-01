@@ -2,6 +2,7 @@
 // through `./index.ts`.
 
 import type { AgentStatus, Attachment, BackendConnectionStatus, ReasoningEffort } from '@sovereign/core'
+import type { McpEntry } from '../mcp/servers.js'
 
 /** Configuration accepted by `createClaudeCodeBackend`. */
 export interface ClaudeCodeConfig {
@@ -39,11 +40,11 @@ export interface ClaudeCodeConfig {
    *  every skill. Unset: the `@sovereign/config` default. */
   threadExtraSkills?: string[] | 'all'
   /**
-   * MCP servers to register with every session. Keys are server names. When
-   * omitted, only the built-in `sovereign` server (registered by the adapter)
-   * is exposed.
+   * The configured MCP servers (`configuredMcpServers`, mcp/servers.ts). Keys
+   * are server names. Each session's set is picked from these by role
+   * (`sessionMcpServers`).
    */
-  mcpServers?: Record<string, unknown>
+  mcpServers?: Record<string, McpEntry>
   /**
    * Built-in tool allowlist for new sessions. Defaults to:
    * `Read, Write, Edit, Bash, Grep, Glob, LS`.

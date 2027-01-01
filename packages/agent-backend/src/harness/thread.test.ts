@@ -15,6 +15,7 @@ import { piAdapter } from './adapters/pi.js'
 import { createHarnessSlots, type HarnessSlots } from './spawn.js'
 import { createAcpThreadBackend, type AcpThreadBackendOptions } from './thread.js'
 import { readHistoryLog } from '../history-log.js'
+import { sessionMcpSpecs } from '../mcp/servers.js'
 
 let tmp: string
 let home: string
@@ -258,7 +259,9 @@ function make(opts: Partial<AcpThreadBackendOptions> = {}, profileOverrides: Par
     profiles: () => profiles,
     endpoints: () => endpoints,
     secret: () => undefined,
-    mcpServers: (cwd) => ({ code: { type: 'stdio', command: 'node', args: ['--edit-roots', cwd], env: {} } }),
+    mcpServers: (_role, { cwd }) => ({
+      code: { type: 'stdio', command: 'node', args: ['--edit-roots', cwd], env: {} }
+    }),
     defaultCwd: () => work,
     registry: {
       upsertSession: (r) => registryRecords.push({ ...r }),
@@ -677,6 +680,29 @@ describe('AcpBackend: the thread folder and endpoint', () => {
     expect(seen).toHaveLength(1)
     expect(seen[0]!.endpoint).toBe('http://studio.example/v1')
     expect(seen[0]!.rules).toContain('You are a chat thread')
+  })
+
+  it('gets the thread MCP set: Sovereign at /api/mcp?session=<thread key>, the code server narrowed to the cwd', async () => {
+    const origin = 'http://127.0.0.1:5999'
+    const b = make({
+      mcpServers: (role, o) =>
+        sessionMcpSpecs(role, {
+          configured: { code: { type: 'stdio', command: 'node', args: ['code.js', '--edit-roots', '/orgs'] } },
+          ...o,
+          origin,
+          claudeJsonPath: path.join(home, 'missing.json')
+        })
+    })
+    endpoints = { studio: { api: 'openai', baseUrl: 'http://studio.example/v1', local: true } }
+    profiles.fake = { ...profiles.fake!, endpoint: 'studio' }
+    const key = await b.createSession('chat', { threadKey: 'th-1', harness: 'fake', cwd: work })
+    await b.sendMessage(key, 'first')
+    await done(key, 1)
+    const servers: Array<{ name: string; url?: string; args?: string[] }> = acpLog().find((e) => e.new).new.mcpServers
+    expect(servers.find((s) => s.name === 'sovereign')?.url).toBe(
+      `${origin}/api/mcp?session=${encodeURIComponent(key)}`
+    )
+    expect(servers.find((s) => s.name === 'code')?.args).toEqual(['code.js', '--edit-roots', fs.realpathSync(work)])
   })
 
   it('moves to a newly chosen folder: a new process there, a new session with the recent turns', async () => {

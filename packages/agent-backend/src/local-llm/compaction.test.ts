@@ -227,7 +227,7 @@ describe('buildCompactionTranscript', () => {
   })
 
   it('names tool calls so the summary model sees what ran', () => {
-    const out = buildCompactionTranscript(round(10, 'sovereign_cron_list'))
-    expect(out).toContain('sovereign_cron_list')
+    const out = buildCompactionTranscript(round(10, 'mcp__sovereign__cron_list'))
+    expect(out).toContain('mcp__sovereign__cron_list')
   })
 })

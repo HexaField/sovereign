@@ -30,14 +30,10 @@ export const s31SubagentLifecycle: Scenario = {
   name: 'Subagent Lifecycle Events',
   description: 'spawned/completed events fire for local-llm subagents; cross-backend result notification works',
 
-  async run(_ctx: ScenarioContext): Promise<ScenarioResult> {
-    // Local-LLM threads have no agents_spawn (it runs on claude-code only;
-    // local-LLM subagents proved unreliable). The claude-code runner's
-    // lifecycle is covered by claude-code.test.ts "agents_spawn runner".
-    return skip('skipped — local-llm threads have no agents_spawn')
-
-    /* eslint-disable no-unreachable */
-    const { client, mockLlmUrl } = _ctx
+  async run(ctx: ScenarioContext): Promise<ScenarioResult> {
+    // A local-llm thread reaches agents_spawn through the Sovereign MCP server,
+    // like every other harness (agent-backend mcp/servers.ts).
+    const { client, mockLlmUrl } = ctx
     const metrics: Record<string, unknown> = {}
 
     // 0. Check local-llm backend exists
@@ -94,7 +90,7 @@ export const s31SubagentLifecycle: Scenario = {
 
     // 4. Script the parent's response to include a subagent spawn request.
     //    The parent mock returns text that triggers a subagent spawn via
-    //    the sovereign_agents_spawn tool. We script a tool_use response.
+    //    the mcp__sovereign__agents_spawn tool. We script a tool_use response.
     await fetch(`${mockLlmUrl}/mock/scripts`, { method: 'DELETE' })
     await fetch(`${mockLlmUrl}/mock/script`, {
       method: 'POST',
@@ -103,7 +99,7 @@ export const s31SubagentLifecycle: Scenario = {
         pattern: 's31-parent',
         toolUse: {
           id: 'call_s31_spawn',
-          name: 'sovereign_agents_spawn',
+          name: 'mcp__sovereign__agents_spawn',
           input: { task: 'Complete s31-subagent test task', label: 's31-child' }
         },
         once: true,

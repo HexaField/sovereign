@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import {
-  createSovereignMcpServer,
-  SUBAGENT_SOVEREIGN_TOOLS,
-  type SovereignToolDeps
-} from '../claude-code/mcp-server.js'
+import { createSovereignMcpServer, SUBAGENT_SOVEREIGN_TOOLS, type SovereignToolDeps } from '../mcp/mcp-server.js'
 import type { ImageGenToolDeps } from './image-gen.js'
 
 function deps(session: string | undefined, imageGen?: ImageGenToolDeps): SovereignToolDeps {

@@ -29,6 +29,14 @@ The local-llm backend compacts its own transcript: before a turn (`maybeCompact`
 - Earlier `<think>` text re-sent in assistant content is in the prompt (it costs tokens) and is cached like the rest.
 - `max_reasoning_tokens: 64` gave 59 reasoning tokens and a right answer: consistent with a budget honoured, not proof. `top_p`, `top_k`, `min_p` and `presence_penalty` are accepted.
 
+## MCP tools (`tools/mcp-client.ts`)
+
+- **One set.** A session gets the same MCP set as every harness (`sessionMcpSpecs`, `../mcp/AGENTS.md`): a thread the thread set (Sovereign's tools at `/api/mcp?session=<key>`, so `agents_spawn`, `thread_create`, `skill` and the rest), a subagent the subagent set, a call session (`deps.callSession`) the call set. The role is read at the session's first MCP use and kept. A tool profile gets exactly the tools it names: the call profile keeps its native tools (`say`, `ask_presence`, …), and a profile may name `mcp__` tools too.
+- **Names.** `mcp__<server>__<tool>`, as Claude Code names them. Only the core tools and `ToolSearch` go on the wire; an MCP tool's schema is sent after a `ToolSearch` finds it (`tools/tool-search.ts`: categories by server prefix and tool name; a server name as the query finds all its tools). A call to an owned `mcp__` name runs even before its schema is loaded.
+- **Connections.** Lazy: nothing connects until a session lists or calls a tool. A stdio server runs once per backend process, shared by every session with the same command, args and env (the `code` server's args hold its edit roots, so one per root). An HTTP server connects per session; a subagent's close when its run ends (it takes no more messages). A failed connect is retried after 60 s, not before. A call times out after 10 min.
+- **Retry.** Only a call that never ran is retried, once, after a reconnect: a 404 (the server forgot the MCP session) or a client with no connection. A failed fetch is not retried (the socket may have died after the server took the call); a connection cut mid-call fails that call too (the tool may have run). The next call reconnects. `getMcpStatus` / `reconnectMcp` serve the MCP status panel.
+- **WebFetch** is native (`tools/web-fetch.ts`).
+
 ## Edit (`tools/edit-match.ts`)
 
 - **Match order.** Exact first. Then Unicode folding (curly quotes, the dash family and odd spaces such as NBSP become ASCII; the fold keeps offsets). Then whole-line matching that ignores trailing whitespace (CRLF safe). The first tier with a match wins. Indentation is never relaxed, and similarity matches are never applied.

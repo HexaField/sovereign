@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ConfigStore } from '@sovereign/config'
-import { claudeCodeConfigFromStore, claudeCodeConfigGetter, resolveCodeEditEntry, withEditRoot } from './config.js'
+import { claudeCodeConfigFromStore, claudeCodeConfigGetter } from './config.js'
+import { resolveCodeEditEntry, withEditRoot } from '../mcp/servers.js'
 
 const store = (values: Record<string, unknown> = {}) =>
   ({ get: (key: string) => values[key] }) as unknown as ConfigStore

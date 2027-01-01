@@ -7,6 +7,7 @@ import { z } from 'zod'
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk'
 import { actionTools, type ActionMcpDeps } from './action-tools.js'
 import { goalTools, type GoalMcpDeps } from './goal-tools.js'
+import { skillTools, type SkillMcpDeps } from './skill-tools.js'
 import { decisionTools, type DecisionMcpDeps } from './decision-tools.js'
 import { CALL_TILE, TILE_ACTIONS, callTile } from '../call-tile.js'
 import { CALL_TOOL_SCHEMAS, SAY, createCallToolExecutor, type CallToolsDeps } from '../local-llm/tools/call.js'
@@ -154,6 +155,8 @@ export interface SovereignToolDeps {
   callTiles?: { tileOf(threadId: string): string | undefined }
   /** Local image generation. `image_generate` is always registered when bound; each call reads config `imageGen` and answers that it is disabled when it is off. */
   imageGen?: ImageGenToolDeps
+  /** Skill roots and the caller's backend kind. When bound, registers `skill` for every caller but a Claude Code session. */
+  skills?: SkillMcpDeps
 }
 
 /** What a PR watch can tell a thread about: the fine kinds, plus the `ci` and `reviews` aliases (@sovereign/core). */
@@ -1236,6 +1239,8 @@ export function createSovereignMcpServer(
   tools.push(...actionTools(deps.actions, caller ? bareThreadKey(caller) : undefined))
   // ── Goals (every thread, read-only; bound only when goals.enabled) ────
   tools.push(...goalTools(deps.goals, caller ? bareThreadKey(caller) : undefined))
+  // ── Skills (every caller but Claude Code, which loads skills itself) ────
+  tools.push(...skillTools(deps.skills, caller))
 
   const filteredTools = opts?.include ? tools.filter((t) => opts.include!.includes(t.name)) : tools
 

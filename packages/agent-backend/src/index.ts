@@ -48,10 +48,19 @@ export type {
 export {
   createClaudeCodeBackend,
   claudeCodeConfigGetter,
-  createSovereignMcpServer,
   createPersonalityCompiler,
   createAskUserQuestionStore,
   type ClaudeCodeBackend,
+  usageSinceFromFile,
+  type PersonalityCompiler,
+  type PersonalityCompilerOptions,
+  type PersonalityManifest,
+  type AskUserQuestionStore
+} from './claude-code/index.js'
+
+// Harness-neutral Sovereign tools (one definition for every harness)
+export {
+  createSovereignMcpServer,
   type SovereignToolDeps,
   type TaskMcpDeps,
   type PrWatchMcpDeps,
@@ -61,13 +70,8 @@ export {
   type ActionMcpDeps,
   type ActionOpenInput,
   type ActionUpdateInput,
-  type GoalMcpDeps,
-  usageSinceFromFile,
-  type PersonalityCompiler,
-  type PersonalityCompilerOptions,
-  type PersonalityManifest,
-  type AskUserQuestionStore
-} from './claude-code/index.js'
+  type GoalMcpDeps
+} from './mcp/index.js'
 
 // Local image generation (image_generate): the queue the server binds to the tool.
 export { createImageQueue, type ImageGenToolDeps, type ImageSubmitResult } from './image-gen/image-gen.js'

@@ -80,8 +80,8 @@ describe('repairToolCall', () => {
   })
 
   it('leaves an unknown tool name alone when nothing maps to it', () => {
-    const r = repairToolCall('sovereign_cron_list', {}, schemas)
-    expect(r).toEqual({ name: 'sovereign_cron_list', input: {}, notes: [], errors: [] })
+    const r = repairToolCall('mcp__sovereign__cron_list', {}, schemas)
+    expect(r).toEqual({ name: 'mcp__sovereign__cron_list', input: {}, notes: [], errors: [] })
   })
 
   it('reports missing required fields and bad enums as errors', () => {

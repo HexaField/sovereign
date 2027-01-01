@@ -68,7 +68,7 @@ import {
 import { dispatchSdkMessage } from './events.js'
 import { createHistorySync } from './history-sync.js'
 import { defaultAgentDir, projectsDirForCwd, sessionJsonlPath } from './path-encoding.js'
-import { withEditRoot } from './config.js'
+import { sessionMcpServers } from '../mcp/servers.js'
 import {
   PROVIDER,
   DEFAULT_CONTEXT_WINDOW,
@@ -80,7 +80,6 @@ import {
 import {
   buildSubagentSystemPrompt,
   MAX_SUBAGENTS_PER_PARENT,
-  subagentMcpServers,
   SUBAGENT_BUILTIN_TOOLS,
   SUBAGENT_AUTO_COMPACT_WINDOW,
   THREAD_AUTO_COMPACT_WINDOW,
@@ -341,39 +340,23 @@ export function createClaudeCodeBackend(
   const isCallSession = (sessionKey: string): boolean => !!deps.callSession?.(sessionKey)
   const syncHistoryLog = createHistorySync(dataDir, isCallSession)
 
-  /** Build the MCP server map from the latest config + deps.  Called per
-   *  session creation so a refreshed AD4M token takes effect immediately.
-   *  Subagents get a fixed set (see `selectSubagentMcpServers`), a call
-   *  session this server's `sovereign` endpoint alone.
-   *  When `sessionKey` is provided, it is embedded in the MCP URL as a query
-   *  parameter so the Sovereign HTTP endpoint can attribute tool calls to the
-   *  correct thread — eliminating the race-prone global activeSessionKey. */
+  /** The session's MCP set by role (`sessionMcpServers`, mcp/servers.ts), from the
+   *  latest config: called per session creation so a refreshed AD4M token
+   *  takes effect at once. `sessionKey` goes into the Sovereign URL as
+   *  `?session=`, so the endpoint binds its tools to the calling thread. */
   function resolveMcpServers(
     opts: { isSubagent?: boolean; sessionKey?: string; cwd?: string } = {}
   ): Record<string, any> {
     const { isSubagent = false, sessionKey, cwd } = opts
-    const cfg = getConfig()
-    const origin = deps.sovereignOrigin?.()
-    // Subagents get a fixed set (codegraph, semble, code, narrow sovereign).
-    // Their settingSources skip ~/.claude.json, so its user-scope servers
-    // are merged in there.
-    if (isSubagent) {
-      const claudeJsonPath = path.join(home, '.claude.json')
-      return subagentMcpServers(cfg.mcpServers ?? {}, { cwd, claudeJsonPath, origin })
-    }
-    const isCall = !!sessionKey && !!deps.callSession?.(sessionKey)
-    const servers: Record<string, any> = isCall ? {} : { ...cfg.mcpServers }
-    // The symbol editor may also write in the session's own cwd.
-    if (cwd && servers.code) servers.code = withEditRoot(servers.code, cwd)
-    // Sovereign tools: the /api/mcp endpoint, with ?session= for per-session
-    // attribution (and, for a call session, the server's own tool filter).
-    // alwaysLoad: true keeps sovereign tools in context at turn 1 (no ToolSearch).
-    delete servers.sovereign
-    if (origin) {
-      const query = sessionKey ? `?session=${encodeURIComponent(sessionKey)}` : ''
-      servers.sovereign = { type: 'http' as const, url: `${origin}/api/mcp${query}`, alwaysLoad: true }
-    }
-    return servers
+    const role = isSubagent ? 'subagent' : sessionKey && deps.callSession?.(sessionKey) ? 'call' : 'thread'
+    return sessionMcpServers(role, {
+      configured: getConfig().mcpServers ?? {},
+      cwd,
+      sessionKey,
+      origin: deps.sovereignOrigin?.(),
+      // A subagent's settingSources skip ~/.claude.json: its user-scope servers are merged in.
+      claudeJsonPath: path.join(home, '.claude.json')
+    })
   }
 
   function contextWindowFor(model: string | null | undefined): number {

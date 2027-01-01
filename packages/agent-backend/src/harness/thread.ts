@@ -66,7 +66,7 @@ import {
   type AcpPrompt
 } from './acp.js'
 import type { HarnessAdapter } from './adapter.js'
-import type { McpServerSpec } from './mcp.js'
+import type { McpServerSpec } from '../mcp/servers.js'
 import {
   createHarnessSlots,
   HARNESS_ADAPTERS,
@@ -407,6 +407,7 @@ export function createAcpThreadBackend(opts: AcpThreadBackendOptions): AgentBack
         model: sess.record.model,
         endpoint: profile.endpoint,
         thread: true,
+        sessionKey: sess.key,
         keepDir: stateDir,
         tmpPrefix: 'sovereign-acp-',
         rules: ({ adapter, mcp }) => shape?.rules ?? buildThreadRules({ adapter: adapter.id, mcp }),

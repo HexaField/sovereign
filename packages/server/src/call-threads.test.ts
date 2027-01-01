@@ -81,8 +81,7 @@ describe('call threads, end to end through the routes', () => {
         history: vi.fn(),
         send: vi.fn(),
         tileOf: (id) => threads.get(id)?.tile
-      },
-      enableSemble: false
+      }
     })
     const chat = createChatModule(bus, backend, threads, { dataDir: dir })
 

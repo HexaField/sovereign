@@ -14,11 +14,7 @@ import {
 } from './image-canvas.js'
 import { COLOURS } from './scene.js'
 import { imageCanvasTools } from './tools.js'
-import {
-  createSovereignMcpServer,
-  SUBAGENT_SOVEREIGN_TOOLS,
-  type SovereignToolDeps
-} from '../claude-code/mcp-server.js'
+import { createSovereignMcpServer, SUBAGENT_SOVEREIGN_TOOLS, type SovereignToolDeps } from '../mcp/mcp-server.js'
 
 let dir: string
 let photo: string

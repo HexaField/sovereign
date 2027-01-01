@@ -13,7 +13,7 @@ import { piAdapter } from './adapters/pi.js'
 import { grokAdapter } from './adapters/grok.js'
 import { antigravityAdapter } from './adapters/antigravity.js'
 import { acpMcpServers } from './acp.js'
-import { harnessMcpServers, toMcpServerSpecs, type McpServerSpec } from './mcp.js'
+import { sessionMcpSpecs, toMcpServerSpecs, type McpServerSpec } from '../mcp/servers.js'
 
 let tmp: string
 beforeEach(() => {
@@ -100,18 +100,23 @@ describe('a thread on a local endpoint', () => {
   })
 })
 
-describe('harnessMcpServers', () => {
-  it('turns the Claude subagent set into neutral specs, with the cwd as the only edit root', () => {
+describe('the neutral MCP specs', () => {
+  it('turns the subagent set into neutral specs', () => {
     const configured = {
       codegraph: { command: 'codegraph', args: ['serve', '--mcp'], alwaysLoad: true },
       code: { type: 'stdio', command: 'node', args: ['mcp.js', '--edit-roots', '/cfg:/orgs'], alwaysLoad: true },
       ad4m: { type: 'http', url: 'http://ad4m' }
     }
     const claudeJsonPath = path.join(tmp, 'none.json')
-    const out = harnessMcpServers(configured, { cwd: '/w/repo', claudeJsonPath, origin: 'http://localhost:4100' })
+    const out = sessionMcpSpecs('subagent', {
+      configured,
+      cwd: '/cfg/repo',
+      claudeJsonPath,
+      origin: 'http://localhost:4100'
+    })
     expect(out).toEqual({
       codegraph: { type: 'stdio', command: 'codegraph', args: ['serve', '--mcp'], env: {} },
-      code: { type: 'stdio', command: 'node', args: ['mcp.js', '--edit-roots', '/w/repo'], env: {} },
+      code: { type: 'stdio', command: 'node', args: ['mcp.js', '--edit-roots', '/cfg:/orgs'], env: {} },
       sovereign: { type: 'http', url: 'http://localhost:4100/api/mcp/subagent' }
     })
   })

@@ -6,7 +6,6 @@ import { createLocalLlmBackend, type LocalLlmBackend } from './local-llm.js'
 import type { LocalLlmConfig } from './config.js'
 import type { CompletionResponse, InferenceClient } from './inference.js'
 import { ANNOUNCEMENT_NUDGE } from './announcement.js'
-import type { SovereignToolsDeps } from './tools/sovereign.js'
 import { createMetricsAccumulator } from '../metrics.js'
 
 let tmpDir: string
@@ -660,8 +659,8 @@ describe('local-llm backend: context budget', () => {
     const key = await backend.createSession('t')
     const budget = await backend.getContextBudget(key)
     expect(budget?.systemPrompt?.chars).toBeGreaterThan(0)
-    // 7 core tools + ToolSearch + 2 semble tools (deferred but counted in budget)
-    expect(budget?.tools?.entries.length).toBe(10)
+    // 7 core tools + ToolSearch: what goes on the wire before ToolSearch loads more
+    expect(budget?.tools?.entries.length).toBe(8)
   })
 
   it('getSessionMeta.totalTokens matches getContextBudget.session.contextTokens (single source of truth)', async () => {
@@ -1840,39 +1839,6 @@ describe('local-llm backend: turn measures and budget', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('acts for the calling session when two sessions run turns at once', async () => {
-    let releaseA: ((r: CompletionResponse) => void) | undefined
-    const complete = vi
-      .fn()
-      .mockImplementationOnce(() => new Promise<CompletionResponse>((resolve) => (releaseA = resolve)))
-      .mockResolvedValue(textResponse('done'))
-    const client: InferenceClient = {
-      complete: complete as unknown as InferenceClient['complete'],
-      healthCheck: vi.fn().mockResolvedValue(true) as unknown as InferenceClient['healthCheck'],
-      updateConfig: vi.fn() as unknown as InferenceClient['updateConfig']
-    }
-    const send = vi.fn().mockReturnValue({ id: 'n1' })
-    const sovereignTools = { notifications: { send } } as unknown as SovereignToolsDeps
-    const backend = createLocalLlmBackend(makeConfig(), {
-      dataDir,
-      inferenceClient: client,
-      sovereignTools,
-      enableSemble: false
-    })
-    const keyA = await backend.createSession('A')
-    const keyB = await backend.createSession('B')
-
-    await backend.sendMessage(keyA, 'notify me')
-    await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1))
-    // B's turn starts while A waits for its completion.
-    await backend.sendMessage(keyB, 'something else')
-    await new Promise((r) => setTimeout(r, 20))
-    releaseA!(toolCallResponse('sovereign_notifications_send', { title: 'hi' }))
-
-    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1))
-    expect(send.mock.calls[0][0]).toMatchObject({ title: 'hi', sessionKey: keyA })
   })
 
   it('keeps the files a session has read across a restart, so Edit still works', async () => {

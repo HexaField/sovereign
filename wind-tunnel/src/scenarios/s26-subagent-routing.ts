@@ -1,10 +1,11 @@
 // S26: Subagent Routing — the routing prompt and the tools a thread gets must
 // agree.
 //
-// `agents_spawn` (Sovereign's subagent runner) lives on the claude-code
-// backend only. So:
-//   A. A local-llm thread's system prompt declares the routing policy, and its
-//      tool list carries no `agents_spawn`.
+// `agents_spawn` is a Sovereign MCP tool, and every harness gets the same
+// Sovereign MCP set (agent-backend mcp/servers.ts). So:
+//   A. A local-llm thread's system prompt declares the routing policy, and a
+//      ToolSearch for it finds `mcp__sovereign__agents_spawn` (MCP tools are
+//      deferred: off the wire until searched).
 //   B. A claude-code thread with the same routing gets `agents_spawn`, and its
 //      prompt names it as the delegation path.
 //
@@ -72,30 +73,38 @@ export const s26SubagentRouting: Scenario = {
     await client.connectWs(['chat', 'threads'])
 
     // ── A. local-llm thread ──────────────────────────────────────────
+    await fetch(`${mockLlmUrl}/mock/log`, { method: 'DELETE' })
+    await fetch(`${mockLlmUrl}/mock/scripts`, { method: 'DELETE' })
+    await fetch(`${mockLlmUrl}/mock/script`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pattern: 's26-routing-test',
+        toolUse: { id: 'call_s26_search', name: 'ToolSearch', input: { query: 'spawn a subagent' } },
+        once: true,
+        needsTools: true
+      })
+    })
     let local: any
     try {
       local = await createAndSend('local', { backend: 'local-llm' })
     } catch (err: any) {
       return fail(`local-llm thread setup failed: ${err?.message}`)
     }
-    const localSystem = (await mockLog(mockLlmUrl))
-      .filter((e) => e.format === 'openai')
+    const localRequests = (await mockLog(mockLlmUrl)).filter((e) => e.format === 'openai')
+    const localSystem = localRequests
       .flatMap((e) => (e.messages ?? []).filter((m: any) => m.role === 'system').map((m: any) => m.content ?? ''))
       .join('\n')
     const localRouting = /subagent routing/i.test(localSystem) && /local-llm/i.test(localSystem)
     metrics.localRouting = localRouting
 
-    let localTools: string[] = []
-    try {
-      const budget = await client.timed('context-budget', () =>
-        client.get(`/api/chat/context-budget?threadId=${encodeURIComponent(local.id)}`)
+    // The ToolSearch result fed back to the model names the Sovereign tool.
+    const localSpawn = localRequests.some((e) =>
+      (e.messages ?? []).some(
+        (m: any) => m.role === 'tool' && String(m.content ?? '').includes('mcp__sovereign__agents_spawn')
       )
-      localTools = (budget?.tools?.entries ?? []).map((t: any) => t.name)
-    } catch (err: any) {
-      metrics.contextBudgetError = err?.message
-    }
-    const localSpawn = localTools.includes('sovereign_agents_spawn')
-    metrics.localToolCount = localTools.length
+    )
+    metrics.localSpawn = localSpawn
 
     // ── B. claude-code thread, same routing ──────────────────────────
     await fetch(`${mockLlmUrl}/mock/log`, { method: 'DELETE' })
@@ -117,11 +126,11 @@ export const s26SubagentRouting: Scenario = {
     metrics.ccToolCount = ccTools.length
     metrics.ccRouting = ccRouting
 
-    const passed = localRouting && !localSpawn && ccRouting && ccSpawn
+    const passed = localRouting && localSpawn && ccRouting && ccSpawn
     return cleanup({
       passed,
       summary: passed
-        ? `routing OK — local-llm prompt declares routing ✓, local agents_spawn absent ✓, ` +
+        ? `routing OK — local-llm prompt declares routing ✓, local ToolSearch finds agents_spawn ✓, ` +
           `claude-code thread offers agents_spawn and its prompt names it ✓ (${ccTools.length} tools)`
         : `routing mismatch — local routing=${localRouting}, local agents_spawn=${localSpawn}, ` +
           `cc routing prompt=${ccRouting}, cc agents_spawn=${ccSpawn}`,
