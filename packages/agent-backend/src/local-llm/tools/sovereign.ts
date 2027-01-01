@@ -9,6 +9,7 @@
 
 import type { ToolSchema } from '../inference.js'
 import type { ToolResult } from './index.js'
+import { htmlToText, isHtml } from './html-text.js'
 
 // ── Deps interface ──────────────────────────────────────────────────────
 
@@ -448,8 +449,9 @@ const webFetchSchema: ToolSchema = {
   function: {
     name: 'WebFetch',
     description:
-      'Fetch content from a URL. Returns the response body as text. Supports GET, POST, PUT, PATCH, DELETE. ' +
-      'Response body is truncated to 20KB per call — make multiple targeted requests rather than fetching large pages whole.',
+      'Fetches a URL. Supports GET, POST, PUT, PATCH and DELETE. Returns the HTTP status and the body. ' +
+      'An HTML page comes back as plain text without scripts, styles and tags. ' +
+      'The body is cut at 20,000 characters, so fetch specific pages, not whole sites.',
     parameters: {
       type: 'object',
       required: ['url'],
@@ -772,7 +774,8 @@ export function createSovereignToolExecutor(
               body: body && method !== 'GET' ? body : undefined,
               signal: AbortSignal.timeout(WEBFETCH_TIMEOUT_MS)
             })
-            const text = await res.text()
+            const raw = await res.text()
+            const text = isHtml(res.headers.get('content-type'), raw) ? htmlToText(raw) : raw
             const truncated =
               text.length > MAX_WEBFETCH_BODY_CHARS
                 ? text.slice(0, MAX_WEBFETCH_BODY_CHARS) +
