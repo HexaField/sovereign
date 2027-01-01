@@ -131,6 +131,9 @@ export interface LocalLlmBackendDeps {
   /** The tool profile a thread runs on (`agentBackend.localLlm.toolProfiles`), read each turn.
    *  Unset or undefined for a thread = the general tool set. */
   threadToolProfile?: (sessionKey: string) => string | undefined
+  /** The endpoint id (`localLlm.endpoints[].id`) a thread's route names, read each turn.
+   *  It wins over the match by model id, so two endpoints can serve the same model. */
+  threadEndpoint?: (sessionKey: string) => string | undefined
   /** Backing for the `read_presence` / `ask_presence` tools of a call profile. */
   callTools?: Omit<CallToolsDeps, 'currentThreadId'>
 }
@@ -422,8 +425,7 @@ export function createLocalLlmBackend(
     fn: () => Promise<T>,
     opts: { signal?: AbortSignal; priority: 'high' | 'normal' | 'low' }
   ): Promise<T> {
-    const resolved = resolveEndpoint(state.model, getConfig())
-    const queue = _getEndpointQueue(resolved.id)
+    const queue = _getEndpointQueue(endpointOf(state).id)
     return queue.run(fn, {
       signal: opts.signal,
       priority: opts.priority,
@@ -441,10 +443,18 @@ export function createLocalLlmBackend(
     label: 'local-llm-state'
   })
 
-  function makeClient(model: string, reasoningOverride?: import('./inference.js').ReasoningConfig): InferenceClient {
+  /** The endpoint a session's requests go to: the one its thread's route names, else the one that lists its model. */
+  function endpointOf(state: Pick<LocalLlmSessionState, 'model' | 'sessionKey'>) {
+    return resolveEndpoint(state.model, getConfig(), deps.threadEndpoint?.(state.sessionKey))
+  }
+
+  function makeClient(
+    model: string,
+    reasoningOverride?: import('./inference.js').ReasoningConfig,
+    endpointId?: string
+  ): InferenceClient {
     if (deps.inferenceClient) return deps.inferenceClient
-    const cfg = getConfig()
-    const resolved = resolveEndpoint(model, cfg)
+    const resolved = resolveEndpoint(model, getConfig(), endpointId)
     // Per-session reasoning (e.g. from setSessionEffort) overrides the endpoint config.
     const effectiveConfig = reasoningOverride ? { ...resolved.config, reasoning: reasoningOverride } : resolved.config
     return createAiSdkInferenceClient(effectiveConfig)
@@ -592,7 +602,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
    *  else window × 0.75. */
   function sessionBudget(state: LocalLlmSessionState): CompactionBudget {
     const cfg = getConfig()
-    const resolved = resolveEndpoint(state.model, cfg)
+    const resolved = endpointOf(state)
     return compactionBudget(
       state.contextWindow ?? resolved.config.contextWindow ?? cfg.contextWindow,
       resolved.compactThreshold
@@ -1035,6 +1045,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
   ): Promise<{ outcome: 'ok' | 'aborted' | 'error'; errorMessage: string }> {
     state.agentStatus = 'working'
     emitter.emit('chat.status', { sessionKey: state.sessionKey, status: 'working' })
+    // The thread's route can name another endpoint since the last turn, with the same model id.
+    state.client = makeClient(state.model, state.reasoning, deps.threadEndpoint?.(state.sessionKey))
 
     // Context-only lines that arrived while the last turn ran join the transcript
     // ahead of this message (they are already in the history log).
@@ -1050,29 +1062,33 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
     const controller = new AbortController()
     state.abortController = controller
 
-    // Per-turn timeout — driven by config.timeoutMs (default 600s / 10 min).
-    // Aborts via the same controller as user-initiated aborts so every code
-    // path that checks signal.aborted picks it up. The isTurnTimeout flag on
-    // the reason lets the catch block distinguish timeout (→ visible error) from
-    // an explicit user abort (→ silent '(stopped)' turn).
+    // A subagent turn has a time limit (subagentTimeoutMs, 30 min by default): local
+    // inference is slow and a task runs long, but not forever. It aborts via the same
+    // controller as a user abort, so every path that checks signal.aborted stops. The
+    // isTurnTimeout flag on the reason lets the catch block tell a timeout (a visible
+    // error, and subagent.failed for the parent) from a user abort (a silent '(stopped)').
     //
-    // A subagent turn gets its own, longer limit (subagentTimeoutMs, 30 min by
-    // default): local inference is slow and a task runs long, but not forever.
-    // Failures still propagate to the parent via the subagent.failed event in
-    // the catch block below.
+    // A thread turn has no time limit: it runs while it makes progress, up to
+    // DEFAULT_MAX_ITERATIONS model calls. Each model call has its own limit
+    // (`timeoutMs`, in the inference client), and chat stops a turn that is silent for 30 min.
     const turnStartedAt = Date.now()
     const turnTimeoutMs = state.parentSessionKey
       ? (getConfig().subagentTimeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS)
-      : getConfig().timeoutMs
-    const turnTimeoutHandle = setTimeout(() => {
-      if (!controller.signal.aborted) {
-        console.warn(`[local-llm] turn timed out after ${turnTimeoutMs / 1000}s for ${state.sessionKey} — aborting`)
-        const reason = Object.assign(new Error(`Turn timed out after ${turnTimeoutMs / 1000}s`), {
-          isTurnTimeout: true
-        })
-        controller.abort(reason)
-      }
-    }, turnTimeoutMs)
+      : undefined
+    const turnTimeoutHandle =
+      turnTimeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            if (!controller.signal.aborted) {
+              console.warn(
+                `[local-llm] turn timed out after ${turnTimeoutMs / 1000}s for ${state.sessionKey} — aborting`
+              )
+              const reason = Object.assign(new Error(`Turn timed out after ${turnTimeoutMs / 1000}s`), {
+                isTurnTimeout: true
+              })
+              controller.abort(reason)
+            }
+          }, turnTimeoutMs)
 
     // The system prompt is frozen when the session starts, so the request prefix (system prompt,
     // tools, earlier messages) stays byte-identical and the server's prefix cache holds. A thread's
@@ -1289,7 +1305,7 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
       // "Committing:" and no call: one note, and the loop goes on (never on a reply-tool profile).
       nudgeAnnouncedSteps: !profileTools?.replyTool,
       // Tool results say when half and 80% of the turn's time is gone.
-      timeBudget: { startedAt: turnStartedAt, totalMs: turnTimeoutMs },
+      ...(turnTimeoutMs !== undefined ? { timeBudget: { startedAt: turnStartedAt, totalMs: turnTimeoutMs } } : {}),
       // Collect thinking blocks per-turn so the final chat.turn event carries them.
       onThinking: (content: string) => {
         turnThinkingBlocks.push(content)
@@ -1339,7 +1355,8 @@ Omit: verbose tool output already captured in section 7, intermediate reasoning 
         }
       } else {
         outcome = 'error'
-        endCause = 'error'
+        // A model call past `timeoutMs` (the inference client) is a timeout too.
+        endCause = (err as { name?: string } | undefined)?.name === 'TimeoutError' ? 'timeout' : 'error'
         errorMessage = (err as Error)?.message ?? String(err)
         emitter.emit('chat.error', { sessionKey: state.sessionKey, error: errorMessage })
       }

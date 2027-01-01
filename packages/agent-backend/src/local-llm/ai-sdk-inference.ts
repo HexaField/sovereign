@@ -281,17 +281,28 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
 
   /** Send messages and collect the streamed response into a CompletionResponse.
    *  On ToolParseError, retries without tools (the model returns raw text
-   *  and our parseToolCallsFromText in tool-loop.ts extracts valid calls). */
+   *  and our parseToolCallsFromText in tool-loop.ts extracts valid calls).
+   *  `timeoutMs` limits the whole call, the retry included: past it, the call
+   *  throws an Error named TimeoutError. */
   async function complete(
     messages: ChatMessage[],
     opts?: { tools?: ToolSchema[]; toolChoice?: ToolChoice; signal?: AbortSignal }
   ): Promise<CompletionResponse> {
+    const timeoutMs = state.timeoutMs
+    const deadline = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined
+    const signal = deadline && opts?.signal ? AbortSignal.any([opts.signal, deadline]) : (deadline ?? opts?.signal)
+    const call = { ...opts, signal }
     try {
-      return await doStreamAndCollect(messages, opts)
-    } catch (err) {
-      if (err instanceof ToolParseError && opts?.tools?.length) {
+      return await doStreamAndCollect(messages, call).catch((err) => {
         // Retry without tools — same fallback as the raw-fetch client
-        return await doStreamAndCollect(messages, { ...opts, tools: undefined })
+        if (err instanceof ToolParseError && call.tools?.length) {
+          return doStreamAndCollect(messages, { ...call, tools: undefined })
+        }
+        throw err
+      })
+    } catch (err) {
+      if (deadline?.aborted && !opts?.signal?.aborted) {
+        throw Object.assign(new Error(`Model call timed out after ${timeoutMs! / 1000}s`), { name: 'TimeoutError' })
       }
       throw err
     }

@@ -269,3 +269,22 @@ describe('resolveEndpoint — compactThreshold', () => {
     expect(resolveDefaultEndpoint(makeGlobal({ endpoints: [BIG] })).compactThreshold).toBe(98304)
   })
 })
+
+describe('resolveEndpoint — the endpoint a route names', () => {
+  // Two servers of the same model: the Mac and Arcadia both serve qwen3-fast.
+  const OTHER_EP: EndpointConfig = { ...ROCMFPX_EP, id: 'other', baseUrl: 'http://127.0.0.1:9191' }
+
+  it('picks the named endpoint over the first endpoint that lists the model', () => {
+    const cfg = makeGlobal({ endpoints: [ROCMFPX_EP, OTHER_EP] })
+    expect(resolveEndpoint('qwen3-fast', cfg).id).toBe('rocmfpx')
+    const named = resolveEndpoint('qwen3-fast', cfg, 'other')
+    expect(named.id).toBe('other')
+    expect(named.baseUrl).toBe('http://127.0.0.1:9191')
+    expect(named.model).toBe('qwen3-fast')
+  })
+
+  it('falls back to the match by model when no endpoint has that id', () => {
+    const cfg = makeGlobal({ endpoints: [CPU_EP, ROCMFPX_EP] })
+    expect(resolveEndpoint('qwen3-fast', cfg, 'gone').id).toBe('rocmfpx')
+  })
+})

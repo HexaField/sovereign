@@ -650,6 +650,11 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
           mcpServers: mcpSpecs,
           callSession,
           threadToolProfile: (sessionKey) => threadManager?.get(sessionKey)?.toolProfile,
+          // The local endpoint the thread's route names (its provider `local:<id>`).
+          threadEndpoint: (sessionKey) => {
+            const route = threadManager?.get(sessionKey)?.route
+            return route ? agentRoutes.catalogue()[route.provider]?.localLlmEndpoint : undefined
+          },
           callTools
         })
       },

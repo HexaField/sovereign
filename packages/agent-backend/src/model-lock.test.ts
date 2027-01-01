@@ -43,6 +43,24 @@ describe('local model of a route', () => {
     expect(routeModelRef(gemma, catalogue(), config)?.key).not.toBe(a?.key)
   })
 
+  it('uses the server the route names when two servers list the model', () => {
+    const twoServers: LocalModelConfig = {
+      ...config,
+      localLlm: {
+        ...config.localLlm,
+        endpoints: [
+          ...config.localLlm.endpoints,
+          { id: 'spare', baseUrl: 'http://spare.example:8080/v1', models: ['qwen'] }
+        ]
+      }
+    }
+    const cat = routeCatalogue({ localLlm: twoServers.localLlm, endpoints: twoServers.endpoints })
+    expect(routeModelRef(qwen, cat, twoServers)?.baseUrl).toBe('http://hub.example:8080')
+    expect(routeModelRef(route('local-llm', 'local:spare', 'qwen'), cat, twoServers)?.baseUrl).toBe(
+      'http://spare.example:8080'
+    )
+  })
+
   it('has none for a cloud route or a cloud endpoint', () => {
     expect(routeModelRef(claude, catalogue(), config)).toBeUndefined()
     expect(localModelRef({ adapter: 'opencode', endpoint: 'cloud', model: 'qwen' }, config)).toBeUndefined()
