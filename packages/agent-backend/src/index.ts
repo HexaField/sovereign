@@ -107,5 +107,8 @@ export type {
   ToolCallMetric,
   CompactionMetric,
   ContextSnapshotMetric,
+  CompletionMetric,
+  TurnMetric,
+  TurnEndCause,
   SessionAggregate
 } from './metrics.js'

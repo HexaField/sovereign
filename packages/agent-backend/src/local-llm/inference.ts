@@ -62,7 +62,17 @@ export interface CompletionResponse {
     finish_reason: 'stop' | 'tool_calls' | 'length' | null
   }>
   model: string
-  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+  usage?: {
+    prompt_tokens: number
+    completion_tokens: number
+    total_tokens: number
+    /** Prompt tokens the server took from its prefix cache, when it reports them. */
+    cached_prompt_tokens?: number
+    /** Completion tokens spent on reasoning, when the server reports them. */
+    reasoning_tokens?: number
+  }
+  /** Client-side timing: ms from the request to the first streamed token (absent when none came), and in all. */
+  timing?: { firstTokenMs?: number; totalMs: number }
   /** Full reasoning/thinking content produced by this completion, if any.
    *  Populated when the model emits reasoning-delta events (thinking mode enabled)
    *  or embeds <think>...</think> blocks in the content stream. */
@@ -94,6 +104,15 @@ export interface InferenceClientConfig {
   /** Reasoning/thinking mode configuration.
    *  Controls chain-of-thought via chat_template_kwargs on llama.cpp servers. */
   reasoning: ReasoningConfig
+  /** Sampling fields, sent as top_p, top_k, min_p and presence_penalty when set. */
+  sampling?: SamplingConfig
+}
+
+export interface SamplingConfig {
+  topP?: number
+  topK?: number
+  minP?: number
+  presencePenalty?: number
 }
 
 /** The inference client contract — every implementation must provide these. */

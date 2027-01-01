@@ -372,3 +372,271 @@ describe('local-llm tools: unknown tool', () => {
     expect(result.error).toMatch(/Unknown tool/)
   })
 })
+
+/** A file written and Read, so Edit accepts it. */
+async function readyFile(name: string, text: string, overrides: Partial<ToolExecutorConfig> = {}) {
+  const file = path.join(tmpDir, name)
+  fs.writeFileSync(file, text)
+  const exec = makeExecutor(overrides)
+  await exec.execute('Read', { file_path: file })
+  return { file, execute: exec.execute }
+}
+
+describe('local-llm tools: Edit match tiers', () => {
+  it('matches straight quotes and hyphens against curly quotes and dashes, and keeps the rest of the file', async () => {
+    const text = 'intro\nconst msg = “hello — world” // note\noutro\n'
+    const { file, execute } = await readyFile('q.ts', text)
+    const result = await execute('Edit', {
+      file_path: file,
+      old_string: 'const msg = "hello - world" // note',
+      new_string: 'const msg = "bye"'
+    })
+    expect(result.error).toBeUndefined()
+    expect(fs.readFileSync(file, 'utf-8')).toBe('intro\nconst msg = "bye"\noutro\n')
+    expect(result.content).toMatch(/Unicode/)
+  })
+
+  it('matches lines whose trailing whitespace differs, and replaces the real lines', async () => {
+    const text = 'a\n  if (x) {   \n    run()\t\n  }\nz\n'
+    const { file, execute } = await readyFile('t.ts', text)
+    const result = await execute('Edit', {
+      file_path: file,
+      old_string: '  if (x) {\n    run()\n  }',
+      new_string: '  if (y) {\n    stop()\n  }'
+    })
+    expect(result.error).toBeUndefined()
+    expect(fs.readFileSync(file, 'utf-8')).toBe('a\n  if (y) {\n    stop()\n  }\nz\n')
+    expect(result.content).toMatch(/trailing whitespace/)
+  })
+
+  it('keeps CRLF line endings when a relaxed tier matches', async () => {
+    const text = 'one\r\ntwo \r\nthree\r\n'
+    const { file, execute } = await readyFile('crlf.txt', text)
+    const result = await execute('Edit', { file_path: file, old_string: 'one\ntwo', new_string: 'uno\ndos' })
+    expect(result.error).toBeUndefined()
+    expect(fs.readFileSync(file, 'utf-8')).toBe('uno\r\ndos\r\nthree\r\n')
+  })
+
+  it('never ignores indentation', async () => {
+    const { file, execute } = await readyFile('i.py', 'def f():\n    return 1\n')
+    const result = await execute('Edit', { file_path: file, old_string: 'return 1\n', new_string: 'return 2\n' })
+    // "return 1\n" is an exact substring, so this one must apply; a dedented whole-line block must not.
+    expect(result.error).toBeUndefined()
+    const miss = await execute('Edit', { file_path: file, old_string: 'def f():\nreturn 2', new_string: 'x' })
+    expect(miss.error).toMatch(/not found/)
+    expect(fs.readFileSync(file, 'utf-8')).toBe('def f():\n    return 2\n')
+  })
+
+  it('refuses a relaxed match that hits more than one place, and names the count and lines', async () => {
+    const { file, execute } = await readyFile('m.txt', 'x = “a”\ny\nx = “a”\n')
+    const result = await execute('Edit', { file_path: file, old_string: 'x = "a"', new_string: 'x = "b"' })
+    expect(result.error).toMatch(/found 2 times/)
+    expect(result.error).toMatch(/lines 1, 3/)
+    expect(result.error).toMatch(/replace_all/)
+    expect(fs.readFileSync(file, 'utf-8')).toBe('x = “a”\ny\nx = “a”\n')
+  })
+
+  it('returns a numbered snippet of the changed region', async () => {
+    const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`)
+    const { file, execute } = await readyFile('s.txt', lines.join('\n'))
+    const result = await execute('Edit', { file_path: file, old_string: 'line 15', new_string: 'LINE FIFTEEN' })
+    expect(result.content).toContain('    15\tLINE FIFTEEN')
+    expect(result.content).toContain('    12\tline 12')
+    expect(result.content).toContain('    18\tline 18')
+    expect(result.content).not.toContain('line 5\n')
+  })
+})
+
+describe('local-llm tools: Edit miss hints', () => {
+  it('shows the closest numbered lines when old_string differs inside a line', async () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `row ${i + 1}`)
+    lines[19] = 'function total(items) {'
+    lines[20] = '  return items.reduce((a, b) => a + b, 0)'
+    lines[21] = '}'
+    const { file, execute } = await readyFile('h.js', lines.join('\n'))
+    const result = await execute('Edit', {
+      file_path: file,
+      old_string: 'function total(items) {\n  return items.reduce((a, b) => a + b)\n}',
+      new_string: 'function total(xs) {}'
+    })
+    expect(result.error).toMatch(/not found/)
+    expect(result.error).toMatch(/closest lines/)
+    expect(result.error).toContain('    21\t  return items.reduce((a, b) => a + b, 0)')
+    expect(result.error).not.toContain('row 1\n')
+    const shown = (result.error ?? '').split('\n').filter((l) => /^\s+\d+\t/.test(l))
+    expect(shown.length).toBeLessThanOrEqual(12)
+  })
+
+  it('says the edit may already be applied when new_string is already in the file', async () => {
+    const { file, execute } = await readyFile('done.ts', 'export const answer = computeAnswer(42)\n')
+    const result = await execute('Edit', {
+      file_path: file,
+      old_string: 'export const answer = 42',
+      new_string: 'export const answer = computeAnswer(42)'
+    })
+    expect(result.error).toMatch(/already be applied/)
+  })
+})
+
+describe('local-llm tools: Edit edits[]', () => {
+  it('applies several replacements matched against the original file', async () => {
+    const { file, execute } = await readyFile('multi.txt', 'alpha\nbeta\ngamma\n')
+    const result = await execute('Edit', {
+      file_path: file,
+      edits: [
+        { old_string: 'alpha', new_string: 'beta' },
+        { old_string: 'beta', new_string: 'BETA' }
+      ]
+    })
+    expect(result.error).toBeUndefined()
+    // The second edit matches the original "beta", not the text the first edit wrote.
+    expect(fs.readFileSync(file, 'utf-8')).toBe('beta\nBETA\ngamma\n')
+    expect(result.content).toMatch(/2 replacements/)
+  })
+
+  it('applies nothing when one edit misses, and names it', async () => {
+    const { file, execute } = await readyFile('multi2.txt', 'alpha\nbeta\n')
+    const result = await execute('Edit', {
+      file_path: file,
+      edits: [
+        { old_string: 'alpha', new_string: 'A' },
+        { old_string: 'nope', new_string: 'B' }
+      ]
+    })
+    expect(result.error).toMatch(/edits\[1\]/)
+    expect(result.error).toMatch(/No edits were applied/)
+    expect(fs.readFileSync(file, 'utf-8')).toBe('alpha\nbeta\n')
+  })
+
+  it('refuses overlapping edits', async () => {
+    const { file, execute } = await readyFile('multi3.txt', 'alpha beta\n')
+    const result = await execute('Edit', {
+      file_path: file,
+      edits: [
+        { old_string: 'alpha beta', new_string: 'x' },
+        { old_string: 'beta', new_string: 'y' }
+      ]
+    })
+    expect(result.error).toMatch(/overlap/)
+    expect(fs.readFileSync(file, 'utf-8')).toBe('alpha beta\n')
+  })
+})
+
+describe('local-llm tools: large Bash output', () => {
+  it('saves the full output to the spill dir and returns the head, the tail and the path', async () => {
+    const spillDir = path.join(tmpDir, 'spill')
+    const { execute } = makeExecutor({ spillDir })
+    const result = await execute('Bash', { command: 'seq 1 20000' })
+    expect(result.error).toBeUndefined()
+    expect(result.content.length).toBeLessThan(12_000)
+    expect(result.content.startsWith('1\n2\n3\n')).toBe(true)
+    expect(result.content).toContain('\n19999\n20000')
+    expect(result.content).toMatch(/characters elided/)
+    const m = result.content.match(/Full output saved to (\S+)\. Use Grep or Read with offset to see more\./)
+    expect(m).not.toBeNull()
+    const saved = m![1]
+    expect(saved.startsWith(spillDir + path.sep)).toBe(true)
+    expect(fs.readFileSync(saved, 'utf-8').trim().split('\n')).toHaveLength(20000)
+  })
+
+  it('lets Read and Grep open the spill file even outside the allowed directories', async () => {
+    const spillDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-llm-spill-'))
+    try {
+      const { execute } = makeExecutor({ spillDir })
+      const result = await execute('Bash', { command: 'seq 1 20000' })
+      const saved = result.content.match(/Full output saved to (\S+)\./)![1]
+      const read = await execute('Read', { file_path: saved, offset: 9999, limit: 2 })
+      expect(read.error).toBeUndefined()
+      expect(read.content).toContain('10000\t10000')
+      const grep = await execute('Grep', { pattern: '^15000$', path: saved, output_mode: 'content' })
+      expect(grep.content).toContain('15000')
+      // Writing there stays refused.
+      const write = await execute('Write', { file_path: path.join(spillDir, 'x.txt'), content: 'x' })
+      expect(write.error).toMatch(/sandbox/)
+    } finally {
+      fs.rmSync(spillDir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps only the newest spill files of a session', async () => {
+    const spillDir = path.join(tmpDir, 'spill')
+    const { execute } = makeExecutor({ spillDir, maxSpillFiles: 2 })
+    for (let i = 0; i < 4; i++) await execute('Bash', { command: 'seq 1 5000' })
+    expect(fs.readdirSync(spillDir)).toHaveLength(2)
+  })
+
+  it('keeps the head and the tail without a path when no spill dir is set', async () => {
+    const { execute } = makeExecutor()
+    const result = await execute('Bash', { command: 'seq 1 20000' })
+    expect(result.content).toContain('\n20000')
+    expect(result.content).not.toMatch(/Full output saved/)
+  })
+})
+
+describe('local-llm tools: Bash process group', () => {
+  it('kills grandchildren on timeout', async () => {
+    const marker = path.join(tmpDir, 'grandchild-alive')
+    const { execute } = makeExecutor({ bashTimeout: 300 })
+    const result = await execute('Bash', { command: `(sleep 1; touch ${marker}) & wait` })
+    expect(result.error).toMatch(/timed out/)
+    await new Promise((r) => setTimeout(r, 1500))
+    expect(fs.existsSync(marker)).toBe(false)
+  }, 10_000)
+
+  it('kills the command and its children when the signal aborts', async () => {
+    const marker = path.join(tmpDir, 'aborted-alive')
+    const { execute } = makeExecutor({ bashTimeout: 10_000 })
+    const controller = new AbortController()
+    const started = Date.now()
+    setTimeout(() => controller.abort(), 200)
+    const result = await execute('Bash', { command: `(sleep 1; touch ${marker}) & wait` }, controller.signal)
+    expect(result.error).toMatch(/aborted/)
+    expect(Date.now() - started).toBeLessThan(1000)
+    await new Promise((r) => setTimeout(r, 1500))
+    expect(fs.existsSync(marker)).toBe(false)
+  }, 10_000)
+})
+
+describe('local-llm tools: Read refusals', () => {
+  it('refuses a binary file', async () => {
+    const file = path.join(tmpDir, 'bin.dat')
+    fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]))
+    const { execute } = makeExecutor()
+    const result = await execute('Read', { file_path: file })
+    expect(result.error).toMatch(/binary/)
+  })
+
+  it('refuses a very large file without offset or limit, and reads a part with them', async () => {
+    const file = path.join(tmpDir, 'big.txt')
+    fs.writeFileSync(file, `${'x'.repeat(99)}\n`.repeat(3000)) // 300 KB
+    const { execute } = makeExecutor()
+    const whole = await execute('Read', { file_path: file })
+    expect(whole.error).toMatch(/offset/)
+    const part = await execute('Read', { file_path: file, offset: 10, limit: 5 })
+    expect(part.error).toBeUndefined()
+    expect(part.content).toContain('    11\t')
+  })
+})
+
+describe('local-llm tools: Glob and .gitignore', () => {
+  it('leaves out files that .gitignore ignores', async () => {
+    fs.writeFileSync(path.join(tmpDir, '.gitignore'), 'dist/\n*.log\n')
+    fs.mkdirSync(path.join(tmpDir, 'dist'))
+    fs.writeFileSync(path.join(tmpDir, 'dist', 'out.ts'), '')
+    fs.writeFileSync(path.join(tmpDir, 'keep.ts'), '')
+    fs.writeFileSync(path.join(tmpDir, 'debug.log'), '')
+    const { execute } = makeExecutor()
+    const ts = await execute('Glob', { pattern: '**/*.ts', path: tmpDir })
+    expect(ts.content).toContain('keep.ts')
+    expect(ts.content).not.toContain('out.ts')
+    const logs = await execute('Glob', { pattern: '*.log', path: tmpDir })
+    expect(logs.content).toBe('No files matched')
+  })
+
+  it('still lists dotfiles that are not ignored', async () => {
+    fs.writeFileSync(path.join(tmpDir, '.env.example'), '')
+    const { execute } = makeExecutor()
+    const result = await execute('Glob', { pattern: '.env*', path: tmpDir })
+    expect(result.content).toContain('.env.example')
+  })
+})

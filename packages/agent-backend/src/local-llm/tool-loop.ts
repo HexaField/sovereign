@@ -14,6 +14,8 @@ import {
 } from './inference.js'
 import type { ToolResult } from './tools/index.js'
 import { ANNOUNCEMENT_NUDGE, announcesNextStep } from './announcement.js'
+import { headAndTail } from './tools/spill.js'
+import { repairNote, repairToolCall } from './tool-repair.js'
 
 /**
  * A chat message as stored in a local-llm session: the OpenAI wire shape
@@ -80,6 +82,11 @@ export interface ToolLoopDeps {
    *  ("Committing:") gets one user-role note (`ANNOUNCEMENT_NUDGE`) and the loop goes on. At
    *  most once per turn; never with `replyTool`. */
   nudgeAnnouncedSteps?: boolean
+  /** The turn's time limit. Past half and past 80% of it, the next tool result says so (once each). */
+  timeBudget?: { startedAt: number; totalMs: number }
+  /** Saves a tool result that is over the model cap and returns the file path. Throws when it
+   *  cannot save. Without it, the model gets the head and the tail with no path. */
+  spillResult?: (text: string, toolName: string) => string
 }
 
 export interface ToolLoopResult {
@@ -93,9 +100,27 @@ export interface ToolLoopResult {
   /** Last server-reported prompt token count — the most accurate measure
    *  of actual context usage. Used by the caller for compaction decisions. */
   lastPromptTokens?: number
+  /** True when the loop ran out of rounds (`maxIterations`) rather than ending on an answer. */
+  stoppedAtCap: boolean
 }
 
 const DEFAULT_MAX_ITERATIONS = 50
+
+/** Failures of one identical call (tool and raw arguments) before its result says so. */
+const REPEAT_FAILURE_LIMIT = 3
+const REPEAT_FAILURE_NOTE = 'This exact call failed 3 times. Change the arguments or the approach.'
+
+/** Sent once in a turn when a reply had reasoning and no answer, or ran out of tokens. */
+const FINAL_ANSWER_REQUEST =
+  '(Sovereign) Your last reply had no final answer: it was reasoning only, or it was cut off at the ' +
+  'token limit. Write a short final answer now.'
+
+function timeNote(fraction: 0.5 | 0.8, totalMs: number): string {
+  const minutes = Math.round(totalMs / 60_000)
+  return fraction === 0.5
+    ? `[Time: over half of this turn's ${minutes} min is used. Plan to finish.]`
+    : `[Time: 80% of this turn's ${minutes} min is used. Finish now and give your answer.]`
+}
 
 // Local models typically run with small context windows (32k tokens by
 // default) — an unbounded tool result (e.g. Bash `cat` on a large file) fed
@@ -105,10 +130,18 @@ const DEFAULT_MAX_ITERATIONS = 50
 const MAX_TOOL_RESULT_CHARS_FOR_MODEL = 48_000
 const MAX_TOOL_RESULT_CHARS_FOR_UI = 4_000
 
-function truncateForModel(text: string): string {
+function truncateForModel(text: string, toolName: string, deps: ToolLoopDeps): string {
   if (text.length <= MAX_TOOL_RESULT_CHARS_FOR_MODEL) return text
-  const cut = text.length - MAX_TOOL_RESULT_CHARS_FOR_MODEL
-  return `${text.slice(0, MAX_TOOL_RESULT_CHARS_FOR_MODEL)}\n\n[truncated — ${cut} more characters]`
+  let savedPath: string | undefined
+  let saveError: string | undefined
+  if (deps.spillResult) {
+    try {
+      savedPath = deps.spillResult(text, toolName)
+    } catch (err) {
+      saveError = (err as Error).message
+    }
+  }
+  return headAndTail(text, MAX_TOOL_RESULT_CHARS_FOR_MODEL, savedPath, saveError)
 }
 
 /** Parse a tool call's `function.arguments` (JSON string, or occasionally
@@ -120,7 +153,15 @@ function parseToolArguments(rawArgs: unknown): { input: Record<string, unknown>;
     const trimmed = rawArgs.trim()
     if (!trimmed) return { input: {} }
     try {
-      const parsed = JSON.parse(trimmed)
+      let parsed: unknown = JSON.parse(trimmed)
+      // Some models send the arguments object JSON-encoded twice.
+      if (typeof parsed === 'string' && /^\s*\{/.test(parsed)) {
+        try {
+          parsed = JSON.parse(parsed)
+        } catch {
+          /* a plain string: no object reading */
+        }
+      }
       return { input: (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown> }
     } catch (err) {
       return {
@@ -253,9 +294,18 @@ export async function runToolLoop(
   let lastPromptTokens: number | undefined
   const executedTools = new Set<string>()
   let silent = false
+  let stoppedAtCap = false
+  // Failures per identical call, and the time notes given.
+  const failures = new Map<string, number>()
+  let timeNotesGiven = 0
+  let askedForAnswer = false
   let nudged = false
 
-  while (iterations < maxIter) {
+  for (;;) {
+    if (iterations >= maxIter) {
+      stoppedAtCap = true
+      break
+    }
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     iterations++
 
@@ -374,6 +424,14 @@ export async function runToolLoop(
     // Trust the presence of tool_calls over finish_reason for cross-server
     // compatibility rather than gating on finish_reason.
     if (!toolCalls || toolCalls.length === 0) {
+      // Reasoning is not an answer, and a reply cut off at the token limit is not one either:
+      // ask once for a short one. A reply-tool profile never speaks plain text, so it is not asked.
+      const noAnswer = (!cleanContent && !!fullReasoning) || choice.finish_reason === 'length'
+      if (noAnswer && !deps.replyTool && !askedForAnswer && !signal?.aborted) {
+        askedForAnswer = true
+        messages.push({ role: 'user', content: FINAL_ANSWER_REQUEST, timestamp: Date.now() })
+        continue
+      }
       if (
         deps.nudgeAnnouncedSteps &&
         !deps.replyTool &&
@@ -389,12 +447,26 @@ export async function runToolLoop(
       break
     }
 
+    // The time note due, if any, goes on this round's last tool result.
+    let dueTimeNote: string | undefined
+    if (deps.timeBudget && deps.timeBudget.totalMs > 0) {
+      const used = (Date.now() - deps.timeBudget.startedAt) / deps.timeBudget.totalMs
+      const mark = used >= 0.8 ? 2 : used >= 0.5 ? 1 : 0
+      if (mark > timeNotesGiven) {
+        dueTimeNote = timeNote(mark === 2 ? 0.8 : 0.5, deps.timeBudget.totalMs)
+        timeNotesGiven = mark
+      }
+    }
+
     let stopAfterThisRound = false
     for (const toolCall of toolCalls) {
       toolCallCount++
-      const fnName = toolCall.function?.name ?? ''
       const toolCallId = toolCall.id // already normalized to a non-empty id above
-      const { input, error: parseError } = parseToolArguments(toolCall.function?.arguments)
+      const { input: rawInput, error: parseError } = parseToolArguments(toolCall.function?.arguments)
+      // Fix the name and the arguments where the schema allows one reading only.
+      const repaired = parseError ? undefined : repairToolCall(toolCall.function?.name ?? '', rawInput, activeTools)
+      const fnName = repaired?.name ?? toolCall.function?.name ?? ''
+      const input = repaired?.input ?? rawInput
 
       deps.emit('chat.work', {
         sessionKey,
@@ -410,6 +482,11 @@ export async function runToolLoop(
       let result: ToolResult
       if (parseError) {
         result = { content: '', error: parseError }
+      } else if (repaired && repaired.errors.length > 0) {
+        result = {
+          content: '',
+          error: `Invalid arguments for ${fnName}: ${repaired.errors.join('; ')}. Fix the arguments and call ${fnName} again.`
+        }
       } else if (deps.replyTool && executedTools.has(callKey(fnName, input))) {
         // A second ask in one turn is a loop, not progress: refuse it and end the turn.
         result = { content: '', error: `${fnName} was already called this turn` }
@@ -419,9 +496,18 @@ export async function runToolLoop(
         result = await deps.executeTool(fnName, input)
         if (!result.error && deps.silentAfter?.includes(fnName)) silent = true
       }
-      const outputText = result.error
+      const resultText = result.error
         ? `Error: ${result.error}${result.content ? `\n${result.content}` : ''}`
         : result.content
+      let outputText =
+        repaired && repaired.notes.length > 0 ? `${repairNote(repaired.notes)}\n${resultText}` : resultText
+      if (result.error) {
+        const key = `${fnName}\u0000${String(toolCall.function?.arguments ?? '')}`
+        const count = (failures.get(key) ?? 0) + 1
+        failures.set(key, count)
+        if (count >= REPEAT_FAILURE_LIMIT) outputText += `\n\n${REPEAT_FAILURE_NOTE}`
+      }
+      if (dueTimeNote && toolCall === toolCalls[toolCalls.length - 1]) outputText += `\n\n${dueTimeNote}`
 
       deps.emit('chat.work', {
         sessionKey,
@@ -437,7 +523,7 @@ export async function runToolLoop(
       messages.push({
         role: 'tool',
         name: fnName,
-        content: truncateForModel(outputText),
+        content: truncateForModel(outputText, fnName, deps),
         tool_call_id: toolCallId,
         timestamp: Date.now()
       })
@@ -462,7 +548,7 @@ export async function runToolLoop(
     }
   }
 
-  if (iterations >= maxIter && !deps.replyTool) {
+  if (stoppedAtCap && !deps.replyTool) {
     // Force a synthesis turn — one final no-tools completion so the user
     // always gets an answer instead of silence when the loop hits its cap.
     // Best-effort: if the synthesis fails, the error still fires below.
@@ -502,5 +588,5 @@ export async function runToolLoop(
     })
   }
 
-  return { messages, finalContent, toolCallCount, lastPromptTokens }
+  return { messages, finalContent, toolCallCount, lastPromptTokens, stoppedAtCap }
 }

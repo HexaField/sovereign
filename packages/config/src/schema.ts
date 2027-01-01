@@ -88,6 +88,7 @@ export const schema = {
             temperature: { type: 'number', minimum: 0, maximum: 2 },
             maxTokens: { type: 'number', minimum: 1 },
             timeoutMs: { type: 'number', minimum: 1000 },
+            subagentTimeoutMs: { type: 'number', minimum: 1000 },
             /** @deprecated — use reasoning instead; kept for backward-compat deserialization */
             thinking: { type: 'boolean' },
             reasoning: {
@@ -154,7 +155,11 @@ export const schema = {
                           maxTokens: { type: 'number', minimum: 0 }
                         },
                         additionalProperties: false
-                      }
+                      },
+                      topP: { type: 'number', minimum: 0, maximum: 1 },
+                      topK: { type: 'integer', minimum: 0 },
+                      minP: { type: 'number', minimum: 0, maximum: 1 },
+                      presencePenalty: { type: 'number', minimum: -2, maximum: 2 }
                     },
                     additionalProperties: false
                   }

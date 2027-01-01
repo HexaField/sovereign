@@ -74,6 +74,10 @@ A transcript can pass 150 MB, with single lines over 1 MB, and a synchronous rea
 
 Wind tunnel s54 and s55 measure the request paths, s57 the turn path.
 
+## local-llm tools
+
+Edit match tiers, large-output spill files, tool-call repair and Bash/Glob/Read limits: `src/local-llm/AGENTS.md`. Repair maps a name only to a tool in the active set, so a call profile stays closed.
+
 ## Call threads (`toolProfile: 'call'`)
 
 A call is one ephemeral thread (`POST /api/threads {toolProfile:'call', ephemeral:true, tile?, harness?, model?}`) on a local-llm or claude harness; unnamed, they come from config `calls.harness` / `calls.model`. It starts with no memory; `DELETE /api/threads/:id` archives and aborts it. History is kept, but an archived ephemeral thread refuses `sendMessage` and `appendContext` (`isThread` in wiring.ts).

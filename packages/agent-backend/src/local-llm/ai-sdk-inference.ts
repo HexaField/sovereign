@@ -192,6 +192,11 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
             ...(enabled && effort ? { reasoning_effort: effort } : {}),
             ...(enabled && maxReasoningTokens > 0 ? { max_reasoning_tokens: maxReasoningTokens } : {})
           }
+          const { topP, topK, minP, presencePenalty } = state.sampling ?? {}
+          if (topP !== undefined) body.top_p = topP
+          if (topK !== undefined) body.top_k = topK
+          if (minP !== undefined) body.min_p = minP
+          if (presencePenalty !== undefined) body.presence_penalty = presencePenalty
           Object.assign(body, extraBody)
           init = { ...init, body: JSON.stringify(body) }
         } catch {
@@ -205,7 +210,8 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
           const delay = BASE_DELAY_MS * Math.pow(2, attempt - 1)
           console.warn(`[ai-sdk] fetch retry ${attempt}/${MAX_RETRIES} in ${delay}ms...`)
           await new Promise((r) => setTimeout(r, delay))
-          const healthy = await healthCheck()
+          // A server that answered (5xx, 429) is up: only a failed connection needs the check.
+          const healthy = lastError === undefined || (await healthCheck())
           if (!healthy) {
             console.warn('[ai-sdk] inference server unreachable, aborting retry')
             throw lastError
@@ -220,12 +226,25 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
             // Reconstruct the Response for the AI SDK if generic.
             const text = await res.text()
 
-            if (text.includes('exceed_context_size_error') || text.includes('exceeds the available context size')) {
+            // llama.cpp, then oMLX (`context_length_exceeded`, "… > 131072 maximum context length").
+            if (
+              text.includes('exceed_context_size_error') ||
+              text.includes('exceeds the available context size') ||
+              text.includes('context_length_exceeded') ||
+              text.includes('maximum context length')
+            ) {
               throw new ContextOverflowError(res.status, text)
             }
 
             if (text.includes('Failed to parse tool call arguments')) {
               throw new ToolParseError(text)
+            }
+
+            // A busy or failing server (5xx, 429): back off and try again.
+            if ((res.status >= 500 || res.status === 429) && attempt < MAX_RETRIES) {
+              console.warn(`[ai-sdk] HTTP ${res.status} from the inference server: ${text.slice(0, 200)}`)
+              lastError = undefined
+              continue
             }
 
             // Reconstruct response so the AI SDK can handle the error
@@ -282,6 +301,8 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
     messages: ChatMessage[],
     opts?: { tools?: ToolSchema[]; toolChoice?: ToolChoice; signal?: AbortSignal }
   ): Promise<CompletionResponse> {
+    const startedAt = Date.now()
+    let firstTokenMs: number | undefined
     const stream = startStream(messages, opts)
 
     // Collect stream parts — keeps the TCP connection alive during long
@@ -289,11 +310,34 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
     let text = ''
     let reasoning = ''
     const toolCalls: ToolCall[] = []
-    let usage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | undefined
+    let usage:
+      | {
+          inputTokens?: number
+          outputTokens?: number
+          totalTokens?: number
+          // The server's own usage object. The provider reads a missing cached or reasoning count
+          // as 0, so these come from here: absent stays absent.
+          raw?: {
+            prompt_tokens_details?: { cached_tokens?: number }
+            completion_tokens_details?: { reasoning_tokens?: number }
+          }
+        }
+      | undefined
     let finishReason = 'stop'
 
     for await (const part of stream.fullStream) {
+      if (
+        firstTokenMs === undefined &&
+        (part.type === 'text-delta' || part.type === 'reasoning-delta' || part.type === 'tool-input-start')
+      ) {
+        firstTokenMs = Date.now() - startedAt
+      }
       switch (part.type) {
+        // The AI SDK puts a failed request in the stream instead of throwing it.
+        case 'error':
+          throw part.error instanceof Error ? part.error : new Error(String(part.error))
+        case 'abort':
+          throw new DOMException('Completion aborted', 'AbortError')
         case 'text-delta':
           text += (part as any).text ?? ''
           break
@@ -338,14 +382,13 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
       )
     }
 
-    // Merge reasoning into text when the model only produces reasoning
-    // content (thinking mode enabled, Qwen3.x puts output in reasoning_content).
-    // Without this, text-only responses from thinking-mode models appear empty.
-    if (!text && reasoning) text = reasoning
+    // Reasoning is never the answer: a reply of reasoning alone comes back with no text,
+    // and the tool loop asks for a final answer.
 
     // `schema`: the JSON reply is the tool call. Text that does not parse stays text.
+    // A thinking model may put the JSON in its reasoning.
     if (opts?.toolChoice === 'schema' && opts.tools?.length) {
-      const call = toolCallFromJson(text)
+      const call = toolCallFromJson(text || reasoning)
       if (call) {
         toolCalls.push(call)
         text = ''
@@ -377,11 +420,18 @@ export function createAiSdkInferenceClient(initialConfig: InferenceClientConfig)
       model: state.model,
       usage: usage
         ? {
-            prompt_tokens: (usage as any).inputTokens ?? 0,
-            completion_tokens: (usage as any).outputTokens ?? 0,
-            total_tokens: (usage as any).totalTokens ?? 0
+            prompt_tokens: usage.inputTokens ?? 0,
+            completion_tokens: usage.outputTokens ?? 0,
+            total_tokens: usage.totalTokens ?? 0,
+            ...(typeof usage.raw?.prompt_tokens_details?.cached_tokens === 'number'
+              ? { cached_prompt_tokens: usage.raw.prompt_tokens_details.cached_tokens }
+              : {}),
+            ...(typeof usage.raw?.completion_tokens_details?.reasoning_tokens === 'number'
+              ? { reasoning_tokens: usage.raw.completion_tokens_details.reasoning_tokens }
+              : {})
           }
         : undefined,
+      timing: { firstTokenMs, totalMs: Date.now() - startedAt },
       // Reasoning content collected from reasoning-delta events. The tool loop
       // uses this to emit chat.work thinking events and store thinking blocks
       // in the persisted transcript. Empty string coerced to undefined so

@@ -77,6 +77,8 @@ export const defaults: SovereignConfig = {
       temperature: 0.1,
       maxTokens: 4096,
       timeoutMs: 600_000,
+      // A subagent turn: a long task, yet one that cannot run forever.
+      subagentTimeoutMs: 1_800_000,
       reasoning: {
         enabled: false,
         effort: 'medium' as const,
