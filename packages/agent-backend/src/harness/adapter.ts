@@ -3,7 +3,7 @@
 import type { HarnessProfile, ModelEndpoint } from '@sovereign/config'
 import type { HarnessRouteCapability, ParsedTurn } from '@sovereign/core'
 import type { AcpConnection, AcpMcpServer } from './acp.js'
-import type { McpServerSpec } from './mcp.js'
+import type { McpServerSpec } from '../mcp/servers.js'
 
 /** The env var a run's endpoint key travels in; per-run configs reference it, never the key. */
 export const ENDPOINT_KEY_ENV = 'SOVEREIGN_ENDPOINT_API_KEY'

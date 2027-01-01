@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { createClaudeCodeBackend, type ClaudeCodeBackend } from './claude-code.js'
-import { createCallMcpServer } from './mcp-server.js'
+import { createCallMcpServer } from '../mcp/mcp-server.js'
 
 interface ToolUse {
   name: string

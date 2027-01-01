@@ -96,8 +96,8 @@ export const ALL_SCENARIOS: Scenario[] = [
   // history survival across multiple compactions. Self-skips when
   // local-llm backend not enabled.
   s23LocalLlmCompaction,
-  // Local LLM tool routing — sovereign tools, semble schemas, MCP bridge
-  // resilience, core tool execution through the 4-tier executor.
+  // Local LLM tool routing — Sovereign MCP tools over /api/mcp?session=,
+  // deferred MCP schemas found by ToolSearch, core tool execution.
   // Self-skips when local-llm backend not enabled.
   s24LocalLlmTools,
   // Local LLM chat roundtrip — S3 equivalent for local-llm. Verifies
@@ -105,8 +105,8 @@ export const ALL_SCENARIOS: Scenario[] = [
   // response content, system prompt injection, and idle lifecycle.
   s25LocalLlmRoundtrip,
   // Subagent routing enforcement — system prompt declares routing policy,
-  // SDK tools (Agent/Workflow/SendMessage) blocked. sovereign_agents_spawn
-  // disabled. Self-skips when local-llm backend not enabled.
+  // and a local-llm ToolSearch finds mcp__sovereign__agents_spawn; a
+  // claude-code thread's prompt names it. Self-skips when local-llm backend not enabled.
   s26SubagentRouting,
   // Event isolation — local-llm and claude-code threads' SSE/WS events
   // stay isolated. No cross-thread marker leakage. Covers the cross-thread

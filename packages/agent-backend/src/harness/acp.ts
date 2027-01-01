@@ -11,7 +11,7 @@
 // as a Claude Code subagent's.
 
 import type { ParsedTurn, WorkItem } from '@sovereign/core'
-import type { McpServerSpec } from './mcp.js'
+import type { McpServerSpec } from '../mcp/servers.js'
 
 export const ACP_PROTOCOL_VERSION = 1
 

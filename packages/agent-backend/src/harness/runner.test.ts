@@ -388,7 +388,9 @@ describe('createHarnessRunner', () => {
       profiles: () => profiles,
       endpoints: () => endpoints,
       secret: (name) => (name === 'cloudKey' ? 'sk-cloud' : undefined),
-      mcpServers: (cwd) => ({ code: { type: 'stdio', command: 'node', args: ['--edit-roots', cwd], env: {} } }),
+      mcpServers: (_role, { cwd }) => ({
+        code: { type: 'stdio', command: 'node', args: ['--edit-roots', cwd], env: {} }
+      }),
       pathEnv: bin,
       env: { PATH: '/usr/bin:/bin', HOME: home, SSH_AUTH_SOCK: '/run/ssh.sock', GH_TOKEN: 'gh' },
       adapters: {
@@ -561,6 +563,22 @@ describe('createHarnessRunner', () => {
     const noBin = make({ pathEnv: path.join(tmp, 'empty') })
     await expect(noBin.spawn('p', { harness: 'fake', task: 't', cwd: work })).rejects.toThrow(/fake-harness.*not found/)
     expect(delivered).toEqual([])
+  })
+
+  it('asks for the subagent MCP set and narrows the code server to the cwd', async () => {
+    const asked: unknown[] = []
+    const seen: any[] = []
+    const r = make({
+      mcpServers: (role, opts) => {
+        asked.push([role, opts])
+        return { code: { type: 'stdio', command: 'node', args: ['--edit-roots', `/orgs:${opts.cwd}`], env: {} } }
+      },
+      adapters: { pi: { ...fakeAdapter, prepare: (run) => (seen.push(run.mcp), fakeAdapter.prepare(run)) } }
+    })
+    await r.spawn('p', { harness: 'fake', task: 't', cwd: work })
+    expect(asked).toEqual([['subagent', { cwd: work, sessionKey: undefined }]])
+    expect(seen[0].code.args).toEqual(['--edit-roots', work])
+    await until(() => delivered.length === 1)
   })
 
   it('gives the adapter the MCP set for the cwd, or none when the profile turns MCP off', async () => {

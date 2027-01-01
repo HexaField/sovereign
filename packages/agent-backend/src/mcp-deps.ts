@@ -1,4 +1,4 @@
-// Build the SovereignToolDeps bag for the Claude Code MCP server. Lives in
+// Build the SovereignToolDeps bag for the Sovereign MCP server. Lives in
 // the agent-backend module so the entry point doesn't need to know how each
 // MCP tool wires into the underlying services.
 
@@ -9,11 +9,12 @@ import type {
   TaskMcpDeps,
   PrWatchMcpDeps,
   SovereignToolDeps
-} from './claude-code/mcp-server.js'
-import type { ActionMcpDeps } from './claude-code/action-tools.js'
-import type { GoalMcpDeps } from './claude-code/goal-tools.js'
-import type { DecisionMcpDeps } from './claude-code/decision-tools.js'
-import type { ForgeMcpDeps } from './claude-code/forge-tools.js'
+} from './mcp/mcp-server.js'
+import type { ActionMcpDeps } from './mcp/action-tools.js'
+import type { GoalMcpDeps } from './mcp/goal-tools.js'
+import type { SkillMcpDeps } from './mcp/skill-tools.js'
+import type { DecisionMcpDeps } from './mcp/decision-tools.js'
+import type { ForgeMcpDeps } from './mcp/forge-tools.js'
 import type { ImageGenToolDeps } from './image-gen/image-gen.js'
 import type { RoutingBackend } from './factory.js'
 import type { CronService } from '@sovereign/scheduler'
@@ -82,6 +83,8 @@ export interface SovereignMcpDepsInput {
   goals?: GoalMcpDeps
   /** image_generate, in every thread; each call checks config imageGen.enabled. */
   imageGen?: ImageGenToolDeps
+  /** `skill`, for every caller that is not a Claude Code session. */
+  skills?: SkillMcpDeps
   /** Harness profiles (config `agentBackend.harnesses`) and the runner for the
    *  non-claude ones. Unset: only claude runs. */
   harnesses?: {
@@ -425,6 +428,7 @@ export function buildSovereignMcpDeps(input: SovereignMcpDepsInput): SovereignTo
     ...(input.decisions ? { decisions: input.decisions } : {}),
     ...(input.actions ? { actions: input.actions } : {}),
     ...(input.goals ? { goals: input.goals } : {}),
-    ...(input.imageGen ? { imageGen: input.imageGen } : {})
+    ...(input.imageGen ? { imageGen: input.imageGen } : {}),
+    ...(input.skills ? { skills: input.skills } : {})
   }
 }

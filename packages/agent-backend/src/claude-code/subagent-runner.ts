@@ -7,7 +7,6 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { withEditRoot } from './config.js'
 
 /** Built-in tools a child may call. No Agent: children never spawn children.
  *  WebFetch and WebSearch serve research children (deep-research researchers). */
@@ -24,10 +23,6 @@ export const SUBAGENT_AUTO_COMPACT_WINDOW = 200_000
  *  because every call re-reads the whole prompt (threads averaged 627k per
  *  call on 10 Nov, 46 % of cache reads). The 1M model stays underneath. */
 export const THREAD_AUTO_COMPACT_WINDOW = 400_000
-
-/** MCP servers a child connects to, when configured. `sovereign` is the
- *  narrow subagent endpoint (browser + embeddings). */
-export const SUBAGENT_MCP_SERVERS = ['codegraph', 'semble', 'code', 'sovereign']
 
 /** Children running at once per parent session. */
 export const MAX_SUBAGENTS_PER_PARENT = 4
@@ -110,43 +105,4 @@ export function buildSubagentSystemPrompt(opts: {
   const date = (opts.now ?? new Date()).toISOString().slice(0, 10)
   parts.push(`# Environment\n\n- Working directory: ${opts.cwd}\n- Platform: ${process.platform}\n- Date: ${date}`)
   return parts.filter(Boolean).join('\n\n')
-}
-
-/**
- * MCP servers for a child: the configured servers plus the user-scope ones
- * from `~/.claude.json` (the child's `settingSources` no longer loads them),
- * filtered to {@link SUBAGENT_MCP_SERVERS}.
- */
-export function selectSubagentMcpServers(configured: Record<string, any>, claudeJsonPath: string): Record<string, any> {
-  let userScope: Record<string, any> = {}
-  try {
-    userScope = JSON.parse(fs.readFileSync(claudeJsonPath, 'utf8')).mcpServers ?? {}
-  } catch {
-    /* no user-scope servers */
-  }
-  const all = { ...userScope, ...configured }
-  const out: Record<string, any> = {}
-  for (const name of SUBAGENT_MCP_SERVERS) if (all[name]) out[name] = all[name]
-  return out
-}
-
-/**
- * A child's MCP servers from the configured ones: the code server may also
- * edit in `cwd`, `sovereign` is the narrow subagent endpoint (browser +
- * embeddings) of the server at `origin`, and the set is
- * {@link selectSubagentMcpServers}'. Claude subagents and every other
- * harness (`harness/mcp.ts`) start from this.
- */
-export function subagentMcpServers(
-  configured: Record<string, any>,
-  opts: { cwd?: string; claudeJsonPath: string; origin?: string }
-): Record<string, any> {
-  const servers: Record<string, any> = { ...configured }
-  if (opts.cwd && servers.code) servers.code = withEditRoot(servers.code, opts.cwd)
-  // Never a configured `sovereign` entry: it is this server's own, or none.
-  delete servers.sovereign
-  // alwaysLoad: true keeps sovereign tools in context at turn 1 (no ToolSearch).
-  if (opts.origin)
-    servers.sovereign = { type: 'http' as const, url: `${opts.origin}/api/mcp/subagent`, alwaysLoad: true }
-  return selectSubagentMcpServers(servers, opts.claudeJsonPath)
 }

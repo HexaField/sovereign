@@ -99,7 +99,7 @@ describe('served models', () => {
       const config = () => ({ ...base, endpoints: served.overlay(base.endpoints) })
       const refresh = () => served.refresh(base.endpoints)
 
-      const backend = createLocalLlmBackend(config, { dataDir: dir, refreshEndpoints: refresh, enableSemble: false })
+      const backend = createLocalLlmBackend(config, { dataDir: dir, refreshEndpoints: refresh })
       expect(await backend.listAvailableModels!()).toMatchObject({ models: ['new-model'], defaultModel: 'new-model' })
 
       const endpointModels = createEndpointModels({})

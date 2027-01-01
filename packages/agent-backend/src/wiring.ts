@@ -3,6 +3,8 @@
 // returning concrete refs the entry point binds to chat/threads/scheduler.
 
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import {
   harnessNameForBackendKind,
   threadBackendKindFor,
@@ -20,14 +22,16 @@ import { createActiveSessions, type ActiveSessions } from './active-sessions.js'
 import {
   createClaudeCodeBackend,
   claudeCodeConfigGetter,
-  createSovereignMcpServer,
-  createCallMcpServer,
-  createForgeMcpServer,
-  SUBAGENT_SOVEREIGN_TOOLS,
   createAskUserQuestionStore,
   type ClaudeCodeBackend,
   type AskUserQuestionStore
 } from './claude-code/index.js'
+import {
+  createSovereignMcpServer,
+  createCallMcpServer,
+  createForgeMcpServer,
+  SUBAGENT_SOVEREIGN_TOOLS
+} from './mcp/index.js'
 import { createLocalLlmBackend, localLlmConfigGetter } from './local-llm/index.js'
 import { createServedModels, onLocalPort } from './local-llm/served-models.js'
 import { createEndpointModels } from './harness/endpoint-models.js'
@@ -39,7 +43,7 @@ import { createHarnessRunner } from './harness/runner.js'
 import { createHarnessSlots } from './harness/spawn.js'
 import { createAgentRoutes, type AgentRoutes, type AgentRoutesConfig } from './harness/route.js'
 import { createAcpThreadBackend } from './harness/thread.js'
-import { harnessMcpServers } from './harness/mcp.js'
+import { sessionMcpSpecs, type McpRole } from './mcp/servers.js'
 import { forgeRethinkShape } from './harness/forge-rethink.js'
 import { callSessionOf, tileOfThread } from './call-session.js'
 import { createCronService, type CronService } from '@sovereign/scheduler'
@@ -83,19 +87,19 @@ export interface AgentBackendWiringInput {
   sovereignOrigin: () => string
   /** Presence-thread integration. When set, the seven presence_* MCP tools
    *  are registered. Sourced from `@sovereign/presence`. */
-  presence?: import('./claude-code/mcp-server.js').PresenceMcpDeps
+  presence?: import('./mcp/mcp-server.js').PresenceMcpDeps
   /** Task service. When set, the eight task_* MCP tools are registered. */
-  tasks?: import('./claude-code/mcp-server.js').TaskMcpDeps
+  tasks?: import('./mcp/mcp-server.js').TaskMcpDeps
   /** PR watcher. Its methods are bound later; when set, the pr_watch* MCP tools are registered. */
-  prWatch?: import('./claude-code/mcp-server.js').PrWatchMcpDeps
+  prWatch?: import('./mcp/mcp-server.js').PrWatchMcpDeps
   /** Forge rethink runner. Its methods are bound later; the forge_* tools appear in forge-rethink threads. */
-  forge?: import('./claude-code/forge-tools.js').ForgeMcpDeps
+  forge?: import('./mcp/forge-tools.js').ForgeMcpDeps
   /** Forge decisions. Bound later; decision_open / decision_close appear in every thread from then on. */
-  decisions?: import('./claude-code/decision-tools.js').DecisionMcpDeps
+  decisions?: import('./mcp/decision-tools.js').DecisionMcpDeps
   /** Forge actions. Bound later; action_list / action_open / action_update / action_done appear in every thread from then on. */
-  actions?: import('./claude-code/action-tools.js').ActionMcpDeps
+  actions?: import('./mcp/action-tools.js').ActionMcpDeps
   /** Goal feed, read-only. Bound only when `goals.enabled`; goal_list appears in every thread from then on. */
-  goals?: import('./claude-code/goal-tools.js').GoalMcpDeps
+  goals?: import('./mcp/goal-tools.js').GoalMcpDeps
   /** Local image generation (image_generate); the tool is in every thread and each call checks config imageGen.enabled. */
   imageGen?: import('./image-gen/image-gen.js').ImageGenToolDeps
   /** Path to PRESENCE_INTERNAL.md — appended to the session prompt for the
@@ -375,13 +379,23 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     : undefined
 
   const harnessProfiles = () => configStore.get<Record<string, HarnessProfile>>('agentBackend.harnesses') ?? {}
-  const harnessClaudeConfig = claudeCodeConfigGetter(configStore, dataDir, input.configDir)
+  // One config for every harness: the configured MCP servers (and the code server's org edit roots) come from it.
+  const orgRoots = () => orgManager.listOrgs().map((o) => o.path)
+  const harnessClaudeConfig = claudeCodeConfigGetter(configStore, dataDir, input.configDir, orgRoots)
   // One counter for a profile's maxConcurrent across one-shot runs and ACP thread processes.
   const harnessSlots = createHarnessSlots()
   // An ACP-capable profile (devin, opencode, pi: adapter declares threadCapable) gets the
   // thread backend without a config entry: 'acp' is never user-enabled, it is
   // served whenever such a profile exists.
   const acpProfilesExist = () => Object.values(harnessProfiles()).some((p) => threadBackendKindFor(p) === 'acp')
+  /** A session's MCP set by role, in the neutral form: harness processes and local-LLM sessions. */
+  const mcpSpecs = (role: McpRole, opts: { cwd?: string; sessionKey?: string }) =>
+    sessionMcpSpecs(role, {
+      configured: harnessClaudeConfig().mcpServers ?? {},
+      ...opts,
+      origin: input.sovereignOrigin(),
+      claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`
+    })
   const harnessRunner = createHarnessRunner({
     dataDir,
     home: process.env.HOME ?? '',
@@ -389,12 +403,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     profiles: harnessProfiles,
     endpoints: () => configStore.get<Record<string, ModelEndpoint>>('agentBackend.endpoints') ?? {},
     secret: (name) => configStore.getSecret(name) || undefined,
-    mcpServers: (cwd) =>
-      harnessMcpServers(harnessClaudeConfig().mcpServers ?? {}, {
-        cwd,
-        claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`,
-        origin: input.sovereignOrigin()
-      }),
+    mcpServers: mcpSpecs,
     activeSessions,
     slots: harnessSlots
   })
@@ -497,7 +506,15 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     ...(input.decisions ? { decisions: input.decisions } : {}),
     ...(input.actions ? { actions: input.actions } : {}),
     ...(input.goals ? { goals: input.goals } : {}),
-    ...(input.imageGen ? { imageGen: input.imageGen } : {})
+    ...(input.imageGen ? { imageGen: input.imageGen } : {}),
+    skills: {
+      // Sovereign's skills (seeded at boot), then Claude Code's: the first root wins a name.
+      roots: () => [
+        ...(input.configDir ? [path.join(input.configDir, 'skills')] : []),
+        path.join(os.homedir(), '.claude', 'skills')
+      ],
+      backendKindOf: (key) => sessionsRegistry.getBySession(key)?.backendKind
+    }
   })
   const sovereignMcpServer = createSovereignMcpServer(sharedMcpDeps)
 
@@ -521,23 +538,6 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
   // a dep so it gets the same identity/context.
   const home = process.env.HOME ?? ''
   const globalPersonalityPath = home ? `${home}/.claude/CLAUDE.md` : undefined
-
-  // External MCP bridges for local-llm — resolve AD4M config from the config store.
-  // When ad4m.mcpUrl exists and a valid token file contains a JWT, the bridge
-  // auto-connects on first tool call. Otherwise it stays dormant.
-  const mcpBridges: Array<{ name: string; endpoint: string; authToken?: string }> = []
-  const ad4mMcpUrl = configStore.get<string>('ad4m.mcpUrl')?.trim() || ''
-  if (ad4mMcpUrl) {
-    const tokenFile = `${dataDir}/ad4m-token.json`
-    let ad4mToken: string | undefined
-    try {
-      const raw = fs.readFileSync(tokenFile, 'utf-8')
-      ad4mToken = (JSON.parse(raw) as { token?: string }).token ?? undefined
-    } catch {
-      /* no token — bridge will try without auth */
-    }
-    mcpBridges.push({ name: 'ad4m', endpoint: ad4mMcpUrl, authToken: ad4mToken })
-  }
 
   const enabledBackends = configStore.get<string[]>('agentBackend.enabled') as AgentBackendKind[]
   const defaultKind = configStore.get<AgentBackendKind>('agentBackend.default')
@@ -565,8 +565,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
     },
     factories: {
       'claude-code': () => {
-        const orgRoots = () => orgManager.listOrgs().map((o) => o.path)
-        const cc = createClaudeCodeBackend(claudeCodeConfigGetter(configStore, dataDir, input.configDir, orgRoots), {
+        const cc = createClaudeCodeBackend(harnessClaudeConfig, {
           sovereignMcpServer,
           sovereignOrigin: input.sovereignOrigin,
           callSession,
@@ -643,8 +642,8 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
           ),
           subagentPromptFile: input.configDir ? `${input.configDir}/SUBAGENT.md` : undefined,
           globalPersonalityFile: globalPersonalityPath,
-          sovereignTools: sharedMcpDeps,
-          mcpBridges,
+          mcpServers: mcpSpecs,
+          callSession,
           threadToolProfile: (sessionKey) => threadManager?.get(sessionKey)?.toolProfile,
           callTools
         })
@@ -660,12 +659,7 @@ export function wireAgentBackend(input: AgentBackendWiringInput): AgentBackendWi
           profiles: harnessProfiles,
           endpoints: () => configStore.get<Record<string, ModelEndpoint>>('agentBackend.endpoints') ?? {},
           secret: (name) => configStore.getSecret(name) || undefined,
-          mcpServers: (cwd) =>
-            harnessMcpServers(harnessClaudeConfig().mcpServers ?? {}, {
-              cwd,
-              claudeJsonPath: `${process.env.HOME ?? ''}/.claude.json`,
-              origin: input.sovereignOrigin()
-            }),
+          mcpServers: mcpSpecs,
           defaultCwd: () => harnessClaudeConfig().cwd || undefined,
           threadHarness: (sessionKey) => threadManager?.get(sessionKey)?.harness,
           threadCwd: (sessionKey) => threadManager?.get(sessionKey)?.cwd,

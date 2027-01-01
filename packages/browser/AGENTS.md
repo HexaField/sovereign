@@ -79,7 +79,7 @@ A session that no caller knows about holds a slot under the cap (`maxSessions`, 
 - **Idle expiry.** A sweep closes a session with no `open` or `act` for `idleTimeoutMs` (default 15 min). `act` counts at its start and its end. An action that runs longer than the limit loses its session.
 - **The cap error lists the open sessions** (id, URL without query or hash, idle time), so an agent can close one with `browser_close`. The service does not evict by itself: another thread can be using the session.
 
-`idleTimeoutMs` and `openTimeoutMs` are `BrowserManagerConfig` options. The server passes no browser options, so there is no config field. The tool descriptions (`agent-backend`: `claude-code/mcp-server.ts`, `local-llm/tools/sovereign.ts`) state the default limits; change them with the defaults.
+`idleTimeoutMs` and `openTimeoutMs` are `BrowserManagerConfig` options. The server passes no browser options, so there is no config field. The tool descriptions (`agent-backend`: `mcp/mcp-server.ts`) state the default limits; change them with the defaults.
 
 ## Tests
 

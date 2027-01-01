@@ -1,17 +1,16 @@
 // S24: Local LLM External Tools — verify that the local-llm backend
-// correctly routes tool calls through all four tiers of the executor:
+// reaches its session's MCP set (the same set as every other harness,
+// agent-backend mcp/servers.ts) through its MCP client:
 //
-//   1. Sovereign tools (sovereign_* prefix) — scripted tool_use for
-//      sovereign_sessions_list, verify the tool executes and the result
-//      feeds back to the model.
+//   1. Sovereign tools — a scripted mcp__sovereign__sessions_list call
+//      runs on the server's /api/mcp?session=<key> and its result feeds
+//      back to the model.
 //
-//   2. Semble tools (semble_* prefix) — verify schemas appear in the
-//      context budget (tool registration), and a scripted semble_search
-//      call routes to the CLI wrapper (graceful error since semble
-//      binary absent in the Docker container).
+//   2. Deferred schemas — the context budget lists the core tools and
+//      ToolSearch only; MCP tools stay off the wire until searched.
 //
-//   3. MCP bridge — no AD4M server running in the wind tunnel, so the
-//      bridge stays dormant. Verify no crash and session still functions.
+//   3. ToolSearch — a scripted search for "sessions" connects the MCP
+//      set and returns mcp__sovereign__* schemas to the model.
 //
 //   4. Core tools (Read/Write/Bash/etc.) — scripted Read tool call,
 //      verify it executes and returns a result.
@@ -35,7 +34,7 @@ function is404(err: any): boolean {
 export const s24LocalLlmTools: Scenario = {
   id: 's24',
   name: 'Local LLM External Tools',
-  description: 'Sovereign tool routing, semble schema registration, MCP bridge resilience, core tool execution',
+  description: 'Sovereign MCP tool routing, deferred MCP schemas, ToolSearch over MCP tools, core tool execution',
 
   async run(ctx: ScenarioContext): Promise<ScenarioResult> {
     const { client, mockLlmUrl } = ctx
@@ -79,8 +78,8 @@ export const s24LocalLlmTools: Scenario = {
     // 3. Connect WS
     await client.connectWs(['chat', 'threads'])
 
-    // ── Test A: Sovereign tool routing (sovereign_sessions_list) ──────
-    // Script the mock to call sovereign_sessions_list, then respond with
+    // ── Test A: Sovereign tool routing (mcp__sovereign__sessions_list) ──
+    // Script the mock to call mcp__sovereign__sessions_list, then respond with
     // text on the follow-up turn (after receiving the tool result).
     await fetch(`${mockLlmUrl}/mock/scripts`, { method: 'DELETE' })
     await fetch(`${mockLlmUrl}/mock/script`, {
@@ -90,7 +89,7 @@ export const s24LocalLlmTools: Scenario = {
         pattern: 's24-sovereign-tool',
         toolUse: {
           id: 'call_s24_sessions',
-          name: 'sovereign_sessions_list',
+          name: 'mcp__sovereign__sessions_list',
           input: {}
         },
         once: true,
@@ -125,13 +124,17 @@ export const s24LocalLlmTools: Scenario = {
 
     // The follow-up request should contain a tool role message with the
     // session list result (proves sovereign tool executed and fed back).
-    const toolResultRequests = openAiRequests.filter((e: any) => (e.messages ?? []).some((m: any) => m.role === 'tool'))
+    // A failed MCP call comes back as an error that names the server; only a
+    // result without it proves the call ran on the server.
+    const toolResultRequests = openAiRequests.filter((e: any) =>
+      (e.messages ?? []).some(
+        (m: any) => m.role === 'tool' && !String(m.content ?? '').includes('sovereign did not connect')
+      )
+    )
     metrics.toolResultFedBack = toolResultRequests.length > 0
 
-    // ── Test B: Semble tool schema registration ──────────────────────
-    // Verify the context budget reports semble tools among the registered
-    // schemas. In the Docker container, semble binary doesn't exist, but
-    // the schemas should still register.
+    // ── Test B: MCP schemas are deferred ─────────────────────────────
+    // Before any search the wire holds the core tools and ToolSearch only.
     let contextBudget: any = null
     try {
       contextBudget = await client.timed('context-budget', () =>
@@ -142,67 +145,64 @@ export const s24LocalLlmTools: Scenario = {
       metrics.contextBudgetError = err?.message
     }
 
-    let sembleRegistered = false
-    let sovereignRegistered = false
+    let toolSearchRegistered = false
+    let mcpOnWire = false
     let totalToolCount = 0
     if (contextBudget?.tools?.entries) {
       const toolNames: string[] = contextBudget.tools.entries.map((t: any) => t.name)
       totalToolCount = toolNames.length
-      sembleRegistered = toolNames.some((n: string) => n.startsWith('semble_'))
-      sovereignRegistered = toolNames.some((n: string) => n.startsWith('sovereign_'))
+      toolSearchRegistered = toolNames.includes('ToolSearch')
+      mcpOnWire = toolNames.some((n: string) => n.startsWith('mcp__'))
       metrics.toolNames = toolNames
     }
     metrics.totalToolCount = totalToolCount
-    metrics.sembleRegistered = sembleRegistered
-    metrics.sovereignRegistered = sovereignRegistered
+    metrics.toolSearchRegistered = toolSearchRegistered
+    metrics.mcpOnWire = mcpOnWire
 
-    // ── Test C: Semble tool routing (graceful error) ─────────────────
-    // Script the mock to call semble_search. The semble binary doesn't
-    // exist in Docker, so the tool should return a graceful error. This
-    // proves the routing works — the call reached the semble executor.
+    // ── Test C: ToolSearch finds the MCP tools ───────────────────────
     await fetch(`${mockLlmUrl}/mock/scripts`, { method: 'DELETE' })
+    await fetch(`${mockLlmUrl}/mock/log`, { method: 'DELETE' })
     await fetch(`${mockLlmUrl}/mock/script`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        pattern: 's24-semble-tool',
+        pattern: 's24-tool-search',
         toolUse: {
-          id: 'call_s24_semble',
-          name: 'semble_search',
-          input: { query: 'test query' }
+          id: 'call_s24_search',
+          name: 'ToolSearch',
+          input: { query: 'sessions' }
         },
         once: true,
         needsTools: true
       })
     })
 
-    let sembleToolRouted = false
+    let searchIdle = false
     try {
-      await client.timed('semble-tool-send', () => client.sendMessage(thread.id, 's24-semble-tool test'))
-      const idle = await client.timed('semble-tool-idle', () => waitForThreadIdle(client, thread.id, 30000))
-      sembleToolRouted = idle
+      await client.timed('tool-search-send', () => client.sendMessage(thread.id, 's24-tool-search test'))
+      searchIdle = await client.timed('tool-search-idle', () => waitForThreadIdle(client, thread.id, 30000))
     } catch (err: any) {
-      metrics.sembleToolError = err?.message
+      metrics.toolSearchError = err?.message
     }
-    metrics.sembleToolRouted = sembleToolRouted
+    metrics.toolSearchIdle = searchIdle
     client.drainWs('chat.status')
     client.drainWs('chat.turn')
 
-    // Check that the semble tool result was fed back to the mock
-    // (even though it returned an error, the routing worked).
+    let searchFoundMcp = false
     try {
       const logRes2 = await fetch(`${mockLlmUrl}/mock/log`)
       const fullLog = (await logRes2.json()) as any[]
-      const afterSemble = fullLog.filter((e: any) => e.format === 'openai')
-      const sembleToolResults = afterSemble.filter((e: any) =>
-        (e.messages ?? []).some(
-          (m: any) => m.role === 'tool' && (m.name === 'semble_search' || m.content?.includes('semble'))
+      searchFoundMcp = fullLog
+        .filter((e: any) => e.format === 'openai')
+        .some((e: any) =>
+          (e.messages ?? []).some(
+            (m: any) => m.role === 'tool' && String(m.content ?? '').includes('mcp__sovereign__sessions_')
+          )
         )
-      )
-      metrics.sembleToolResultFedBack = sembleToolResults.length > 0
     } catch {
-      metrics.sembleToolLogError = 'failed'
+      metrics.toolSearchLogError = 'failed'
     }
+    metrics.searchFoundMcp = searchFoundMcp
 
     // ── Test D: Core tool routing (Read) ─────────────────────────────
     // Script the mock to call Read on a known file. In the Docker
@@ -235,24 +235,21 @@ export const s24LocalLlmTools: Scenario = {
 
     // ── Verdict ──────────────────────────────────────────────────────
     // Primary assertions:
-    //   1. Sovereign tool call executed and fed result back to model
-    //   2. Session has more than 7 tools (core 7 + sovereign + semble)
-    //   3. Semble tool call routed (even if CLI absent)
+    //   1. The sovereign MCP call executed and fed its result back to the model
+    //   2. ToolSearch is on the wire and no MCP schema is, before a search
+    //   3. ToolSearch returned the sovereign MCP schemas
     //   4. Core tool call worked
     const sovereignRouted = sovereignToolOk && toolResultRequests.length > 0
     const coreRouted = coreToolOk
-
-    // sovereignRouted is the critical path — proves the 4-tier executor
-    // works. Semble schema registration proves the schemas load. Core
-    // tool proves the fallback tier. MCP bridge not crashing (session
-    // still functioning) proves resilience.
-    const passed = sovereignRouted && coreRouted
+    const deferred = totalToolCount === 0 || (toolSearchRegistered && !mcpOnWire)
+    const searched = searchIdle && searchFoundMcp
+    const passed = sovereignRouted && deferred && searched && coreRouted
 
     return cleanup({
       passed,
       summary: passed
-        ? `tool routing OK — sovereign=${sovereignRouted}, semble-schemas=${sembleRegistered} (${totalToolCount} tools), core=${coreRouted}`
-        : `tool routing failed — sovereign=${sovereignRouted}, tools=${totalToolCount}, semble-routed=${sembleToolRouted}, core=${coreRouted}`,
+        ? `tool routing OK — sovereign=${sovereignRouted}, deferred=${deferred} (${totalToolCount} tools), search=${searched}, core=${coreRouted}`
+        : `tool routing failed — sovereign=${sovereignRouted}, deferred=${deferred} (${totalToolCount} tools), search=${searched}, core=${coreRouted}`,
       metrics,
       samples: client.samples
     })

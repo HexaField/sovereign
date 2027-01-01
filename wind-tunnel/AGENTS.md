@@ -31,7 +31,7 @@ To judge a dependency or refactor, run the suite on the change **and** on its pa
 - **Token counts drive local-llm compaction.** The backend trusts server-reported `prompt_tokens` (streamed when `stream_options.include_usage` is set, as with llama.cpp). The mock reports about chars/4 of each request. Compaction also needs more than 12 messages, because the backend always keeps the last 10 verbatim, so fill with many rounds, not a few huge ones.
 - **History versus model context.** `threadHistory` (`GET /api/threads/:id/history`) returns the original conversation, which compaction never alters. Compaction summaries live only in the model-context view: `fullHistory` (WS `chat.history.full`, backed by `getFullHistory`).
 - **The build context mirrors a fresh checkout** (`.dockerignore`): host `node_modules`, `dist`, and `services/` (Python virtualenvs and training data, tens of GB) stay out.
-- **Skips:** s10 (ad4m lane inactive), s18 (`SWT_BENCHMARK_PROMPT` unset), and s31 (local-llm threads have no `agents_spawn`) report a pass while skipping.
+- **Skips:** s10 (ad4m lane inactive) and s18 (`SWT_BENCHMARK_PROMPT` unset) report a pass while skipping.
 
 ## The ad4m lane (`--ad4m`, s10)
 

@@ -6,7 +6,7 @@
 // `{dataDir}/embeddings.db` — nothing leaves the machine.
 
 import path from 'node:path'
-import type { EmbeddingsToolDeps } from './claude-code/mcp-server.js'
+import type { EmbeddingsToolDeps } from './mcp/mcp-server.js'
 
 // Dynamic import — @sovereign/embeddings may not exist in all builds.
 // The caller checks availability before wiring this service.
