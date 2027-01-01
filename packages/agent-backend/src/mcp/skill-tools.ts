@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import { isNonClaudeCaller } from './caller-kind.js'
 
 export interface SkillMcpDeps {
   /** Skill roots, first wins on a name clash. Read at each call, so new skills show at once. */
@@ -102,7 +103,7 @@ const okText = (text: string) => ({ content: [{ type: 'text' as const, text }] }
 
 /** `skill`, for a caller that is not a Claude Code session (Claude Code loads skills itself). */
 export function skillTools(deps: SkillMcpDeps | undefined, caller: string | undefined): any[] {
-  if (!deps || !caller || deps.backendKindOf(caller) === 'claude-code') return []
+  if (!deps || !isNonClaudeCaller(deps.backendKindOf, caller)) return []
   return [
     tool(
       'skill',

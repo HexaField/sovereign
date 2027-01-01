@@ -166,6 +166,9 @@ export const defaults: SovereignConfig = {
     maxPixels: 2_097_152,
     timeoutMs: 20 * 60_000
   },
+  webSearch: {
+    searxngUrl: ''
+  },
   uploads: {
     maxFileMb: 2048
   },

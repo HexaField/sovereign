@@ -131,6 +131,14 @@ describe('Config Schema', () => {
       expect(check({ ...on, other: 1 })).toBe(false)
     })
 
+    it('accepts webSearch: off by default, a URL validates, junk is rejected', () => {
+      expect(defaults.webSearch.searxngUrl).toBe('')
+      const check = (webSearch: unknown) => validate({ ...structuredClone(defaults), webSearch }).valid
+      expect(check({ searxngUrl: 'http://127.0.0.1:8888' })).toBe(true)
+      expect(check({ searxngUrl: 8888 })).toBe(false)
+      expect(check({ searxngUrl: '', maxResults: 5 })).toBe(false)
+    })
+
     it('accepts localLlm tool profiles: the call profile is the default, junk is rejected', () => {
       const ll = defaults.agentBackend.localLlm
       expect(ll.toolProfiles).toEqual({

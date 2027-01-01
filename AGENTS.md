@@ -109,7 +109,7 @@ Each file holds the sections named here. Where a section spans several packages,
 
 - `packages/ad4m/AGENTS.md` — SDK API changes to know, the mention waker, wake text config, routing a reply to the thread that wrote.
 - `packages/agent-backend/AGENTS.md` — post-rebuild session conflicts, model lock, one session per thread, Claude Agent SDK and model catalog, subagents (`agents_spawn`), turns cut short, context management.
-- `packages/agent-backend/src/mcp/AGENTS.md` — Sovereign's MCP tools and each session's MCP set by role (thread, subagent, call), the same for every harness; MCP opt-outs; the `skill` tool.
+- `packages/agent-backend/src/mcp/AGENTS.md` — Sovereign's MCP tools and each session's MCP set by role (thread, subagent, call), the same for every harness; MCP opt-outs; the `skill` and `web_search` tools.
 - `packages/agent-backend/src/image-canvas/AGENTS.md` — the `image_canvas_*` tools.
 - `packages/agent-backend/src/harness/AGENTS.md` — subagent harnesses (other coding-agent CLIs).
 - `packages/agent-backend/src/local-llm/AGENTS.md` — the local-LLM harness: measures, loop budget, time limits, sampling, oMLX probe findings; context management (budget, hysteresis, the kept request, announced steps); tools: the MCP client and ToolSearch, Edit match tiers, large-output spill files, tool-call repair, Bash/Glob/Read limits.
