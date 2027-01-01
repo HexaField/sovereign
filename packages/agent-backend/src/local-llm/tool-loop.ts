@@ -13,6 +13,7 @@ import {
   type ToolSchema
 } from './inference.js'
 import type { ToolResult } from './tools/index.js'
+import { ANNOUNCEMENT_NUDGE, announcesNextStep } from './announcement.js'
 
 /**
  * A chat message as stored in a local-llm session: the OpenAI wire shape
@@ -75,6 +76,10 @@ export interface ToolLoopDeps {
    *  this callback is for callers that want to accumulate blocks separately
    *  (e.g. to populate ParsedTurn.thinkingBlocks on the final turn). */
   onThinking?: (content: string) => void
+  /** After a tool round, a reply with no tool call whose last sentence announces a next step
+   *  ("Committing:") gets one user-role note (`ANNOUNCEMENT_NUDGE`) and the loop goes on. At
+   *  most once per turn; never with `replyTool`. */
+  nudgeAnnouncedSteps?: boolean
 }
 
 export interface ToolLoopResult {
@@ -248,6 +253,7 @@ export async function runToolLoop(
   let lastPromptTokens: number | undefined
   const executedTools = new Set<string>()
   let silent = false
+  let nudged = false
 
   while (iterations < maxIter) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
@@ -367,7 +373,21 @@ export async function runToolLoop(
     // finish_reason: 'tool_calls' correctly even when tool_calls IS present.
     // Trust the presence of tool_calls over finish_reason for cross-server
     // compatibility rather than gating on finish_reason.
-    if (!toolCalls || toolCalls.length === 0) break
+    if (!toolCalls || toolCalls.length === 0) {
+      if (
+        deps.nudgeAnnouncedSteps &&
+        !deps.replyTool &&
+        !nudged &&
+        toolCallCount > 0 &&
+        assistantMsg.content &&
+        announcesNextStep(assistantMsg.content)
+      ) {
+        nudged = true
+        messages.push({ role: 'user', content: ANNOUNCEMENT_NUDGE, timestamp: Date.now() })
+        continue
+      }
+      break
+    }
 
     let stopAfterThisRound = false
     for (const toolCall of toolCalls) {

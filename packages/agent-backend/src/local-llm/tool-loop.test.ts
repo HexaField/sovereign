@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { runToolLoop, type ChatMessage, type ToolLoopDeps } from './tool-loop.js'
 import { ContextOverflowError, type CompletionResponse } from './inference.js'
+import { ANNOUNCEMENT_NUDGE } from './announcement.js'
 
 function response(
   message: { content: string | null; tool_calls?: CompletionResponse['choices'][number]['message']['tool_calls'] },
@@ -342,5 +343,82 @@ describe('runToolLoop', () => {
     const callArgs = complete.mock.calls[0][1]
     expect(callArgs.tools).toEqual([dynamicSchema])
     expect(callArgs.tools).not.toContainEqual(staticSchema)
+  })
+})
+
+describe('runToolLoop: announced but not done', () => {
+  const bashCall = (id: string) =>
+    response({
+      content: null,
+      tool_calls: [{ id, type: 'function', function: { name: 'Bash', arguments: '{"command":"true"}' } }]
+    })
+
+  it('after a tool round, a reply that announces a step gets one note and the loop goes on', async () => {
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce(bashCall('c1'))
+      .mockResolvedValueOnce(response({ content: 'The review found nothing. Committing:' }))
+      .mockResolvedValueOnce(bashCall('c2'))
+      .mockResolvedValueOnce(response({ content: 'Committed as abc123.' }))
+    const executeTool = vi.fn().mockResolvedValue({ content: 'ok' })
+    const messages = [userMsg('fix it')]
+    const result = await runToolLoop('s', messages, baseDeps({ complete, executeTool, nudgeAnnouncedSteps: true }))
+
+    expect(complete).toHaveBeenCalledTimes(4)
+    expect(result.finalContent).toBe('Committed as abc123.')
+    const notes = messages.filter((m) => m.role === 'user' && m.content === ANNOUNCEMENT_NUDGE)
+    expect(notes).toHaveLength(1)
+    // The note follows the announcing reply, so the model sees its own line and then the note.
+    const at = messages.findIndex((m) => m.content === ANNOUNCEMENT_NUDGE)
+    expect(messages[at - 1]).toMatchObject({ role: 'assistant', content: 'The review found nothing. Committing:' })
+  })
+
+  it('sends the note at most once per turn', async () => {
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce(bashCall('c1'))
+      .mockResolvedValueOnce(response({ content: 'Next up is the daily note — appending today’s work.' }))
+      .mockResolvedValueOnce(response({ content: 'Let me append it now.' }))
+    const messages = [userMsg('go')]
+    const result = await runToolLoop(
+      's',
+      messages,
+      baseDeps({ complete, executeTool: vi.fn().mockResolvedValue({ content: 'ok' }), nudgeAnnouncedSteps: true })
+    )
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(result.finalContent).toBe('Let me append it now.')
+    expect(messages.filter((m) => m.content === ANNOUNCEMENT_NUDGE)).toHaveLength(1)
+  })
+
+  it('no note before any tool round, for a report, when off, or on a reply-tool profile', async () => {
+    const run = async (deps: Partial<ToolLoopDeps>, replies: CompletionResponse[]) => {
+      const complete = vi.fn()
+      for (const r of replies) complete.mockResolvedValueOnce(r)
+      const messages = [userMsg('go')]
+      await runToolLoop(
+        's',
+        messages,
+        baseDeps({ complete, executeTool: vi.fn().mockResolvedValue({ content: 'ok' }), ...deps })
+      )
+      return {
+        calls: complete.mock.calls.length,
+        notes: messages.filter((m) => m.content === ANNOUNCEMENT_NUDGE).length
+      }
+    }
+    // No tool round yet: a plain answer that happens to end on a colon is left alone.
+    expect(await run({ nudgeAnnouncedSteps: true }, [response({ content: 'Two options:' })])).toEqual({
+      calls: 1,
+      notes: 0
+    })
+    // A report after a tool round.
+    expect(
+      await run({ nudgeAnnouncedSteps: true }, [bashCall('c1'), response({ content: 'Done: all 12 tests pass.' })])
+    ).toEqual({ calls: 2, notes: 0 })
+    // Off by default.
+    expect(await run({}, [bashCall('c1'), response({ content: 'Committing:' })])).toEqual({ calls: 2, notes: 0 })
+    // A reply-tool profile never gets it, even when asked.
+    expect(
+      await run({ nudgeAnnouncedSteps: true, replyTool: 'say' }, [bashCall('c1'), response({ content: 'Committing:' })])
+    ).toEqual({ calls: 2, notes: 0 })
   })
 })

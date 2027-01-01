@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createLocalLlmBackend, type LocalLlmBackend } from './local-llm.js'
 import type { LocalLlmConfig } from './config.js'
 import type { CompletionResponse, InferenceClient } from './inference.js'
+import { ANNOUNCEMENT_NUDGE } from './announcement.js'
 
 let tmpDir: string
 let dataDir: string
@@ -854,20 +855,30 @@ describe('local-llm backend: compaction', () => {
       '6. **Errors & Fixes:** None.\n7. **Tool Results:** None.\n' +
       '8. **Next Step:** Continue conversation.\n</summary>'
 
-    // Queue responses: 6 fill rounds + 1 compaction summary + 1 post-compaction.
-    // The compaction summary call interleaves with fill rounds when the model
-    // detects context overflow.
-    const responses: CompletionResponse[] = []
-    for (let i = 0; i < 8; i++) responses.push(textResponse(`fill ack ${i}`))
-    responses.push(textResponse(structuredSummary))
-    responses.push(textResponse('still here'))
-
-    const { client, complete } = makeFakeClient(...responses)
+    // Route by request: summary calls get the structured summary, turns an ack.
+    // (Compaction runs whenever the estimate passes the threshold, so which
+    // call is a summary call depends on sizes, not on a message count.)
+    let fill = 0
+    const complete = vi
+      .fn()
+      .mockImplementation((msgs: Array<{ role: string; content: string }>) =>
+        Promise.resolve(
+          textResponse(
+            msgs.some((m) => m.role === 'system' && m.content.includes('context compaction engine'))
+              ? structuredSummary
+              : `fill ack ${fill++}`
+          )
+        )
+      )
+    const client: InferenceClient = {
+      complete: complete as unknown as InferenceClient['complete'],
+      healthCheck: vi.fn().mockResolvedValue(true) as unknown as InferenceClient['healthCheck'],
+      updateConfig: vi.fn() as unknown as InferenceClient['updateConfig']
+    }
     const backend = createLocalLlmBackend(config, { dataDir, inferenceClient: client })
     const key = await backend.createSession('t')
 
-    // 8 rounds × (2K user + ~12 assistant) = 16 messages, exceeds
-    // COMPACT_KEEP_RECENT + 2 = 12 and the 75% token threshold.
+    // 8 rounds × (2K user + ~12 assistant) exceed the 75% token threshold.
     for (let i = 0; i < 8; i++) {
       const idle = waitForIdle(backend)
       await backend.sendMessage(key, 'x'.repeat(2000))
@@ -929,7 +940,9 @@ describe('local-llm backend: compaction', () => {
     const systemTurn = turns.find((t) => t.role === 'system')
     expect(systemTurn).toBeDefined()
     expect(systemTurn!.content).toContain('CONTEXT COMPACTION — REFERENCE ONLY')
-    expect(systemTurn!.content).toContain('background context, NOT active instructions')
+    // Background for the current request, which stays verbatim after it — never "not instructions".
+    expect(systemTurn!.content).toContain('background for the current request')
+    expect(systemTurn!.content).not.toContain('NOT active instructions')
     expect(systemTurn!.content).toContain('END OF CONTEXT SUMMARY')
     expect(systemTurn!.content).toContain('Goal:')
     expect(systemTurn!.content).not.toContain('<summary>')
@@ -1252,6 +1265,183 @@ describe('local-llm backend: compaction', () => {
     const contents = userTurns.map((t) => t.content.slice(0, 10))
     const unique = new Set(contents)
     expect(unique.size).toBe(messageCount)
+  })
+})
+
+describe('local-llm backend: compaction budget, active request, announced steps', () => {
+  type WireMsg = {
+    role: string
+    content: string | null
+    tool_calls?: Array<{ id: string }>
+    tool_call_id?: string
+  }
+  const isSummaryCall = (msgs: WireMsg[]) =>
+    msgs.some((m) => m.role === 'system' && (m.content ?? '').includes('context compaction engine'))
+  /** Prompt tokens as a server would count them, roughly: 4 chars a token over the whole request. */
+  const promptTokensOf = (msgs: WireMsg[]) => Math.ceil(JSON.stringify(msgs).length / 4)
+  const bashCall = (id: string, command: string, promptTokens: number): CompletionResponse => ({
+    id: 'r',
+    model: 'test-model',
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id, type: 'function', function: { name: 'Bash', arguments: JSON.stringify({ command }) } }]
+        },
+        finish_reason: 'tool_calls'
+      }
+    ],
+    usage: { prompt_tokens: promptTokens, completion_tokens: 10, total_tokens: promptTokens + 10 }
+  })
+  const clientOf = (complete: ReturnType<typeof vi.fn>): InferenceClient => ({
+    complete: complete as unknown as InferenceClient['complete'],
+    healthCheck: vi.fn().mockResolvedValue(true) as unknown as InferenceClient['healthCheck'],
+    updateConfig: vi.fn() as unknown as InferenceClient['updateConfig']
+  })
+  function seed(sessionKey: string, messages: Array<{ role: string; content: string }>): void {
+    const stateDir = path.join(dataDir, 'agent-backend', 'local-llm-state')
+    fs.mkdirSync(stateDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(stateDir, `${sessionKey}.json`),
+      JSON.stringify({
+        version: 1,
+        data: {
+          sessionKey,
+          backendSessionId: `bsid-${sessionKey}`,
+          cwd: tmpDir,
+          model: 'test-model',
+          systemPrompt: 'You help.',
+          messages: messages.map((m, i) => ({ ...m, timestamp: Date.now() - 10000 + i })),
+          createdAt: Date.now() - 20000,
+          updatedAt: Date.now() - 1000
+        }
+      })
+    )
+  }
+  const SUMMARY =
+    '<summary>\n1. **Goal:** A goal long enough to pass the fifty-character guard in the backend.\n</summary>'
+
+  it("compacts against the session endpoint's contextWindow and compactThreshold, not the global ones", async () => {
+    // Global 4096/3072, as the flat config; the endpoint serving test-model overrides 32768/24576.
+    const config: LocalLlmConfig = {
+      ...makeConfig(),
+      contextWindow: 4096,
+      compactThreshold: 3072,
+      endpoints: [
+        {
+          id: 'big',
+          baseUrl: 'http://127.0.0.1:1',
+          models: ['test-model'],
+          overrides: { contextWindow: 32768, compactThreshold: 24576 }
+        }
+      ]
+    }
+    const seeded = Array.from({ length: 14 }, (_, i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `m${i} ${'x'.repeat(2000)}`
+    }))
+    const run = async (key: string, promptTokens: number) => {
+      seed(key, seeded)
+      let first = true
+      const complete = vi.fn().mockImplementation((msgs: WireMsg[]) => {
+        if (isSummaryCall(msgs)) return Promise.resolve(textResponse(SUMMARY))
+        if (first) {
+          first = false
+          return Promise.resolve(bashCall('tc1', 'echo ok', promptTokens))
+        }
+        return Promise.resolve(textResponse('done'))
+      })
+      const backend = createLocalLlmBackend(config, { dataDir, inferenceClient: clientOf(complete) })
+      const idle = waitForIdle(backend)
+      await backend.sendMessage(key, 'go')
+      await idle
+      return (await backend.getSessionMeta(key))?.compactionCount ?? 0
+    }
+    // ~8k tokens: over the global 3072, under the endpoint's 24576 — no compaction, before or mid-turn.
+    expect(await run('ep-under', 9000)).toBe(0)
+    // Over the endpoint's threshold: it compacts.
+    expect(await run('ep-over', 26000)).toBeGreaterThan(0)
+  })
+
+  it('a long tool turn that compacts mid-loop keeps the request verbatim and every tool pair valid', async () => {
+    const config = { ...makeConfig(), contextWindow: 16384 }
+    const key = 'active-request'
+    seed(key, [
+      { role: 'user', content: `older ask ${'o'.repeat(3000)}` },
+      { role: 'assistant', content: `older answer ${'a'.repeat(3000)}` }
+    ])
+    const REQUEST = 'EXPLAIN-REQUEST: explain clearly and simply what the state of our plans is.'
+    let toolRounds = 0
+    const complete = vi.fn().mockImplementation((msgs: WireMsg[]) => {
+      if (isSummaryCall(msgs)) return Promise.resolve(textResponse(SUMMARY))
+      if (toolRounds < 16) {
+        toolRounds++
+        // Each result is 6000 chars (~1500 tokens): the turn alone passes the 12288 threshold.
+        return Promise.resolve(bashCall(`tc${toolRounds}`, "head -c 6000 /dev/zero | tr '\\0' x", promptTokensOf(msgs)))
+      }
+      return Promise.resolve(textResponse('Here is the state of the plans.'))
+    })
+    const backend = createLocalLlmBackend(config, { dataDir, inferenceClient: clientOf(complete) })
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(key, REQUEST)
+    await idle
+
+    expect((await backend.getSessionMeta(key))?.compactionCount ?? 0).toBeGreaterThan(0)
+    const turnCalls = complete.mock.calls.map((c) => c[0] as WireMsg[]).filter((m) => !isSummaryCall(m))
+    for (const msgs of turnCalls) {
+      // The request is in every request of the turn, as a user message after the system prompt.
+      expect(msgs.filter((m) => m.role === 'user' && m.content === REQUEST)).toHaveLength(1)
+      // Every tool result answers a call in the assistant message before it.
+      const open = new Set<string>()
+      for (const m of msgs) {
+        if (m.role === 'assistant') {
+          open.clear()
+          for (const c of m.tool_calls ?? []) open.add(c.id)
+        } else if (m.role === 'tool') expect(open.has(m.tool_call_id ?? '')).toBe(true)
+        else open.clear()
+      }
+      // The summary header sends the model to the request, never away from it.
+      const sys = msgs[0].content ?? ''
+      if (sys.includes('CONTEXT COMPACTION')) {
+        expect(sys).not.toContain('NOT active instructions')
+        expect(sys).toContain('latest user message')
+      }
+    }
+    // The summary model is told what the active request is.
+    const summaryCalls = complete.mock.calls.map((c) => c[0] as WireMsg[]).filter(isSummaryCall)
+    expect(summaryCalls.some((msgs) => msgs.some((m) => (m.content ?? '').includes(REQUEST)))).toBe(true)
+    // The stored transcript still holds the request for the next turn.
+    const history = await backend.getFullHistory(key)
+    expect(history.some((t) => t.role === 'user' && t.content === REQUEST)).toBe(true)
+  })
+
+  it('an announced step after a tool round gets one in-band note, not shown as a user turn', async () => {
+    const key = 'announce'
+    seed(key, [])
+    const replies = [
+      bashCall('tc1', 'echo ok', 100),
+      textResponse('Cron set for 12:00. Recording the day’s work in the daily note before ending the turn.'),
+      bashCall('tc2', 'echo noted', 100),
+      textResponse('Daily note updated.')
+    ]
+    const complete = vi.fn()
+    for (const r of replies) complete.mockResolvedValueOnce(r)
+    const backend = createLocalLlmBackend(makeConfig(), { dataDir, inferenceClient: clientOf(complete) })
+    const { turns } = collectEvents(backend)
+    const idle = waitForIdle(backend)
+    await backend.sendMessage(key, 'set the cron')
+    await idle
+
+    expect(complete).toHaveBeenCalledTimes(4)
+    expect(turns[turns.length - 1].content).toBe('Daily note updated.')
+    const third = complete.mock.calls[2][0] as WireMsg[]
+    expect(third[third.length - 1]).toMatchObject({ role: 'user', content: ANNOUNCEMENT_NUDGE })
+    const history = await backend.getFullHistory(key)
+    expect(history.filter((t) => t.role === 'user').map((t) => t.content)).toEqual(['set the cron'])
+    const page = await backend.getHistory(key, { limit: 50 })
+    expect(page.turns.filter((t) => t.role === 'user').map((t) => t.content)).toEqual(['set the cron'])
   })
 })
 
